@@ -14,14 +14,14 @@ const (
 
 // PageRequest starts at the beginning when Cursor is empty. Limit zero uses
 // DefaultPageSize. An issued cursor can be reused with another valid limit
-// in the same projects collection or the same project's tasks collection.
+// in the collection that issued it.
 type PageRequest struct {
 	Cursor string
 	Limit  int
 }
 
 // Page has a continuation cursor only when more records follow. Local lists
-// use ascending IDs and read the current records on each request.
+// use ascending IDs or version numbers and read current records.
 type Page[T any] struct {
 	Items      []T
 	NextCursor string
@@ -35,7 +35,7 @@ func (l *Local) ListTasks(owner project.ID, request PageRequest) (Page[Task], er
 	if _, err := l.GetProject(owner); err != nil {
 		return Page[Task]{}, err
 	}
-	return list(l.db, taskNamespace(owner), request, validTaskID, decodeTask)
+	return list(l.db, taskNamespace(owner), request, validID, decodeTask)
 }
 
 func list[T any](db *store.Store, namespace string, request PageRequest, validID func(string) bool,

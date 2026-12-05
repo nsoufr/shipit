@@ -1,7 +1,6 @@
 package tracking
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
@@ -86,9 +85,7 @@ func (l *Local) CreateTask(owner project.ID, draft NewTask) (Task, error) {
 	if _, err := l.GetProject(owner); err != nil {
 		return Task{}, err
 	}
-	var entropy [16]byte
-	rand.Read(entropy[:])
-	id := TaskID(hex.EncodeToString(entropy[:]))
+	id := TaskID(newID())
 	at := l.now().UTC()
 	record := Task{
 		ID: id, ProjectID: owner, Title: draft.Title, Description: draft.OriginalReport, OriginalReport: draft.OriginalReport,
@@ -104,7 +101,7 @@ func (l *Local) GetTask(owner project.ID, id TaskID) (Task, error) {
 }
 
 func (l *Local) readTask(owner project.ID, id TaskID) (Task, []byte, error) {
-	if !owner.Valid() || !validTaskID(string(id)) {
+	if !owner.Valid() || !validID(string(id)) {
 		return Task{}, nil, ErrInvalid
 	}
 	return read(l.db, taskNamespace(owner), string(id), decodeTask)
@@ -143,7 +140,7 @@ func taskNamespace(owner project.ID) string {
 	return "tracking.tasks." + string(owner)
 }
 
-func validTaskID(id string) bool {
+func validID(id string) bool {
 	if len(id) != 32 {
 		return false
 	}
@@ -200,7 +197,7 @@ func decodeTask(namespace, key string, value []byte) (Task, error) {
 		OriginalReport *string `json:"original_report"`
 	}
 	if jsonv2.Unmarshal(value, &record) != nil || record.OriginalReport == nil ||
-		!validTaskID(string(record.ID)) || string(record.ID) != key ||
+		!validID(string(record.ID)) || string(record.ID) != key ||
 		taskNamespace(record.ProjectID) != namespace || record.Priority == 0 ||
 		!validTaskDraft(TaskDraft{Title: record.Title, Description: record.Description, Priority: record.Priority, Labels: record.Labels}) ||
 		!validMetadata(record.Revision, record.CreatedAt, record.UpdatedAt) {
@@ -226,20 +223,28 @@ func read[T any](db *store.Store, namespace, key string, decode func(string, str
 func commit[T any](db *store.Store, namespace, key string, previous []byte, record T, event AuditEvent) (T, error) {
 	var zero T
 	value, recordErr := json.Marshal(record)
-	data, eventErr := json.Marshal(event)
-	if event.At.IsZero() || recordErr != nil || eventErr != nil {
+	if recordErr != nil {
 		return zero, ErrInvalid
 	}
-	err := db.WriteIf(
+	err := commitTracking(db,
 		[]store.Condition{{Namespace: namespace, Key: key, Expected: previous}},
 		[]store.Change{{Namespace: namespace, Key: key, Value: value}},
-		[]store.NewEvent{{Namespace: auditNamespace, Data: data}},
+		event,
 	)
-	if errors.Is(err, store.ErrConflict) {
-		return zero, ErrConflict
-	}
 	if err != nil {
 		return zero, err
 	}
 	return record, nil
+}
+
+func commitTracking(db *store.Store, conditions []store.Condition, changes []store.Change, event AuditEvent) error {
+	data, err := json.Marshal(event)
+	if event.At.IsZero() || err != nil {
+		return ErrInvalid
+	}
+	err = db.WriteIf(conditions, changes, []store.NewEvent{{Namespace: auditNamespace, Data: data}})
+	if errors.Is(err, store.ErrConflict) {
+		return ErrConflict
+	}
+	return err
 }

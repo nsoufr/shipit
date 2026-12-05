@@ -50,3 +50,36 @@ are immutable. A newly created record whose ID sorts before the cursor can
 be seen by restarting the listing. Pagination seeks directly to the cursor
 in the project's bbolt records and reads up to one item past the requested
 page to determine whether there is a continuation.
+
+## Comments and artifact versions
+
+Comments are append-only. `AddComment`, `GetComment`, and `ListComments`
+are part of the tracking interface shared by backends. Local comment IDs are
+random 128-bit values and comment pages sort by ascending ID.
+
+Open the local artifact operations with `OpenArtifacts(local, dataDir)` using
+the configured absolute Shipit data directory. `CreateArtifact` records
+version 1 and `AppendArtifact` adds the next integer version under the same
+artifact ID. Each version has its own title, provenance, recorded time, size and
+SHA-256 digest. The write consumes the supplied reader once. Concurrent
+appends allocate versions in commit order and keep each accepted input.
+Each version remains available by its exact version number. `ListArtifacts`
+sorts the latest metadata for each artifact by ID. `ListArtifactVersions`
+sorts the history by ascending version number. `OpenArtifactContent` verifies
+the referenced file and returns a read-only stream that the caller closes.
+
+Every operation takes the project and task IDs. Pages use the same limits as
+project and task pages and scope continuation cursors to the requested
+collection. Other projects and tasks cannot resolve those IDs or reuse the
+cursors. Neither comments nor artifacts edit the task's original report.
+
+An empty provenance source is recorded as `unknown`. Callers can supply
+`human`, `harness` or `external` when the source is known. An empty author or
+reference means that detail was unavailable. A source reference records the
+caller-supplied identifier. Recorded times describe local intake in UTC.
+Artifact versions keep a nondecreasing recorded time if the clock moves
+backward.
+
+Comments and each artifact version commit their audit event with metadata.
+Artifact events carry the stable ID and version. Comment events carry the
+comment ID. Audit payloads omit bodies, titles, and provenance details.

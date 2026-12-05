@@ -83,7 +83,7 @@ func TestTrackingRecordsAndAuditSurviveReopen(t *testing.T) {
 	labels := []string{"Frontend", "needs reproduction"}
 	task, err := local.CreateTask(id, NewTask{Title: "Example task", OriginalReport: "Observed output\nExpected output\n", Labels: labels})
 	require(t, err)
-	if !validTaskID(string(task.ID)) {
+	if !validID(string(task.ID)) {
 		t.Fatalf("invalid task ID %q", task.ID)
 	}
 	taskIdentifier := task.ID

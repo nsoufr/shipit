@@ -1,0 +1,171 @@
+package tracking
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/contribyard/shipit/internal/project"
+	"golang.org/x/sys/unix"
+)
+
+var (
+	ErrUnsafeArtifact  = errors.New("artifact storage requires owned directories and private regular files")
+	ErrArtifactContent = errors.New("artifact content could not be stored or verified")
+)
+
+const artifactsDirectory = "artifacts"
+
+// OpenArtifacts uses the fixed artifacts child of an existing, owned data
+// directory. It creates the child if needed and leaves the database open.
+func OpenArtifacts(local *Local, dataDir string) (*Artifacts, error) {
+	if local == nil || !filepath.IsAbs(dataDir) {
+		return nil, ErrInvalid
+	}
+	dir, err := openArtifactsDirectory(dataDir, true)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return &Artifacts{local: local, dataDir: dataDir}, nil
+}
+
+func openArtifactsDirectory(dataDir string, create bool) (*os.File, error) {
+	parent, err := unix.Open(dataDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(parent)
+	if _, err := ownedFile(parent, unix.S_IFDIR, 0022); err != nil {
+		return nil, err
+	}
+	if create {
+		err := unix.Mkdirat(parent, artifactsDirectory, 0700)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	fd, err := unix.Openat(parent, artifactsDirectory, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+		return nil, ErrUnsafeArtifact
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, err = ownedFile(fd, unix.S_IFDIR, 0077)
+	if err == nil && create {
+		err = unix.Fsync(parent)
+	}
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), artifactsDirectory), nil
+}
+
+func ownedFile(fd int, kind uint32, forbiddenMode uint32) (unix.Stat_t, error) {
+	var info unix.Stat_t
+	if err := unix.Fstat(fd, &info); err != nil {
+		return info, err
+	}
+	mode := uint32(info.Mode)
+	if mode&unix.S_IFMT != kind || int64(info.Uid) != int64(os.Geteuid()) || mode&forbiddenMode != 0 ||
+		(kind == unix.S_IFREG && info.Nlink != 1) {
+		return info, ErrUnsafeArtifact
+	}
+	return info, nil
+}
+
+func (a *Artifacts) writeContent(record *artifactRecord, body io.Reader) error {
+	dir, err := openArtifactsDirectory(a.dataDir, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	name := record.blobName()
+	dirFD := int(dir.Fd())
+	fd, err := unix.Openat(dirFD, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(fd), name)
+	digest := sha256.New()
+	n, writeErr := io.Copy(io.MultiWriter(file, digest), body)
+	modeErr := unix.Fchmod(fd, 0600)
+	info, statErr := ownedFile(fd, unix.S_IFREG, 0077)
+	err = errors.Join(writeErr, modeErr, statErr, file.Sync(), file.Close(), unix.Fsync(dirFD))
+	if err != nil || info.Size != n {
+		_ = unix.Unlinkat(dirFD, name, 0)
+		return ErrArtifactContent
+	}
+	if err := verifyPublishedFile(a.dataDir, name, info); err != nil {
+		return err
+	}
+	record.Size = n
+	record.SHA256 = hex.EncodeToString(digest.Sum(nil))
+	return nil
+}
+
+// Check the configured name again after streaming input, which may take time.
+// The opened descriptor anchors the write, even if that directory was moved.
+func verifyPublishedFile(dataDir, name string, written unix.Stat_t) error {
+	dir, err := openArtifactsDirectory(dataDir, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	var current unix.Stat_t
+	err = unix.Fstatat(int(dir.Fd()), name, &current, unix.AT_SYMLINK_NOFOLLOW)
+	if err != nil || current.Dev != written.Dev || current.Ino != written.Ino ||
+		current.Nlink != 1 || current.Mode != written.Mode || current.Size != written.Size {
+		return ErrUnsafeArtifact
+	}
+	return nil
+}
+
+// OpenArtifactContent verifies the size and digest before returning a
+// read-only stream. The caller must close the returned stream.
+func (a *Artifacts) OpenArtifactContent(owner project.ID, task TaskID, id ArtifactID, version uint64) (io.ReadCloser, error) {
+	record, err := a.getVersion(owner, task, id, version)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := openArtifactsDirectory(a.dataDir, false)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	name := record.blobName()
+	// Reject links and do not block on a substituted pipe.
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, ErrArtifactContent
+	case errors.Is(err, unix.ELOOP):
+		return nil, ErrUnsafeArtifact
+	case err != nil:
+		return nil, err
+	}
+	info, err := ownedFile(fd, unix.S_IFREG, 0077)
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), name)
+	if info.Size != record.Size || !matchesContent(file, record) {
+		_ = file.Close()
+		return nil, ErrArtifactContent
+	}
+	return file, nil
+}
+
+func matchesContent(file *os.File, record artifactRecord) bool {
+	digest := sha256.New()
+	n, readErr := io.Copy(digest, file)
+	_, seekErr := file.Seek(0, io.SeekStart)
+	return readErr == nil && seekErr == nil && n == record.Size && hex.EncodeToString(digest.Sum(nil)) == record.SHA256
+}

@@ -72,14 +72,16 @@ type TaskDraft struct {
 
 // AuditEvent identifies an accepted mutation without copying task or project text.
 type AuditEvent struct {
-	Kind      string     `json:"kind"`
-	ProjectID project.ID `json:"project_id"`
-	TaskID    TaskID     `json:"task_id,omitempty"`
-	Revision  uint64     `json:"revision"`
-	At        time.Time  `json:"at"`
+	Kind       string     `json:"kind"`
+	ProjectID  project.ID `json:"project_id"`
+	TaskID     TaskID     `json:"task_id,omitempty"`
+	CommentID  CommentID  `json:"comment_id,omitempty"`
+	ArtifactID ArtifactID `json:"artifact_id,omitempty"`
+	Revision   uint64     `json:"revision,omitempty"`
+	At         time.Time  `json:"at"`
 }
 
-// TrackingBackend exposes the common project and task operations. Updates
+// TrackingBackend exposes the common project, task and comment operations. Updates
 // replace editable fields and require the current revision of the target.
 type TrackingBackend interface {
 	CreateProject(id project.ID, draft ProjectDraft) (Project, error)
@@ -91,4 +93,8 @@ type TrackingBackend interface {
 	GetTask(projectID project.ID, id TaskID) (Task, error)
 	UpdateTask(projectID project.ID, id TaskID, expectedRevision uint64, draft TaskDraft) (Task, error)
 	ListTasks(projectID project.ID, page PageRequest) (Page[Task], error)
+
+	AddComment(projectID project.ID, taskID TaskID, draft CommentDraft) (Comment, error)
+	GetComment(projectID project.ID, taskID TaskID, id CommentID) (Comment, error)
+	ListComments(projectID project.ID, taskID TaskID, page PageRequest) (Page[Comment], error)
 }

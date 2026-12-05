@@ -59,3 +59,34 @@ leave the destination untouched. `ErrPublished` signals that the rename
 succeeded and the directory sync failed. Inspect the destination before
 retrying. A process killed before publication can leave an unreferenced
 `.shipit-store-*` file. Remove those files only when the directory is idle.
+
+## Artifact files
+
+Each artifact version references one file in the private `artifacts` child
+of the configured Shipit data directory. Keep that directory in place while
+Shipit is using it. The parent must be owned by the effective user and reject
+group and world writes. The artifact child is created with mode `0700`
+and content files with mode `0600`. The artifact child and content files
+reject symbolic links. Content files must be regular, privately owned, and
+have one hard link. Filenames are derived from validated project, task, artifact
+and blob IDs.
+
+Shipit creates each body exclusively, syncs the file and its directory, and
+rechecks the file under its configured directory, and then commits the
+reference, version number and audit event in bbolt. Existing
+content stays intact if a destination name is already occupied. The database
+publishes the reference only after file sync succeeds. A crash or a failed
+database commit can leave an unreferenced file, including a partial file if
+the process died during the write. The files are private and inaccessible
+through artifact operations without a committed reference. On database
+write errors the file is preserved because the transaction may have reached
+disk. The durability guarantees rely on the filesystem honoring file and
+directory syncs.
+
+The bbolt backup contains the metadata and audit events. Back up the matching
+`artifacts` subtree separately. To take an online backup, snapshot the
+database first, then copy the immutable artifact subtree. Additional files
+from subsequent commits or failed writes are safe to include. Restore the
+database and its matching files together into the destination's private data
+directory before reopening it. A missing or altered artifact file fails
+content verification.
