@@ -14,9 +14,10 @@ Project names and task titles must contain a non-whitespace character. Text
 fields accept valid UTF-8. Task creation copies the supplied original report
 into the initial description. Updates replace editable fields. They can clear
 the current description without altering the original report, task ID,
-project ID, or creation time. The original report may be empty. Local reads,
-listings, and updates return `store.ErrCorrupt` if a stored task's original
-report is missing or fails to decode as a JSON string with valid Unicode.
+project ID, or creation time. The original report may be empty. Stored task
+field names are case-sensitive. Local reads, listings, and updates return
+`store.ErrCorrupt` if the `original_report` member is missing, occurs more
+than once, or fails to decode as a JSON string with valid Unicode.
 Rejected updates leave its record and audit events intact.
 Priorities range from P1 (highest) to P4
 (lowest). Zero in an input uses P4. The future Todoist adapter maps these

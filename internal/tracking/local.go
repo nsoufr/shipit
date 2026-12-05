@@ -192,32 +192,21 @@ func decodeProject(_ string, key string, value []byte) (Project, error) {
 	return record, nil
 }
 
-// storedReport uses strict JSON string decoding so an invalid Unicode
-// encoding cannot change the original report during a subsequent update.
-type storedReport struct {
-	text *string
-}
-
-func (r *storedReport) UnmarshalJSON(value []byte) error {
-	if err := jsonv2.Unmarshal(value, &r.text); err != nil || r.text == nil {
-		return store.ErrCorrupt
-	}
-	return nil
-}
-
 func decodeTask(namespace, key string, value []byte) (Task, error) {
+	// Require the canonical report member while allowing an empty report.
+	// JSON v2 rejects duplicate names and matches struct fields by exact case.
 	var record struct {
 		Task
-		OriginalReport storedReport `json:"original_report"`
+		OriginalReport *string `json:"original_report"`
 	}
-	if json.Unmarshal(value, &record) != nil || record.OriginalReport.text == nil ||
+	if jsonv2.Unmarshal(value, &record) != nil || record.OriginalReport == nil ||
 		!validTaskID(string(record.ID)) || string(record.ID) != key ||
 		taskNamespace(record.ProjectID) != namespace || record.Priority == 0 ||
 		!validTaskDraft(TaskDraft{Title: record.Title, Description: record.Description, Priority: record.Priority, Labels: record.Labels}) ||
 		!validMetadata(record.Revision, record.CreatedAt, record.UpdatedAt) {
 		return Task{}, store.ErrCorrupt
 	}
-	record.Task.OriginalReport = *record.OriginalReport.text
+	record.Task.OriginalReport = *record.OriginalReport
 	return record.Task, nil
 }
 

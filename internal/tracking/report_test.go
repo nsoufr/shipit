@@ -21,6 +21,9 @@ func TestCorruptOriginalReportLeavesRecordAndAuditUntouched(t *testing.T) {
 		{"missing", ""},
 		{"null", `"original_report":null,`},
 		{"wrong JSON type", `"original_report":42,`},
+		{"duplicate", `"original_report":"Original report","original_report":"Other text",`},
+		{"duplicate escaped name", `"original\u005freport":"Other text","original_report":"Original report",`},
+		{"case variant without canonical member", `"ORIGINAL_REPORT":"Other text",`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "tracking.db")
@@ -84,6 +87,7 @@ func TestOriginalReportRoundTripsWithoutNormalization(t *testing.T) {
 		{"empty", "", ""},
 		{"Unicode and literal escapes", "é🚀�\\ud800\r\n\x00", ""},
 		{"escaped surrogate pair", "🚀", `"original_report":"\uD83D\uDE80",`},
+		{"case variants alongside canonical member", "🚀", `"Original_Report":"Before","original_report":"🚀","ORIGINAL_REPORT":"After",`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local, db := backendFixture(t)
