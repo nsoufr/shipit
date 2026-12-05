@@ -1,0 +1,185 @@
+package project
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestIdentityFromWorktrees(t *testing.T) {
+	workspace := t.TempDir()
+	repo := filepath.Join(workspace, "main worktree")
+	linked := filepath.Join(workspace, "linked worktree")
+	other := filepath.Join(workspace, "independent repository")
+	gitFixture(t, workspace, "init", "--quiet", "--template=", "--initial-branch=main", repo)
+	gitFixture(t, workspace, "init", "--quiet", "--template=", other)
+	gitFixture(t, repo, "-c", "user.name=Shipit Test", "-c", "user.email=shipit@example.invalid", "-c", "commit.gpgsign=false",
+		"commit", "--quiet", "--allow-empty", "-m", "Identity fixture")
+	gitFixture(t, repo, "worktree", "add", "--quiet", "-b", "linked", linked)
+	nested := filepath.Join(linked, "nested directory")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(workspace, "symlink with spaces")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(workspace)
+	trace := filepath.Join(workspace, "trace must not be created")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_TRACE", trace)
+	t.Setenv("LC_ALL", "unsupported_fixture_locale")
+
+	first, err := Discover(t.Context(), "main worktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.CommonDir != wantDir || !first.ID.Valid() {
+		t.Fatalf("identity = %+v; want valid ID and common dir %q", first, wantDir)
+	}
+	for _, path := range []string{linked, nested, link, link + "/.."} {
+		got, err := Discover(t.Context(), path)
+		if err != nil || got != first {
+			t.Errorf("identity for %q = %+v, %v; want %+v", path, got, err, first)
+		}
+	}
+	// A second repository with no commits still has its own identity.
+	independent, err := Discover(t.Context(), other)
+	if err != nil || independent.ID == first.ID || !independent.ID.Valid() {
+		t.Fatalf("independent identity = %+v, %v; want a distinct valid ID", independent, err)
+	}
+	if _, err := os.Stat(trace); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Git tracing wrote a file: %v", err)
+	}
+	t.Chdir(linked)
+	current, err := Discover(t.Context(), "")
+	if err != nil || current != first {
+		t.Fatalf("current worktree identity = %+v, %v; want %+v", current, err, first)
+	}
+}
+
+func TestSeparateGitDirectory(t *testing.T) {
+	base := t.TempDir()
+	common := filepath.Join(base, "separate .git\nwith spaces ")
+	repo := filepath.Join(base, "worktree")
+	gitFixture(t, base, "init", "--quiet", "--template=", "--separate-git-dir", common, repo)
+	identity, err := Discover(t.Context(), repo)
+	want, pathErr := filepath.EvalSymlinks(common)
+	if err != nil || pathErr != nil || identity.CommonDir != want || !identity.ID.Valid() {
+		t.Fatalf("separate Git directory = %+v, %v; want %q, fixture error %v", identity, err, want, pathErr)
+	}
+}
+
+func TestIdentityFailures(t *testing.T) {
+	root := t.TempDir()
+	const secret = "fixture-secret-for-project"
+	bare := filepath.Join(root, "bare repository")
+	bad := filepath.Join(root, "broken repository")
+	file := filepath.Join(root, secret)
+	loop := filepath.Join(root, "loop")
+	gitFixture(t, root, "init", "--quiet", "--template=", "--bare", bare)
+	if err := os.Mkdir(bad, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, filepath.Join(bad, ".git")} {
+		if err := os.WriteFile(path, []byte(secret), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name, path string
+		ctx        context.Context
+		want       error
+	}{
+		{name: "non repository", path: root, want: ErrNotRepository},
+		{name: "bare repository", path: bare, want: ErrNotRepository},
+		{name: "broken git metadata", path: bad, want: ErrGitDiscovery},
+		{name: "missing path", path: file + "-missing", want: ErrPath},
+		{name: "ordinary file", path: file, want: ErrPath},
+		{name: "symlink loop", path: loop, want: ErrPath},
+		{name: "canceled", path: root, ctx: canceled, want: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := tc.ctx
+			if ctx == nil {
+				ctx = t.Context()
+			}
+			_, err := Discover(ctx, tc.path)
+			if !errors.Is(err, tc.want) || strings.Contains(err.Error(), secret) {
+				t.Fatalf("discovery error = %v, want safe %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMissingGit(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if _, err := Discover(t.Context(), t.TempDir()); !errors.Is(err, ErrGitUnavailable) {
+		t.Fatalf("discover with no Git executable = %v, want %v", err, ErrGitUnavailable)
+	}
+}
+
+func TestRejectUnexpectedGitOutput(t *testing.T) {
+	root := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	const secret = "unexpected-fixture-secret"
+	for _, tc := range []struct {
+		name, script string
+		want         error
+	}{
+		{name: "unexpected status", script: "printf '%s\\n' '" + secret + "' '/absolute'", want: ErrGitDiscovery},
+		{name: "relative common directory", script: "printf '%s\\n' true '" + secret + "'", want: ErrGitDiscovery},
+		{name: "missing common directory", script: "printf '%s\\n' true '/" + secret + "'", want: ErrPath},
+		{name: "other command failure", script: "printf '%s\\n' '" + secret + "' >&2; exit 1", want: ErrGitDiscovery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Discover(t.Context(), root)
+			if !errors.Is(err, tc.want) || strings.Contains(err.Error(), secret) {
+				t.Fatalf("discovery error = %v, want safe %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidIdentityKeys(t *testing.T) {
+	valid := ID(strings.Repeat("0123456789abcdef", 4))
+	if !valid.Valid() {
+		t.Errorf("identity key %q is invalid", valid)
+	}
+	for _, id := range []ID{valid[:63], valid + "0", ID(strings.ToUpper(string(valid))), "x" + valid[1:]} {
+		if id.Valid() {
+			t.Errorf("malformed identity key %q is valid", id)
+		}
+	}
+}
+
+func gitFixture(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	const time = "2026-01-02T03:04:05Z"
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_DATE="+time, "GIT_COMMITTER_DATE="+time)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
+	}
+}

@@ -1,0 +1,40 @@
+# Shipit configuration
+
+Shipit resolves the configuration directory and data directory independently.
+
+| Priority | Configuration directory | Data directory |
+| --- | --- | --- |
+| 1 | Explicit configuration directory passed by the caller | Explicit data directory passed by the caller |
+| 2 | `SHIPIT_CONFIG_DIR` | `SHIPIT_DATA_DIR` |
+| 3 | `$XDG_CONFIG_HOME/shipit` | `$XDG_DATA_HOME/shipit` |
+| 4 | `~/.config/shipit` | `~/.local/share/shipit` |
+
+Explicit directories and Shipit environment overrides can be relative to the working directory. Relative XDG values are ignored. Shipit reads `config.json` in the configuration directory and follows a symbolic link to its target. Path resolution and configuration loading are read-only.
+
+A missing file uses the local tracking backend, 20 executing tasks per project, and no global execution limit. A configuration file is a regular file up to 1 MiB and must declare `"version": 1`. A `global_concurrency` of zero means unlimited. Project concurrency values must be positive integers.
+
+```json
+{
+  "version": 1,
+  "backend": "local",
+  "project_concurrency": 20,
+  "global_concurrency": 0,
+  "roles": {
+    "build": {"harness": "codex", "model": "example-model"},
+    "qa": {"harness": "claude-code"}
+  },
+  "projects": {
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef": {
+      "backend": "todoist",
+      "concurrency": 6,
+      "roles": {
+        "build": {"harness": "claude-code"}
+      }
+    }
+  }
+}
+```
+
+A project can override its tracking backend (`local` or `todoist`), its concurrency, and any role. Each role override specifies the full route. An omitted or empty model uses the chosen harness's default. Omitted project roles inherit the global route for that role. JSON keys are case-sensitive. Unknown or duplicate keys and `null` values are rejected.
+
+Project discovery runs Git on the supplied worktree directory. A project key is the lowercase SHA-256 digest of the canonical absolute path to Git's common directory. The main checkout and all linked worktrees resolve to the same key. A separate clone has its own key. Moving the common directory changes the key, so a moved repository needs to be associated with its configuration again.

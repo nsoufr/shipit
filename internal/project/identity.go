@@ -1,0 +1,102 @@
+package project
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// ID is the lowercase SHA-256 digest of the canonical Git common directory.
+type ID string
+
+func (id ID) Valid() bool {
+	decoded, err := hex.DecodeString(string(id))
+	return err == nil && len(decoded) == sha256.Size && string(id) == strings.ToLower(string(id))
+}
+
+type Identity struct {
+	ID        ID
+	CommonDir string
+}
+
+var (
+	ErrPath           = errors.New("cannot resolve project directory")
+	ErrGitUnavailable = errors.New("Git executable unavailable")
+	ErrNotRepository  = errors.New("path is outside a Git worktree")
+	ErrGitDiscovery   = errors.New("Git repository discovery failed")
+)
+
+// Discover accepts a working tree directory or a directory beneath it. An empty
+// path uses the current directory. Linked worktrees share the same identity.
+func Discover(ctx context.Context, path string) (Identity, error) {
+	if path == "" {
+		path = "."
+	}
+	dir, err := canonicalDirectory(path)
+	if err != nil {
+		return Identity{}, err
+	}
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-inside-work-tree", "--path-format=absolute", "--git-common-dir")
+	cmd.Dir = dir
+	// Discovery follows the supplied directory. It does not inherit an ambient
+	// Git repository, injected Git config, or trace output destinations.
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "LC_ALL=")
+	})
+	cmd.Env = append(cmd.Env, "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	output, err := cmd.Output()
+	if err != nil {
+		return Identity{}, discoveryError(ctx, err)
+	}
+	inside, common, separated := strings.Cut(string(output), "\n")
+	if inside == "false" {
+		return Identity{}, ErrNotRepository
+	}
+	// Only strip the record separator. Paths can themselves contain whitespace.
+	common, terminated := strings.CutSuffix(common, "\n")
+	if !separated || !terminated || inside != "true" || !filepath.IsAbs(common) {
+		return Identity{}, ErrGitDiscovery
+	}
+	common, err = canonicalDirectory(common)
+	if err != nil {
+		return Identity{}, fmt.Errorf("invalid Git common directory: %w", err)
+	}
+	digest := sha256.Sum256([]byte(common))
+	return Identity{ID: ID(hex.EncodeToString(digest[:])), CommonDir: common}, nil
+}
+
+func discoveryError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, exec.ErrDot) {
+		return ErrGitUnavailable
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && bytes.HasPrefix(exitErr.Stderr, []byte("fatal: not a git repository (or any")) {
+		return ErrNotRepository
+	}
+	// Avoid surfacing repository paths, configuration, and raw Git errors.
+	return ErrGitDiscovery
+}
+
+func canonicalDirectory(path string) (string, error) {
+	// Resolve symlinks before cleaning dot segments or converting to an absolute path.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", ErrPath
+	}
+	resolved, err = filepath.Abs(resolved)
+	if info, statErr := os.Stat(resolved); err != nil || statErr != nil || !info.IsDir() {
+		return "", ErrPath
+	}
+	return resolved, nil
+}

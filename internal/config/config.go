@@ -1,0 +1,197 @@
+package config
+
+import (
+	"bytes"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unicode"
+
+	"github.com/contribyard/shipit/internal/project"
+)
+
+type Backend string
+type Harness string
+
+const (
+	Local   Backend = "local"
+	Todoist Backend = "todoist"
+
+	Codex      Harness = "codex"
+	ClaudeCode Harness = "claude-code"
+
+	configVersion = 1
+	maxConfigSize = 1 << 20
+)
+
+// Route selects a harness and optionally an explicit model.
+type Route struct {
+	Harness Harness `json:"harness"`
+	Model   string  `json:"model"`
+}
+
+// Project contains effective settings after applying repository-specific overrides.
+type Project struct {
+	Backend     Backend
+	Concurrency int
+	Roles       map[string]Route
+}
+
+type Config struct {
+	document configDocument
+}
+
+type configDocument struct {
+	Version            int                            `json:"version"`
+	Backend            Backend                        `json:"backend"`
+	ProjectConcurrency int                            `json:"project_concurrency"`
+	GlobalConcurrency  int                            `json:"global_concurrency"`
+	Roles              map[string]Route               `json:"roles"`
+	Projects           map[project.ID]projectOverride `json:"projects"`
+}
+
+type projectOverride struct {
+	Backend     *Backend         `json:"backend"`
+	Concurrency *int             `json:"concurrency"`
+	Roles       map[string]Route `json:"roles"`
+}
+
+var (
+	ErrInvalid = errors.New("invalid Shipit configuration")
+	ErrRead    = errors.New("cannot read Shipit configuration")
+)
+
+// Load reads a versioned user configuration, or uses defaults if the file is absent.
+func Load(path string) (Config, error) {
+	document := configDocument{Backend: Local, ProjectConcurrency: 20}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		// A dangling link is a broken path. An absent regular file is expected
+		// before the user supplies a configuration.
+		if _, statErr := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && errors.Is(statErr, fs.ErrNotExist) {
+			return Config{document: document}, nil
+		}
+		return Config{}, ErrRead
+	}
+	// A nonblocking open lets us reject a FIFO before attempting to read it.
+	file, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return Config{}, ErrRead
+	}
+	defer file.Close()
+	if stat, err := file.Stat(); err != nil || !stat.Mode().IsRegular() {
+		return Config{}, ErrRead
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxConfigSize+1))
+	if err != nil || len(data) > maxConfigSize {
+		return Config{}, ErrRead
+	}
+	if !nonNullJSON(data) || json.Unmarshal(data, &document, json.RejectUnknownMembers(true)) != nil {
+		// Decoder errors can quote field names and values from the file.
+		return Config{}, fmt.Errorf("%w: malformed, unknown or mistyped JSON field", ErrInvalid)
+	}
+	if err := document.validate(); err != nil {
+		return Config{}, err
+	}
+	return Config{document: document}, nil
+}
+
+// nonNullJSON prevents a literal null from silently resetting a typed field or
+// clearing an override. Optional fields are represented by omission.
+func nonNullJSON(data []byte) bool {
+	decoder := jsontext.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := decoder.ReadToken()
+		switch {
+		case errors.Is(err, io.EOF):
+			return true
+		case err != nil || token.Kind() == 'n':
+			return false
+		}
+	}
+}
+
+// GlobalLimit returns zero when the global execution limit is unlimited.
+func (cfg Config) GlobalLimit() int {
+	return cfg.document.GlobalConcurrency
+}
+
+// Project returns effective settings and whether the repository has a configured
+// entry. The settings map can be edited independently of the loaded configuration.
+func (cfg Config) Project(id project.ID) (Project, bool) {
+	override, registered := cfg.document.Projects[id]
+	result := Project{
+		Backend:     cfg.document.Backend,
+		Concurrency: cfg.document.ProjectConcurrency,
+		Roles:       make(map[string]Route, len(cfg.document.Roles)+len(override.Roles)),
+	}
+	if override.Backend != nil {
+		result.Backend = *override.Backend
+	}
+	if override.Concurrency != nil {
+		result.Concurrency = *override.Concurrency
+	}
+	maps.Copy(result.Roles, cfg.document.Roles)
+	maps.Copy(result.Roles, override.Roles)
+	return result, registered
+}
+
+func (doc configDocument) validate() error {
+	switch {
+	case doc.Version != configVersion:
+		return fmt.Errorf("%w: version must be 1", ErrInvalid)
+	case !validBackend(doc.Backend):
+		return fmt.Errorf("%w: backend must be local or todoist", ErrInvalid)
+	case doc.ProjectConcurrency < 1:
+		return fmt.Errorf("%w: project_concurrency must be positive", ErrInvalid)
+	case doc.GlobalConcurrency < 0:
+		return fmt.Errorf("%w: global_concurrency must be nonnegative", ErrInvalid)
+	}
+	if problem := routeProblem(doc.Roles); problem != "" {
+		return fmt.Errorf("%w: roles: %s", ErrInvalid, problem)
+	}
+	for id, override := range doc.Projects {
+		switch {
+		case !id.Valid():
+			return fmt.Errorf("%w: invalid project identity key", ErrInvalid)
+		case override.Backend != nil && !validBackend(*override.Backend):
+			return fmt.Errorf("%w: project backend must be local or todoist", ErrInvalid)
+		case override.Concurrency != nil && *override.Concurrency < 1:
+			return fmt.Errorf("%w: project concurrency must be positive", ErrInvalid)
+		}
+		if problem := routeProblem(override.Roles); problem != "" {
+			return fmt.Errorf("%w: project roles: %s", ErrInvalid, problem)
+		}
+	}
+	return nil
+}
+
+func validBackend(backend Backend) bool {
+	return backend == Local || backend == Todoist
+}
+
+func routeProblem(routes map[string]Route) string {
+	for role, route := range routes {
+		switch {
+		case !validRouteText(role):
+			return "invalid role name"
+		case route.Harness != Codex && route.Harness != ClaudeCode:
+			return "harness must be codex or claude-code"
+		case route.Model != "" && !validRouteText(route.Model):
+			return "invalid model name"
+		}
+	}
+	return ""
+}
+
+func validRouteText(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
+}

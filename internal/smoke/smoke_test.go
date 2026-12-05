@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/project"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -61,25 +63,10 @@ func TestInfrastructureSmoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	workspace := t.TempDir()
-	repo := filepath.Join(workspace, "synthetic-repo")
 	instant := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	timestamp := instant.Format(time.RFC3339)
-
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = workspace
-		cmd.Env = append(cmd.Environ(), "GIT_AUTHOR_DATE="+timestamp, "GIT_COMMITTER_DATE="+timestamp)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("run Git %v: %v\n%s", args, err, output)
-		}
-		return strings.TrimSpace(string(output))
-	}
-	git("init", "--quiet", "--template=", "--initial-branch=main", repo)
-	git("-C", repo, "-c", "user.name=Shipit Smoke", "-c", "user.email=shipit@example.invalid",
-		"-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "Synthetic revision")
-	revision := git("-C", repo, "rev-parse", "--verify", "HEAD")
+	repo := initSmokeRepo(t, ctx, workspace, timestamp)
+	revision := smokeGit(t, ctx, repo, timestamp, "rev-parse", "--verify", "HEAD")
 	t.Logf("temporary Git repository created at revision %s using fake clock %s", revision, timestamp)
 
 	executable, err := os.Executable()
@@ -153,6 +140,78 @@ func TestInfrastructureSmoke(t *testing.T) {
 	t.Log("synthetic SCM served the fixture pull request and returned 404 for a missing pull request")
 
 	assertPersistence(t, filepath.Join(workspace, "synthetic.db"), observed)
+}
+
+func TestProjectConfigurationSmoke(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	workspace := t.TempDir()
+	const timestamp = "2026-01-02T03:04:05Z"
+	repo := initSmokeRepo(t, ctx, workspace, timestamp)
+	linked := filepath.Join(workspace, "synthetic linked worktree")
+	smokeGit(t, ctx, repo, timestamp, "worktree", "add", "--quiet", "-b", "linked", linked)
+	dataDir := filepath.Join(workspace, "synthetic data")
+	configDir := filepath.Join(workspace, "synthetic configuration")
+	t.Setenv("SHIPIT_CONFIG_DIR", configDir)
+	t.Setenv("SHIPIT_DATA_DIR", dataDir)
+	paths, err := config.ResolvePaths("", "")
+	if err != nil || paths.ConfigFile != filepath.Join(configDir, "config.json") || paths.DataDir != dataDir {
+		t.Fatalf("resolve isolated configuration: %+v, %v", paths, err)
+	}
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	first, err := project.Discover(ctx, repo)
+	if err != nil || !first.ID.Valid() {
+		t.Fatalf("discover fixture repository: %+v, %v", first, err)
+	}
+	second, err := project.Discover(ctx, linked)
+	if err != nil || first != second {
+		t.Fatalf("linked worktree identity = %+v, %v; want %+v", second, err, first)
+	}
+	body := fmt.Sprintf(`{"version":1,"roles":{"build":{"harness":"codex","model":"synthetic-model"}},
+			"projects":{"%s":{"backend":"todoist","roles":{"build":{"harness":"claude-code"}}}}}`, first.ID)
+	if err := os.WriteFile(paths.ConfigFile, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(paths.ConfigFile)
+	if err != nil {
+		t.Fatalf("load isolated configuration: %v", err)
+	}
+	settings, registered := cfg.Project(second.ID)
+	if !registered || cfg.GlobalLimit() != 0 || settings.Backend != config.Todoist || settings.Concurrency != 20 ||
+		settings.Roles["build"] != (config.Route{Harness: config.ClaudeCode}) {
+		t.Fatalf("effective linked project configuration: %+v, registered = %v, global limit = %d", settings, registered, cfg.GlobalLimit())
+	}
+	for _, tree := range []string{repo, linked} {
+		entries, err := os.ReadDir(tree)
+		if err != nil || len(entries) != 1 || entries[0].Name() != ".git" {
+			t.Fatalf("setup wrote files into temporary worktree %q: %v, %v", tree, entries, err)
+		}
+	}
+	t.Log("user-scoped configuration resolved the same project from a normal and a linked worktree and applied its backend and role overrides")
+}
+
+func initSmokeRepo(t *testing.T, ctx context.Context, workspace, timestamp string) string {
+	t.Helper()
+	repo := filepath.Join(workspace, "synthetic-repo")
+	smokeGit(t, ctx, workspace, timestamp, "init", "--quiet", "--template=", "--initial-branch=main", repo)
+	smokeGit(t, ctx, repo, timestamp, "-c", "user.name=Shipit Smoke", "-c", "user.email=shipit@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "Synthetic revision")
+	return repo
+}
+
+func smokeGit(t *testing.T, ctx context.Context, dir, timestamp string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "GIT_AUTHOR_DATE="+timestamp, "GIT_COMMITTER_DATE="+timestamp,
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run Git %v: %v\n%s", args, err, output)
+	}
+	return strings.TrimSpace(string(output))
 }
 
 func assertPersistence(t *testing.T, path string, observed pullRequest) {
