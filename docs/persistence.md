@@ -1,0 +1,54 @@
+# Local persistence
+
+The future daemon owns the live bbolt database through `internal/store.Open`.
+Pass a path inside an existing user-owned data directory. The directory must
+prevent group and world writes. Database files, backups, and lock files are
+created with mode `0600`. Shipit rejects symbolic links and multiple hard links
+for those files. Parent directory symlinks resolve to the directory they point
+to, including when the path contains `..` after a symlink.
+
+Keep the database and its `<database>.lock` sibling in place while any Shipit
+process might use them. Open, backup publication and restore coordinate through
+an exclusive advisory lock on that sibling. Closing the store releases
+ownership after active database transactions finish. A later owner reuses the
+same lock file. Run those operations through the store API and reserve names
+ending in `.lock` and names starting with `.shipit-store-` for the store.
+
+## Write batches and schema
+
+`Write` accepts namespaced record changes and the events describing them.
+Writes with record changes require an event. Events can also be appended on
+their own. bbolt commits the entire batch together, including the sequence
+counter. Event IDs are scoped to one database, start at one, and increase in
+commit order. `Events` resumes from an exclusive ID and applies a positive
+limit. `Get` and `Events` return independent copies. A missing record returns
+a nil value.
+
+New databases use schema version 2. The version 1 fixture has the same records
+and ordered event keys and derives the next ID from the last key. The upgrade
+sets the bbolt event sequence and updates the version in one transaction.
+This format is a migration fixture. Task 03 introduces the store.
+Open checks the existing file and schema before opening it for writes. Empty,
+incompatible, and structurally corrupt files cause an error and remain in
+place.
+
+## Snapshots and restore
+
+`Backup` writes one bbolt read transaction to a private staging file. Writes
+to the live store can continue while the read transaction runs. Publication
+requires a vacant destination. Keep the resulting database file to restore the
+snapshot. The lock sibling carries no snapshot data.
+
+Close the destination store before calling `Restore(destination, backup)`.
+Restore holds the destination ownership lock, checks that any existing file is
+private and available, copies the source under its native file lock, and
+validates the copy. A supported older snapshot is upgraded in staging. The
+source is preserved and the original destination remains available until
+publication.
+
+The store syncs the staged file and publishes it with one rename in the
+destination directory. It then syncs that directory. Errors before the rename
+leave the destination untouched. `ErrPublished` signals that the rename
+succeeded and the directory sync failed. Inspect the destination before
+retrying. A process killed before publication can leave an unreferenced
+`.shipit-store-*` file. Remove those files only when the directory is idle.
