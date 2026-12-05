@@ -148,14 +148,51 @@ func (a *Artifacts) ListArtifacts(owner project.ID, task TaskID, request PageReq
 
 // ListArtifactVersions lists history oldest first by version number.
 func (a *Artifacts) ListArtifactVersions(owner project.ID, task TaskID, id ArtifactID, request PageRequest) (Page[ArtifactVersion], error) {
-	if _, err := a.readHead(owner, task, id); err != nil {
+	head, err := a.readHead(owner, task, id)
+	if err != nil {
 		return Page[ArtifactVersion]{}, err
 	}
-	return list(a.local.db, artifactVersionNamespace(owner, task, id), request, validVersionKey,
-		func(namespace, key string, value []byte) (ArtifactVersion, error) {
-			version, err := decodeVersion(namespace, key, value)
-			return version.ArtifactVersion, err
-		})
+	return a.listCommittedVersions(artifactVersionNamespace(owner, task, id), head, request)
+}
+
+func (a *Artifacts) listCommittedVersions(namespace string, head uint64, request PageRequest) (Page[ArtifactVersion], error) {
+	after, limit, err := pageBounds(namespace, request, validVersionKey)
+	if err != nil {
+		return Page[ArtifactVersion]{}, err
+	}
+	revision, _ := strconv.ParseUint(after, 16, 64)
+	if revision >= head {
+		return Page[ArtifactVersion]{Items: []ArtifactVersion{}}, nil
+	}
+	// An append commits its new head and row together. Rows at or below a
+	// previously read head stay immutable while subsequent appends advance it.
+	count := limit
+	if remaining := head - revision; remaining <= MaxPageSize {
+		count = min(limit, int(remaining))
+	}
+	rows, err := a.local.db.Scan(namespace, after, count)
+	if err != nil {
+		return Page[ArtifactVersion]{}, err
+	}
+	if len(rows) != count {
+		return Page[ArtifactVersion]{}, store.ErrCorrupt
+	}
+	page := Page[ArtifactVersion]{Items: make([]ArtifactVersion, 0, count)}
+	for _, row := range rows {
+		revision++
+		if row.Key != versionKey(revision) {
+			return Page[ArtifactVersion]{}, store.ErrCorrupt
+		}
+		record, err := decodeVersion(namespace, row.Key, row.Value)
+		if err != nil {
+			return Page[ArtifactVersion]{}, err
+		}
+		page.Items = append(page.Items, record.ArtifactVersion)
+	}
+	if revision < head {
+		page.NextCursor = namespace + ":" + versionKey(revision)
+	}
+	return page, nil
 }
 
 func (a *Artifacts) readHead(owner project.ID, task TaskID, id ArtifactID) (uint64, error) {

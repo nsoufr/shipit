@@ -40,20 +40,9 @@ func (l *Local) ListTasks(owner project.ID, request PageRequest) (Page[Task], er
 
 func list[T any](db *store.Store, namespace string, request PageRequest, validID func(string) bool,
 	decode func(string, string, []byte) (T, error)) (Page[T], error) {
-	limit := request.Limit
-	if limit == 0 {
-		limit = DefaultPageSize
-	}
-	if limit < 0 || limit > MaxPageSize {
-		return Page[T]{}, ErrInvalid
-	}
-	var after string
-	if request.Cursor != "" {
-		scope, key, found := strings.Cut(request.Cursor, ":")
-		if !found || scope != namespace || !validID(key) {
-			return Page[T]{}, ErrInvalid
-		}
-		after = key
+	after, limit, err := pageBounds(namespace, request, validID)
+	if err != nil {
+		return Page[T]{}, err
 	}
 	records, err := db.Scan(namespace, after, limit+1)
 	if err != nil {
@@ -73,4 +62,22 @@ func list[T any](db *store.Store, namespace string, request PageRequest, validID
 		page.Items = append(page.Items, item)
 	}
 	return page, nil
+}
+
+func pageBounds(namespace string, request PageRequest, validKey func(string) bool) (string, int, error) {
+	limit := request.Limit
+	if limit == 0 {
+		limit = DefaultPageSize
+	}
+	if limit < 0 || limit > MaxPageSize {
+		return "", 0, ErrInvalid
+	}
+	if request.Cursor == "" {
+		return "", limit, nil
+	}
+	scope, key, found := strings.Cut(request.Cursor, ":")
+	if !found || scope != namespace || !validKey(key) {
+		return "", 0, ErrInvalid
+	}
+	return key, limit, nil
 }

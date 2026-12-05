@@ -43,20 +43,36 @@ func openArtifactsDirectory(dataDir string, create bool) (*os.File, error) {
 	if _, err := ownedFile(parent, unix.S_IFDIR, 0022); err != nil {
 		return nil, err
 	}
+	created := false
 	if create {
 		err := unix.Mkdirat(parent, artifactsDirectory, 0700)
 		if err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
+		created = err == nil
 	}
-	fd, err := unix.Openat(parent, artifactsDirectory, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	flags := unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Openat(parent, artifactsDirectory, flags, 0)
+	if created && errors.Is(err, fs.ErrPermission) {
+		// With owner-read masked off, the new child cannot yet be opened.
+		err = unix.Fchmodat(parent, artifactsDirectory, 0700, unix.AT_SYMLINK_NOFOLLOW)
+		if err == nil {
+			fd, err = unix.Openat(parent, artifactsDirectory, flags, 0)
+		}
+	}
 	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
 		return nil, ErrUnsafeArtifact
 	}
 	if err != nil {
 		return nil, err
 	}
-	_, err = ownedFile(fd, unix.S_IFDIR, 0077)
+	info, err := ownedFile(fd, unix.S_IFDIR, 0077)
+	if create && err == nil && uint32(info.Mode)&0700 != 0700 {
+		err = ErrUnsafeArtifact
+		if created {
+			err = unix.Fchmod(fd, 0700)
+		}
+	}
 	if err == nil && create {
 		err = unix.Fsync(parent)
 	}
@@ -97,9 +113,13 @@ func (a *Artifacts) writeContent(record *artifactRecord, body io.Reader) error {
 	n, writeErr := io.Copy(io.MultiWriter(file, digest), body)
 	modeErr := unix.Fchmod(fd, 0600)
 	info, statErr := ownedFile(fd, unix.S_IFREG, 0077)
-	err = errors.Join(writeErr, modeErr, statErr, file.Sync(), file.Close(), unix.Fsync(dirFD))
-	if err != nil || info.Size != n {
+	writeErr = errors.Join(writeErr, modeErr, statErr, file.Sync())
+	// Keep the descriptor open during cleanup so its inode cannot be reused.
+	if (writeErr != nil || info.Size != n) && statErr == nil && sameArtifactFile(dirFD, name, info) {
 		_ = unix.Unlinkat(dirFD, name, 0)
+	}
+	err = errors.Join(writeErr, file.Close(), unix.Fsync(dirFD))
+	if err != nil || info.Size != n {
 		return ErrArtifactContent
 	}
 	if err := verifyPublishedFile(a.dataDir, name, info); err != nil {
@@ -118,13 +138,17 @@ func verifyPublishedFile(dataDir, name string, written unix.Stat_t) error {
 		return err
 	}
 	defer dir.Close()
-	var current unix.Stat_t
-	err = unix.Fstatat(int(dir.Fd()), name, &current, unix.AT_SYMLINK_NOFOLLOW)
-	if err != nil || current.Dev != written.Dev || current.Ino != written.Ino ||
-		current.Nlink != 1 || current.Mode != written.Mode || current.Size != written.Size {
+	if !sameArtifactFile(int(dir.Fd()), name, written) {
 		return ErrUnsafeArtifact
 	}
 	return nil
+}
+
+func sameArtifactFile(dirFD int, name string, written unix.Stat_t) bool {
+	var current unix.Stat_t
+	err := unix.Fstatat(dirFD, name, &current, unix.AT_SYMLINK_NOFOLLOW)
+	return err == nil && current.Dev == written.Dev && current.Ino == written.Ino &&
+		current.Nlink == 1 && current.Mode == written.Mode && current.Size == written.Size
 }
 
 // OpenArtifactContent verifies the size and digest before returning a

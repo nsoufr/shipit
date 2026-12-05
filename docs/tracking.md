@@ -65,8 +65,10 @@ SHA-256 digest. The write consumes the supplied reader once. Concurrent
 appends allocate versions in commit order and keep each accepted input.
 Each version remains available by its exact version number. `ListArtifacts`
 sorts the latest metadata for each artifact by ID. `ListArtifactVersions`
-sorts the history by ascending version number. `OpenArtifactContent` verifies
-the referenced file and returns a read-only stream that the caller closes.
+sorts the history by ascending version number up to the committed head. It
+returns `store.ErrCorrupt` if a committed row on the requested page is missing
+or invalid. `OpenArtifactContent` verifies the referenced file and returns a
+read-only stream that the caller closes.
 
 Every operation takes the project and task IDs. Pages use the same limits as
 project and task pages and scope continuation cursors to the requested
