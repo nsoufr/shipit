@@ -7,6 +7,11 @@ WORKDIR /opt/shipit/modules
 COPY go.mod go.sum ./
 RUN go mod download all
 
-RUN useradd --create-home --uid 1000 shipit
+ARG USER_UID
+ARG USER_GID
+ARG SHIPIT_WORKSPACE
+RUN group="$(getent group "$USER_GID" | cut -d: -f1)"; \
+    if [ -z "$group" ]; then groupadd --gid "$USER_GID" shipit && group=shipit; fi && \
+    useradd --create-home --non-unique --uid "$USER_UID" --gid "$group" shipit && \
+    if [ "$SHIPIT_WORKSPACE" != /workspace ]; then ln -s -- "$SHIPIT_WORKSPACE" /workspace; fi
 ENV SHIPIT_DEVCONTAINER=1 GOCACHE=/workspace/.shipit-dev/go-build
-WORKDIR /workspace

@@ -33,7 +33,10 @@ smoke:
 
 security:
 	mkdir -p "$$VALIDATION_DIR"
-	gosec -fmt=json -out="$$VALIDATION_DIR/gosec.json" ./...
+	@status=0; \
+	bash -o pipefail -c 'bash scripts/source-inventory.sh | tee "$$VALIDATION_DIR/gosec-sources.txt"' || status=$$?; \
+	gosec -fmt=json -out="$$VALIDATION_DIR/gosec.json" ./... || status=$$?; \
+	exit "$$status"
 
 lint:
 	@files=$$(find . \( -name .git -o -path ./.shipit-dev -o -path ./artifacts \) -prune \
@@ -44,26 +47,31 @@ lint:
 	fi
 	go vet ./...
 
-.NOTPARALLEL: validate
-validate: lint build test test-race coverage smoke security
+.NOTPARALLEL:
+validate:
+	$(MAKE) --no-print-directory -k lint build test test-race coverage smoke security
 
 clean:
 	rm -f bin/shipit
 
 else
 
-SHIPIT_COMPOSE_PROJECT ?= contribyard-shipit-$(shell pwd -P | cksum | cut -d' ' -f1)
-export SHIPIT_COMPOSE_PROJECT
-compose = docker compose --env-file /dev/null --project-name "$$SHIPIT_COMPOSE_PROJECT" --file .devcontainer/compose.yaml
-compose_run = $(compose) run --rm --no-deps --pull never --user "$$(id -u):$$(id -g)"
+.PHONY: compose-config dev-image
+compose = env -u COMPOSE_PROJECT_NAME docker compose --env-file /dev/null --file .devcontainer/compose.yaml
 
-dev:
+compose-config:
+	bash .devcontainer/prepare.sh
+
+dev-image: compose-config
 	$(compose) build dev
 
-shell: dev
-	$(compose_run) dev bash
+dev: compose-config
+	$(compose) up --build --detach --no-recreate dev
 
-$(checks): dev
-	$(compose_run) -T checks make --no-print-directory $@
+shell: dev
+	$(compose) exec $$(if ! test -t 0 || ! test -t 1; then printf '%s' -T; fi) dev bash
+
+$(checks): dev-image
+	$(compose) run --rm --no-deps --pull never -T -e VALIDATION_DIR checks make --no-print-directory $@
 
 endif

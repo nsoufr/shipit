@@ -1,3 +1,4 @@
 /.shipit-dev/
+/.devcontainer/compose.yaml
 /artifacts/validation/
 /bin/
