@@ -12,6 +12,7 @@ x-shipit-dev: &shipit-dev
 services:
   dev:
     <<: *shipit-dev
+    labels: *dev-labels
     volumes: *dev-mounts
     command: [sleep, infinity]
   checks:

@@ -37,6 +37,9 @@ trap 'rm -f -- "$temp"' EXIT
     cat <<EOF
 name: $project
 x-image: &image contribyard/shipit-dev:$project
+x-dev-labels: &dev-labels
+  devcontainer.local_folder: $(yaml_string "$workspace")
+  devcontainer.config_file: $(yaml_string "$config_dir/devcontainer.json")
 x-build-args: &build-args
   USER_UID: "$uid"
   USER_GID: "$gid"
