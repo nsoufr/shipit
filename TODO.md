@@ -6,8 +6,8 @@ States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence an
 
 | ID | State | Atomic outcome |
 |---|---|---|
-| 01 | implementing | Reproducible devcontainer/Make environment, minimal executable, real NoSQL + synthetic harness/SCM smoke, exact coverage and gosec gates |
-| 02 | pending | User-scoped configuration/project identity, linked-worktree resolution, explicit path overrides |
+| 01 | accepted | Reproducible devcontainer/Make environment, minimal executable, real NoSQL + synthetic harness/SCM smoke, exact coverage and gosec gates |
+| 02 | implementing | User-scoped configuration/project identity, linked-worktree resolution, explicit path overrides |
 | 03 | pending | Durable records/events, atomic transactions, restart, schema upgrades, backup/restore |
 | 04 | pending | Local projects/tasks CRUD, priorities, labels, stable IDs and pagination |
 | 05 | pending | Comments and versioned artifacts with provenance |
@@ -55,4 +55,14 @@ States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence an
 ## Task 01
 
 Acceptance: a pinned Docker development environment runs all Make targets without host Go; the first-party executable has a meaningful tested CLI boundary; smoke exercises a real temporary bbolt database, a synthetic harness subprocess and a synthetic SCM HTTP server; all gates enforce their outcomes and record real evidence. Initial infrastructure smoke is not claimed as full product E2E. No future workflow implementations belong in this task.
+
+- First candidate: `eede68de6fb90085fd67afbade82b5226778d5b6` (Sol). TDD RED and complete GREEN captured under the task-01 worktree's `artifacts/validation/01/build/`.
+- Astra review 1: FINDINGS. Supported-platform coverage omission; dev/shell lifecycle; direct Compose worktree identity collision; linked Git visibility; developer-shell network isolation. Evidence: review-01 worktree `artifacts/validation/01/review1/review.md`.
+- Separate Sol fixes: `c6c4474`, followed by `9e3ba1f` for missing Dev Containers workspace labels reproduced by Astra review 2. RED/GREEN evidence: task-01 `artifacts/validation/01/fix1/report.md`.
+- Fresh Astra review 3: PASS at `9e3ba1faa5e2284a7026eea03d39b5a9bd0140cc`. All six findings resolved; full validation, 13/13 production statements, zero gosec findings/suppressions, real smoke. Evidence: review-01c `artifacts/validation/01/review3/review.md`.
+- Coordinator acceptance: complete `make validate` exit 0 on the same SHA; task-01 `artifacts/validation/01/coordinator/validate.log`. Integrated without production changes. Native macOS/editor GUI validation remains Task 44.
+
+## Task 02
+
+Acceptance: resolve user-scoped config/data locations using explicit overrides then XDG then home defaults; validate configuration and defaults (local backend, per-project concurrency 20, global limit unlimited, role overrides); derive consistent repository identity from normal and linked worktree paths without writing setup into the repo. Cover invalid configuration, filesystem/command errors, paths with spaces, missing Git, and secret-safe diagnostics. No daemon, task database, installers or onboarding workflow yet. Extend smoke with configuration/project resolution while preserving the real bbolt/harness/SCM scenario.
 
