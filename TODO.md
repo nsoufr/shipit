@@ -9,8 +9,8 @@ States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence an
 | 01 | accepted | Reproducible devcontainer/Make environment, minimal executable, real NoSQL + synthetic harness/SCM smoke, exact coverage and gosec gates |
 | 02 | accepted | User-scoped configuration/project identity, linked-worktree resolution, explicit path overrides |
 | 03 | accepted | Durable records/events, atomic transactions, restart, schema upgrades, backup/restore |
-| 04 | implementing | Local projects/tasks CRUD, priorities, labels, stable IDs and pagination |
-| 05 | pending | Comments and versioned artifacts with provenance |
+| 04 | accepted | Local projects/tasks CRUD, priorities, labels, stable IDs and pagination |
+| 05 | implementing | Comments and versioned artifacts with provenance |
 | 06 | pending | Parent/child tasks and acyclic dependencies |
 | 07 | pending | Phase/status transition and versioned human-decision rules |
 | 08 | pending | Sole database-owning daemon and restricted local API |
@@ -85,4 +85,14 @@ Acceptance: introduce the real bbolt-backed persistence layer for namespaced rec
 ## Task 04
 
 Acceptance: add vendor-neutral project/task types and a local tracking backend over the accepted store. Create/get/update/list projects and tasks with stable identifiers, timestamps, Todoist-like priorities, labels, preserved original report, project ownership and deterministic pagination. Mutations and audit events must remain atomic; reject invalid or cross-project operations and preserve immutable IDs/original reports. Provide bounded listings and stale-update protection suitable for the later daemon's concurrent callers. Do not implement comments, hierarchy/dependencies, phase transitions, daemon/CLI or Todoist adapter yet. Keep domain behavior documented and extend production-store smoke through real local tracking CRUD while preserving the independent foundational smoke.
+
+- Sol candidate `4bb9a8f`: full validation 647/647, real local-tracking smoke and CAS race tests. Astra review 1 FINDINGS: damaged/missing/null original_report silently changes on read and gets persisted by unrelated edits; must reject without mutation/events. Evidence: review-04 `artifacts/validation/04/review1/review.md`. Separate Sol fix requested.
+- Sol fix `cfcd568`: strict original-report decoding and presence checks; full validation 651/651 and unchanged review probes pass. Evidence: task-04 `artifacts/validation/04/fix1/report.md`. Fresh independent Astra review requested.
+- Astra review 2 FINDINGS: canonical original report can still be replaced by a conflicting duplicate/case-variant JSON member, then rewritten by an unrelated update. Full validation and original probes pass; coordinator also verified the exact commit. Evidence: review-04b `artifacts/validation/04/review2/review.md`. Separate Sol fix requested.
+- Sol fix 2 `6da6319`: strict complete-task decoding rejects duplicates and preserves exact canonical field names. Full validation 648/648; both independent probe sets pass. Evidence: task-04 `artifacts/validation/04/fix2/report.md`. Fresh Astra review requested.
+- Fresh Astra review 3 PASS at `6da631910db019c6bb07364a7896b42f8f971ab7`: both report findings resolved, stale-write interleaving and Unicode controls pass, full validation 648/648, all three smokes/race/gosec pass. Existing read-only config G304 remains the only suppression. Evidence: review-04c `artifacts/validation/04/review3/review.md`. Coordinator full validation on the same SHA passed: task-04 `artifacts/validation/04/coordinator-final/validate.log`. Accepted and integrated.
+
+## Task 05
+
+Acceptance: add task-scoped comments and immutable versioned artifacts with explicit provenance, retaining history across edits/restarts and keeping original reports intact. Expose small vendor-neutral comment operations and local artifact operations suitable for later CLI/harness callers; stable identities, project/task scoping, deterministic bounded listings, timestamps, and explicit unknown provenance. Artifact content belongs in owned user-scoped files outside bbolt, with validated database references, content integrity and safe publication; database metadata and audit events remain atomic. Concurrent attempts must not lose versions or history. Reject invalid/cross-project references and unsafe file access; failures must not publish dangling successful records or overwrite existing content. Keep large content out of audit events; document backup requirements for external content. No workflow approvals, hierarchy, daemon/CLI, remote synchronization, cleanup/retention feature or actual user data changes. Extend smoke through comments/artifact publication and restart while preserving all independent existing smoke targets. Use real TDD, exact 100% production coverage, race tests and gosec.
 
