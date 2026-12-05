@@ -7,8 +7,8 @@ States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence an
 | ID | State | Atomic outcome |
 |---|---|---|
 | 01 | accepted | Reproducible devcontainer/Make environment, minimal executable, real NoSQL + synthetic harness/SCM smoke, exact coverage and gosec gates |
-| 02 | implementing | User-scoped configuration/project identity, linked-worktree resolution, explicit path overrides |
-| 03 | pending | Durable records/events, atomic transactions, restart, schema upgrades, backup/restore |
+| 02 | accepted | User-scoped configuration/project identity, linked-worktree resolution, explicit path overrides |
+| 03 | implementing | Durable records/events, atomic transactions, restart, schema upgrades, backup/restore |
 | 04 | pending | Local projects/tasks CRUD, priorities, labels, stable IDs and pagination |
 | 05 | pending | Comments and versioned artifacts with provenance |
 | 06 | pending | Parent/child tasks and acyclic dependencies |
@@ -65,4 +65,15 @@ Acceptance: a pinned Docker development environment runs all Make targets withou
 ## Task 02
 
 Acceptance: resolve user-scoped config/data locations using explicit overrides then XDG then home defaults; validate configuration and defaults (local backend, per-project concurrency 20, global limit unlimited, role overrides); derive consistent repository identity from normal and linked worktree paths without writing setup into the repo. Cover invalid configuration, filesystem/command errors, paths with spaces, missing Git, and secret-safe diagnostics. No daemon, task database, installers or onboarding workflow yet. Extend smoke with configuration/project resolution while preserving the real bbolt/harness/SCM scenario.
+
+- Sol candidate `9ea73ec`: full validation passed at 140/140 statements, no gosec issues/suppressions; evidence task-02 `artifacts/validation/02/build/`.
+- Astra review 1: FINDINGS, two configuration-path defects. Symlink followed by `/..` selects wrong directories; a dangling ancestor link silently activates defaults. Reproductions and evidence: review-02 `artifacts/validation/02/review1/review.md`. Separate Sol fix requested.
+- Sol fix 1 `1dcde68`: both original findings resolved, 150/150 statements, one narrowly documented G304 suppression. Astra review 2 accepted that suppression but found relative repository discovery selecting the logical instead of physical sibling from a symlinked shell working directory. Evidence: review-02b `artifacts/validation/02/review2/review.md`. Separate Sol fix 2 requested.
+- Sol fix 2 `fc48aca`: prior six probes passed, full validation 154/154. Astra review 3 found one low-severity filesystem-error defect: discovery canonicalizes `locked/..` past a real directory-search permission error. Evidence: review-02c `artifacts/validation/02/review3/review.md`. Separate Sol fix 3 requested.
+- Sol fix 3 `68c8d3c`: preserved raw path traversal errors; seven prior probes passed. Fresh Astra review 4 PASS at `68c8d3c96d3f60a6fcc52111faa86944d9b3b5e7`; all four defects resolved, 155/155 statements, zero gosec findings and one explicitly reviewed read-only config G304 suppression. Evidence: review-02d `artifacts/validation/02/review4/review.md`.
+- Coordinator accepted the same SHA after full validation: task-02 `artifacts/validation/02/coordinator-final/validate.log`. Integrated without production changes.
+
+## Task 03
+
+Acceptance: introduce the real bbolt-backed persistence layer for namespaced records and ordered events; record changes and their associated events commit or roll back together, persist across reopen, and return independent copies. Version the schema, upgrade transactionally, reject incompatible/corrupt versions without destructive initialization. Provide consistent backup and validated restore with no partial replacement on failure. Exercise real disk/database behavior, closure/lock/error paths, failed transactions and recovery; preserve secret-safe errors and owned-file permissions. Keep task/project business CRUD and daemon APIs for their later tasks. Extend a smoke scenario through the production store while keeping the original foundational trio independently runnable.
 
