@@ -1,0 +1,237 @@
+package tracking
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+const (
+	projectNamespace = "tracking.projects"
+	auditNamespace   = "tracking"
+)
+
+// Local stores projects and tasks in the database owned by its caller.
+type Local struct {
+	db  *store.Store
+	now func() time.Time
+}
+
+var _ TrackingBackend = (*Local)(nil)
+
+// NewLocal uses an open store without taking ownership of it. A nil clock
+// uses the system clock. A supplied clock must be safe for concurrent use.
+func NewLocal(db *store.Store, clock func() time.Time) *Local {
+	if clock == nil {
+		clock = time.Now
+	}
+	return &Local{db: db, now: clock}
+}
+
+func (l *Local) CreateProject(id project.ID, draft ProjectDraft) (Project, error) {
+	if !id.Valid() || !validText(draft.Name, draft.Description) {
+		return Project{}, ErrInvalid
+	}
+	at := l.now().UTC()
+	record := Project{ID: id, Name: draft.Name, Description: draft.Description, Revision: 1, CreatedAt: at, UpdatedAt: at}
+	event := AuditEvent{Kind: "project.created", ProjectID: id, Revision: record.Revision, At: at}
+	return commit(l.db, projectNamespace, string(id), nil, record, event)
+}
+
+func (l *Local) GetProject(id project.ID) (Project, error) {
+	record, _, err := l.readProject(id)
+	return record, err
+}
+
+func (l *Local) readProject(id project.ID) (Project, []byte, error) {
+	if !id.Valid() {
+		return Project{}, nil, ErrInvalid
+	}
+	return read(l.db, projectNamespace, string(id), decodeProject)
+}
+
+func (l *Local) UpdateProject(id project.ID, expectedRevision uint64, draft ProjectDraft) (Project, error) {
+	if expectedRevision == 0 || !validText(draft.Name, draft.Description) {
+		return Project{}, ErrInvalid
+	}
+	record, previous, err := l.readProject(id)
+	if err != nil {
+		return Project{}, err
+	}
+	if record.Revision != expectedRevision || record.Revision == math.MaxUint64 {
+		return Project{}, ErrConflict
+	}
+	record.Name = draft.Name
+	record.Description = draft.Description
+	record.Revision++
+	record.UpdatedAt = l.updatedAt(record.UpdatedAt)
+	event := AuditEvent{Kind: "project.updated", ProjectID: id, Revision: record.Revision, At: record.UpdatedAt}
+	return commit(l.db, projectNamespace, string(id), previous, record, event)
+}
+
+func (l *Local) CreateTask(owner project.ID, draft NewTask) (Task, error) {
+	if !validTaskDraft(TaskDraft{Title: draft.Title, Description: draft.OriginalReport, Priority: draft.Priority, Labels: draft.Labels}) {
+		return Task{}, ErrInvalid
+	}
+	if _, err := l.GetProject(owner); err != nil {
+		return Task{}, err
+	}
+	var entropy [16]byte
+	rand.Read(entropy[:])
+	id := TaskID(hex.EncodeToString(entropy[:]))
+	at := l.now().UTC()
+	record := Task{
+		ID: id, ProjectID: owner, Title: draft.Title, Description: draft.OriginalReport, OriginalReport: draft.OriginalReport,
+		Priority: withDefaultPriority(draft.Priority), Labels: slices.Clone(draft.Labels), Revision: 1, CreatedAt: at, UpdatedAt: at,
+	}
+	event := AuditEvent{Kind: "task.created", ProjectID: owner, TaskID: id, Revision: record.Revision, At: at}
+	return commit(l.db, taskNamespace(owner), string(id), nil, record, event)
+}
+
+func (l *Local) GetTask(owner project.ID, id TaskID) (Task, error) {
+	record, _, err := l.readTask(owner, id)
+	return record, err
+}
+
+func (l *Local) readTask(owner project.ID, id TaskID) (Task, []byte, error) {
+	if !owner.Valid() || !validTaskID(string(id)) {
+		return Task{}, nil, ErrInvalid
+	}
+	return read(l.db, taskNamespace(owner), string(id), decodeTask)
+}
+
+func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64, draft TaskDraft) (Task, error) {
+	if expectedRevision == 0 || !validTaskDraft(draft) {
+		return Task{}, ErrInvalid
+	}
+	record, previous, err := l.readTask(owner, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if record.Revision != expectedRevision || record.Revision == math.MaxUint64 {
+		return Task{}, ErrConflict
+	}
+	record.Title = draft.Title
+	record.Description = draft.Description
+	record.Priority = withDefaultPriority(draft.Priority)
+	record.Labels = slices.Clone(draft.Labels)
+	record.Revision++
+	record.UpdatedAt = l.updatedAt(record.UpdatedAt)
+	event := AuditEvent{Kind: "task.updated", ProjectID: owner, TaskID: id, Revision: record.Revision, At: record.UpdatedAt}
+	return commit(l.db, taskNamespace(owner), string(id), previous, record, event)
+}
+
+func (l *Local) updatedAt(previous time.Time) time.Time {
+	now := l.now().UTC()
+	if now.Before(previous) {
+		return previous
+	}
+	return now
+}
+
+func taskNamespace(owner project.ID) string {
+	return "tracking.tasks." + string(owner)
+}
+
+func validTaskID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil && id == strings.ToLower(id)
+}
+
+func validText(title, body string) bool {
+	return strings.TrimSpace(title) != "" && utf8.ValidString(title) && utf8.ValidString(body)
+}
+
+func validTaskDraft(draft TaskDraft) bool {
+	if !validText(draft.Title, draft.Description) || draft.Priority > P4 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(draft.Labels))
+	for _, label := range draft.Labels {
+		if label == "" || label != strings.TrimSpace(label) || !utf8.ValidString(label) {
+			return false
+		}
+		if _, exists := seen[label]; exists {
+			return false
+		}
+		seen[label] = struct{}{}
+	}
+	return true
+}
+
+func withDefaultPriority(priority Priority) Priority {
+	if priority == 0 {
+		return P4
+	}
+	return priority
+}
+
+func validMetadata(revision uint64, created, updated time.Time) bool {
+	return revision != 0 && !created.IsZero() && !updated.Before(created)
+}
+
+func decodeProject(_ string, key string, value []byte) (Project, error) {
+	var record Project
+	if json.Unmarshal(value, &record) != nil || !record.ID.Valid() || string(record.ID) != key ||
+		!validText(record.Name, record.Description) || !validMetadata(record.Revision, record.CreatedAt, record.UpdatedAt) {
+		return Project{}, store.ErrCorrupt
+	}
+	return record, nil
+}
+
+func decodeTask(namespace, key string, value []byte) (Task, error) {
+	var record Task
+	if json.Unmarshal(value, &record) != nil || !validTaskID(string(record.ID)) || string(record.ID) != key ||
+		taskNamespace(record.ProjectID) != namespace || record.Priority == 0 || !utf8.ValidString(record.OriginalReport) ||
+		!validTaskDraft(TaskDraft{Title: record.Title, Description: record.Description, Priority: record.Priority, Labels: record.Labels}) ||
+		!validMetadata(record.Revision, record.CreatedAt, record.UpdatedAt) {
+		return Task{}, store.ErrCorrupt
+	}
+	return record, nil
+}
+
+func read[T any](db *store.Store, namespace, key string, decode func(string, string, []byte) (T, error)) (T, []byte, error) {
+	var zero T
+	value, err := db.Get(namespace, key)
+	if err != nil {
+		return zero, nil, err
+	}
+	if value == nil {
+		return zero, nil, ErrNotFound
+	}
+	record, err := decode(namespace, key, value)
+	return record, value, err
+}
+
+func commit[T any](db *store.Store, namespace, key string, previous []byte, record T, event AuditEvent) (T, error) {
+	var zero T
+	value, recordErr := json.Marshal(record)
+	data, eventErr := json.Marshal(event)
+	if event.At.IsZero() || recordErr != nil || eventErr != nil {
+		return zero, ErrInvalid
+	}
+	err := db.WriteIf(
+		[]store.Condition{{Namespace: namespace, Key: key, Expected: previous}},
+		[]store.Change{{Namespace: namespace, Key: key, Value: value}},
+		[]store.NewEvent{{Namespace: auditNamespace, Data: data}},
+	)
+	if errors.Is(err, store.ErrConflict) {
+		return zero, ErrConflict
+	}
+	if err != nil {
+		return zero, err
+	}
+	return record, nil
+}

@@ -16,6 +16,7 @@ import (
 
 var (
 	ErrInvalid    = errors.New("invalid store input")
+	ErrConflict   = errors.New("store condition did not match")
 	ErrCorrupt    = errors.New("corrupt Shipit database")
 	ErrVersion    = errors.New("unsupported Shipit database schema")
 	ErrLocked     = errors.New("database is in use")
@@ -49,6 +50,14 @@ type Change struct {
 	Key       string
 	Value     []byte
 	Delete    bool
+}
+
+// Condition requires a record to have exactly Expected bytes. A nil
+// Expected requires the record to be absent, distinct from an empty value.
+type Condition struct {
+	Namespace string
+	Key       string
+	Expected  []byte
 }
 
 // NewEvent is an opaque event payload in a named namespace.
@@ -107,29 +116,51 @@ func (s *Store) Get(namespace, key string) ([]byte, error) {
 	}
 	var result []byte
 	err := s.db.View(func(tx *bolt.Tx) error {
-		if bucket := tx.Bucket([]byte(recordBucket)).Bucket([]byte(namespace)); bucket != nil {
-			result = bytes.Clone(bucket.Get([]byte(key)))
-		}
+		result = bytes.Clone(recordValue(tx.Bucket([]byte(recordBucket)), namespace, key))
 		return nil
 	})
 	return result, safeError(err)
+}
+
+func recordValue(records *bolt.Bucket, namespace, key string) []byte {
+	if bucket := records.Bucket([]byte(namespace)); bucket != nil {
+		return bucket.Get([]byte(key))
+	}
+	return nil
 }
 
 // Write commits the changes and events in one transaction. A batch with
 // record changes must include at least one event describing those changes.
 // Events are assigned IDs in input order.
 func (s *Store) Write(changes []Change, events []NewEvent) error {
+	return s.WriteIf(nil, changes, events)
+}
+
+// WriteIf checks all conditions against the current records inside the write
+// transaction. A mismatch returns ErrConflict with no changes or new events.
+// A successful batch follows the same rules as Write.
+func (s *Store) WriteIf(conditions []Condition, changes []Change, events []NewEvent) error {
 	if len(changes) != 0 && len(events) == 0 {
 		return ErrInvalid
 	}
 	return transactionError(s.db.Update(func(tx *bolt.Tx) error {
+		records := tx.Bucket([]byte(recordBucket))
+		for _, condition := range conditions {
+			if !validKey(condition.Namespace) || !validKey(condition.Key) {
+				return ErrInvalid
+			}
+			value := recordValue(records, condition.Namespace, condition.Key)
+			if (value == nil) != (condition.Expected == nil) || !bytes.Equal(value, condition.Expected) {
+				return ErrConflict
+			}
+		}
 		for _, entry := range events {
 			if err := appendEvent(tx.Bucket([]byte(eventBucket)), entry); err != nil {
 				return err
 			}
 		}
 		for _, change := range changes {
-			if err := applyChange(tx.Bucket([]byte(recordBucket)), change); err != nil {
+			if err := applyChange(records, change); err != nil {
 				return err
 			}
 		}
@@ -140,7 +171,7 @@ func (s *Store) Write(changes []Change, events []NewEvent) error {
 func transactionError(err error) error {
 	var code syscall.Errno
 	switch {
-	case err == nil || errors.Is(err, ErrInvalid):
+	case err == nil || errors.Is(err, ErrInvalid) || errors.Is(err, ErrConflict):
 		return err
 	case errors.Is(err, bolterr.ErrDatabaseNotOpen):
 		return ErrClosed

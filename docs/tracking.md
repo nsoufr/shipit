@@ -1,0 +1,47 @@
+# Local tracking
+
+The local `TrackingBackend` uses the existing open store supplied by its
+caller. Use the project ID from repository discovery to register a project.
+The main checkout and linked worktrees share that ID. A second create for the
+same project ID returns `ErrConflict`.
+
+Tasks belong to a project and receive a stable random 128-bit ID in lowercase
+hexadecimal. Every task operation takes the project ID. Creating or listing
+tasks in an unregistered project returns `ErrNotFound`. Looking up or updating
+a task through another project also returns `ErrNotFound`.
+
+Project names and task titles must contain a non-whitespace character. Text
+fields accept valid UTF-8. Task creation copies the supplied original report
+into the initial description. Updates replace editable fields. They can clear
+the current description without altering the original report, task ID,
+project ID, or creation time. Priorities range from P1 (highest) to P4
+(lowest). Zero in an input uses P4. The future Todoist adapter maps these
+priorities to the vendor's values. Labels retain their input order and case.
+Each label must be nonempty and have no surrounding whitespace. Duplicate
+labels are rejected.
+
+Creation sets both timestamps in UTC and starts at revision 1. Updates
+require the revision from a previous read or write. A successful update
+increments the revision. The updated time stays at or after its previous
+value if the clock moves backward. A stale revision or concurrent write
+returns `ErrConflict`. Re-read the record before applying another edit.
+Each committed mutation adds an event in the `tracking` namespace in the
+same bbolt transaction as the record. Events contain the operation, project
+ID, task ID when applicable, new revision, and timestamp. The tracking
+backend owns the `tracking.projects` and `tracking.tasks.*` record namespaces.
+
+## Listing
+
+Project and task pages are sorted by ascending ID. A task page reads only
+the requested project's tasks. Use an empty cursor for the first page and
+pass back the returned `NextCursor` for the next page. An empty
+`NextCursor` marks the end. Page size defaults to 50 and accepts 1 through
+100. An invalid size or malformed cursor returns `ErrInvalid`. A cursor is
+exclusive and scoped to its collection. It can be reused with a different
+page size in the same collection.
+
+Each page reads the current records. Edits preserve sort order because IDs
+are immutable. A newly created record whose ID sorts before the cursor can
+be seen by restarting the listing. Pagination seeks directly to the cursor
+in the project's bbolt records and reads up to one item past the requested
+page to determine whether there is a continuation.
