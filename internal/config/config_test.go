@@ -160,6 +160,47 @@ func TestLoadSymlink(t *testing.T) {
 	}
 }
 
+func TestLoadMissingFileThroughWorkingDirectorySymlink(t *testing.T) {
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "linked config directory")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(link, "missing child", "config.json")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, _ := cfg.Project("")
+	assertProject(t, settings, Local, 20, map[string]Route{})
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatalf("loading an absent configuration wrote to the linked directory: %v, %v", entries, err)
+	}
+}
+
+func TestLoadRejectsDanglingAncestor(t *testing.T) {
+	base := t.TempDir()
+	t.Chdir(base)
+	const marker = "fixture-secret"
+	dangling := "dangling-" + marker
+	if err := os.Symlink("missing-"+marker, dangling); err != nil {
+		t.Fatal(err)
+	}
+	chain := "chain-" + marker
+	if err := os.Symlink(dangling, chain); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(base, dangling, "shipit", "config.json"),
+		filepath.Join(chain, "missing", "shipit", "config.json"),
+		dangling + "/../config.json",
+	} {
+		if _, err := Load(path); !errors.Is(err, ErrRead) || strings.Contains(err.Error(), marker) {
+			t.Errorf("loading via a broken ancestor returned %v, want safe %v", err, ErrRead)
+		}
+	}
+}
+
 func TestLoadFileFailures(t *testing.T) {
 	dir := t.TempDir()
 	link := filepath.Join(dir, "dangling-fixture-secret")

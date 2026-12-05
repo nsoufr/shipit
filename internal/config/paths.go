@@ -34,10 +34,10 @@ func resolvePaths(configDir, dataDir string, getenv func(string) string, homeDir
 			return Paths{}, ErrHome
 		}
 		if configDir == "" {
-			configDir = filepath.Join(home, ".config", "shipit")
+			configDir = appendPath(home, ".config/shipit")
 		}
 		if dataDir == "" {
-			dataDir = filepath.Join(home, ".local", "share", "shipit")
+			dataDir = appendPath(home, ".local/share/shipit")
 		}
 	}
 
@@ -49,7 +49,7 @@ func resolvePaths(configDir, dataDir string, getenv func(string) string, homeDir
 	if err != nil {
 		return Paths{}, fmt.Errorf("data directory: %w", err)
 	}
-	return Paths{ConfigFile: filepath.Join(configDir, "config.json"), DataDir: dataDir}, nil
+	return Paths{ConfigFile: appendPath(configDir, "config.json"), DataDir: dataDir}, nil
 }
 
 func directoryChoice(explicit, environment, xdg string) string {
@@ -59,16 +59,27 @@ func directoryChoice(explicit, environment, xdg string) string {
 	case environment != "":
 		return environment
 	case filepath.IsAbs(xdg):
-		return filepath.Join(xdg, "shipit")
+		return appendPath(xdg, "shipit")
 	default:
 		return ""
 	}
 }
 
 func absoluteDirectory(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil || strings.ContainsRune(path, 0) {
+	if strings.ContainsRune(path, 0) {
 		return "", ErrPath
 	}
-	return abs, nil
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", ErrPath
+	}
+	return appendPath(wd, path), nil
+}
+
+func appendPath(dir, suffix string) string {
+	// Preserve the order in which the OS follows symlinks and dot segments.
+	return strings.TrimSuffix(dir, "/") + "/" + suffix
 }

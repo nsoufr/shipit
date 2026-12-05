@@ -72,18 +72,12 @@ var (
 // Load reads a versioned user configuration, or uses defaults if the file is absent.
 func Load(path string) (Config, error) {
 	document := configDocument{Backend: Local, ProjectConcurrency: 20}
-	resolved, err := filepath.EvalSymlinks(path)
+	// A nonblocking open lets us reject a FIFO before attempting to read it.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- The local user chooses the configuration path, including symlinks to other directories.
 	if err != nil {
-		// A dangling link is a broken path. An absent regular file is expected
-		// before the user supplies a configuration.
-		if _, statErr := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && errors.Is(statErr, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) && configAbsent(path) {
 			return Config{document: document}, nil
 		}
-		return Config{}, ErrRead
-	}
-	// A nonblocking open lets us reject a FIFO before attempting to read it.
-	file, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
 		return Config{}, ErrRead
 	}
 	defer file.Close()
@@ -102,6 +96,23 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	return Config{document: document}, nil
+}
+
+// configAbsent starts at the missing file and walks back to the first directory
+// the OS can resolve. Lstat detects a dangling link at the first broken lookup.
+func configAbsent(path string) bool {
+	for {
+		path = strings.TrimRight(path, "/")
+		if _, err := os.Lstat(path); path == "" || !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		parent, _ := filepath.Split(path)
+		// Split retains the separator and preserves symlink and dot segments.
+		if _, err := os.Stat(parent + "."); !errors.Is(err, fs.ErrNotExist) {
+			return err == nil
+		}
+		path = parent
+	}
 }
 
 // nonNullJSON prevents a literal null from silently resetting a typed field or
