@@ -89,13 +89,20 @@ func discoveryError(ctx context.Context, err error) error {
 }
 
 func canonicalDirectory(path string) (string, error) {
-	// Resolve symlinks before cleaning dot segments or converting to an absolute path.
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", ErrPath
+		}
+		// Getwd can return a symlink through PWD. Keep both paths uncleaned
+		// so EvalSymlinks follows each symlink before processing its parent.
+		path = strings.TrimSuffix(wd, "/") + "/" + path
+	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", ErrPath
 	}
-	resolved, err = filepath.Abs(resolved)
-	if info, statErr := os.Stat(resolved); err != nil || statErr != nil || !info.IsDir() {
+	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
 		return "", ErrPath
 	}
 	return resolved, nil

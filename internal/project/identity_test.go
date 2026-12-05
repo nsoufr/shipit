@@ -80,6 +80,62 @@ func TestSeparateGitDirectory(t *testing.T) {
 	}
 }
 
+func TestIdentityRelativeToSymlinkedWorkingDirectory(t *testing.T) {
+	root := t.TempDir()
+	physical := filepath.Join(root, "physical")
+	logical := filepath.Join(root, "logical")
+	current := filepath.Join(physical, "current")
+	for _, dir := range []string{current, logical} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	physicalRepo := filepath.Join(physical, "repo")
+	logicalRepo := filepath.Join(logical, "repo")
+	for _, repo := range []string{physicalRepo, logicalRepo} {
+		gitFixture(t, root, "init", "--quiet", "--template=", repo)
+	}
+	logicalCurrent := filepath.Join(logical, "current")
+	if err := os.Symlink(current, logicalCurrent); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(logicalRepo, "child")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(child, filepath.Join(current, "linked child")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(logicalCurrent)
+	t.Setenv("PWD", logicalCurrent) // A shell can retain the symlink in its logical working directory.
+	for _, tc := range []struct{ relative, absolute string }{
+		{relative: "../repo", absolute: physicalRepo},
+		{relative: "linked child/..", absolute: logicalRepo},
+	} {
+		t.Run(tc.relative, func(t *testing.T) {
+			want, err := Discover(t.Context(), tc.absolute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Discover(t.Context(), tc.relative)
+			if err != nil || got != want {
+				t.Fatalf("relative identity = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+func TestIdentityWithRemovedWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Discover(t.Context(), ""); !errors.Is(err, ErrPath) {
+		t.Fatalf("discover from removed directory = %v; want %v", err, ErrPath)
+	}
+}
+
 func TestIdentityFailures(t *testing.T) {
 	root := t.TempDir()
 	const secret = "fixture-secret-for-project"
