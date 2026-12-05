@@ -1,0 +1,24 @@
+name: contribyard-shipit
+
+x-shipit-dev: &shipit-dev
+  image: contribyard/shipit-dev:${COMPOSE_PROJECT_NAME}
+  build:
+    context: ..
+    dockerfile: .devcontainer/Dockerfile
+  user: shipit
+  volumes:
+    - type: bind
+      source: ..
+      target: /workspace
+  environment:
+    VALIDATION_DIR: ${VALIDATION_DIR:-artifacts/validation/local}
+
+services:
+  dev:
+    <<: *shipit-dev
+    command: [sleep, infinity]
+  checks:
+    <<: *shipit-dev
+    network_mode: none
+    command: [make, validate]
+    profiles: [checks]

@@ -1,0 +1,5 @@
+*
+!/.devcontainer/
+!/.devcontainer/Dockerfile
+!/go.mod
+!/go.sum

@@ -1,0 +1,8 @@
+{
+  "name": "Shipit",
+  "dockerComposeFile": "compose.yaml",
+  "service": "dev",
+  "workspaceFolder": "/workspace",
+  "remoteUser": "shipit",
+  "updateRemoteUserUID": true
+}
