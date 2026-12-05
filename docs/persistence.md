@@ -30,7 +30,8 @@ sets the bbolt event sequence and updates the version in one transaction.
 This format is a migration fixture. Task 03 introduces the store.
 Open checks the existing file and schema before opening it for writes. Empty,
 incompatible, and structurally corrupt files cause an error and remain in
-place.
+place. The file must contain every page required by the latest transaction.
+The file can include additional preallocated space.
 
 ## Snapshots and restore
 
@@ -42,9 +43,9 @@ snapshot. The lock sibling carries no snapshot data.
 Close the destination store before calling `Restore(destination, backup)`.
 Restore holds the destination ownership lock, checks that any existing file is
 private and available, copies the source under its native file lock, and
-validates the copy. A supported older snapshot is upgraded in staging. The
-source is preserved and the original destination remains available until
-publication.
+validates the copy, including its file length. A supported older snapshot is
+upgraded in staging. The source is preserved and the original destination
+remains available until publication.
 
 The store syncs the staged file and publishes it with one rename in the
 destination directory. It then syncs that directory. Errors before the rename

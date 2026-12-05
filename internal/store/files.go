@@ -106,17 +106,19 @@ func (p location) lockOwner() (*os.File, error) {
 	return file, nil
 }
 
-func (p location) openBolt(readOnly, allowEmpty bool) (*bolt.DB, error) {
+// The returned file belongs to the database. Callers can inspect its inode
+// while the database holds the native file lock.
+func (p location) openBolt(readOnly, allowEmpty bool) (*bolt.DB, *os.File, error) {
 	flags := os.O_RDWR
 	if readOnly {
 		flags = os.O_RDONLY
 	}
 	file, info, err := p.openPrivate(p.name, flags)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if info.Size() == 0 && !allowEmpty {
-		return nil, errors.Join(ErrCorrupt, safeError(file.Close()))
+		return nil, nil, errors.Join(ErrCorrupt, safeError(file.Close()))
 	}
 	db, err := bolt.Open(p.name, fileMode, &bolt.Options{
 		ReadOnly: readOnly,
@@ -127,16 +129,16 @@ func (p location) openBolt(readOnly, allowEmpty bool) (*bolt.DB, error) {
 	})
 	if err != nil {
 		if errors.Is(err, bolterr.ErrTimeout) {
-			return nil, ErrLocked
+			return nil, nil, ErrLocked
 		}
 		var code syscall.Errno
 		if errors.As(err, &code) {
-			return nil, code
+			return nil, nil, code
 		}
 		// bbolt diagnostics can include the database path and contents.
-		return nil, ErrCorrupt
+		return nil, nil, ErrCorrupt
 	}
-	return db, nil
+	return db, file, nil
 }
 
 // stage writes and syncs a private sibling before the caller publishes it.
@@ -177,16 +179,15 @@ func (p location) requireAbsent() error {
 
 // The caller holds the destination's ownership lock. Rename publishes the
 // complete file and consumes its staging name in one filesystem operation.
-func (p location) publish(name string, replace bool) (err error) {
-	defer func() { err = errors.Join(err, p.removeStage(name)) }()
+func (p location) publish(name string, replace bool) error {
 	if !replace {
 		if err := p.requireAbsent(); err != nil {
-			return err
+			return errors.Join(err, p.removeStage(name))
 		}
 	}
 	fd := int(p.dir.Fd())
 	if err := unix.Renameat(fd, name, fd, p.name); err != nil {
-		return err
+		return errors.Join(err, p.removeStage(name))
 	}
 	return syncPublished(p.dir)
 }
@@ -244,7 +245,7 @@ func (w *snapshotWriter) Write(data []byte) (int, error) {
 
 // Restore atomically replaces a closed destination with a checked copy of
 // the source. The destination's ownership lock is held through publication.
-func Restore(path, backup string) (err error) {
+func Restore(path, backup string) error {
 	p, err := locate(path)
 	if err != nil {
 		return err
@@ -273,18 +274,18 @@ func Restore(path, backup string) (err error) {
 		return err
 	}
 	defer source.close()
-	name, err := p.stage(source.copyFile)
+	name, err := p.stage(func(file *os.File) error {
+		if err := source.copyFile(file); err != nil {
+			return err
+		}
+		staged := p.withName(file.Name())
+		version, err := staged.inspect()
+		if err != nil {
+			return err
+		}
+		return staged.upgradeIfNeeded(version)
+	})
 	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, p.removeStage(name)) }()
-
-	staged := p.withName(name)
-	version, err := staged.inspect()
-	if err != nil {
-		return err
-	}
-	if err := staged.upgradeIfNeeded(version); err != nil {
 		return err
 	}
 	return p.publish(name, target != nil)

@@ -10,7 +10,7 @@ import (
 
 func (p location) initialize() error {
 	name, err := p.stage(func(file *os.File) error {
-		db, err := p.withName(file.Name()).openBolt(false, true)
+		db, _, err := p.withName(file.Name()).openBolt(false, true)
 		if err != nil {
 			return err
 		}
@@ -32,12 +32,27 @@ func initializeSchema(tx *bolt.Tx) error {
 }
 
 func (p location) inspect() (uint64, error) {
-	db, err := p.openBolt(true, false)
+	db, file, err := p.openBolt(true, false)
 	if err != nil {
 		return 0, err
 	}
+	version, err := inspectDatabase(db, file)
+	return version, errors.Join(err, safeError(db.Close()))
+}
+
+func inspectDatabase(db *bolt.DB, file *os.File) (uint64, error) {
+	// Read the extent from the same inode while bbolt holds its native lock.
+	info, err := file.Stat()
+	if err != nil {
+		return 0, safeError(err)
+	}
 	var version uint64
 	err = db.View(func(tx *bolt.Tx) error {
+		// In a partially truncated page, mmap can return zeros past EOF.
+		// A snapshot requires the full extent through the transaction's last page.
+		if required := tx.Size(); required <= 0 || required > info.Size() {
+			return ErrCorrupt
+		}
 		// Check can report multiple defects. Drain it before closing the transaction.
 		var physicalError error
 		for range tx.Check() {
@@ -49,7 +64,7 @@ func (p location) inspect() (uint64, error) {
 		version, err = inspectSchema(tx)
 		return err
 	})
-	return version, errors.Join(safeError(err), safeError(db.Close()))
+	return version, safeError(err)
 }
 
 func inspectSchema(tx *bolt.Tx) (uint64, error) {
@@ -108,7 +123,7 @@ func inspectSchema(tx *bolt.Tx) (uint64, error) {
 }
 
 func (p location) writable(version uint64) (*bolt.DB, error) {
-	db, err := p.openBolt(false, false)
+	db, _, err := p.openBolt(false, false)
 	if err != nil {
 		return nil, err
 	}

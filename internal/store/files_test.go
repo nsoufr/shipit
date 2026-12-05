@@ -123,6 +123,72 @@ func TestRestoreMigratesOnlyThePrivateCopy(t *testing.T) {
 	requireNoStages(t, dir)
 }
 
+func TestSnapshotExtent(t *testing.T) {
+	dir := t.TempDir()
+	live, snapshot := filepath.Join(dir, "live.db"), filepath.Join(dir, "snapshot.db")
+	db := openStore(t, live)
+	value := bytes.Repeat([]byte("record"), 25000)
+	write(t, db, []Change{{Namespace: "runs", Key: "job", Value: value}},
+		[]NewEvent{{Namespace: "runs", Data: value}})
+	must(t, db.Backup(snapshot))
+	write(t, db, []Change{{Namespace: "runs", Key: "job", Value: []byte("later")}},
+		[]NewEvent{{Namespace: "runs", Data: []byte("later")}})
+	must(t, db.Close())
+
+	complete, before := readFile(t, snapshot), readFile(t, live)
+	short := filepath.Join(dir, "short.db")
+	truncated := complete[:len(complete)-1]
+	must(t, os.WriteFile(short, truncated, 0600))
+	opened, openErr := Open(short)
+	if opened != nil {
+		must(t, opened.Close())
+	}
+	restoreErr := Restore(live, short)
+	if !errors.Is(openErr, ErrCorrupt) || !errors.Is(restoreErr, ErrCorrupt) {
+		t.Errorf("truncated snapshot errors: Open = %v, Restore = %v", openErr, restoreErr)
+	}
+	if !bytes.Equal(readFile(t, short), truncated) || !bytes.Equal(readFile(t, live), before) {
+		t.Error("rejection modified the source or destination")
+	}
+	requireNoStages(t, dir)
+
+	// Native bbolt files may have trailing allocated pages beyond the snapshot.
+	must(t, os.Truncate(snapshot, int64(len(complete)+8192)))
+	preallocated := readFile(t, snapshot)
+	must(t, openStore(t, snapshot).Close())
+	must(t, Restore(live, snapshot))
+	if !bytes.Equal(readFile(t, snapshot), preallocated) {
+		t.Fatal("restore modified the preallocated source")
+	}
+	db = openStore(t, live)
+	requireRecord(t, db, "runs", "job", string(value))
+	requireEvents(t, db, 0, 5, Event{1, "runs", value})
+	repeated := filepath.Join(dir, "repeated.db")
+	must(t, db.Backup(repeated))
+	if got := readFile(t, repeated); len(got) != len(complete) {
+		t.Fatalf("backup extent = %d, want %d", len(got), len(complete))
+	}
+}
+
+func TestInspectionReturnsSafeStatError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private.db")
+	fixture(t, path, currentVersion, nil)
+	where, err := locate(path)
+	must(t, err)
+	defer where.close()
+	db, _, err := where.openBolt(true, false)
+	must(t, err)
+	defer func() { must(t, db.Close()) }()
+	file, err := os.Open(path)
+	must(t, err)
+	must(t, file.Close())
+
+	_, err = inspectDatabase(db, file)
+	if err != os.ErrClosed {
+		t.Fatalf("inspection error = %v, want %v", err, os.ErrClosed)
+	}
+}
+
 func TestBackupAndRestoreUsePhysicalParentWithoutCleaning(t *testing.T) {
 	dir := t.TempDir()
 	physical := filepath.Join(dir, "physical")
@@ -274,6 +340,13 @@ func TestStageAndPublicationFailures(t *testing.T) {
 	must(t, err)
 	wantError(t, p.publish(name, false), fs.ErrExist)
 	requireNoStages(t, dir)
+	name, err = p.stage(func(*os.File) error { return nil })
+	must(t, err)
+	must(t, os.Remove(filepath.Join(dir, name)))
+	wantError(t, p.publish(name, true), fs.ErrNotExist)
+	if got := readFile(t, path); string(got) != "complete backup" {
+		t.Fatalf("destination after missing stage = %q", got)
+	}
 	name, err = p.stage(func(*os.File) error { return nil })
 	must(t, err)
 	must(t, os.Chmod(dir, 0500))
