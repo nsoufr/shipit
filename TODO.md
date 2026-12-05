@@ -8,8 +8,8 @@ States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence an
 |---|---|---|
 | 01 | accepted | Reproducible devcontainer/Make environment, minimal executable, real NoSQL + synthetic harness/SCM smoke, exact coverage and gosec gates |
 | 02 | accepted | User-scoped configuration/project identity, linked-worktree resolution, explicit path overrides |
-| 03 | implementing | Durable records/events, atomic transactions, restart, schema upgrades, backup/restore |
-| 04 | pending | Local projects/tasks CRUD, priorities, labels, stable IDs and pagination |
+| 03 | accepted | Durable records/events, atomic transactions, restart, schema upgrades, backup/restore |
+| 04 | implementing | Local projects/tasks CRUD, priorities, labels, stable IDs and pagination |
 | 05 | pending | Comments and versioned artifacts with provenance |
 | 06 | pending | Parent/child tasks and acyclic dependencies |
 | 07 | pending | Phase/status transition and versioned human-decision rules |
@@ -76,4 +76,13 @@ Acceptance: resolve user-scoped config/data locations using explicit overrides t
 ## Task 03
 
 Acceptance: introduce the real bbolt-backed persistence layer for namespaced records and ordered events; record changes and their associated events commit or roll back together, persist across reopen, and return independent copies. Version the schema, upgrade transactionally, reject incompatible/corrupt versions without destructive initialization. Provide consistent backup and validated restore with no partial replacement on failure. Exercise real disk/database behavior, closure/lock/error paths, failed transactions and recovery; preserve secret-safe errors and owned-file permissions. Keep task/project business CRUD and daemon APIs for their later tasks. Extend a smoke scenario through the production store while keeping the original foundational trio independently runnable.
+
+- Sol candidate `e8e3440`: full validation 475/475, real disk fault and store smokes, no new gosec suppressions. Evidence task-03 `artifacts/validation/03/build/report.md`.
+- Astra review 1 FINDINGS: P1 truncated backup accepted by Open/Restore and replaces healthy DB, then Backup fails EOF; P2 redundant post-rename staging cleanup can return ordinary EIO despite successful publication. Evidence: review-03 `artifacts/validation/03/review1/review.md`. Separate Sol fixes requested.
+- Sol fix `515f7c3` committed, but agent turn ended with an automated safety flag before its final report. Its earlier full run had 1 uncovered statement; regression probes passed. Coordinator independently validated the final exact commit: full `make validate` exit 0, 479/479 statements. Evidence: task-03 `artifacts/validation/03/coordinator-fix/`. Fresh Astra re-review requested; task remains unaccepted.
+- Fresh Astra review 2 PASS at `515f7c3d9ff649247f273a4c37f349131e72e422`: original regressions, preallocation controls, publication signals, all smokes/race/gosec and 479/479 statements verified. Evidence review-03b `artifacts/validation/03/review2/review.md`. Coordinator full validation on the same SHA passed; accepted and integrated.
+
+## Task 04
+
+Acceptance: add vendor-neutral project/task types and a local tracking backend over the accepted store. Create/get/update/list projects and tasks with stable identifiers, timestamps, Todoist-like priorities, labels, preserved original report, project ownership and deterministic pagination. Mutations and audit events must remain atomic; reject invalid or cross-project operations and preserve immutable IDs/original reports. Provide bounded listings and stale-update protection suitable for the later daemon's concurrent callers. Do not implement comments, hierarchy/dependencies, phase transitions, daemon/CLI or Todoist adapter yet. Keep domain behavior documented and extend production-store smoke through real local tracking CRUD while preserving the independent foundational smoke.
 
