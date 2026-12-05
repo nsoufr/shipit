@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"math"
 	"slices"
@@ -191,15 +192,33 @@ func decodeProject(_ string, key string, value []byte) (Project, error) {
 	return record, nil
 }
 
+// storedReport uses strict JSON string decoding so an invalid Unicode
+// encoding cannot change the original report during a subsequent update.
+type storedReport struct {
+	text *string
+}
+
+func (r *storedReport) UnmarshalJSON(value []byte) error {
+	if err := jsonv2.Unmarshal(value, &r.text); err != nil || r.text == nil {
+		return store.ErrCorrupt
+	}
+	return nil
+}
+
 func decodeTask(namespace, key string, value []byte) (Task, error) {
-	var record Task
-	if json.Unmarshal(value, &record) != nil || !validTaskID(string(record.ID)) || string(record.ID) != key ||
-		taskNamespace(record.ProjectID) != namespace || record.Priority == 0 || !utf8.ValidString(record.OriginalReport) ||
+	var record struct {
+		Task
+		OriginalReport storedReport `json:"original_report"`
+	}
+	if json.Unmarshal(value, &record) != nil || record.OriginalReport.text == nil ||
+		!validTaskID(string(record.ID)) || string(record.ID) != key ||
+		taskNamespace(record.ProjectID) != namespace || record.Priority == 0 ||
 		!validTaskDraft(TaskDraft{Title: record.Title, Description: record.Description, Priority: record.Priority, Labels: record.Labels}) ||
 		!validMetadata(record.Revision, record.CreatedAt, record.UpdatedAt) {
 		return Task{}, store.ErrCorrupt
 	}
-	return record, nil
+	record.Task.OriginalReport = *record.OriginalReport.text
+	return record.Task, nil
 }
 
 func read[T any](db *store.Store, namespace, key string, decode func(string, string, []byte) (T, error)) (T, []byte, error) {
