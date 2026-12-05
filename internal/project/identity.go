@@ -89,6 +89,7 @@ func discoveryError(ctx context.Context, err error) error {
 }
 
 func canonicalDirectory(path string) (string, error) {
+	absolute := path
 	if !filepath.IsAbs(path) {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -96,13 +97,15 @@ func canonicalDirectory(path string) (string, error) {
 		}
 		// Getwd can return a symlink through PWD. Keep both paths uncleaned
 		// so EvalSymlinks follows each symlink before processing its parent.
-		path = strings.TrimSuffix(wd, "/") + "/" + path
+		absolute = strings.TrimSuffix(wd, "/") + "/" + path
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
 		return "", ErrPath
 	}
-	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+	// Stat checks search permission on directories that EvalSymlinks can
+	// elide when processing a parent step.
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		return "", ErrPath
 	}
 	return resolved, nil

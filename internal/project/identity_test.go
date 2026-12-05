@@ -136,6 +136,30 @@ func TestIdentityWithRemovedWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestIdentityRejectsUnsearchableDirectoryBeforeParent(t *testing.T) {
+	repo := t.TempDir()
+	gitFixture(t, repo, "init", "--quiet", "--template=")
+	const lockedName = "locked fixture directory"
+	locked := filepath.Join(repo, lockedName)
+	if err := os.Mkdir(locked, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(locked, 0700); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Chdir(repo)
+	for _, path := range []string{locked + "/..", lockedName + "/.."} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("fixture must deny lookup of %q: %v", path, err)
+		}
+		if got, err := Discover(t.Context(), path); got != (Identity{}) || err != ErrPath {
+			t.Errorf("discovery of %q = %+v, %v; want empty identity and %v", path, got, err, ErrPath)
+		}
+	}
+}
+
 func TestIdentityFailures(t *testing.T) {
 	root := t.TempDir()
 	const secret = "fixture-secret-for-project"
