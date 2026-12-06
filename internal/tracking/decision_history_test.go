@@ -173,6 +173,16 @@ func TestHistoryRejectsFirstDecisionAsBuildRepair(t *testing.T) {
 	rejectDamagedDecision(t, local, db, task, forged, true)
 }
 
+func TestHistoryRejectsFirstDecisionBeforeReleaseGate(t *testing.T) {
+	local, db, artifacts, _, task := workflowFixture(t)
+	task = shape(t, local, task)
+	plan := planArtifact(t, artifacts, task)
+	task, release := decide(t, local, task, Release, plan)
+	release.ReviewedRevision--
+	replaceDecisionRow(t, db, release)
+	rejectDamagedDecision(t, local, db, task, release, true)
+}
+
 func TestHistoryRejectsDamagedPlanVersionMetadata(t *testing.T) {
 	for _, damage := range []string{"uncommitted version", "missing head", "malformed head", "missing version", "malformed version"} {
 		t.Run(damage, func(t *testing.T) {

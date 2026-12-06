@@ -61,8 +61,7 @@ func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRev
 		return Task{}, HumanDecision{}, ErrConflict
 	}
 	event := workflowAudit(task, "workflow.human_decision")
-	next, err := applyDecision(task, input)
-	if err != nil {
+	if err := checkDecision(task, input); err != nil {
 		return Task{}, HumanDecision{}, err
 	}
 	var conditions []store.Condition
@@ -74,6 +73,7 @@ func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRev
 	if err != nil {
 		return Task{}, HumanDecision{}, err
 	}
+	next := decisionResult(task, input)
 	next.DecisionVersion++
 	if input.Action == Release || input.Action == Repair {
 		next.BuildDecisionVersion = next.DecisionVersion
@@ -109,49 +109,57 @@ func (l *Local) readCommittedPlanHead(task Task, plan PlanVersion) ([]byte, erro
 	return rawHead, err
 }
 
-func applyDecision(task Task, input DecisionInput) (Task, error) {
+func checkDecision(task Task, input DecisionInput) error {
 	switch input.Action {
 	case Release:
 		if task.Phase != PhaseShaping || task.Status != StatusWaitingForUser {
-			return Task{}, ErrTransition
+			return ErrTransition
 		}
 		if input.Plan == (PlanVersion{}) {
-			return Task{}, ErrInvalid
+			return ErrInvalid
 		}
-		task.Phase, task.Status, task.Plan = PhaseBuild, StatusQueued, input.Plan
 	case Repair:
 		if task.ExternalReview || task.Status != StatusFailed || (task.Phase != PhaseBuild && task.Phase != PhaseQA) {
-			return Task{}, ErrTransition
+			return ErrTransition
 		}
 		if input.Plan != task.Plan {
-			return Task{}, ErrConflict
+			return ErrConflict
 		}
-		task.Phase, task.Status = PhaseBuild, StatusQueued
 	case RetryQA:
 		if task.Phase != PhaseQA || task.Status != StatusFailed {
-			return Task{}, ErrTransition
+			return ErrTransition
 		}
 		if input.Plan != task.Plan {
-			return Task{}, ErrConflict
+			return ErrConflict
 		}
-		task.Status = StatusQueued
 	case ReturnToShaping, Stop:
 		// Withdrawal references the selected plan, even if its head has
 		// moved since the decision that authorized it.
 		if input.Plan != task.Plan {
-			return Task{}, ErrConflict
+			return ErrConflict
 		}
-		if input.Action == ReturnToShaping {
-			if task.ExternalReview || (task.Phase != PhaseBuild && task.Phase != PhaseQA && task.Phase != PhaseShip) {
-				return Task{}, ErrTransition
-			}
-			task.Phase, task.Status, task.Plan = PhaseShaping, StatusQueued, PlanVersion{}
-		} else {
-			task.Stopped, task.Status = true, StatusBlocked
+		if input.Action == ReturnToShaping &&
+			(task.ExternalReview || (task.Phase != PhaseBuild && task.Phase != PhaseQA && task.Phase != PhaseShip)) {
+			return ErrTransition
 		}
+	}
+	return nil
+}
+
+func decisionResult(task Task, input DecisionInput) Task {
+	switch input.Action {
+	case Release, Repair:
+		task.Phase, task.Status, task.Plan = PhaseBuild, StatusQueued, input.Plan
+	case RetryQA:
+		task.Phase, task.Status = PhaseQA, StatusQueued
+	case ReturnToShaping:
+		task.Phase, task.Status, task.Plan = PhaseShaping, StatusQueued, PlanVersion{}
+		task.BuildDecisionVersion = 0
+	case Stop:
+		task.Stopped, task.Status = true, StatusBlocked
 		task.BuildDecisionVersion = 0
 	}
-	return task, nil
+	return task
 }
 
 func (l *Local) GetTaskDecision(owner project.ID, taskID TaskID, version uint64) (HumanDecision, error) {
@@ -219,6 +227,10 @@ func (d HumanDecision) Valid() bool {
 		!d.Action.valid() || !validText(d.Actor, "") || !d.Plan.Valid() || !d.PR.Valid() || d.RecordedAt.IsZero() {
 		return false
 	}
+	return d.validSequenceSubjects() && (d.Version > 1 || d.reachableFromCreation(nil))
+}
+
+func (d HumanDecision) validSequenceSubjects() bool {
 	hasPlan := d.Plan != (PlanVersion{})
 	switch d.Action {
 	case Release:

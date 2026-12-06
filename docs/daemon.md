@@ -265,9 +265,14 @@ the `project_id`, `task_id`, positive sequence `version`,
 subjects, and `recorded_at`. Supported actions are `release`,
 `repair`, `retry_qa`, `return_to_shaping`, and `stop`.
 The client checks the receipt against the exact request and validates that
-its two records agree. History pages return ascending consecutive versions
-and use opaque continuation cursors. Limits follow the other tracking
-lists.
+its two records agree. A first decision must leave enough task revisions
+for its action to be possible from creation and for a receipt to reach its
+reported workflow state. History pages return ascending consecutive
+versions. For adjacent rows on the page, the client requires a legal
+workflow path between decisions within the available task revisions. The
+client also rejects releases below any previously seen version of the
+same artifact on the page. It treats continuation cursors as opaque and
+checks each page independently. Limits follow the other tracking lists.
 
 | Additional code | Go error | Meaning |
 | --- | --- | --- |

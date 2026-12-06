@@ -162,7 +162,8 @@ func (c Client) RecordHumanDecision(ctx context.Context, owner project.ID, task 
 		return scope.matches(t) && updatedRevision(revision, t.Revision) &&
 			scope.matchesDecision(d) && d.Version == t.DecisionVersion && d.ReviewedRevision == revision &&
 			d.Action == input.Action && d.Actor == input.Actor && d.Plan == input.Plan &&
-			d.PR == input.PR && t.PR == d.PR && t.UpdatedAt.Equal(d.RecordedAt) && matchesDecisionState(t, d)
+			d.PR == input.PR && t.PR == d.PR && t.UpdatedAt.Equal(d.RecordedAt) && matchesDecisionState(t, d) &&
+			(d.Version > 1 || d.ReachesFirstResult(t))
 	}
 	return callTracking(ctx, c, decisionRecord, decisionParams{taskRevisionParams{scope, revision}, input}, valid, true)
 }
@@ -220,6 +221,7 @@ func validDecisionPage(scope taskScope, limit int, cursor string, page tracking.
 	if len(items) != 0 && (items[0].Version == 1) != (cursor == "") {
 		return false
 	}
+	observedVersions := make(map[tracking.ArtifactID]uint64, len(items))
 	for i, item := range items {
 		if !scope.matchesDecision(item) {
 			return false
@@ -231,20 +233,18 @@ func validDecisionPage(scope taskScope, limit int, cursor string, page tracking.
 		if i > 0 && !validDecisionSuccessor(items[i-1], item) {
 			return false
 		}
+		if plan := item.Plan; plan.Version != 0 {
+			observed := observedVersions[plan.ArtifactID]
+			if item.Action == tracking.Release && plan.Version < observed {
+				return false
+			}
+			observedVersions[plan.ArtifactID] = max(observed, plan.Version)
+		}
 	}
 	return true
 }
 
 func validDecisionSuccessor(previous, next tracking.HumanDecision) bool {
-	if !updatedRevision(previous.Version, next.Version) || next.ReviewedRevision <= previous.ReviewedRevision ||
-		next.RecordedAt.Before(previous.RecordedAt) || previous.PR.Identity != "" && next.PR.Identity != previous.PR.Identity {
-		return false
-	}
-	if previous.Action == tracking.ReturnToShaping {
-		// Shaping has no selected plan and cannot link a new PR.
-		return next.PR.Identity == previous.PR.Identity &&
-			(next.Action == tracking.Release || next.Action == tracking.Stop && next.Plan == (tracking.PlanVersion{}))
-	}
-	// Only a return to shaping can clear the selection and allow another release.
-	return next.Action != tracking.Release && next.Plan == previous.Plan
+	return updatedRevision(previous.Version, next.Version) &&
+		!next.RecordedAt.Before(previous.RecordedAt) && next.ReachableAfter(previous)
 }

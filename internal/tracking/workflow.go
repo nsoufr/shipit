@@ -100,6 +100,10 @@ func (s WorkflowStep) Destination() (Phase, Status, bool) {
 	return rule.to.phase, rule.to.status, known
 }
 
+func (s WorkflowStep) reportsBuildResult() bool {
+	return s == ReportBuildReady || s == ReportBuildFailure
+}
+
 func (l *Local) CreateExternalReview(owner project.ID, draft NewTask, pr PRRevision) (Task, error) {
 	if pr == (PRRevision{}) || !pr.Valid() {
 		return Task{}, ErrInvalid
@@ -139,8 +143,7 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 	if plan != nil && (*plan != task.Plan || (pr == (PRRevision{}) && task.PR != (PRRevision{}))) {
 		return Task{}, ErrConflict
 	}
-	buildResult := step == ReportBuildReady || step == ReportBuildFailure
-	if buildResult {
+	if step.reportsBuildResult() {
 		if pr == (PRRevision{}) {
 			pr = task.PR
 		}
@@ -160,12 +163,15 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 		return Task{}, err
 	}
 	event := workflowAudit(task, "workflow."+string(step))
-	task.Phase, task.Status = rule.to.phase, rule.to.status
-	task.PR = pr
-	if buildResult {
+	return l.commitWorkflow(workflowStepResult(task, step, rule.to, pr), previous, conditions, nil, event)
+}
+
+func workflowStepResult(task Task, step WorkflowStep, to workflowPosition, pr PRRevision) Task {
+	task.Phase, task.Status, task.PR = to.phase, to.status, pr
+	if step.reportsBuildResult() {
 		task.BuildDecisionVersion = 0
 	}
-	return l.commitWorkflow(task, previous, conditions, nil, event)
+	return task
 }
 
 // UpdatePRRevision records a fresh head for the current pull request. A changed
@@ -188,12 +194,16 @@ func (l *Local) UpdatePRRevision(owner project.ID, taskID TaskID, expectedRevisi
 		return task, nil
 	}
 	event := workflowAudit(task, "workflow.pr_revision_changed")
+	return l.commitWorkflow(prRevisionResult(task, pr), previous, nil, nil, event)
+}
+
+func prRevisionResult(task Task, pr PRRevision) Task {
 	task.PR = pr
 	task.BuildDecisionVersion = 0
 	if task.Phase == PhaseQA || task.Phase == PhaseShip {
 		task.Phase, task.Status = PhaseQA, StatusQueued
 	}
-	return l.commitWorkflow(task, previous, nil, nil, event)
+	return task
 }
 
 func (l *Local) readWorkflowTask(owner project.ID, taskID TaskID, expectedRevision uint64) (Task, []byte, error) {

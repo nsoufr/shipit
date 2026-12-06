@@ -438,6 +438,188 @@ func TestDecisionHistoryPreservesSelectedPlan(t *testing.T) {
 	})
 }
 
+func TestFirstDecisionRevisionBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		action   tracking.DecisionAction
+		revision uint64
+		plan     tracking.PlanVersion
+		pr       tracking.PRRevision
+		valid    bool
+	}{
+		{"release at creation", tracking.Release, 1, workflowPlan, tracking.PRRevision{}, false},
+		{"release one step early", tracking.Release, 3, workflowPlan, tracking.PRRevision{}, false},
+		{"release after shaping", tracking.Release, 4, workflowPlan, tracking.PRRevision{}, true},
+		{"external retry one step early", tracking.RetryQA, 2, tracking.PlanVersion{}, workflowPR, false},
+		{"external retry after QA failure", tracking.RetryQA, 3, tracking.PlanVersion{}, workflowPR, true},
+		{"internal stop at creation", tracking.Stop, 1, tracking.PlanVersion{}, tracking.PRRevision{}, true},
+		{"external stop at creation", tracking.Stop, 1, tracking.PlanVersion{}, workflowPR, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := releaseDecision()
+			d.Action, d.ReviewedRevision, d.Plan, d.PR = tc.action, tc.revision, tc.plan, tc.pr
+			workflowReply(t, decisionGet, d, tc.valid, false, func(c Client) (tracking.HumanDecision, error) {
+				return c.GetTaskDecision(t.Context(), projectOne, workflowTaskID, 1)
+			})
+			workflowDecisionPageReply(t, "", tc.valid, d)
+		})
+	}
+}
+
+func TestFirstStopReceiptRevisionBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		phase    tracking.Phase
+		revision uint64
+		external bool
+		pr       tracking.PRRevision
+		valid    bool
+	}{
+		{"immediate internal Stop", tracking.PhaseBacklog, 1, false, tracking.PRRevision{}, true},
+		{"internal Stop cannot already be in Shaping", tracking.PhaseShaping, 1, false, tracking.PRRevision{}, false},
+		{"internal Stop after queueing Shaping", tracking.PhaseShaping, 2, false, tracking.PRRevision{}, true},
+		{"immediate external Stop", tracking.PhaseQA, 1, true, workflowPR, true},
+		{"external Stop cannot already be in Ship", tracking.PhaseShip, 1, true, workflowPR, false},
+		{"external Stop after QA pass", tracking.PhaseShip, 3, true, workflowPR, true},
+		{"internal task cannot link PR before first Stop", tracking.PhaseShaping, 4, false, workflowPR, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := releaseDecision()
+			d.Action, d.ReviewedRevision, d.Plan, d.PR = tracking.Stop, tc.revision, tracking.PlanVersion{}, tc.pr
+			task := baseWorkflowTask()
+			task.Phase, task.Status, task.Stopped = tc.phase, tracking.StatusBlocked, true
+			task.ExternalReview, task.Plan, task.PR, task.Revision = tc.external, d.Plan, d.PR, d.ReviewedRevision+1
+			workflowReply(t, decisionRecord, DecisionReceipt{task, d}, tc.valid, true, func(c Client) (DecisionReceipt, error) {
+				input := tracking.DecisionInput{Action: d.Action, Actor: d.Actor, PR: d.PR}
+				return c.RecordHumanDecision(t.Context(), projectOne, workflowTaskID, d.ReviewedRevision, input)
+			})
+		})
+	}
+}
+
+func TestFirstStopExternalWorkflow(t *testing.T) {
+	cfg := layout(t)
+	cancel, result := start(t, cfg)
+	defer func() { cancel(); stopped(t, result) }()
+	ctx := t.Context()
+	c := Client{RuntimeDir: cfg.RuntimeDir}
+	_, err := c.CreateProject(ctx, projectOne, tracking.ProjectDraft{Name: "Stop decisions"})
+	check(t, err)
+	for _, steps := range [][]tracking.WorkflowStep{nil, {tracking.StartQA, tracking.ReportQAPass}} {
+		task, err := c.CreateExternalReview(ctx, projectOne, tracking.NewTask{Title: "Outside PR"}, workflowPR)
+		check(t, err)
+		for _, step := range steps {
+			task, err = c.TransitionTask(ctx, projectOne, task.ID, task.Revision, step, task.Plan, task.PR)
+			check(t, err)
+		}
+		receipt, err := c.RecordHumanDecision(ctx, projectOne, task.ID, task.Revision, tracking.DecisionInput{
+			Action: tracking.Stop, Actor: "User", PR: task.PR,
+		})
+		check(t, err)
+		if receipt.Task.Phase != task.Phase || !receipt.Task.Stopped ||
+			receipt.Decision.Version != 1 || receipt.Decision.ReviewedRevision != task.Revision {
+			t.Fatalf("unexpected Stop after %v: %+v", steps, receipt)
+		}
+		history, err := c.ListTaskDecisions(ctx, projectOne, task.ID, tracking.PageRequest{})
+		check(t, err)
+		if len(history.Items) != 1 || history.Items[0] != receipt.Decision {
+			t.Fatalf("unexpected history after %v: %+v", steps, history)
+		}
+		t.Logf("external task stopped in %s at reviewed revision %d", task.Phase, task.Revision)
+	}
+}
+
+func workflowDecisionPageReply(t *testing.T, cursor string, valid bool, items ...tracking.HumanDecision) {
+	t.Helper()
+	workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: items}, valid, false,
+		func(c Client) (tracking.Page[tracking.HumanDecision], error) {
+			return c.ListTaskDecisions(t.Context(), projectOne, workflowTaskID, tracking.PageRequest{Cursor: cursor, Limit: len(items)})
+		})
+}
+
+func TestDecisionSuccessorRevisionBudget(t *testing.T) {
+	release := releaseDecision()
+	repair := release
+	repair.Action, repair.Version, repair.ReviewedRevision, repair.PR = tracking.Repair, 2, 7, workflowPR
+	retry := repair
+	retry.Action, retry.ReviewedRevision = tracking.RetryQA, 9
+	withdrawal := repair
+	withdrawal.Action, withdrawal.ReviewedRevision = tracking.ReturnToShaping, 7
+	reselect := withdrawal
+	reselect.Action, reselect.Version = tracking.Release, 3
+	changedPR := workflowPR
+	changedPR.Revision = "new-head"
+	atCeiling := release
+	atCeiling.ReviewedRevision = math.MaxUint64 - 2
+	next := func(d tracking.HumanDecision, revision uint64, pr tracking.PRRevision) tracking.HumanDecision {
+		d.ReviewedRevision, d.PR = revision, pr
+		return d
+	}
+	action := func(d tracking.HumanDecision, a tracking.DecisionAction) tracking.HumanDecision {
+		d.Action = a
+		return d
+	}
+	for _, tc := range []struct {
+		name        string
+		first, last tracking.HumanDecision
+		valid       bool
+	}{
+		{"repair without time to start", release, next(repair, 5, tracking.PRRevision{}), false},
+		{"repair without time to fail", release, next(repair, 6, tracking.PRRevision{}), false},
+		{"repair with PR linked by failure", release, repair, true},
+		{"repair with no linked PR", release, next(repair, 7, tracking.PRRevision{}), true},
+		{"QA retry without time for findings", release, next(retry, 8, workflowPR), false},
+		{"QA retry after Build and QA", release, retry, true},
+		{"withdraw immediately", release, next(withdrawal, 5, tracking.PRRevision{}), true},
+		{"withdraw without time to link a PR", release, next(withdrawal, 6, workflowPR), false},
+		{"withdraw after linking a PR", release, withdrawal, true},
+		{"reselection without time for shaping", withdrawal, next(reselect, 9, workflowPR), false},
+		{"reselection after two shaping steps", withdrawal, next(reselect, 10, workflowPR), true},
+		{"changed head cannot be a no-op", withdrawal, next(reselect, 10, changedPR), false},
+		{"changed head during shaping", withdrawal, next(reselect, 11, changedPR), true},
+		{"instant stop after repair", repair, action(next(reselect, 8, workflowPR), tracking.Stop), true},
+		{"stop after invalidating Build authority", repair, action(next(reselect, 9, changedPR), tracking.Stop), true},
+		{"Build can fail and report a new head", repair, action(next(reselect, 10, changedPR), tracking.Repair), true},
+		{"QA retry cannot change head without a revision", retry, action(next(reselect, 12, changedPR), tracking.RetryQA), false},
+		{"QA retry can change head before the run", retry, action(next(reselect, 13, changedPR), tracking.RetryQA), true},
+		{"extra intervening edits fit", release, next(repair, math.MaxUint64-1, workflowPR), true},
+		{"ceiling leaves no time to repair", atCeiling, next(repair, math.MaxUint64-1, tracking.PRRevision{}), false},
+		{"last revision permits immediate withdrawal", atCeiling, next(withdrawal, math.MaxUint64-1, tracking.PRRevision{}), true},
+		{"large budget cannot create an unrecorded withdrawal", retry, next(reselect, math.MaxUint64-1, changedPR), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cursor := ""
+			if tc.first.Version > 1 {
+				cursor = "opaque☃"
+			}
+			workflowDecisionPageReply(t, cursor, tc.valid, tc.first, tc.last)
+		})
+	}
+}
+
+func TestDecisionPageTracksObservedArtifactVersions(t *testing.T) {
+	release := releaseDecision()
+	withdrawal := release
+	withdrawal.Action, withdrawal.Version, withdrawal.ReviewedRevision = tracking.ReturnToShaping, 2, 5
+	reselect := release
+	reselect.Version, reselect.ReviewedRevision = 3, 8
+	reselect.Plan.Version = 1
+	workflowDecisionPageReply(t, "opaque☃", false, withdrawal, reselect)
+
+	other := reselect
+	other.Plan.ArtifactID = tracking.ArtifactID(strings.Repeat("5", 32))
+	otherWithdrawal := other
+	otherWithdrawal.Action, otherWithdrawal.Version, otherWithdrawal.ReviewedRevision = tracking.ReturnToShaping, 4, 9
+	reselect.Version, reselect.ReviewedRevision = 5, 12
+	workflowDecisionPageReply(t, "", false, release, withdrawal, other, otherWithdrawal, reselect)
+	// An opaque continuation does not carry the prior page's artifact floor.
+	workflowDecisionPageReply(t, "opaque☃", true, other, otherWithdrawal, reselect)
+	reselect.Plan.Version = release.Plan.Version
+	workflowDecisionPageReply(t, "", true, release, withdrawal, other, otherWithdrawal, reselect)
+	reselect.Plan.Version++
+	workflowDecisionPageReply(t, "", true, release, withdrawal, other, otherWithdrawal, reselect)
+}
+
 func TestWorkflowRejectsInvalidTypedInputs(t *testing.T) {
 	c := Client{RuntimeDir: "socket must not be used"}
 	ctx := t.Context()
