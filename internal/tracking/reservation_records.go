@@ -157,6 +157,10 @@ func validateClaimReferences(view store.RecordView, head reservationHead, claim 
 	return nil
 }
 
+func reservationPrecedes(released, next Reservation) bool {
+	return !released.ReleasedAt.After(next.ReservedAt) && released.TaskRevision <= next.TaskRevision
+}
+
 func validateClaimOwnership(view store.RecordView, head reservationHead, claim Reservation) (ClaimID, error) {
 	active, err := lookupActiveClaim(view, head, claim.ProjectID, claim.TaskID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -165,8 +169,7 @@ func validateClaimOwnership(view store.RecordView, head reservationHead, claim R
 	if (active.ID == claim.ID) != (claim.Revision == 1) {
 		return "", store.ErrCorrupt
 	}
-	if claim.Revision == 2 && err == nil &&
-		(claim.ReleasedAt.After(active.ReservedAt) || claim.TaskRevision > active.TaskRevision) {
+	if claim.Revision == 2 && err == nil && !reservationPrecedes(claim, active) {
 		return "", store.ErrCorrupt
 	}
 	return active.ID, nil

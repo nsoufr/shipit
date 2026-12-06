@@ -261,6 +261,7 @@ func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reserva
 		}
 		// Multiple rows can resolve the same active claim, even outside the page.
 		activeIDs := make(map[ClaimID]struct{})
+		releasedByTask := make(map[TaskID][]Reservation)
 		var released uint64
 		page, err = list(view, reservationNamespace(owner), request, validID,
 			func(namespace, key string, value []byte) (Reservation, error) {
@@ -279,6 +280,14 @@ func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reserva
 					activeIDs[active] = struct{}{}
 				}
 				if claim.Revision == 2 {
+					// Page order follows claim IDs, so either chronological order may fit.
+					previous := releasedByTask[claim.TaskID]
+					for _, other := range previous {
+						if !reservationPrecedes(other, claim) && !reservationPrecedes(claim, other) {
+							return Reservation{}, store.ErrCorrupt
+						}
+					}
+					releasedByTask[claim.TaskID] = append(previous, claim)
 					released++
 				}
 				if uint64(len(activeIDs)) > head.Active || released > head.releasedCount() {
