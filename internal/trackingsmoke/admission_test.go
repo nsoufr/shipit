@@ -30,31 +30,25 @@ func TestExecutionAdmissionSmoke(t *testing.T) {
 	second, err := local.CreateTask(owner, tracking.NewTask{Title: "Investigate first", Priority: tracking.P1})
 	check(t, err)
 	ledger := local.Reservations(cfg)
-	selectNext, ok := any(ledger).(interface {
-		SelectAndReserve(project.ID, tracking.DependencyProofReader) (tracking.Reservation, bool, error)
-	})
-	if !ok {
-		t.Fatal("missing project selection and admission")
-	}
-	claim, selected, err := selectNext.SelectAndReserve(owner, nil)
+	claim, selected, err := ledger.SelectAndReserve(owner, nil)
 	check(t, err)
 	if selected || claim != (tracking.Reservation{}) {
 		t.Fatalf("paused selection = %+v, %t", claim, selected)
 	}
 	_, err = local.EnableProjectExecution(owner, 0, "operator")
 	check(t, err)
-	high, selected, err := selectNext.SelectAndReserve(owner, nil)
+	high, selected, err := ledger.SelectAndReserve(owner, nil)
 	check(t, err)
 	if !selected || !high.ID.Valid() || high.TaskID != second.ID || high.TaskRevision != second.Revision ||
 		high.ProjectID != owner || high.ReservedAt != clock() {
 		t.Fatalf("higher-priority selection = %+v, %t", high, selected)
 	}
-	low, selected, err := selectNext.SelectAndReserve(owner, nil)
+	low, selected, err := ledger.SelectAndReserve(owner, nil)
 	check(t, err)
 	if !selected || !low.ID.Valid() || low.ID == high.ID || low.TaskID != first.ID || low.TaskRevision != first.Revision {
 		t.Fatalf("selection with first claim active = %+v, %t", low, selected)
 	}
-	claim, selected, err = selectNext.SelectAndReserve(owner, nil)
+	claim, selected, err = ledger.SelectAndReserve(owner, nil)
 	check(t, err)
 	if selected || claim != (tracking.Reservation{}) {
 		t.Fatalf("fully claimed selection = %+v, %t", claim, selected)

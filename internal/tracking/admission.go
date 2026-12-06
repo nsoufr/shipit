@@ -1,0 +1,78 @@
+package tracking
+
+import (
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+// SelectAndReserve claims the first eligible task in a project by priority,
+// creation instant, and task ID as observed in one read snapshot. A paused
+// project or a snapshot with no eligible task returns zero, false, nil. The
+// selected evidence and reservation membership must still match at publication.
+func (r *Reservations) SelectAndReserve(owner project.ID, proofs DependencyProofReader) (Reservation, bool, error) {
+	limits, err := r.limits(owner)
+	if err != nil {
+		return Reservation{}, false, err
+	}
+	eligibility := r.local.Eligibility(proofs)
+	var admission reservationAdmission
+	err = r.local.db.ReadRecords(func(view store.RecordView) error {
+		control, conditions, err := readProjectExecution(view, owner)
+		if err != nil || control.State != ExecutionEnabled {
+			return err
+		}
+		winner, err := eligibility.selectTask(view, control, conditions)
+		if err != nil || !winner.Eligible() {
+			return err
+		}
+		admission, err = readReservationAdmission(view, control, winner.Task, winner.conditions, limits)
+		return err
+	})
+	if err != nil || admission.task.ID == "" {
+		return Reservation{}, false, err
+	}
+	claim, err := r.publishAdmission(admission)
+	return claim, err == nil, err
+}
+
+func (e *ExecutionEligibility) selectTask(view store.RecordView, control ExecutionControl, conditions []store.Condition) (EligibilitySnapshot, error) {
+	owner := control.ProjectID
+	graph, rawGraph, err := readTaskGraph(view, owner)
+	if err != nil {
+		return EligibilitySnapshot{}, err
+	}
+	conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph})
+
+	namespace, after := taskNamespace(owner), ""
+	var winner EligibilitySnapshot
+	for {
+		rows, scanErr := view.Scan(namespace, after, MaxPageSize)
+		for _, row := range rows {
+			task, err := decodeReservationTask(namespace, row.Key, row.Value)
+			if err != nil {
+				return EligibilitySnapshot{}, err
+			}
+			candidate, err := e.inspect(view, control, graph, task, row.Value, conditions)
+			if err != nil {
+				return EligibilitySnapshot{}, err
+			}
+			if candidate.Eligible() && (!winner.Eligible() || precedesForAdmission(task, winner.Task)) {
+				winner = candidate
+			}
+		}
+		if scanErr != nil || len(rows) < MaxPageSize {
+			return winner, scanErr
+		}
+		after = rows[len(rows)-1].Key
+	}
+}
+
+func precedesForAdmission(task, other Task) bool {
+	if task.Priority != other.Priority {
+		return task.Priority < other.Priority
+	}
+	if order := task.CreatedAt.Compare(other.CreatedAt); order != 0 {
+		return order < 0
+	}
+	return task.ID < other.ID
+}

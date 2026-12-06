@@ -65,40 +65,38 @@ func (l *Local) Eligibility(proofs DependencyProofReader) *ExecutionEligibility 
 }
 
 // InspectTask reads the requested task and its execution gates in one snapshot.
-func (e *ExecutionEligibility) InspectTask(owner project.ID, task TaskID) (EligibilitySnapshot, error) {
-	if !owner.Valid() || !task.Valid() {
+func (e *ExecutionEligibility) InspectTask(owner project.ID, id TaskID) (EligibilitySnapshot, error) {
+	if !owner.Valid() || !id.Valid() {
 		return EligibilitySnapshot{}, ErrInvalid
 	}
 	var snapshot EligibilitySnapshot
 	err := e.local.db.ReadRecords(func(view store.RecordView) error {
-		var err error
-		snapshot, err = e.inspect(view, owner, task)
+		control, conditions, err := readProjectExecution(view, owner)
+		if err != nil {
+			return err
+		}
+		task, rawTask, err := read(view, taskNamespace(owner), string(id), decodeReservationTask)
+		if err != nil {
+			return err
+		}
+		graph, rawGraph, err := readTaskGraph(view, owner)
+		if err != nil {
+			return err
+		}
+		conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph})
+		snapshot, err = e.inspect(view, control, graph, task, rawTask, conditions)
 		return err
 	})
 	return snapshot, err
 }
 
-// inspect is also the read-side entry point for admission with validated IDs.
-func (e *ExecutionEligibility) inspect(view store.RecordView, owner project.ID, id TaskID) (EligibilitySnapshot, error) {
-	control, conditions, err := readProjectExecution(view, owner)
-	if err != nil {
-		return EligibilitySnapshot{}, err
-	}
-	taskNS := taskNamespace(owner)
-	task, rawTask, err := read(view, taskNS, string(id), decodeReservationTask)
-	if err != nil {
-		return EligibilitySnapshot{}, err
-	}
-	graph, rawGraph, err := readTaskGraph(view, owner)
-	if err != nil {
-		return EligibilitySnapshot{}, err
-	}
-	observed := eligibilityRecords{
-		view: view,
-		conditions: append(conditions,
-			store.Condition{Namespace: taskNS, Key: string(id), Expected: rawTask},
-			store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph}),
-	}
+// inspect checks task-specific eligibility within the caller's coherent view.
+func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionControl, graph taskGraph, task Task, rawTask []byte, shared []store.Condition) (EligibilitySnapshot, error) {
+	owner, id := task.ProjectID, task.ID
+	taskCondition := store.Condition{Namespace: taskNamespace(owner), Key: string(id), Expected: rawTask}
+	// Force append to use an independent slice. A later candidate may use
+	// the same shared observations while the winner's conditions are retained.
+	observed := eligibilityRecords{view: view, conditions: append(shared[:len(shared):len(shared)], taskCondition)}
 
 	claim, err := readEligibilityReservation(&observed, control, id)
 	if err != nil {

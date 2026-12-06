@@ -46,21 +46,16 @@ func (l *Local) Reservations(settings config.Config) *Reservations {
 // Reserve allocates one slot for a queued task at the exact revision. Full
 // workflow eligibility and orchestration are responsibilities of the caller.
 func (r *Reservations) Reserve(owner project.ID, id TaskID, revision uint64) (Reservation, error) {
-	if !owner.Valid() || !id.Valid() || revision == 0 {
+	if !id.Valid() || revision == 0 {
 		return Reservation{}, ErrInvalid
 	}
-	settings, _ := r.settings.Project(owner)
-	configuredProjectLimit, global := settings.Concurrency, r.settings.GlobalLimit()
-	if global < 0 || configuredProjectLimit <= 0 {
-		return Reservation{}, ErrInvalid
+	limits, err := r.limits(owner)
+	if err != nil {
+		return Reservation{}, err
 	}
-	projectLimit := uint64(configuredProjectLimit)
 
-	var head reservationHead
-	var priorHead []byte
-	var conditions []store.Condition
-	var taskTime, controlTime time.Time
-	err := r.local.db.ReadRecords(func(view store.RecordView) error {
+	var admission reservationAdmission
+	err = r.local.db.ReadRecords(func(view store.RecordView) error {
 		control, checked, err := readProjectExecution(view, owner)
 		if err != nil {
 			return err
@@ -73,42 +68,79 @@ func (r *Reservations) Reserve(owner project.ID, id TaskID, revision uint64) (Re
 		if control.State != ExecutionEnabled || task.Revision != revision || task.Status != StatusQueued || task.Stopped {
 			return ErrConflict
 		}
-		head, priorHead, err = readReservationHead(view)
-		if err != nil {
-			return err
-		}
-		// Only the first effective enable bounds existing claims in this project.
-		var firstEnabledAt time.Time
-		if control.Revision == 1 {
-			firstEnabledAt = control.UpdatedAt
-		}
-		usage, err := readReservationUsage(view, head, owner, id, firstEnabledAt)
-		if err != nil {
-			return err
-		}
-		if usage.task != "" || head.Generation == math.MaxUint64 {
-			return ErrConflict
-		}
-		if usage.project >= projectLimit || (global > 0 && head.Active >= uint64(global)) {
-			return ErrReservationCapacity
-		}
-		conditions = append(checked, store.Condition{Namespace: taskNS, Key: string(id), Expected: rawTask})
-		taskTime, controlTime = task.UpdatedAt, control.UpdatedAt
-		return nil
+		conditions := append(checked, store.Condition{Namespace: taskNS, Key: string(id), Expected: rawTask})
+		admission, err = readReservationAdmission(view, control, task, conditions, limits)
+		return err
 	})
 	if err != nil {
 		return Reservation{}, err
 	}
+	return r.publishAdmission(admission)
+}
 
-	at, err := r.mutationTime(head.UpdatedAt, taskTime, controlTime)
+type reservationLimits struct {
+	project uint64
+	global  uint64
+}
+
+func (r *Reservations) limits(owner project.ID) (reservationLimits, error) {
+	if !owner.Valid() {
+		return reservationLimits{}, ErrInvalid
+	}
+	settings, _ := r.settings.Project(owner)
+	projectLimit, global := settings.Concurrency, r.settings.GlobalLimit()
+	if global < 0 || projectLimit <= 0 {
+		return reservationLimits{}, ErrInvalid
+	}
+	return reservationLimits{project: uint64(projectLimit), global: uint64(global)}, nil
+}
+
+type reservationAdmission struct {
+	head        reservationHead
+	priorHead   []byte
+	controlTime time.Time
+	task        Task
+	conditions  []store.Condition
+}
+
+func readReservationAdmission(view store.RecordView, control ExecutionControl, task Task, conditions []store.Condition, limits reservationLimits) (reservationAdmission, error) {
+	head, priorHead, err := readReservationHead(view)
+	if err != nil {
+		return reservationAdmission{}, err
+	}
+	// Only the first effective enable bounds existing claims in this project.
+	var firstEnabledAt time.Time
+	if control.Revision == 1 {
+		firstEnabledAt = control.UpdatedAt
+	}
+	usage, err := readReservationUsage(view, head, task.ProjectID, task.ID, firstEnabledAt)
+	if err != nil {
+		return reservationAdmission{}, err
+	}
+	if usage.task != "" || head.Generation == math.MaxUint64 {
+		return reservationAdmission{}, ErrConflict
+	}
+	if usage.project >= limits.project || (limits.global > 0 && head.Active >= limits.global) {
+		return reservationAdmission{}, ErrReservationCapacity
+	}
+	return reservationAdmission{
+		head: head, priorHead: priorHead, task: task, controlTime: control.UpdatedAt, conditions: conditions,
+	}, nil
+}
+
+func (r *Reservations) publishAdmission(admission reservationAdmission) (Reservation, error) {
+	head, task := admission.head, admission.task
+	at, err := r.mutationTime(head.UpdatedAt, task.UpdatedAt, admission.controlTime)
 	if err != nil {
 		return Reservation{}, err
 	}
 	head.Active++
 	head.Generation++
 	head.UpdatedAt = at
-	claim := Reservation{ID: ClaimID(newID()), ProjectID: owner, TaskID: id, TaskRevision: revision, Revision: 1, ReservedAt: at}
-	return r.publish(head, priorHead, claim, nil, conditions)
+	claim := Reservation{
+		ID: ClaimID(newID()), ProjectID: task.ProjectID, TaskID: task.ID, TaskRevision: task.Revision, Revision: 1, ReservedAt: at,
+	}
+	return r.publish(head, admission.priorHead, claim, nil, admission.conditions)
 }
 
 // Release relinquishes the slot of one exact claim. A repeat at its current

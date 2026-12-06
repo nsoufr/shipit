@@ -12,20 +12,7 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
-type admissionOperation interface {
-	SelectAndReserve(project.ID, DependencyProofReader) (Reservation, bool, error)
-}
-
-func admissionLedger(t *testing.T, ledger *Reservations) admissionOperation {
-	t.Helper()
-	next, ok := any(ledger).(admissionOperation)
-	if !ok {
-		t.Fatal("missing project selection and admission")
-	}
-	return next
-}
-
-func expectAdmission(t *testing.T, ledger admissionOperation, task Task, proofs DependencyProofReader) Reservation {
+func expectAdmission(t *testing.T, ledger *Reservations, task Task, proofs DependencyProofReader) Reservation {
 	t.Helper()
 	claim, selected, err := ledger.SelectAndReserve(task.ProjectID, proofs)
 	require(t, err)
@@ -40,7 +27,7 @@ func expectAdmission(t *testing.T, ledger admissionOperation, task Task, proofs 
 	return claim
 }
 
-func expectNoAdmission(t *testing.T, ledger admissionOperation, owner project.ID, proofs DependencyProofReader, want error) {
+func expectNoAdmission(t *testing.T, ledger *Reservations, owner project.ID, proofs DependencyProofReader, want error) {
 	t.Helper()
 	claim, selected, err := ledger.SelectAndReserve(owner, proofs)
 	if want == nil {
@@ -89,10 +76,9 @@ func TestExecutionAdmissionPriorityInstantAndIDAcrossPages(t *testing.T) {
 	otherTask, err := NewLocal(db, func() time.Time { return before }).CreateTask(other, NewTask{Title: "Different project", Priority: P1})
 	require(t, err)
 	ledger := local.Reservations(reservationSettings(t, ""))
-	next := admissionLedger(t, ledger)
 	for _, i := range []int{MaxPageSize + 3, MaxPageSize + 1, MaxPageSize + 2, 1, 3, 2, 4} {
 		task := tasks[i]
-		claim := expectAdmission(t, next, task, nil)
+		claim := expectAdmission(t, ledger, task, nil)
 		assertEqual(t, claim.ReservedAt, fixtureTime)
 		indexed, err := ledger.ActiveForTask(owner, task.ID)
 		require(t, err)
@@ -180,17 +166,17 @@ func TestExecutionAdmissionNoSelectionAndErrorsReadNoClock(t *testing.T) {
 			case "closed":
 				want = store.ErrClosed
 			}
-			next := admissionLedger(t, NewLocal(db, func() time.Time {
+			ledger := NewLocal(db, func() time.Time {
 				t.Error("selection without a claim read the clock")
 				return fixtureTime
-			}).Reservations(cfg))
+			}).Reservations(cfg)
 			if name == "closed" {
 				require(t, db.Close())
-				expectNoAdmission(t, next, owner, proof, want)
+				expectNoAdmission(t, ledger, owner, proof, want)
 				return
 			}
 			before := inboxEvents(t, db)
-			expectNoAdmission(t, next, owner, proof, want)
+			expectNoAdmission(t, ledger, owner, proof, want)
 			assertEqual(t, inboxEvents(t, db), before)
 		})
 	}
@@ -239,17 +225,16 @@ func TestExecutionAdmissionWorkflowPositions(t *testing.T) {
 				require(t, local.AttachTask(owner, child.ID, task.ID))
 			}
 			ledger := local.Reservations(reservationSettings(t, ""))
-			next := admissionLedger(t, ledger)
 			switch name {
 			case "Build", "internal QA", "external QA":
-				claim := expectAdmission(t, next, task, nil)
+				claim := expectAdmission(t, ledger, task, nil)
 				current, err := local.GetTask(owner, task.ID)
 				require(t, err)
 				assertEqual(t, current, task)
 				events := reservationEvents(t, db)
 				assertEqual(t, events[len(events)-1], stampedReservation{Kind: "reserved", Reservation: claim})
 			default:
-				expectAdmission(t, next, child, nil)
+				expectAdmission(t, ledger, child, nil)
 				_, err := ledger.ActiveForTask(owner, task.ID)
 				assertError(t, err, ErrNotFound)
 			}
@@ -275,19 +260,18 @@ func TestExecutionAdmissionDependencyProofAndDefaultUnknown(t *testing.T) {
 	prerequisite := createTask(t, local, owner)
 	require(t, local.AddDependency(owner, task.ID, prerequisite.ID))
 	ledger := local.Reservations(reservationSettings(t, ""))
-	next := admissionLedger(t, ledger)
-	prerequisiteClaim := expectAdmission(t, next, prerequisite, proofUnlessRevoked)
+	prerequisiteClaim := expectAdmission(t, ledger, prerequisite, proofUnlessRevoked)
 	key := syntheticProofKey(owner, prerequisite.ID)
 	replaceEligibilityRow(t, db, syntheticProofNamespace, key, []byte("confirmed-fixture"))
-	expectNoAdmission(t, next, owner, nil, nil)
+	expectNoAdmission(t, ledger, owner, nil, nil)
 	replaceEligibilityRow(t, db, syntheticRevocationNamespace, key, []byte("revoked"))
-	expectNoAdmission(t, next, owner, proofUnlessRevoked, nil)
+	expectNoAdmission(t, ledger, owner, proofUnlessRevoked, nil)
 	replaceEligibilityRow(t, db, syntheticRevocationNamespace, key, nil)
-	claim := expectAdmission(t, next, task, proofUnlessRevoked)
-	expectNoAdmission(t, next, owner, proofUnlessRevoked, nil)
+	claim := expectAdmission(t, ledger, task, proofUnlessRevoked)
+	expectNoAdmission(t, ledger, owner, proofUnlessRevoked, nil)
 	_, err = ledger.Release(owner, claim.ID, claim.Revision, "operator")
 	require(t, err)
-	reclaimed := expectAdmission(t, next, task, proofUnlessRevoked)
+	reclaimed := expectAdmission(t, ledger, task, proofUnlessRevoked)
 	if reclaimed.ID == claim.ID || reclaimed.ID == prerequisiteClaim.ID {
 		t.Fatal("new lifecycle reused a claim identity")
 	}
@@ -304,19 +288,19 @@ func TestExecutionAdmissionDefaultLimitAndLowerSnapshot(t *testing.T) {
 		t.Error("exhausted admission must not read the clock")
 		return fixtureTime
 	})
-	next := admissionLedger(t, local.Reservations(defaults))
-	expectAdmission(t, next, createTask(t, local, owner), nil)
+	ledger := local.Reservations(defaults)
+	expectAdmission(t, ledger, createTask(t, local, owner), nil)
 	waiting := createTask(t, local, owner)
-	expectNoAdmission(t, admissionLedger(t, fallback.Reservations(lower)), owner, nil, ErrReservationCapacity)
-	expectAdmission(t, next, waiting, nil)
+	expectNoAdmission(t, fallback.Reservations(lower), owner, nil, ErrReservationCapacity)
+	expectAdmission(t, ledger, waiting, nil)
 	for range 18 {
-		expectAdmission(t, next, createTask(t, local, owner), nil)
+		expectAdmission(t, ledger, createTask(t, local, owner), nil)
 	}
 	createTask(t, local, owner)
 	before := inboxEvents(t, db)
-	expectNoAdmission(t, admissionLedger(t, fallback.Reservations(defaults)), owner, nil, ErrReservationCapacity)
+	expectNoAdmission(t, fallback.Reservations(defaults), owner, nil, ErrReservationCapacity)
 	assertEqual(t, inboxEvents(t, db), before)
-	expectAdmission(t, next, createTask(t, local, other), nil)
+	expectAdmission(t, ledger, createTask(t, local, other), nil)
 }
 
 func TestExecutionAdmissionCompetingWrappers(t *testing.T) {
@@ -340,14 +324,19 @@ func TestExecutionAdmissionCompetingWrappers(t *testing.T) {
 			}
 			cfg := reservationSettings(t, document)
 			ledger := local.Reservations(cfg)
-			next := admissionLedger(t, ledger)
+			if scope == "membership ABA" {
+				// Leave the head present with zero active claims before selection.
+				seed := takeReservation(t, ledger, second)
+				_, err := ledger.Release(nextOwner, seed.ID, seed.Revision, "operator")
+				require(t, err)
+			}
 			arrived, resume := make(chan struct{}, 1), make(chan struct{})
 			defer closeIfOpen(resume)
-			waiting := admissionLedger(t, NewLocal(db, func() time.Time {
+			waiting := NewLocal(db, func() time.Time {
 				arrived <- struct{}{}
 				<-resume
 				return fixtureTime
-			}).Reservations(cfg))
+			}).Reservations(cfg)
 			type outcome struct {
 				claim    Reservation
 				selected bool
@@ -367,11 +356,11 @@ func TestExecutionAdmissionCompetingWrappers(t *testing.T) {
 			}
 			switch scope {
 			case "same task", "project cap":
-				expectAdmission(t, next, chosen, nil)
+				expectAdmission(t, ledger, chosen, nil)
 			case "global cap":
-				expectAdmission(t, next, second, nil)
+				expectAdmission(t, ledger, second, nil)
 			case "membership ABA":
-				initial := expectAdmission(t, next, second, nil)
+				initial := expectAdmission(t, ledger, second, nil)
 				_, err := ledger.Release(nextOwner, initial.ID, initial.Revision, "operator")
 				require(t, err)
 			}
@@ -385,11 +374,11 @@ func TestExecutionAdmissionCompetingWrappers(t *testing.T) {
 			assertEqual(t, inboxEvents(t, db), before)
 			switch scope {
 			case "same task":
-				expectNoAdmission(t, next, owner, nil, nil)
+				expectNoAdmission(t, ledger, owner, nil, nil)
 			case "project cap", "global cap":
-				expectNoAdmission(t, next, owner, nil, ErrReservationCapacity)
+				expectNoAdmission(t, ledger, owner, nil, ErrReservationCapacity)
 			case "membership ABA":
-				expectAdmission(t, next, chosen, nil)
+				expectAdmission(t, ledger, chosen, nil)
 			}
 		})
 	}
@@ -459,7 +448,7 @@ func TestExecutionAdmissionFencesSelectedEvidence(t *testing.T) {
 				return fixtureTime
 			}
 			ledger := NewLocal(db, clock).Reservations(reservationSettings(t, ""))
-			expectNoAdmission(t, admissionLedger(t, ledger), owner, proofUnlessRevoked, ErrConflict)
+			expectNoAdmission(t, ledger, owner, proofUnlessRevoked, ErrConflict)
 			assertEqual(t, clockReads, 1)
 			assertEqual(t, inboxEvents(t, db), afterMutation)
 			_, err = ledger.ActiveForTask(owner, task.ID)
@@ -487,6 +476,48 @@ func TestExecutionAdmissionChoiceReflectsReadSnapshot(t *testing.T) {
 		require(t, err)
 		return fixtureTime
 	}
-	expectAdmission(t, admissionLedger(t, NewLocal(db, clock).Reservations(reservationSettings(t, ""))), winner, nil)
+	ledger := NewLocal(db, clock).Reservations(reservationSettings(t, ""))
+	expectAdmission(t, ledger, winner, nil)
 	assertEqual(t, clockReads, 1)
+}
+
+func TestExecutionAdmissionRetainsWinnerConditionsAcrossCandidates(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(1)
+	enableReservations(t, local, owner)
+	tasks := make([]Task, 4)
+	changes := make([]store.Change, 0, len(tasks))
+	for i := range tasks {
+		task := Task{ID: TaskID(fmt.Sprintf("%032x", i+1)), ProjectID: owner, Title: "Queued fixture",
+			Priority: P2, Revision: 1, Phase: PhaseBacklog, Status: StatusQueued, CreatedAt: fixtureTime, UpdatedAt: fixtureTime}
+		if i == 0 {
+			task.Priority = P1
+		}
+		tasks[i] = task
+		raw, err := json.Marshal(task)
+		require(t, err)
+		changes = append(changes, store.Change{Namespace: taskNamespace(owner), Key: string(task.ID), Value: raw})
+	}
+	require(t, db.Write(changes, []store.NewEvent{{Namespace: "fixture"}}))
+	for i := range 2 {
+		prerequisite := tasks[i+2].ID
+		require(t, local.AddDependency(owner, tasks[i].ID, prerequisite))
+		replaceEligibilityRow(t, db, syntheticProofNamespace, syntheticProofKey(owner, prerequisite), []byte("confirmed-fixture"))
+	}
+	var inspected []TaskID
+	proofs := func(owner project.ID, prerequisite TaskID, get func(string, string) ([]byte, error)) (DependencyProof, error) {
+		inspected = append(inspected, prerequisite)
+		return proofUnlessRevoked(owner, prerequisite, get)
+	}
+	clockReads := 0
+	clock := func() time.Time {
+		clockReads++
+		assertEqual(t, inspected, []TaskID{tasks[2].ID, tasks[3].ID})
+		replaceEligibilityRow(t, db, syntheticRevocationNamespace, syntheticProofKey(owner, tasks[2].ID), []byte("revoked"))
+		return fixtureTime
+	}
+	ledger := NewLocal(db, clock).Reservations(reservationSettings(t, ""))
+	expectNoAdmission(t, ledger, owner, proofs, ErrConflict)
+	assertEqual(t, clockReads, 1)
+	assertEqual(t, len(reservationEvents(t, db)), 0)
 }
