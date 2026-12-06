@@ -1,0 +1,300 @@
+package tracking
+
+import (
+	"encoding/json"
+	"math"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+type Phase string
+
+const (
+	PhaseBacklog Phase = "backlog"
+	PhaseShaping Phase = "shaping"
+	PhaseBuild   Phase = "build"
+	PhaseQA      Phase = "qa"
+	PhaseShip    Phase = "ship"
+	PhaseTAD     Phase = "tad"
+)
+
+type Status string
+
+const (
+	StatusQueued         Status = "queued"
+	StatusRunning        Status = "running"
+	StatusWaitingForUser Status = "waiting_for_user"
+	StatusBlocked        Status = "blocked"
+	StatusFailed         Status = "failed"
+	StatusComplete       Status = "complete"
+)
+
+// PlanVersion identifies a reviewed artifact version within the task.
+type PlanVersion struct {
+	ArtifactID ArtifactID `json:"artifact_id"`
+	Version    uint64     `json:"version"`
+}
+
+// PRRevision identifies a pull request and its exact head. Both values are
+// opaque canonical identifiers supplied by the caller for this project.
+type PRRevision struct {
+	Identity string `json:"identity"`
+	Revision string `json:"revision"`
+}
+
+type WorkflowStep string
+
+const (
+	QueueShaping         WorkflowStep = "shaping_queued"
+	StartShaping         WorkflowStep = "shaping_started"
+	AwaitShapingDecision WorkflowStep = "shaping_waiting"
+	StartBuild           WorkflowStep = "build_started"
+	ReportBuildFailure   WorkflowStep = "build_failed"
+	ReportBuildReady     WorkflowStep = "build_ready"
+	StartQA              WorkflowStep = "qa_started"
+	ReportQAFindings     WorkflowStep = "qa_findings"
+	ReportQAIncomplete   WorkflowStep = "qa_incomplete"
+	ReportQAPass         WorkflowStep = "qa_passed"
+)
+
+// WorkflowBackend exposes deterministic operations. The caller must verify
+// outcomes and authenticate the user before invoking RecordHumanDecision.
+// Actor is an audit label. Neither it nor task or artifact content authenticates
+// the caller.
+type WorkflowBackend interface {
+	CreateExternalReview(owner project.ID, draft NewTask, pr PRRevision) (Task, error)
+	TransitionTask(owner project.ID, task TaskID, expectedRevision uint64, step WorkflowStep, pr PRRevision) (Task, error)
+	UpdatePRRevision(owner project.ID, task TaskID, expectedRevision uint64, pr PRRevision) (Task, error)
+	RecordHumanDecision(owner project.ID, task TaskID, expectedRevision uint64, input DecisionInput) (Task, HumanDecision, error)
+	GetTaskDecision(owner project.ID, task TaskID, version uint64) (HumanDecision, error)
+	ListTaskDecisions(owner project.ID, task TaskID, page PageRequest) (Page[HumanDecision], error)
+}
+
+var _ WorkflowBackend = (*Local)(nil)
+
+type workflowPosition struct {
+	phase  Phase
+	status Status
+}
+
+var workflowSteps = map[WorkflowStep]struct{ from, to workflowPosition }{
+	QueueShaping:         {workflowPosition{PhaseBacklog, StatusQueued}, workflowPosition{PhaseShaping, StatusQueued}},
+	StartShaping:         {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusRunning}},
+	AwaitShapingDecision: {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusWaitingForUser}},
+	StartBuild:           {workflowPosition{PhaseBuild, StatusQueued}, workflowPosition{PhaseBuild, StatusRunning}},
+	ReportBuildFailure:   {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseBuild, StatusFailed}},
+	ReportBuildReady:     {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseQA, StatusQueued}},
+	StartQA:              {workflowPosition{PhaseQA, StatusQueued}, workflowPosition{PhaseQA, StatusRunning}},
+	ReportQAFindings:     {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	ReportQAIncomplete:   {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	ReportQAPass:         {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseShip, StatusWaitingForUser}},
+}
+
+func (l *Local) CreateExternalReview(owner project.ID, draft NewTask, pr PRRevision) (Task, error) {
+	if pr == (PRRevision{}) || !pr.valid() {
+		return Task{}, ErrInvalid
+	}
+	return l.createTask(owner, draft, Task{Phase: PhaseQA, Status: StatusQueued, ExternalReview: true, PR: pr}, "workflow.external_review_created")
+}
+
+// TransitionTask applies one reported step. pr is the current subject, except
+// a build result can supply the PR head produced by the build. A failure
+// can omit the head to retain the most recently recorded one.
+func (l *Local) TransitionTask(owner project.ID, taskID TaskID, expectedRevision uint64, step WorkflowStep, pr PRRevision) (Task, error) {
+	rule, ok := workflowSteps[step]
+	if !ok || !pr.valid() || (step == ReportBuildReady && pr == (PRRevision{})) {
+		return Task{}, ErrInvalid
+	}
+	task, previous, err := l.readWorkflowTask(owner, taskID, expectedRevision)
+	if err != nil {
+		return Task{}, err
+	}
+	if task.Stopped || (workflowPosition{task.Phase, task.Status}) != rule.from {
+		return Task{}, ErrTransition
+	}
+	buildResult := step == ReportBuildReady || step == ReportBuildFailure
+	if buildResult {
+		if pr == (PRRevision{}) {
+			pr = task.PR
+		}
+		if task.PR.Identity != "" && pr.Identity != task.PR.Identity {
+			return Task{}, ErrConflict
+		}
+	} else if pr != task.PR {
+		return Task{}, ErrConflict
+	}
+	if task.Phase == PhaseBuild {
+		if err := l.checkBuildAuthorization(task); err != nil {
+			return Task{}, err
+		}
+	}
+	conditions, err := l.planConditions(task, task.Plan)
+	if err != nil {
+		return Task{}, err
+	}
+	event := workflowAudit(task, "workflow."+string(step))
+	task.Phase, task.Status = rule.to.phase, rule.to.status
+	task.PR = pr
+	if buildResult {
+		task.BuildDecisionVersion = 0
+	}
+	return l.commitWorkflow(task, previous, conditions, nil, event)
+}
+
+// UpdatePRRevision records a fresh head for the current pull request. A changed
+// head invalidates Build authority and requeues tasks in QA or Ship.
+func (l *Local) UpdatePRRevision(owner project.ID, taskID TaskID, expectedRevision uint64, pr PRRevision) (Task, error) {
+	if pr == (PRRevision{}) || !pr.valid() {
+		return Task{}, ErrInvalid
+	}
+	task, previous, err := l.readWorkflowTask(owner, taskID, expectedRevision)
+	if err != nil {
+		return Task{}, err
+	}
+	if task.Stopped || task.PR == (PRRevision{}) {
+		return Task{}, ErrTransition
+	}
+	if pr.Identity != task.PR.Identity {
+		return Task{}, ErrConflict
+	}
+	if pr == task.PR {
+		return task, nil
+	}
+	event := workflowAudit(task, "workflow.pr_revision_changed")
+	task.PR = pr
+	task.BuildDecisionVersion = 0
+	if task.Phase == PhaseQA || task.Phase == PhaseShip {
+		task.Phase, task.Status = PhaseQA, StatusQueued
+	}
+	return l.commitWorkflow(task, previous, nil, nil, event)
+}
+
+func (l *Local) readWorkflowTask(owner project.ID, taskID TaskID, expectedRevision uint64) (Task, []byte, error) {
+	if expectedRevision == 0 {
+		return Task{}, nil, ErrInvalid
+	}
+	task, previous, err := l.readTask(owner, taskID)
+	if err != nil {
+		return Task{}, nil, err
+	}
+	if task.Revision != expectedRevision || task.Revision == math.MaxUint64 {
+		return Task{}, nil, ErrConflict
+	}
+	return task, previous, nil
+}
+
+func workflowAudit(task Task, kind string) AuditEvent {
+	return AuditEvent{
+		Kind: kind, ProjectID: task.ProjectID, TaskID: task.ID,
+		PreviousPhase: task.Phase, PreviousStatus: task.Status, PreviousPR: task.PR,
+	}
+}
+
+func (l *Local) commitWorkflow(task Task, previous []byte, conditions []store.Condition, decision *HumanDecision, event AuditEvent) (Task, error) {
+	task.Revision++
+	task.UpdatedAt = l.updatedAt(task.UpdatedAt)
+	event.Revision, event.At = task.Revision, task.UpdatedAt
+	event.Phase, event.Status, event.PR = task.Phase, task.Status, task.PR
+
+	var changes []store.Change
+	if decision != nil {
+		decision.RecordedAt = task.UpdatedAt
+		data, err := json.Marshal(decision)
+		if err != nil {
+			return Task{}, ErrInvalid
+		}
+		namespace, key := decisionNamespace(task.ProjectID, task.ID), versionKey(decision.Version)
+		conditions = append(conditions, store.Condition{Namespace: namespace, Key: key})
+		changes = append(changes, store.Change{Namespace: namespace, Key: key, Value: data})
+		event.DecisionVersion, event.DecisionAction = decision.Version, decision.Action
+	}
+	value, err := json.Marshal(task)
+	if err != nil {
+		return Task{}, ErrInvalid
+	}
+	namespace, key := taskNamespace(task.ProjectID), string(task.ID)
+	conditions = append(conditions, store.Condition{Namespace: namespace, Key: key, Expected: previous})
+	changes = append(changes, store.Change{Namespace: namespace, Key: key, Value: value})
+	if err := commitTracking(l.db, conditions, changes, event); err != nil {
+		return Task{}, err
+	}
+	return task, nil
+}
+
+func (l *Local) planConditions(task Task, plan PlanVersion) ([]store.Condition, error) {
+	if plan == (PlanVersion{}) {
+		return nil, nil
+	}
+	namespace, id := historyNamespace("artifacts", task.ProjectID, task.ID), string(plan.ArtifactID)
+	head, rawHead, err := read(l.db, namespace, id, decodeHead)
+	if err != nil {
+		return nil, err
+	}
+	if head != plan.Version {
+		return nil, ErrConflict
+	}
+	versionNamespace := artifactVersionNamespace(task.ProjectID, task.ID, plan.ArtifactID)
+	key := versionKey(plan.Version)
+	_, rawVersion, err := read(l.db, versionNamespace, key, decodeVersion)
+	if err == ErrNotFound {
+		return nil, store.ErrCorrupt
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []store.Condition{
+		{Namespace: namespace, Key: id, Expected: rawHead},
+		{Namespace: versionNamespace, Key: key, Expected: rawVersion},
+	}, nil
+}
+
+func (p PlanVersion) valid() bool {
+	return p == (PlanVersion{}) || (validID(string(p.ArtifactID)) && p.Version != 0)
+}
+
+func (p PRRevision) valid() bool {
+	return p == (PRRevision{}) || (validPRIdentifier(p.Identity) && validPRIdentifier(p.Revision))
+}
+
+func validPRIdentifier(value string) bool {
+	return value != "" && utf8.ValidString(value) && !strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+}
+
+func (t Task) validWorkflow() bool {
+	if !t.Plan.valid() || !t.PR.valid() || t.DecisionVersion >= t.Revision ||
+		t.Stopped != (t.Status == StatusBlocked) || (t.Stopped && t.DecisionVersion == 0) {
+		return false
+	}
+	hasPlan, hasPR := t.Plan != (PlanVersion{}), t.PR != (PRRevision{})
+	buildActive := t.Phase == PhaseBuild && (t.Status == StatusQueued || t.Status == StatusRunning)
+	if t.BuildDecisionVersion != 0 && (!buildActive || t.BuildDecisionVersion != t.DecisionVersion) {
+		return false
+	}
+	if buildActive && t.BuildDecisionVersion == 0 && !hasPR {
+		return false
+	}
+	if t.ExternalReview && (hasPlan || (t.Phase != PhaseQA && t.Phase != PhaseShip)) {
+		return false
+	}
+	switch t.Phase {
+	case PhaseBacklog:
+		return !hasPlan && !hasPR && ((t.Status == StatusQueued && t.DecisionVersion == 0) || t.Stopped)
+	case PhaseShaping:
+		return !hasPlan && (t.Status == StatusQueued || t.Status == StatusRunning || t.Status == StatusWaitingForUser || t.Stopped)
+	case PhaseBuild:
+		return hasPlan && t.DecisionVersion != 0 && (t.Status == StatusQueued || t.Status == StatusRunning || t.Status == StatusFailed || t.Stopped)
+	case PhaseQA:
+		return hasPR && (t.ExternalReview || (hasPlan && t.DecisionVersion != 0)) &&
+			(t.Status == StatusQueued || t.Status == StatusRunning || t.Status == StatusFailed || t.Stopped)
+	case PhaseShip:
+		return hasPR && (t.ExternalReview || (hasPlan && t.DecisionVersion != 0)) && (t.Status == StatusWaitingForUser || t.Stopped)
+	default:
+		return false
+	}
+}

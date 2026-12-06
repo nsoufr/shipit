@@ -3,7 +3,7 @@
 VALIDATION_DIR ?= artifacts/validation/local
 export VALIDATION_DIR
 
-checks := build test test-race coverage smoke smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships security lint validate clean
+checks := build test test-race coverage smoke smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow security lint validate clean
 .PHONY: dev shell $(checks)
 
 ifeq ($(SHIPIT_DEVCONTAINER),1)
@@ -28,7 +28,7 @@ coverage:
 	bash scripts/coverage.sh
 
 smoke:
-	$(MAKE) --no-print-directory -k smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships
+	$(MAKE) --no-print-directory -k smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow
 
 smoke-foundation:
 	mkdir -p "$$VALIDATION_DIR"
@@ -49,6 +49,10 @@ smoke-history:
 smoke-relationships:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./internal/trackingsmoke -run "^TestTaskRelationshipsSmoke$$" | tee "$$VALIDATION_DIR/smoke-relationships.txt"'
+
+smoke-workflow:
+	mkdir -p "$$VALIDATION_DIR"
+	bash -o pipefail -c 'go test -count=1 -v ./internal/trackingsmoke -run "^TestTaskWorkflowSmoke$$" | tee "$$VALIDATION_DIR/smoke-workflow.txt"'
 
 security:
 	mkdir -p "$$VALIDATION_DIR"

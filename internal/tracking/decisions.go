@@ -1,0 +1,199 @@
+package tracking
+
+import (
+	jsonv2 "encoding/json/v2"
+	"time"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+type DecisionAction string
+
+const (
+	Release         DecisionAction = "release"
+	Repair          DecisionAction = "repair"
+	RetryQA         DecisionAction = "retry_qa"
+	ReturnToShaping DecisionAction = "return_to_shaping"
+	Stop            DecisionAction = "stop"
+)
+
+// DecisionInput carries the exact subjects the caller presented for review.
+type DecisionInput struct {
+	Action DecisionAction
+	Actor  string
+	Plan   PlanVersion
+	PR     PRRevision
+}
+
+type HumanDecision struct {
+	ProjectID        project.ID     `json:"project_id"`
+	TaskID           TaskID         `json:"task_id"`
+	Version          uint64         `json:"version"`
+	ReviewedRevision uint64         `json:"reviewed_revision"`
+	Action           DecisionAction `json:"action"`
+	Actor            string         `json:"actor"`
+	Plan             PlanVersion    `json:"plan,omitzero"`
+	PR               PRRevision     `json:"pr,omitzero"`
+	RecordedAt       time.Time      `json:"recorded_at"`
+}
+
+// RecordHumanDecision is the only operation that releases or authorizes Build.
+// Its caller is responsible for authenticating an explicit user action.
+func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRevision uint64, input DecisionInput) (Task, HumanDecision, error) {
+	if !input.Action.valid() || !validText(input.Actor, "") || !input.Plan.valid() || !input.PR.valid() {
+		return Task{}, HumanDecision{}, ErrInvalid
+	}
+	task, previous, err := l.readWorkflowTask(owner, taskID, expectedRevision)
+	if err != nil {
+		return Task{}, HumanDecision{}, err
+	}
+	if task.Stopped {
+		return Task{}, HumanDecision{}, ErrTransition
+	}
+	if input.PR != task.PR {
+		return Task{}, HumanDecision{}, ErrConflict
+	}
+	event := workflowAudit(task, "workflow.human_decision")
+	next, err := applyDecision(task, input)
+	if err != nil {
+		return Task{}, HumanDecision{}, err
+	}
+	var conditions []store.Condition
+	if input.Action != ReturnToShaping && input.Action != Stop {
+		conditions, err = l.planConditions(task, input.Plan)
+		if err != nil {
+			return Task{}, HumanDecision{}, err
+		}
+	}
+	next.DecisionVersion++
+	if input.Action == Release || input.Action == Repair {
+		next.BuildDecisionVersion = next.DecisionVersion
+	}
+	decision := HumanDecision{
+		ProjectID: owner, TaskID: taskID, Version: next.DecisionVersion, ReviewedRevision: task.Revision,
+		Action: input.Action, Actor: input.Actor, Plan: input.Plan, PR: input.PR,
+	}
+	next, err = l.commitWorkflow(next, previous, conditions, &decision, event)
+	if err != nil {
+		return Task{}, HumanDecision{}, err
+	}
+	return next, decision, nil
+}
+
+func applyDecision(task Task, input DecisionInput) (Task, error) {
+	switch input.Action {
+	case Release:
+		if task.Phase != PhaseShaping || task.Status != StatusWaitingForUser {
+			return Task{}, ErrTransition
+		}
+		if input.Plan == (PlanVersion{}) {
+			return Task{}, ErrInvalid
+		}
+		task.Phase, task.Status, task.Plan = PhaseBuild, StatusQueued, input.Plan
+	case Repair:
+		if task.ExternalReview || task.Status != StatusFailed || (task.Phase != PhaseBuild && task.Phase != PhaseQA) {
+			return Task{}, ErrTransition
+		}
+		if input.Plan != task.Plan {
+			return Task{}, ErrConflict
+		}
+		task.Phase, task.Status = PhaseBuild, StatusQueued
+	case RetryQA:
+		if task.Phase != PhaseQA || task.Status != StatusFailed {
+			return Task{}, ErrTransition
+		}
+		if input.Plan != task.Plan {
+			return Task{}, ErrConflict
+		}
+		task.Status = StatusQueued
+	case ReturnToShaping, Stop:
+		// Withdrawal references the selected plan, even if its head has
+		// moved since the decision that authorized it.
+		if input.Plan != task.Plan {
+			return Task{}, ErrConflict
+		}
+		if input.Action == ReturnToShaping {
+			if task.ExternalReview || (task.Phase != PhaseBuild && task.Phase != PhaseQA && task.Phase != PhaseShip) {
+				return Task{}, ErrTransition
+			}
+			task.Phase, task.Status, task.Plan = PhaseShaping, StatusQueued, PlanVersion{}
+		} else {
+			task.Stopped, task.Status = true, StatusBlocked
+		}
+		task.BuildDecisionVersion = 0
+	}
+	return task, nil
+}
+
+func (l *Local) GetTaskDecision(owner project.ID, taskID TaskID, version uint64) (HumanDecision, error) {
+	if version == 0 {
+		return HumanDecision{}, ErrInvalid
+	}
+	task, err := l.GetTask(owner, taskID)
+	if err != nil {
+		return HumanDecision{}, err
+	}
+	if version > task.DecisionVersion {
+		return HumanDecision{}, ErrNotFound
+	}
+	return l.readDecision(task, version)
+}
+
+func (l *Local) readDecision(task Task, version uint64) (HumanDecision, error) {
+	decision, _, err := read(l.db, decisionNamespace(task.ProjectID, task.ID), versionKey(version), decodeDecision)
+	if err == ErrNotFound {
+		return HumanDecision{}, store.ErrCorrupt
+	}
+	return decision, err
+}
+
+func (l *Local) ListTaskDecisions(owner project.ID, taskID TaskID, page PageRequest) (Page[HumanDecision], error) {
+	task, err := l.GetTask(owner, taskID)
+	if err != nil {
+		return Page[HumanDecision]{}, err
+	}
+	return listCommittedVersions(l.db, decisionNamespace(owner, taskID), task.DecisionVersion, page, decodeDecision)
+}
+
+func (l *Local) checkBuildAuthorization(task Task) error {
+	if task.BuildDecisionVersion == 0 {
+		return ErrConflict
+	}
+	decision, err := l.readDecision(task, task.BuildDecisionVersion)
+	if err != nil {
+		return err
+	}
+	if (decision.Action != Release && decision.Action != Repair) || decision.Plan != task.Plan || decision.PR != task.PR ||
+		decision.ReviewedRevision >= task.Revision {
+		return store.ErrCorrupt
+	}
+	return nil
+}
+
+func (a DecisionAction) valid() bool {
+	switch a {
+	case Release, Repair, RetryQA, ReturnToShaping, Stop:
+		return true
+	default:
+		return false
+	}
+}
+
+func decisionNamespace(owner project.ID, task TaskID) string {
+	return historyNamespace("decisions", owner, task)
+}
+
+func decodeDecision(namespace, key string, value []byte) (HumanDecision, error) {
+	var decision HumanDecision
+	if jsonv2.Unmarshal(value, &decision, jsonv2.RejectUnknownMembers(true)) != nil ||
+		!validID(string(decision.TaskID)) || !decision.ProjectID.Valid() ||
+		decisionNamespace(decision.ProjectID, decision.TaskID) != namespace ||
+		decision.Version == 0 || key != versionKey(decision.Version) || decision.ReviewedRevision < decision.Version ||
+		!decision.Action.valid() || !validText(decision.Actor, "") || !decision.Plan.valid() || !decision.PR.valid() ||
+		((decision.Action == Release || decision.Action == Repair) && decision.Plan == (PlanVersion{})) ||
+		(decision.Action == RetryQA && decision.PR == (PRRevision{})) || decision.RecordedAt.IsZero() {
+		return HumanDecision{}, store.ErrCorrupt
+	}
+	return decision, nil
+}

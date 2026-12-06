@@ -130,3 +130,6 @@ rewrites it on each committed edit, so cost grows with the number of
 relationships in a project. Reads reject persisted graph records with
 invalid edges, unresolved endpoints or a completion cycle as
 `store.ErrCorrupt`.
+
+The [local workflow rules](workflow.md) describe phase changes and human
+decisions.

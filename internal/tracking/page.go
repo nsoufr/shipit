@@ -1,6 +1,7 @@
 package tracking
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/contribyard/shipit/internal/project"
@@ -80,4 +81,46 @@ func pageBounds(namespace string, request PageRequest, validKey func(string) boo
 		return "", 0, ErrInvalid
 	}
 	return key, limit, nil
+}
+
+// listCommittedVersions reads a bounded page from immutable sequence rows.
+func listCommittedVersions[T any](db *store.Store, namespace string, head uint64, request PageRequest,
+	decode func(string, string, []byte) (T, error)) (Page[T], error) {
+	after, limit, err := pageBounds(namespace, request, validVersionKey)
+	if err != nil {
+		return Page[T]{}, err
+	}
+	revision, _ := strconv.ParseUint(after, 16, 64)
+	if revision >= head {
+		return Page[T]{Items: []T{}}, nil
+	}
+	// Commits publish the head and its row together. Later appends leave
+	// the rows at or below the observed head immutable.
+	count := limit
+	if remaining := head - revision; remaining <= MaxPageSize {
+		count = min(limit, int(remaining))
+	}
+	rows, err := db.Scan(namespace, after, count)
+	if err != nil {
+		return Page[T]{}, err
+	}
+	if len(rows) != count {
+		return Page[T]{}, store.ErrCorrupt
+	}
+	page := Page[T]{Items: make([]T, 0, count)}
+	for _, row := range rows {
+		revision++
+		if row.Key != versionKey(revision) {
+			return Page[T]{}, store.ErrCorrupt
+		}
+		record, err := decode(namespace, row.Key, row.Value)
+		if err != nil {
+			return Page[T]{}, err
+		}
+		page.Items = append(page.Items, record)
+	}
+	if revision < head {
+		page.NextCursor = namespace + ":" + versionKey(revision)
+	}
+	return page, nil
 }

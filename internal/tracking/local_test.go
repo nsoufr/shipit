@@ -91,7 +91,7 @@ func TestTrackingRecordsAndAuditSurviveReopen(t *testing.T) {
 	assertEqual(t, task, Task{
 		ID: taskIdentifier, ProjectID: id, Title: "Example task", OriginalReport: "Observed output\nExpected output\n",
 		Description: "Observed output\nExpected output\n", Priority: P4, Labels: []string{"Frontend", "needs reproduction"},
-		Revision: 1, CreatedAt: fixtureTime, UpdatedAt: fixtureTime,
+		Revision: 1, CreatedAt: fixtureTime, UpdatedAt: fixtureTime, Phase: PhaseBacklog, Status: StatusQueued,
 	})
 	task.Labels[0] = "another caller edit"
 	loadedTask, err := local.GetTask(id, taskIdentifier)
@@ -110,7 +110,7 @@ func TestTrackingRecordsAndAuditSurviveReopen(t *testing.T) {
 	assertEqual(t, finalTask, Task{
 		ID: taskIdentifier, ProjectID: id, Title: "New task title", OriginalReport: "Observed output\nExpected output\n",
 		Description: "Refined description", Priority: P1, Labels: []string{"reviewed"}, Revision: 2,
-		CreatedAt: fixtureTime, UpdatedAt: updatedAt,
+		CreatedAt: fixtureTime, UpdatedAt: updatedAt, Phase: PhaseBacklog, Status: StatusQueued,
 	})
 	require(t, db.Close())
 
@@ -126,7 +126,7 @@ func TestTrackingRecordsAndAuditSurviveReopen(t *testing.T) {
 	require(t, err)
 	wantEvents := []AuditEvent{
 		{Kind: "project.created", ProjectID: id, Revision: 1, At: fixtureTime},
-		{Kind: "task.created", ProjectID: id, TaskID: taskIdentifier, Revision: 1, At: fixtureTime},
+		{Kind: "task.created", ProjectID: id, TaskID: taskIdentifier, Revision: 1, At: fixtureTime, Phase: PhaseBacklog, Status: StatusQueued},
 		{Kind: "project.updated", ProjectID: id, Revision: 2, At: updatedAt},
 		{Kind: "task.updated", ProjectID: id, TaskID: taskIdentifier, Revision: 2, At: updatedAt},
 	}

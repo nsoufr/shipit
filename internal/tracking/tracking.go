@@ -9,10 +9,11 @@ import (
 )
 
 var (
-	ErrInvalid  = errors.New("invalid tracking input")
-	ErrNotFound = errors.New("tracking record not found")
-	ErrConflict = errors.New("tracking record conflict")
-	ErrCycle    = errors.New("task relationships would form a cycle")
+	ErrInvalid    = errors.New("invalid tracking input")
+	ErrNotFound   = errors.New("tracking record not found")
+	ErrConflict   = errors.New("tracking record conflict")
+	ErrCycle      = errors.New("task relationships would form a cycle")
+	ErrTransition = errors.New("invalid task workflow transition")
 )
 
 // Priority orders tasks from P1 (highest) to P4 (lowest and default).
@@ -43,16 +44,24 @@ type ProjectDraft struct {
 }
 
 type Task struct {
-	ID             TaskID     `json:"id"`
-	ProjectID      project.ID `json:"project_id"`
-	Title          string     `json:"title"`
-	Description    string     `json:"description"`
-	OriginalReport string     `json:"original_report"`
-	Priority       Priority   `json:"priority"`
-	Labels         []string   `json:"labels"`
-	Revision       uint64     `json:"revision"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID                   TaskID      `json:"id"`
+	ProjectID            project.ID  `json:"project_id"`
+	Title                string      `json:"title"`
+	Description          string      `json:"description"`
+	OriginalReport       string      `json:"original_report"`
+	Priority             Priority    `json:"priority"`
+	Labels               []string    `json:"labels"`
+	Phase                Phase       `json:"phase"`
+	Status               Status      `json:"status"`
+	Plan                 PlanVersion `json:"plan,omitzero"`
+	PR                   PRRevision  `json:"pr,omitzero"`
+	ExternalReview       bool        `json:"external_review,omitempty"`
+	Stopped              bool        `json:"stopped,omitempty"`
+	DecisionVersion      uint64      `json:"decision_version,omitempty"`
+	BuildDecisionVersion uint64      `json:"build_decision_version,omitempty"`
+	Revision             uint64      `json:"revision"`
+	CreatedAt            time.Time   `json:"created_at"`
+	UpdatedAt            time.Time   `json:"updated_at"`
 }
 
 // NewTask sets the original report and initial description to the same text.
@@ -73,16 +82,24 @@ type TaskDraft struct {
 
 // AuditEvent identifies an accepted mutation without copying task or project text.
 type AuditEvent struct {
-	Kind             string     `json:"kind"`
-	ProjectID        project.ID `json:"project_id"`
-	TaskID           TaskID     `json:"task_id,omitempty"`
-	CommentID        CommentID  `json:"comment_id,omitempty"`
-	ArtifactID       ArtifactID `json:"artifact_id,omitempty"`
-	PreviousParentID TaskID     `json:"previous_parent_id,omitempty"`
-	ParentID         TaskID     `json:"parent_id,omitempty"`
-	DependencyID     TaskID     `json:"dependency_id,omitempty"`
-	Revision         uint64     `json:"revision,omitempty"`
-	At               time.Time  `json:"at"`
+	Kind             string         `json:"kind"`
+	ProjectID        project.ID     `json:"project_id"`
+	TaskID           TaskID         `json:"task_id,omitempty"`
+	CommentID        CommentID      `json:"comment_id,omitempty"`
+	ArtifactID       ArtifactID     `json:"artifact_id,omitempty"`
+	PreviousParentID TaskID         `json:"previous_parent_id,omitempty"`
+	ParentID         TaskID         `json:"parent_id,omitempty"`
+	DependencyID     TaskID         `json:"dependency_id,omitempty"`
+	Revision         uint64         `json:"revision,omitempty"`
+	PreviousPhase    Phase          `json:"previous_phase,omitempty"`
+	PreviousStatus   Status         `json:"previous_status,omitempty"`
+	PreviousPR       PRRevision     `json:"previous_pr,omitzero"`
+	Phase            Phase          `json:"phase,omitempty"`
+	Status           Status         `json:"status,omitempty"`
+	PR               PRRevision     `json:"pr,omitzero"`
+	DecisionVersion  uint64         `json:"decision_version,omitempty"`
+	DecisionAction   DecisionAction `json:"decision_action,omitempty"`
+	At               time.Time      `json:"at"`
 }
 
 // TaskRelationships contains the immediate relationships of a task. DependencyIDs

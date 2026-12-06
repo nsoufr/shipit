@@ -3,6 +3,7 @@ package tracking
 import (
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"math"
@@ -79,6 +80,10 @@ func (l *Local) UpdateProject(id project.ID, expectedRevision uint64, draft Proj
 }
 
 func (l *Local) CreateTask(owner project.ID, draft NewTask) (Task, error) {
+	return l.createTask(owner, draft, Task{Phase: PhaseBacklog, Status: StatusQueued}, "task.created")
+}
+
+func (l *Local) createTask(owner project.ID, draft NewTask, record Task, kind string) (Task, error) {
 	if !validTaskDraft(TaskDraft{Title: draft.Title, Description: draft.OriginalReport, Priority: draft.Priority, Labels: draft.Labels}) {
 		return Task{}, ErrInvalid
 	}
@@ -87,11 +92,12 @@ func (l *Local) CreateTask(owner project.ID, draft NewTask) (Task, error) {
 	}
 	id := TaskID(newID())
 	at := l.now().UTC()
-	record := Task{
-		ID: id, ProjectID: owner, Title: draft.Title, Description: draft.OriginalReport, OriginalReport: draft.OriginalReport,
-		Priority: withDefaultPriority(draft.Priority), Labels: slices.Clone(draft.Labels), Revision: 1, CreatedAt: at, UpdatedAt: at,
-	}
-	event := AuditEvent{Kind: "task.created", ProjectID: owner, TaskID: id, Revision: record.Revision, At: at}
+	record.ID, record.ProjectID, record.Title = id, owner, draft.Title
+	record.Description, record.OriginalReport = draft.OriginalReport, draft.OriginalReport
+	record.Priority, record.Labels = withDefaultPriority(draft.Priority), slices.Clone(draft.Labels)
+	record.Revision, record.CreatedAt, record.UpdatedAt = 1, at, at
+	event := AuditEvent{Kind: kind, ProjectID: owner, TaskID: id, Revision: record.Revision, At: at,
+		Phase: record.Phase, Status: record.Status, PR: record.PR}
 	return commit(l.db, taskNamespace(owner), string(id), nil, record, event)
 }
 
@@ -194,13 +200,26 @@ func decodeTask(namespace, key string, value []byte) (Task, error) {
 	// JSON v2 rejects duplicate names and matches struct fields by exact case.
 	var record struct {
 		Task
-		OriginalReport *string `json:"original_report"`
+		OriginalReport *string        `json:"original_report"`
+		Phase          jsontext.Value `json:"phase"`
+		Status         jsontext.Value `json:"status"`
 	}
 	if jsonv2.Unmarshal(value, &record) != nil || record.OriginalReport == nil ||
 		!validID(string(record.ID)) || string(record.ID) != key ||
 		taskNamespace(record.ProjectID) != namespace || record.Priority == 0 ||
 		!validTaskDraft(TaskDraft{Title: record.Title, Description: record.Description, Priority: record.Priority, Labels: record.Labels}) ||
 		!validMetadata(record.Revision, record.CreatedAt, record.UpdatedAt) {
+		return Task{}, store.ErrCorrupt
+	}
+	// Legacy tasks predate both workflow fields. Either missing field in a
+	// newer row, or an explicit null or empty value, fails validation.
+	if record.Phase == nil && record.Status == nil {
+		record.Task.Phase, record.Task.Status = PhaseBacklog, StatusQueued
+	} else if jsonv2.Unmarshal(record.Phase, &record.Task.Phase) != nil ||
+		jsonv2.Unmarshal(record.Status, &record.Task.Status) != nil {
+		return Task{}, store.ErrCorrupt
+	}
+	if !record.Task.validWorkflow() {
 		return Task{}, store.ErrCorrupt
 	}
 	record.Task.OriginalReport = *record.OriginalReport
