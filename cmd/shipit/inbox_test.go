@@ -269,6 +269,24 @@ func TestInboxCLIArgumentsWithoutDaemon(t *testing.T) {
 	jsonError(t, f.call(t, "--json", "inbox", "list", "--project-id", owner), 1, "configuration_error")
 }
 
+func TestInboxCLIRejectsImpossibleFilteredContinuation(t *testing.T) {
+	f := newCLIFixture(t)
+	owner := strings.Repeat("a", 64)
+	peer, listener := f.withPeer(t, "filtered")
+	await := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
+		if req.Method != "inbox.list" || req.Params["project_id"] != owner ||
+			req.Params["unread"] != true || req.Params["unresolved"] != false ||
+			req.Params["cursor"] != "" || req.Params["limit"] != float64(2) {
+			return fmt.Errorf("unexpected list request: %+v", req)
+		}
+		next := fmt.Sprintf("inbox.entries.%s.true.false:%032x", owner, 0)
+		return replyFrame(conn, fmt.Appendf(nil, "{\"version\":1,\"result\":{\"items\":[],\"next_cursor\":%q}}\n", next))
+	})
+	got := peer.call(t, "--json", "inbox", "list", "--project-id", owner, "--unread", "--limit", "2")
+	await()
+	jsonError(t, got, 1, "protocol_error")
+}
+
 func TestInboxCLITransportOutcomes(t *testing.T) {
 	f := newCLIFixture(t)
 	stop := f.startDaemon(t, "daemon")

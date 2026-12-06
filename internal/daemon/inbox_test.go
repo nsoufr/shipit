@@ -342,6 +342,60 @@ func TestInboxClientPaginationMatchesRequest(t *testing.T) {
 	}
 }
 
+func TestInboxClientFilteredCursorCapacity(t *testing.T) {
+	filter := tracking.InboxFilter{Unread: true}
+	id := func(hex string) tracking.InboxID {
+		return tracking.InboxID(strings.Repeat("0", 32-len(hex)) + hex)
+	}
+	cursor := func(hex string) string {
+		if hex == "" {
+			return ""
+		}
+		return fmt.Sprintf("inbox.entries.%s.true.false:%s", projectOne, id(hex))
+	}
+	for _, tc := range []struct {
+		name               string
+		after, next, match string
+		limit              int
+		valid              bool
+	}{
+		{"initial ends at zero", "", "0", "", 2, false},
+		{"initial 99 keys", "", "62", "", 2, false},
+		{"initial 100 keys", "", "63", "0", 2, true},
+		{"exclusive zero leaves 99 keys", "0", "63", "", 2, false},
+		{"exclusive zero leaves 100 keys", "0", "64", "", 2, true},
+		{"underfilled after two keys", "a", "c", "b", 2, false},
+		{"full after two keys", "a", "c", "b", 1, true},
+		{"64-bit rollover leaves 99 keys", "fffffffffffffffe", "10000000000000061", "", 2, false},
+		{"64-bit rollover leaves 100 keys", "fffffffffffffffe", "10000000000000062", "", 2, true},
+		{"near maximum leaves 99 keys", "ffffffffffffffffffffffffffffff9b", "fffffffffffffffffffffffffffffffe", "", 2, false},
+		{"near maximum leaves 100 keys", "ffffffffffffffffffffffffffffff9a", "fffffffffffffffffffffffffffffffe", "", 2, true},
+		{"maximum leaves no lookahead", "ffffffffffffffffffffffffffffff9a", "ffffffffffffffffffffffffffffffff", "", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := []any{}
+			if tc.match != "" {
+				items = append(items, inboxTestRecord(id(tc.match)))
+			}
+			next := cursor(tc.next)
+			client, once := evidenceResultPeer(t, "inbox.list", map[string]any{"items": items, "next_cursor": next})
+			got, err := client.ListInboxEntries(t.Context(), projectOne, filter, tracking.PageRequest{Cursor: cursor(tc.after), Limit: tc.limit})
+			once()
+			if tc.valid {
+				check(t, err)
+				if got.NextCursor != next || got.Items == nil || len(got.Items) != len(items) ||
+					(tc.match != "" && got.Items[0].ID != id(tc.match)) {
+					t.Fatalf("valid filtered continuation returned %+v", got)
+				}
+				return
+			}
+			if !errors.Is(err, ErrProtocol) || errors.Is(err, ErrUncertainWrite) || got.Items != nil || got.NextCursor != "" {
+				t.Fatalf("invalid filtered continuation returned %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestInboxMaximumEscapedPage(t *testing.T) {
 	cfg := layout(t)
 	cancel, stoppedResult := start(t, cfg)
