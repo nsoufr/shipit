@@ -253,8 +253,10 @@ object carries `identity` and `revision` (the PR head). Omit a subject
 only when absent. Both fields of a supplied subject are required. The
 workflow uses the supplied task revision and applicable subjects. The
 server applies the [local workflow rules](workflow.md) and the client
-checks the task scope, expected revision and requested outcome. Successful
-steps and decisions advance the task revision by one. An unchanged PR
+checks the task scope, expected revision and requested outcome. The returned
+origin, decision count and active Build authorization must allow the source
+state for that exact step or observation. Successful steps and decisions
+advance the task revision by one. An unchanged PR
 head observation returns the expected revision. A changed head returns the
 next revision. External review creation returns revision 1 with the
 unverified PR in QA/queued.
@@ -265,10 +267,11 @@ the `project_id`, `task_id`, positive sequence `version`,
 subjects, and `recorded_at`. Supported actions are `release`,
 `repair`, `retry_qa`, `return_to_shaping`, and `stop`.
 The client checks the receipt against the exact request and validates that
-its two records agree. A first decision must leave enough task revisions
-for its action to be possible from creation and for a receipt to reach its
-reported workflow state. History pages return ascending consecutive
-versions. For adjacent rows on the page, the client requires a legal
+its two records agree. Each decision must leave enough task revisions for
+its action, subjects and sequence version to be possible from creation. A
+receipt must also fit its task's origin and reported workflow state. Ordinary
+task edits can account for extra revisions. History pages return ascending
+consecutive versions. For adjacent rows on the page, the client requires a legal
 workflow path between decisions within the available task revisions. The
 client also rejects releases below any previously seen version of the
 same artifact on the page. It treats continuation cursors as opaque and

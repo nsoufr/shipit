@@ -1,0 +1,240 @@
+package tracking
+
+import (
+	"math"
+	"math/bits"
+)
+
+// The caller binds the exact plan and PR in a workflow receipt to the request.
+// For the unseen prefix only their presence matters. Every linked state in a
+// candidate history can use the reported PR identity, and every effective
+// authorization uses the head and plan selected by its last decision. A head
+// change clears that authorization even when it restores an earlier head.
+// Task validation already binds a nonzero authorization to the exact latest
+// decision ordinal. The graph establishes whether that decision could grant it.
+type workflowState struct {
+	workflowPosition
+	external, planned, linked, authorized bool
+}
+
+func stateOf(task Task) workflowState {
+	return workflowState{
+		workflowPosition{task.Phase, task.Status}, task.ExternalReview,
+		task.Plan != (PlanVersion{}), task.PR != (PRRevision{}), task.BuildDecisionVersion != 0,
+	}
+}
+
+// Placeholder subjects let the graph use the same decision and result rules
+// as Local. Each unseen release can select the plan needed by the visible row.
+var historyPlan = PlanVersion{ArtifactID: "00000000000000000000000000000001", Version: 1}
+var historyPR = PRRevision{Identity: "pr", Revision: "head"}
+
+func (state workflowState) task() Task {
+	task := Task{Phase: state.phase, Status: state.status, ExternalReview: state.external}
+	if state.planned {
+		task.Plan = historyPlan
+	}
+	if state.linked {
+		task.PR = historyPR
+	}
+	if state.authorized {
+		task.BuildDecisionVersion = 1
+	}
+	return task
+}
+
+func (state workflowState) step(step WorkflowStep, linked bool) (workflowState, bool) {
+	rule := workflowSteps[step]
+	if state.workflowPosition != rule.from || state.phase == PhaseBuild && !state.authorized ||
+		linked != state.linked && (!step.reportsBuildResult() || !linked) ||
+		step == ReportBuildReady && !linked {
+		return workflowState{}, false
+	}
+	var pr PRRevision
+	if linked {
+		pr = historyPR
+	}
+	return stateOf(workflowStepResult(state.task(), step, rule.to, pr)), true
+}
+
+func (state workflowState) changeHead() workflowState {
+	// The old head can always be chosen distinct from the new head.
+	return stateOf(prRevisionResult(state.task(), historyPR))
+}
+
+func (state workflowState) decide(action DecisionAction, planned bool) (workflowState, bool) {
+	input := DecisionInput{Action: action}
+	if planned {
+		input.Plan = historyPlan
+	}
+	task := state.task()
+	if checkDecision(task, input) != nil {
+		return workflowState{}, false
+	}
+	return stateOf(decisionResult(task, input)), true
+}
+
+// ReachesStepResult checks the source of a step for a task receipt whose
+// scope, exact subjects and revision increment have already been checked.
+func (task Task) ReachesStepResult(revision uint64, step WorkflowStep) bool {
+	outcome := stateOf(task)
+	return history.reaches(task.ExternalReview, revision, task.DecisionVersion, func(source workflowState) bool {
+		got, ok := source.step(step, outcome.linked)
+		return ok && got == outcome
+	})
+}
+
+// ReachesPRObservationResult checks a linked receipt with the requested PR.
+func (task Task) ReachesPRObservationResult(revision uint64) bool {
+	if task.Stopped || (task.Revision != revision && task.Revision != revision+1) {
+		return false
+	}
+	outcome := stateOf(task)
+	return history.reaches(task.ExternalReview, revision, task.DecisionVersion, func(source workflowState) bool {
+		if !source.linked {
+			return false
+		}
+		if task.Revision == revision {
+			return source == outcome
+		}
+		return source.changeHead() == outcome
+	})
+}
+
+// A shortest path between decisions traverses only finitely many states.
+// Bookkeeping edits can fill any unused task revisions without changing a
+// state. No-op observations and artifact writes need no edge in this graph.
+func workflowDistances(start workflowState) map[workflowState]uint64 {
+	costs := map[workflowState]uint64{start: 0}
+	queue := []workflowState{start}
+	for i := 0; i < len(queue); i++ {
+		current := queue[i]
+		visit := func(next workflowState) {
+			if _, seen := costs[next]; !seen {
+				costs[next] = costs[current] + 1
+				queue = append(queue, next)
+			}
+		}
+		if current.linked {
+			visit(current.changeHead())
+		}
+		for step := range workflowSteps {
+			for _, linked := range []bool{false, true} {
+				if next, ok := current.step(step, linked); ok {
+					visit(next)
+				}
+			}
+		}
+	}
+	return costs
+}
+
+type workflowHistory struct {
+	withoutDecisions []map[workflowState]uint64
+	decisions        [64][][]uint64 // entry i represents exactly 2^i decisions
+}
+
+const internalOrigin, externalOrigin = 0, 1
+
+var history = newWorkflowHistory()
+
+func newWorkflowHistory() workflowHistory {
+	anchored := []workflowState{
+		internalOrigin: stateOf(Task{Phase: PhaseBacklog, Status: StatusQueued}),
+		externalOrigin: stateOf(Task{Phase: PhaseQA, Status: StatusQueued, ExternalReview: true, PR: historyPR}),
+	}
+	indices := map[workflowState]int{anchored[internalOrigin]: internalOrigin, anchored[externalOrigin]: externalOrigin}
+	var result workflowHistory
+	var transitions []map[int]uint64
+	for i := 0; i < len(anchored); i++ {
+		distances := workflowDistances(anchored[i])
+		result.withoutDecisions = append(result.withoutDecisions, distances)
+		next := make(map[int]uint64)
+		for source, cost := range distances {
+			// Stop is terminal, so it can only be the visible final operation.
+			for _, action := range []DecisionAction{Release, Repair, RetryQA, ReturnToShaping} {
+				target, ok := source.decide(action, source.planned || action == Release)
+				if !ok {
+					continue
+				}
+				j, known := indices[target]
+				if !known {
+					j = len(anchored)
+					indices[target] = j
+					anchored = append(anchored, target)
+				}
+				if old, ok := next[j]; !ok || cost+1 < old {
+					next[j] = cost + 1
+				}
+			}
+		}
+		transitions = append(transitions, next)
+	}
+	result.decisions[0] = make([][]uint64, len(anchored))
+	for i, row := range transitions {
+		costs := unreachableCosts(len(anchored))
+		for j, cost := range row {
+			costs[j] = cost
+		}
+		result.decisions[0][i] = costs
+	}
+	for i := 1; i < len(result.decisions); i++ {
+		previous := result.decisions[i-1]
+		result.decisions[i] = make([][]uint64, len(anchored))
+		for j, row := range previous {
+			result.decisions[i][j] = workflowCostsAfter(row, previous)
+		}
+	}
+	return result
+}
+
+func unreachableCosts(size int) []uint64 {
+	costs := make([]uint64, size)
+	for i := range costs {
+		costs[i] = math.MaxUint64
+	}
+	return costs
+}
+
+// Use minimum summed revision costs to compose two path segments. A cost
+// of MaxUint64 or more cannot fit in any task's reviewed revision budget.
+func workflowCostsAfter(from []uint64, edges [][]uint64) []uint64 {
+	costs := unreachableCosts(len(from))
+	for i, first := range from {
+		for j, second := range edges[i] {
+			if cost, carry := bits.Add64(first, second, 0); carry == 0 {
+				costs[j] = min(costs[j], cost)
+			}
+		}
+	}
+	return costs
+}
+
+func (graph *workflowHistory) reaches(external bool, revision, count uint64, accepts func(workflowState) bool) bool {
+	if count >= revision || revision == math.MaxUint64 {
+		return false
+	}
+	origin := internalOrigin
+	if external {
+		origin = externalOrigin
+	}
+	costs := unreachableCosts(len(graph.withoutDecisions))
+	costs[origin] = 0
+	for i := 0; count != 0; i, count = i+1, count>>1 {
+		if count&1 != 0 {
+			costs = workflowCostsAfter(costs, graph.decisions[i])
+		}
+	}
+	budget := revision - 1
+	for i, cost := range costs {
+		if cost > budget {
+			continue
+		}
+		for state, tail := range graph.withoutDecisions[i] {
+			if tail <= budget-cost && accepts(state) {
+				return true
+			}
+		}
+	}
+	return false
+}

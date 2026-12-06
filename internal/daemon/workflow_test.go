@@ -162,6 +162,10 @@ func TestWorkflowTaskResultContract(t *testing.T) {
 	}
 	workflowReply(t, workflowStep, build, false, true, startBuild)
 	build.BuildDecisionVersion = build.DecisionVersion
+	// The first release authorized a Build without a PR. Linking a PR as a
+	// Build result consumes that authorization. Repair can authorize the link.
+	workflowReply(t, workflowStep, build, false, true, startBuild)
+	build.DecisionVersion, build.BuildDecisionVersion = 2, 2
 	workflowReply(t, workflowStep, build, true, true, startBuild)
 
 	observe := func(c Client) (tracking.Task, error) {
@@ -169,8 +173,13 @@ func TestWorkflowTaskResultContract(t *testing.T) {
 	}
 	workflowReply(t, prObserve, task, true, true, observe)
 	workflowReply(t, prObserve, build, false, true, observe)
+	build.DecisionVersion, build.BuildDecisionVersion = 1, 1
 	build.Revision = 8
-	workflowReply(t, prObserve, build, true, true, observe)
+	workflowReply(t, prObserve, build, false, true, observe)
+	build.DecisionVersion, build.BuildDecisionVersion, build.Revision = 2, 2, 9
+	workflowReply(t, prObserve, build, true, true, func(c Client) (tracking.Task, error) {
+		return c.UpdatePRRevision(t.Context(), projectOne, workflowTaskID, 9, workflowPR)
+	})
 	for _, patch := range []map[string]any{
 		{"revision": 10}, {"revision": 7}, {"status": "failed"}, {"id": otherTaskID},
 		{"status": "blocked", "stopped": true},

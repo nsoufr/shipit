@@ -108,27 +108,14 @@ func (c Client) CreateExternalReview(ctx context.Context, owner project.ID, draf
 func (c Client) TransitionTask(ctx context.Context, owner project.ID, task tracking.TaskID, revision uint64,
 	step tracking.WorkflowStep, plan tracking.PlanVersion, pr tracking.PRRevision) (tracking.Task, error) {
 	scope := taskScope{projectScope{owner}, task}
-	phase, status, known := step.Destination()
+	_, _, known := step.Destination()
 	if !scope.valid() || revision == 0 || !known || !plan.Valid() || !pr.Valid() ||
 		(step == tracking.ReportBuildReady && pr == (tracking.PRRevision{})) {
 		return tracking.Task{}, tracking.ErrInvalid
 	}
 	valid := func(t tracking.Task) bool {
-		// Reporting a step preserves the decision sequence at the reviewed revision.
-		if !scope.matches(t) || !updatedRevision(revision, t.Revision) || t.Phase != phase || t.Status != status ||
-			t.Plan != plan || t.PR != pr || t.DecisionVersion >= revision {
-			return false
-		}
-		switch step {
-		case tracking.QueueShaping:
-			return t.PR == (tracking.PRRevision{}) && t.DecisionVersion == 0
-		case tracking.StartBuild:
-			return t.BuildDecisionVersion != 0
-		case tracking.ReportBuildReady:
-			return !t.ExternalReview
-		default:
-			return true
-		}
+		return scope.matches(t) && updatedRevision(revision, t.Revision) &&
+			t.Plan == plan && t.PR == pr && t.ReachesStepResult(revision, step)
 	}
 	params := workflowStepParams{taskRevisionParams{scope, revision}, step, plan, pr}
 	return callTracking(ctx, c, workflowStep, params, valid, true)
@@ -141,12 +128,7 @@ func (c Client) UpdatePRRevision(ctx context.Context, owner project.ID, task tra
 		return tracking.Task{}, tracking.ErrInvalid
 	}
 	valid := func(t tracking.Task) bool {
-		if !scope.matches(t) || t.Stopped || t.PR != pr || revision == math.MaxUint64 || t.DecisionVersion >= revision {
-			return false
-		}
-		return t.Revision == revision || (updatedRevision(revision, t.Revision) && t.BuildDecisionVersion == 0 &&
-			(t.Phase == tracking.PhaseShaping || t.Phase == tracking.PhaseBuild ||
-				t.Phase == tracking.PhaseQA && t.Status == tracking.StatusQueued))
+		return scope.matches(t) && t.PR == pr && t.ReachesPRObservationResult(revision)
 	}
 	return callTracking(ctx, c, prObserve, prObservationParams{taskRevisionParams{scope, revision}, pr}, valid, true)
 }
@@ -164,7 +146,7 @@ func (c Client) RecordHumanDecision(ctx context.Context, owner project.ID, task 
 			scope.matchesDecision(d) && d.Version == t.DecisionVersion && d.ReviewedRevision == revision &&
 			d.Action == input.Action && d.Actor == input.Actor && d.Plan == input.Plan &&
 			d.PR == input.PR && t.PR == d.PR && t.UpdatedAt.Equal(d.RecordedAt) && matchesDecisionState(t, d) &&
-			(d.Version > 1 || d.ReachesFirstResult(t))
+			d.ReachesResult(t)
 	}
 	return callTracking(ctx, c, decisionRecord, decisionParams{taskRevisionParams{scope, revision}, input}, valid, true)
 }

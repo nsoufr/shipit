@@ -4,20 +4,26 @@ func (d HumanDecision) input() DecisionInput {
 	return DecisionInput{Action: d.Action, Actor: d.Actor, Plan: d.Plan, PR: d.PR}
 }
 
-func (d HumanDecision) reachableFromCreation(outcome *workflowPosition) bool {
-	start := Task{Phase: PhaseBacklog, Status: StatusQueued}
-	if d.PR != (PRRevision{}) {
-		// No internal task can link a PR before recording its first decision.
-		start.Phase, start.PR, start.ExternalReview = PhaseQA, d.PR, true
-	}
-	return decisionReachable(start, d.input(), d.ReviewedRevision-1, outcome)
+func (d HumanDecision) reachableFromCreation(external bool, outcome *workflowPosition) bool {
+	return history.reaches(external, d.ReviewedRevision, d.Version-1, func(source workflowState) bool {
+		if source.linked != (d.PR != (PRRevision{})) {
+			return false
+		}
+		result, ok := source.decide(d.Action, d.Plan != (PlanVersion{}))
+		return ok && (outcome == nil || result.workflowPosition == *outcome)
+	})
 }
 
 // ReachesFirstResult checks the origin and resulting position of a validated
 // first decision with a returned task.
 func (d HumanDecision) ReachesFirstResult(task Task) bool {
-	return task.ExternalReview == (d.PR != (PRRevision{})) &&
-		d.reachableFromCreation(&workflowPosition{task.Phase, task.Status})
+	return d.Version == 1 && d.ReachesResult(task)
+}
+
+// ReachesResult checks the origin and resulting position of a validated
+// decision receipt whose task and decision subjects already agree.
+func (d HumanDecision) ReachesResult(task Task) bool {
+	return d.reachableFromCreation(task.ExternalReview, &workflowPosition{task.Phase, task.Status})
 }
 
 // ReachableAfter reports whether the reviewed revision of a validated decision
@@ -31,15 +37,12 @@ func (d HumanDecision) ReachableAfter(previous HumanDecision) bool {
 		Plan: previous.Plan, PR: previous.PR,
 		ExternalReview: previous.Plan == (PlanVersion{}),
 	}, previous.input())
-	if start.Phase == PhaseBuild {
-		start.BuildDecisionVersion = previous.Version
-	}
 	// The predecessor itself consumed one revision. Task edits can account for
 	// any additional revisions beyond those required by the workflow.
-	return decisionReachable(start, d.input(), d.ReviewedRevision-previous.ReviewedRevision-1, nil)
+	return decisionReachable(start, d.input(), d.ReviewedRevision-previous.ReviewedRevision-1)
 }
 
-func decisionReachable(start Task, input DecisionInput, budget uint64, outcome *workflowPosition) bool {
+func decisionReachable(start Task, input DecisionInput, budget uint64) bool {
 	// The selected plan and external-review flag cannot change between
 	// decisions. Visit only workflow positions, heads and Build authority.
 	type state struct {
@@ -65,13 +68,7 @@ func decisionReachable(start Task, input DecisionInput, budget uint64, outcome *
 		current := queue[i]
 		task := current.task
 		if task.PR == input.PR && checkDecision(task, input) == nil {
-			if outcome == nil {
-				return true
-			}
-			result := decisionResult(task, input)
-			if *outcome == (workflowPosition{result.Phase, result.Status}) {
-				return true
-			}
+			return true
 		}
 		if current.steps == budget {
 			continue

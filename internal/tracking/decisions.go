@@ -74,10 +74,6 @@ func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRev
 		return Task{}, HumanDecision{}, err
 	}
 	next := decisionResult(task, input)
-	next.DecisionVersion++
-	if input.Action == Release || input.Action == Repair {
-		next.BuildDecisionVersion = next.DecisionVersion
-	}
 	decision := HumanDecision{
 		ProjectID: owner, TaskID: taskID, Version: next.DecisionVersion, ReviewedRevision: task.Revision,
 		Action: input.Action, Actor: input.Actor, Plan: input.Plan, PR: input.PR,
@@ -147,9 +143,11 @@ func checkDecision(task Task, input DecisionInput) error {
 }
 
 func decisionResult(task Task, input DecisionInput) Task {
+	task.DecisionVersion++
 	switch input.Action {
 	case Release, Repair:
 		task.Phase, task.Status, task.Plan = PhaseBuild, StatusQueued, input.Plan
+		task.BuildDecisionVersion = task.DecisionVersion
 	case RetryQA:
 		task.Phase, task.Status = PhaseQA, StatusQueued
 	case ReturnToShaping:
@@ -227,22 +225,7 @@ func (d HumanDecision) Valid() bool {
 		!d.Action.valid() || !validText(d.Actor, "") || !d.Plan.Valid() || !d.PR.Valid() || d.RecordedAt.IsZero() {
 		return false
 	}
-	return d.validSequenceSubjects() && (d.Version > 1 || d.reachableFromCreation(nil))
-}
-
-func (d HumanDecision) validSequenceSubjects() bool {
-	hasPlan := d.Plan != (PlanVersion{})
-	switch d.Action {
-	case Release:
-		// The first release precedes PR linkage. A later release requires a withdrawal.
-		return hasPlan && d.Version != 2 && (d.Version > 1 || d.PR == (PRRevision{}))
-	case Stop:
-		return !hasPlan || d.Version > 1
-	case RetryQA:
-		return d.PR != (PRRevision{}) && (!hasPlan || d.Version > 1)
-	default: // Repair and ReturnToShaping need a plan selected by an earlier release.
-		return hasPlan && d.Version > 1
-	}
+	return d.reachableFromCreation(false, nil) || d.reachableFromCreation(true, nil)
 }
 
 func (l *Local) decisionDecoder(task Task) func(string, string, []byte) (HumanDecision, error) {
