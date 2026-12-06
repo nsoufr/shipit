@@ -3,6 +3,13 @@
 VALIDATION_DIR ?= artifacts/validation/local
 export VALIDATION_DIR
 
+# Export the raw values without recursively expanding Make syntax in the inputs.
+CLI_TEST_COUNT ?= 1
+override CLI_TEST_RUN := $(value CLI_TEST_RUN)
+override CLI_TEST_OVERLAY := $(value CLI_TEST_OVERLAY)
+override CLI_TEST_COUNT := $(value CLI_TEST_COUNT)
+export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
+
 smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos
 isolated := test test-race coverage smoke smoke-service-macos validate test-cli test-cli-race
 checks := build $(filter-out $(isolated),$(smokes)) security lint clean
@@ -108,11 +115,10 @@ clean:
 
 else
 
-.PHONY: compose-config dev-image test-cli-runner
+.PHONY: compose-config dev-image test-cli-runner check-cli-test-count
 compose = env -u COMPOSE_PROJECT_NAME docker compose --env-file /dev/null --file .devcontainer/compose.yaml
 checks-run = $(compose) run --rm --no-deps --pull never -T -e VALIDATION_DIR checks
-cli-tests = bash .devcontainer/cli-tests.sh $@ $(checks-run)
-export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
+cli-tests = bash .devcontainer/cli-tests.sh $@ $(compose)
 
 compose-config:
 	bash .devcontainer/prepare.sh
@@ -145,7 +151,12 @@ coverage: dev-image
 test-cli-runner:
 	bash .devcontainer/cli-runner-test.sh
 
-smoke-service-macos test-cli test-cli-race: dev-image
+check-cli-test-count:
+	@bash .devcontainer/cli-tests.sh check-count
+
+test-cli test-cli-race: check-cli-test-count dev-image
+smoke-service-macos: dev-image
+smoke-service-macos test-cli test-cli-race:
 	$(cli-tests)
 
 smoke:

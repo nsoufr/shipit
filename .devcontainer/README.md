@@ -14,9 +14,20 @@ container. A fresh checks container runs those binaries. This keeps build and
 earlier validation processes from consuming PID numbers used by the synthetic
 launchd fixture, which reports the actual daemon PID subject to Darwin's limit.
 Use `make test-cli` or `make test-cli-race` for focused CLI tests. For example,
-`make test-cli CLI_TEST_RUN='^TestLaunchdCLISmoke$'` runs the smoke in that
-isolation. Set `CLI_TEST_COUNT` for repeated runs or `CLI_TEST_OVERLAY` to the path
-of a Go overlay visible in the checkout.
+`make test-cli CLI_TEST_RUN='^TestLaunchdCLIConflictsPreserveDefinitions$/^edited_file$'`
+runs an individual subtest. Pass a Go overlay visible in the checkout through
+`CLI_TEST_OVERLAY`. Environment and Make command-line assignments both accept
+literal values, including dollar signs in selectors and filenames. Use the
+environment for values that start with whitespace because Make removes leading
+whitespace when it parses a command-line assignment.
+
+`CLI_TEST_COUNT` defaults to 1 and accepts up to ten decimal digits with a
+value from 1 through 2147483647. The compiler runs once. Each repetition runs
+the entire selection in its own test process and fresh Docker PID namespace
+with `-test.count=1`. The runner logs each repetition and returns failure if
+any repetition fails. Interruption stops further repetitions. If Docker
+cannot confirm removal of the active container, the runner reports where it
+retained the staged binaries.
 
 To call Docker Compose directly, first run `make compose-config` in the current
 checkout. Then use `docker compose --env-file /dev/null -f .devcontainer/compose.yaml`

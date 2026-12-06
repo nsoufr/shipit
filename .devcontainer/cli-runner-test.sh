@@ -9,6 +9,11 @@ mkdir "$sandbox/.devcontainer" "$sandbox/bin"
 cp Makefile "$sandbox/"
 cp .devcontainer/{cli-tests,prepare}.sh .devcontainer/compose.yaml.in "$sandbox/.devcontainer/"
 cd "$sandbox"
+cat >> Makefile <<'MAKE'
+
+recursive-focused:
+	$(MAKE) --no-print-directory test-cli
+MAKE
 export PATH="$sandbox/bin:$PATH"
 export RUNNER_JOURNAL="$sandbox/journal"
 unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKELEVEL SHIPIT_DEVCONTAINER
@@ -82,6 +87,9 @@ for target in test-cli test-cli-race; do
     check "$target environment literals" 0 "$expected" \
         env "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" make "$target"
 done
+expected=$(printf 'build\ncompile test-cli <%s>\nrun test-cli <%s> <1>' "$overlay" "$selector")
+check 'recursive Make command-line literals' 0 "$expected" \
+    make recursive-focused "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay"
 
 expected=$(printf '%s\n' 'build' 'compile test-cli <>' \
     "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>")
@@ -93,11 +101,22 @@ for count in '' 0 -1 1.5 1x '+2' '2+2' 2147483648 18446744073709551617 '$(shell 
 done
 check 'invalid environment count before Docker work' 2 '' env 'CLI_TEST_COUNT=bad' make test-cli-race
 
-expected=$(printf '%s\n' 'build' 'checks test-packages' 'compile test <>' 'run test <> <1>' \
-    'checks test-race-packages' 'compile test-race <>' 'run test-race <> <1>' \
-    'checks coverage-packages' 'compile coverage <>' 'run coverage <> <1>' 'checks coverage-combine' \
+expected=$(printf '%s\n' 'build' 'checks --no-print-directory test-packages' 'compile test <>' 'run test <> <1>' \
+    'checks --no-print-directory test-race-packages' 'compile test-race <>' 'run test-race <> <1>' \
+    'checks --no-print-directory coverage-packages' 'compile coverage <>' 'run coverage <> <1>' 'checks --no-print-directory coverage-combine' \
     'compile smoke-service-macos <>' 'run smoke-service-macos <^TestLaunchdCLISmoke$> <1>')
 check 'full CLI gates ignore focused inputs' 0 "$expected" \
     make test test-race coverage smoke-service-macos "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
+
+expected=$(printf '%s\n' 'build' \
+    'checks --no-print-directory smoke-foundation' 'checks --no-print-directory smoke-store' \
+    'checks --no-print-directory smoke-tracking' 'checks --no-print-directory smoke-history' \
+    'checks --no-print-directory smoke-relationships' 'checks --no-print-directory smoke-workflow' \
+    'checks --no-print-directory smoke-daemon' 'checks --no-print-directory smoke-tracking-api' \
+    'checks --no-print-directory smoke-cli' 'checks --no-print-directory smoke-evidence' \
+    'checks --no-print-directory smoke-workflow-cli' 'checks --no-print-directory smoke-service' \
+    'compile smoke-service-macos <>' 'run smoke-service-macos <^TestLaunchdCLISmoke$> <1>')
+check 'recursive smoke ignores focused inputs' 0 "$expected" \
+    make smoke "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
 
 exit "$failures"
