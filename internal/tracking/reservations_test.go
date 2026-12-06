@@ -809,3 +809,139 @@ func TestReservationRejectsLossyTimeInObservedTaskReference(t *testing.T) {
 	assertEqual(t, claimAfter, rawClaim)
 	assertEqual(t, inboxEvents(t, db), before)
 }
+
+func replaceReservationFixtureField(t *testing.T, db *store.Store, claim Reservation, field string, value any) {
+	t.Helper()
+	namespace, key := fixtureClaims+string(claim.ProjectID), string(claim.ID)
+	raw, err := db.Get(namespace, key)
+	require(t, err)
+	var members map[string]json.RawMessage
+	require(t, json.Unmarshal(raw, &members))
+	members[field], err = json.Marshal(value)
+	require(t, err)
+	changed, err := json.Marshal(members)
+	require(t, err)
+	require(t, db.Write([]store.Change{{Namespace: namespace, Key: key, Value: changed}}, []store.NewEvent{{Namespace: "fixture"}}))
+}
+
+func TestReservationRejectsImpossibleExactTaskRevision(t *testing.T) {
+	for _, change := range []string{"later edit", "running", "stopped"} {
+		for _, lifecycle := range []string{"active", "released"} {
+			t.Run(change+"/"+lifecycle, func(t *testing.T) {
+				backend, db := backendFixture(t)
+				owner, unrelated := projectID(1), projectID(2)
+				enableReservations(t, backend, owner)
+				enableReservations(t, backend, unrelated)
+				task, other := createTask(t, backend, owner), createTask(t, backend, unrelated)
+				ledger := backend.Reservations(reservationSettings(t, ""))
+				claim := takeReservation(t, ledger, task)
+				var err error
+				if lifecycle == "released" {
+					claim, err = ledger.Release(owner, claim.ID, claim.Revision, "operator")
+					require(t, err)
+				}
+
+				switch change {
+				case "later edit":
+					later := NewLocal(db, func() time.Time { return fixtureTime.Add(time.Hour) })
+					task, err = later.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Updated subject"})
+				case "running":
+					task, err = backend.TransitionTask(owner, task.ID, task.Revision, QueueShaping, PRRevision{})
+					require(t, err)
+					task, err = backend.TransitionTask(owner, task.ID, task.Revision, StartShaping, PRRevision{})
+				case "stopped":
+					task, _, err = backend.RecordHumanDecision(owner, task.ID, task.Revision, DecisionInput{Action: Stop, Actor: "operator"})
+				}
+				require(t, err)
+				page, err := ledger.List(owner, PageRequest{})
+				require(t, err)
+				assertEqual(t, page.Items, []Reservation{claim})
+
+				replaceReservationFixtureField(t, db, claim, "task_revision", task.Revision)
+				before := inboxEvents(t, db)
+				t.Run("list", func(t *testing.T) {
+					_, err := ledger.List(owner, PageRequest{})
+					assertError(t, err, store.ErrCorrupt)
+				})
+				if lifecycle == "active" {
+					t.Run("lookup", func(t *testing.T) {
+						_, err := ledger.ActiveForTask(owner, task.ID)
+						assertError(t, err, store.ErrCorrupt)
+					})
+					t.Run("unrelated admission", func(t *testing.T) {
+						_, err := ledger.Reserve(unrelated, other.ID, other.Revision)
+						assertError(t, err, store.ErrCorrupt)
+					})
+				}
+				t.Run("release", func(t *testing.T) {
+					_, err := ledger.Release(owner, claim.ID, claim.Revision, "operator")
+					assertError(t, err, store.ErrCorrupt)
+				})
+				assertEqual(t, len(inboxEvents(t, db)), len(before))
+			})
+		}
+	}
+}
+
+func TestReservationRejectsContradictoryObservedLifecycles(t *testing.T) {
+	for _, field := range []string{"released_at", "task_revision"} {
+		t.Run(field, func(t *testing.T) {
+			_, db := backendFixture(t)
+			at := fixtureTime
+			backend := NewLocal(db, func() time.Time { return at })
+			owner := projectID(1)
+			enableReservations(t, backend, owner)
+			task := createTask(t, backend, owner)
+			settings := reservationSettings(t, "")
+			ledger := backend.Reservations(settings)
+			first := takeReservation(t, ledger, task)
+			first, err := ledger.Release(owner, first.ID, first.Revision, "operator")
+			require(t, err)
+			active := takeReservation(t, ledger, task)
+			assertEqual(t, active.TaskRevision, first.TaskRevision)
+			assertEqual(t, active.ReservedAt, first.ReleasedAt)
+
+			at = at.Add(2 * time.Hour)
+			task, err = backend.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Second revision"})
+			require(t, err)
+			intermediateRevision := task.Revision
+			_, err = backend.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Third revision"})
+			require(t, err)
+			takeReservation(t, ledger, createTask(t, backend, owner))
+
+			readOnly := NewLocal(db, func() time.Time {
+				t.Fatal("terminal replay or inspection consulted the clock")
+				return time.Time{}
+			}).Reservations(settings)
+			before := inboxEvents(t, db)
+			replayed, err := readOnly.Release(owner, first.ID, first.Revision, "different actor")
+			require(t, err)
+			assertEqual(t, replayed, first)
+			page, err := readOnly.List(owner, PageRequest{})
+			require(t, err)
+			assertEqual(t, len(page.Items), 3)
+			assertEqual(t, inboxEvents(t, db), before)
+
+			var replacement any = active.ReservedAt.Add(time.Hour)
+			if field == "task_revision" {
+				replacement = intermediateRevision
+			}
+			replaceReservationFixtureField(t, db, first, field, replacement)
+			before = inboxEvents(t, db)
+			t.Run("replay", func(t *testing.T) {
+				_, err := readOnly.Release(owner, first.ID, first.Revision, "different actor")
+				assertError(t, err, store.ErrCorrupt)
+			})
+			t.Run("list", func(t *testing.T) {
+				_, err := readOnly.List(owner, PageRequest{})
+				assertError(t, err, store.ErrCorrupt)
+			})
+			_, err = readOnly.Release(owner, first.ID, 1, "stale actor")
+			assertError(t, err, ErrConflict)
+			got, err := readOnly.ActiveForTask(owner, task.ID)
+			require(t, err)
+			assertEqual(t, got, active)
+			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
+}
