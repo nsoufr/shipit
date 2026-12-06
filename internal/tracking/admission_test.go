@@ -182,6 +182,98 @@ func TestExecutionAdmissionNoSelectionAndErrorsReadNoClock(t *testing.T) {
 	}
 }
 
+func TestExecutionAdmissionChecksObservedReservationLifecycles(t *testing.T) {
+	for _, name := range []string{"excess active claims", "unexplained head time", "intact", "unseen active claim", "unseen release"} {
+		t.Run(name, func(t *testing.T) {
+			local, db := backendFixture(t)
+			owner := projectID(1)
+			enableReservations(t, local, owner)
+			settings := reservationSettings(t, "")
+			ledger := local.Reservations(settings)
+			first := takeReservation(t, ledger, createTask(t, local, owner))
+			second := takeReservation(t, ledger, createTask(t, local, owner))
+			var want error
+			switch name {
+			case "excess active claims":
+				setReservationFixtureHead(t, db, 3, 1)
+				want = store.ErrCorrupt
+			case "unexplained head time":
+				replaceReservationFixtureHeadTime(t, db, fixtureTime.Add(time.Minute))
+				want = store.ErrCorrupt
+			case "unseen active claim", "unseen release":
+				other := projectID(2)
+				enableReservations(t, local, other)
+				later := NewLocal(db, func() time.Time { return fixtureTime.Add(time.Minute) }).Reservations(settings)
+				claim := takeReservation(t, later, createTask(t, local, other))
+				if name == "unseen release" {
+					_, err := later.Release(other, claim.ID, claim.Revision, "operator")
+					require(t, err)
+				}
+			}
+			for _, claim := range []Reservation{first, second} {
+				got, err := ledger.ActiveForTask(owner, claim.TaskID)
+				require(t, err)
+				assertEqual(t, got, claim)
+			}
+			_, err := ledger.List(owner, PageRequest{})
+			if want == nil {
+				require(t, err)
+			} else {
+				assertError(t, err, want)
+			}
+			head, err := db.Get(fixtureHead, "global")
+			require(t, err)
+			before := inboxEvents(t, db)
+			readOnly := NewLocal(db, func() time.Time {
+				t.Fatal("selection without a claim read the clock")
+				return fixtureTime
+			}).Reservations(settings)
+			expectNoAdmission(t, readOnly, owner, nil, want)
+			assertReservationFixtureUnchanged(t, db, head, before)
+		})
+	}
+}
+
+func TestExecutionAdmissionChecksClaimsOnWaitingTasksAcrossPages(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(1)
+	enableReservations(t, local, owner)
+	settings := reservationSettings(t, "")
+	ledger := local.Reservations(settings)
+	rows := make([]store.Change, 0, MaxPageSize+1)
+	var endpoints []Task
+	for i := 1; i <= MaxPageSize+1; i++ {
+		task := Task{ID: TaskID(fmt.Sprintf("%032x", i)), ProjectID: owner, Title: "Waiting fixture",
+			Priority: P4, Revision: 4, Phase: PhaseShaping, Status: StatusWaitingForUser, CreatedAt: fixtureTime, UpdatedAt: fixtureTime}
+		if i == 1 || i == MaxPageSize+1 {
+			task.Revision, task.Phase, task.Status = 1, PhaseBacklog, StatusQueued
+			endpoints = append(endpoints, task)
+		}
+		raw, err := json.Marshal(task)
+		require(t, err)
+		rows = append(rows, store.Change{Namespace: taskNamespace(owner), Key: string(task.ID), Value: raw})
+	}
+	require(t, db.Write(rows, []store.NewEvent{{Namespace: "fixture"}}))
+	for _, task := range endpoints {
+		takeReservation(t, ledger, task)
+		waiting := shape(t, local, task)
+		snapshot, err := local.Eligibility(nil).InspectTask(owner, waiting.ID)
+		require(t, err)
+		assertEqual(t, snapshot.Reason, EligibilityNotQueued)
+	}
+	readOnly := NewLocal(db, func() time.Time {
+		t.Fatal("selection without a claim read the clock")
+		return fixtureTime
+	}).Reservations(settings)
+	expectNoAdmission(t, readOnly, owner, nil, nil)
+	setReservationFixtureHead(t, db, 3, 1)
+	head, err := db.Get(fixtureHead, "global")
+	require(t, err)
+	before := inboxEvents(t, db)
+	expectNoAdmission(t, readOnly, owner, nil, store.ErrCorrupt)
+	assertReservationFixtureUnchanged(t, db, head, before)
+}
+
 func TestExecutionAdmissionWorkflowPositions(t *testing.T) {
 	for _, name := range []string{"Build", "unauthorized Build", "aggregate Build", "internal QA", "superseded internal QA", "external QA", "failed external QA"} {
 		t.Run(name, func(t *testing.T) {
