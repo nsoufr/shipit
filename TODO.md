@@ -13,8 +13,8 @@ States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence an
 | 05 | accepted | Comments and versioned artifacts with provenance |
 | 06 | accepted | Parent/child tasks and acyclic dependencies |
 | 07 | accepted | Phase/status transition and versioned human-decision rules |
-| 08 | implementing | Sole database-owning daemon and restricted local API |
-| 09 | pending | Human/JSON task and project CLI commands |
+| 08 | accepted | Sole database-owning daemon and restricted local API |
+| 09 | implementing | Human/JSON task and project CLI commands (atomic units below) |
 | 10 | pending | Linux user-service lifecycle |
 | 11 | pending | macOS launchd user-service lifecycle |
 | 12 | pending | Actionable inbox, read vs resolved semantics |
@@ -124,4 +124,24 @@ Acceptance: persist workflow phase and status as separate values with an explici
 ## Task 08
 
 Acceptance: introduce a long-lived daemon core that alone owns the existing store and serves a versioned local API over an owned, private Unix socket. Provide a typed health/protocol handshake and Unix-only client boundary, with domain command handlers and CLI wiring in Task 09. Initialize owned runtime storage safely, enforce one owner across processes, reject unsafe paths/collisions, recover an owned stale socket after a crash, and never remove another file or live listener. Handle cancellation, startup/serve errors and graceful shutdown with correct database/socket resource release and bounded requests. Socket permissions and its private directory restrict access; never fall back to TCP or expose arbitrary storage/command execution. Document the same-user trust boundary and protocol/error behavior. Exercise real independent-process ownership, socket round trips, malformed requests, unavailable server, crash/restart and cleanup preservation using synthetic temporary resources. Keep service-manager installation, scheduling, harness execution and remote integrations for later tasks. Add independent daemon smoke while preserving prior six smoke targets. Use TDD, exact 100% production coverage, race checks and gosec.
+
+- Sol candidate `a4a5dab`: full exact-commit validation 1468/1468, seven independent smokes, race and gosec pass with no new suppressions. Explicit canonical paths and same-user directory-stability assumptions documented. Evidence: task-08 `artifacts/validation/08/build/report.md`. Fresh independent Astra review requested.
+- Astra review 1 FINDINGS: overlapping configured directories can create permanent directories at reserved database/lock/socket names, preventing recovery after correcting configuration. Four independent variants reproduced; ordinary nesting and same-directory controls pass. Full gate passes. Evidence: review-08 `artifacts/validation/08/review1/review.md`. Coordinator full gate also passed the same SHA. Separate Sol fix requested.
+- Sol fix `f66e1f2`: pre-mutation component-boundary checks reject exact/case-folded reserved intersections, preserve shared/nested/prefix-sibling layouts and corrected startup. Full exact-commit gate 1476/1476 and unchanged review probes pass, no new suppressions. Evidence: task-08 `artifacts/validation/08/fix1/report.md`. Fresh Astra review requested.
+- Fresh Astra review 2 PASS at `f66e1f24882585bef0238bf52fe972ad6e04ada1`: all reserved-path regressions, corrected retries, independent protocol/deadline controls and full gate pass. Exact coverage 1476/1476, seven smokes/race/gosec pass. Evidence: review-08b `artifacts/validation/08/review2/review.md`. Coordinator full gate on same SHA passed: task-08 `artifacts/validation/08/coordinator-final/validate.log`. Accepted and integrated.
+
+## Task 09
+
+This planned outcome is divided into smaller semantic units without adding product scope. Execute and accept them sequentially using the same fresh Sol/Astra/fix loop before Task 10.
+
+| Unit | State | Outcome |
+|---|---|---|
+| 09a | implementing | Typed project/task operations through the sole-owner daemon transport |
+| 09b | pending | Foreground daemon command and human/JSON project/task CLI |
+| 09c | pending | Comment/artifact transport and CLI with bounded streaming of external content |
+| 09d | pending | Relationship/workflow/decision transport and explicit CLI actions |
+
+### Task 09a
+
+Acceptance: expose the accepted local project/task create/get/update/list operations through typed daemon client/server calls. Reuse the existing tracking semantics and store owner; clients never open bbolt. Keep the health handshake compatible. Define strict bounded protocol payloads, stable error codes and explicit transport/uncertain-write errors; malformed/oversized requests must not mutate state. Preserve original reports, revision conflicts, project/cursor scope and field validation across transport; return typed independent results. Do not automatically retry mutations after a lost response. Requests canceled before dispatch must not begin writes; document that a disconnect after dispatch cannot guarantee rollback. Exercise real Unix-socket round trips, concurrent/stale updates, malformed inputs, lost responses, process ownership and restart. No CLI wiring, comments/artifacts/relationships/workflow endpoints, deletion/archive semantics, scheduler or external integrations in this unit. Extend independent smoke and preserve the seven prior smoke targets. TDD, exact 100% production coverage, race checks and gosec remain mandatory.
 
