@@ -30,8 +30,17 @@ Shipit requires an owned, private regular file and trusted directory
 ancestors. A synchronized staging file is linked into place without
 replacing an existing definition. Repeating an identical installation
 reuses that file and, if already registered, the current registration.
-A foreign, edited, linked or unsafe definition is preserved. A manager
-rejection can leave a published plist with an unregistered status.
+A competing installer can reuse a newly published file after checking its
+ownership, exact bytes and current registration. An owned private file
+with two links gets one fresh check after 50 milliseconds to allow
+staging cleanup. An extra link still present at that check is a conflict.
+A foreign, edited, linked or unsafe definition is preserved.
+
+Each install can send one bootstrap request. After a normal rejection,
+Shipit reports installed only if a fresh observation establishes an exact
+registration and the owned file still has the requested bytes. Installed
+describes the observed state of the service. A manager rejection can leave
+a published plist with an unregistered status.
 Administrative disablement may cause such a rejection. Shipit preserves
 launchd eligibility and approval settings. It uses neither launchd
 enablement nor a login-time launch trigger.
@@ -76,7 +85,8 @@ running daemon, or an observed failure. A fresh manager observation of an
 exited job supersedes its earlier socket proof. A changed live PID leaves
 status pending while start can poll for fresh identity and confirmation.
 Conflicting registrations and unsupported or unreachable managers are
-errors.
+errors. Status can observe a definition published during its initial
+manager query and confirms the registration against the newly read file.
 
 ## Observation and bounds
 

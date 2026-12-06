@@ -17,7 +17,10 @@ import (
 const (
 	launchdReadinessTimeout = 15 * time.Second
 	launchdPollInterval     = 50 * time.Millisecond
+	launchdStageRecheck     = 50 * time.Millisecond
 )
+
+var errLaunchdStageLink = errors.New("launch agent may still have a staging link")
 
 // Launchd binds the agent lifecycle to a local user and the caller's manager.
 // The same adapter can be exercised against an isolated launchctl process.
@@ -75,44 +78,43 @@ func (l Launchd) Run(ctx context.Context, action, dir string, paths DaemonPaths)
 	}
 
 	m := launchdManager{launchctl: l.Command, domain: "gui/" + strconv.Itoa(l.UID), agentPath: filepath.Join(dir, agentFile)}
-	var agent launchAgent
+	var requested launchAgent
 	var expected []byte
 	if action == "install" {
-		agent, expected, err = renderLaunchAgent(m.agentPath, paths)
+		requested, expected, err = renderLaunchAgent(m.agentPath, paths)
 		if err != nil {
 			return result, err
 		}
 	}
-	raw, err := readDefinition(m.agentPath, readOwnedDefinitionData)
+	agent, present, err := m.loadAgent(ctx, expected)
+	if present {
+		result.UnitFile = "present"
+	}
 	if err != nil {
 		return result, err
-	}
-	if raw != nil {
-		result.UnitFile = "present"
-		if action == "install" && !bytes.Equal(raw, expected) {
-			return result, ErrConflict
-		}
-		if action != "install" {
-			agent, err = parseLaunchAgent(m.agentPath, raw)
-			if err != nil {
-				return result, err
-			}
-		}
 	}
 	if err := m.session(ctx, l.UID); err != nil {
 		return result, err
 	}
-	// A generated definition has no ownership until it is published.
-	observed := agent
-	if raw == nil {
-		observed = launchAgent{}
+	before, err := m.observe(ctx, agent)
+	if (action == "install" || action == "status") && (err == errLaunchdListed || !present && err == ErrConflict) {
+		// A parallel install may have published since the original file
+		// lookup or registered between the targeted and full listings.
+		current, found, loadErr := m.loadAgent(ctx, expected)
+		if loadErr != nil {
+			return result, loadErr
+		}
+		if found {
+			result.UnitFile = "present"
+			agent = current
+			before, err = m.observe(ctx, agent)
+		}
 	}
-	before, err := m.observe(ctx, observed)
 	if err != nil {
 		return result, err
 	}
 	if action == "install" {
-		return m.install(ctx, result, before, agent, expected)
+		return m.install(ctx, result, before, requested, expected)
 	}
 	if err := launchdRegistration(&result, before); err != nil {
 		return result, err
@@ -120,30 +122,82 @@ func (l Launchd) Run(ctx context.Context, action, dir string, paths DaemonPaths)
 	return m.lifecycle(ctx, result, before, agent)
 }
 
-func (m launchdManager) install(ctx context.Context, result Result, before launchdJob, agent launchAgent, expected []byte) (Result, error) {
-	if before.registered {
-		result.Status = "installed"
-		return result, nil
+func (m launchdManager) loadAgent(ctx context.Context, expected []byte) (launchAgent, bool, error) {
+	raw, err := readDefinition(m.agentPath, func(file *os.File) ([]byte, error) {
+		return readPrivateDefinitionData(file, errLaunchdStageLink)
+	})
+	if err == errLaunchdStageLink {
+		// Publication briefly gives the file two names. Reopen the
+		// canonical path once, then require strict single-link ownership.
+		timer := time.NewTimer(launchdStageRecheck)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		if err := ctx.Err(); err != nil {
+			return launchAgent{}, false, err
+		}
+		raw, err = readDefinition(m.agentPath, readOwnedDefinitionData)
 	}
+	if raw == nil {
+		return launchAgent{}, false, err
+	}
+	if expected != nil && !bytes.Equal(raw, expected) {
+		return launchAgent{}, true, ErrConflict
+	}
+	agent, err := parseLaunchAgent(m.agentPath, raw)
+	return agent, true, err
+}
+
+func (m launchdManager) install(ctx context.Context, result Result, before launchdJob, agent launchAgent, expected []byte) (Result, error) {
 	if result.UnitFile == "" {
 		published, err := publishUnit(ctx, m.agentPath, expected, writeUnitStage)
 		if published {
 			result.UnitFile = "published"
 		}
+		// The exclusive link can lose even after a valid absence
+		// observation. A plain collision has no staging cleanup error.
+		if err == ErrConflict {
+			_, present, loadErr := m.loadAgent(ctx, expected)
+			if loadErr != nil {
+				return result, loadErr
+			}
+			if present {
+				result.UnitFile = "present"
+				before, err = m.observeRegistration(ctx, agent)
+			}
+		}
 		if err != nil {
 			return result, err
 		}
+	}
+	if before.registered {
+		result.Status = "installed"
+		return result, nil
 	}
 	dispatched, changeErr := m.change(ctx, "bootstrap", m.domain, m.agentPath)
 	if !dispatched || errors.Is(changeErr, ErrUncertain) {
 		return result, changeErr
 	}
-	after, err := m.observe(ctx, agent)
+	after, err := m.observeRegistration(ctx, agent)
 	if err != nil {
 		return result, afterChange(err)
 	}
 	if err := launchdRegistration(&result, after); err != nil {
 		return result, errors.Join(changeErr, err)
+	}
+	if changeErr == ErrManagerCommand {
+		// Another caller can register the same definition before this
+		// bootstrap. Success describes the independently verified state.
+		_, present, err := m.loadAgent(ctx, expected)
+		if err != nil {
+			return result, afterChange(err)
+		}
+		if !present {
+			return result, ErrConflict
+		}
+		changeErr = nil
 	}
 	result.Status = "installed"
 	return result, changeErr

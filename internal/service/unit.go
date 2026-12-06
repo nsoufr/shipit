@@ -192,12 +192,23 @@ func readManagedUnit(file *os.File) ([]byte, error) {
 }
 
 func readOwnedDefinitionData(file *os.File) ([]byte, error) {
+	return readPrivateDefinitionData(file, ErrConflict)
+}
+
+func readPrivateDefinitionData(file *os.File, twoLinkErr error) ([]byte, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return nil, errors.Join(ErrUnitFile, err)
 	}
 	stat := info.Sys().(*syscall.Stat_t)
-	if info.Mode() != 0600 || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 {
+	if info.Mode() != 0600 || int(stat.Uid) != os.Geteuid() {
+		return nil, ErrConflict
+	}
+	switch stat.Nlink {
+	case 1:
+	case 2:
+		return nil, twoLinkErr
+	default:
 		return nil, ErrConflict
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxUnit+1))

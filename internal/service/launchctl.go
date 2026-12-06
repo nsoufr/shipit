@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+var errLaunchdListed = fmt.Errorf("launchd label present in full listing: %w", ErrManagerCommand)
 
 const (
 	// The limit is exclusive in XNU's BSD PID allocator.
@@ -88,6 +91,14 @@ func (m launchdManager) observe(ctx context.Context, agent launchAgent) (launchd
 	}
 }
 
+func (m launchdManager) observeRegistration(ctx context.Context, agent launchAgent) (launchdJob, error) {
+	job, err := m.observe(ctx, agent)
+	if err == errLaunchdListed {
+		return m.observe(ctx, agent)
+	}
+	return job, err
+}
+
 func (m launchdManager) change(ctx context.Context, args ...string) (bool, error) {
 	run := m.call(ctx, jobTimeout, args...)
 	dispatched, err := managerChangeResult(run)
@@ -120,7 +131,7 @@ func absentFromLaunchd(out string) error {
 		lines = rest
 	}
 	if _, found := labels[launchdLabel]; found {
-		return ErrManagerCommand
+		return errLaunchdListed
 	}
 	return nil
 }

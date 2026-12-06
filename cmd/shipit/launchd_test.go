@@ -483,6 +483,317 @@ func TestLaunchdCLIPartialRegistration(t *testing.T) {
 	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "present")
 }
 
+func TestLaunchdCLIReconcilesConcurrentPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		heldCommand  []string
+		different    bool
+	}{
+		{"registered after initial file lookup", "install", []string{"manageruid"}, false},
+		{"published after manager absence", "install", []string{"list"}, false},
+		{"registered between manager queries", "install", []string{"list", macLabel}, false},
+		{"status across first publication", "status", []string{"manageruid"}, false},
+		{"different definition after initial file lookup", "install", []string{"manageruid"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			held := false
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if !held && slices.Equal(args, tc.heldCommand) {
+					held = true
+					if m.args != nil {
+						t.Error("registration was already present when the first caller made its query")
+					}
+					m.mu.Unlock()
+					close(entered)
+					<-release
+					m.mu.Lock()
+					switch {
+					case args[0] == "manageruid":
+						fmt.Fprintln(w, m.host.launchd.UID)
+					case len(args) == 1:
+						fmt.Fprint(w, macListing)
+					default:
+						exitLaunchctl(w, 113)
+					}
+					return true
+				}
+				if m.args != nil && slices.Equal(args, []string{"list"}) {
+					fmt.Fprintf(w, "%s-\t0\t%s\n", macListing, macLabel)
+					return true
+				}
+				return false
+			})
+			first := make(chan cliResult, 1)
+			go func() {
+				if !tc.different {
+					first <- m.call(t.Context(), tc.action)
+					return
+				}
+				args := []string{"--json", "--config-dir", m.f.config + "-different", "--data-dir", m.f.data,
+					"--runtime-dir", m.f.run, "service", "install", "--unit-dir", m.dir}
+				var out, errOut bytes.Buffer
+				code := runForHost(t.Context(), args, &out, &errOut, m.host)
+				first <- cliResult{code: code, out: out.String(), errOut: errOut.String()}
+			}()
+			var winner []byte
+			func() {
+				defer close(release)
+				select {
+				case <-entered:
+				case <-time.After(2 * time.Second):
+					t.Fatal("first caller never reached the manager query")
+				}
+				launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+				var err error
+				winner, err = os.ReadFile(m.path())
+				if err != nil {
+					t.Fatal(err)
+				}
+			}()
+			got := <-first
+			switch {
+			case tc.different:
+				launchdError(t, got, 6, "service_conflict", "conflicting", "")
+			case tc.action == "install":
+				launchdResult(t, got, "install", "installed", "present")
+			default:
+				launchdResult(t, got, "status", "stopped", "present")
+			}
+			launchdResult(t, m.call(t.Context(), "status"), "status", "stopped", "present")
+			saved, err := os.ReadFile(m.path())
+			if err != nil || !bytes.Equal(saved, winner) || m.count("bootstrap") != 1 || m.count("kickstart")+m.count("kill") != 0 {
+				t.Fatalf("overlap changed the winning definition or issued another mutation: %v, %q", err, m.commands)
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIReconcilesConcurrentBootstrap(t *testing.T) {
+	for _, outcome := range []string{"identical winner", "changed file", "missing file", "foreign registration", "malformed confirmation"} {
+		t.Run(outcome, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if args[0] != "bootstrap" {
+					return false
+				}
+				exitLaunchctl(w, 5)
+				return true
+			})
+			launchdError(t, m.call(t.Context(), "install"), 1, "service_manager_command", "unregistered", "published")
+			saved, err := os.ReadFile(m.path())
+			if err != nil {
+				t.Fatal(err)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			held := false
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if held || args[0] != "bootstrap" {
+					return false
+				}
+				held = true
+				m.mu.Unlock()
+				close(entered)
+				<-release
+				m.mu.Lock()
+				exitLaunchctl(w, 5)
+				return true
+			})
+			first := make(chan cliResult, 1)
+			go func() { first <- m.call(t.Context(), "install") }()
+			func() {
+				defer close(release)
+				select {
+				case <-entered:
+				case <-time.After(2 * time.Second):
+					t.Fatal("first caller never dispatched bootstrap")
+				}
+				launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "present")
+				switch outcome {
+				case "changed file":
+					saved = append(saved, []byte("<!-- edited after bootstrap -->\n")...)
+					if err := os.WriteFile(m.path(), saved, 0600); err != nil {
+						t.Fatal(err)
+					}
+				case "missing file":
+					if err := os.Remove(m.path()); err != nil {
+						t.Fatal(err)
+					}
+				case "foreign registration", "malformed confirmation":
+					m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+						if !slices.Equal(args, []string{"list", macLabel}) {
+							return false
+						}
+						if outcome == "foreign registration" {
+							foreign := slices.Clone(m.args)
+							foreign[4] += " foreign"
+							fmt.Fprint(w, legacyLaunchctlJob(foreign, 0, 0))
+						} else {
+							fmt.Fprintln(w, "invalid job output")
+						}
+						return true
+					})
+				}
+			}()
+			got := <-first
+			switch outcome {
+			case "identical winner":
+				launchdResult(t, got, "install", "installed", "present")
+			case "changed file", "missing file", "foreign registration":
+				launchdError(t, got, 6, "service_conflict", "conflicting", "present")
+			case "malformed confirmation":
+				launchdError(t, got, 1, "service_manager_output", "", "present")
+			}
+			data, err := os.ReadFile(m.path())
+			if outcome == "missing file" {
+				if !os.IsNotExist(err) {
+					t.Fatalf("a rejected bootstrap restored the removed file: %v", err)
+				}
+			} else if err != nil || !bytes.Equal(data, saved) {
+				t.Fatalf("competing bootstraps changed the local file: %v", err)
+			}
+			if m.count("bootstrap") != 3 || m.count("kickstart")+m.count("kill") != 0 {
+				t.Fatalf("competing bootstraps retried or issued an unrelated mutation: %q", m.commands)
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIConfirmsRegistrationWithFreshTarget(t *testing.T) {
+	for _, found := range []bool{true, false} {
+		t.Run(fmt.Sprintf("target_available_%t", found), func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			targetQueries := 0
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if m.args == nil {
+					return false
+				}
+				if slices.Equal(args, []string{"list", macLabel}) {
+					targetQueries++
+					if targetQueries == 1 || !found {
+						exitLaunchctl(w, 113)
+						return true
+					}
+				}
+				if slices.Equal(args, []string{"list"}) {
+					fmt.Fprintf(w, "%s-\t0\t%s\n", macListing, macLabel)
+					return true
+				}
+				return false
+			})
+			got := m.call(t.Context(), "install")
+			if found {
+				launchdResult(t, got, "install", "installed", "published")
+			} else {
+				launchdError(t, got, 1, "service_manager_command", "", "published")
+			}
+			m.mu.Lock()
+			queries := targetQueries
+			m.mu.Unlock()
+			if queries != 2 || m.count("bootstrap") != 1 || m.count("kickstart")+m.count("kill") != 0 {
+				t.Fatalf("expected a single target recheck with no mutation retry: %q", m.commands)
+			}
+		})
+	}
+}
+
+type launchdLinkContext struct {
+	context.Context
+	once     sync.Once
+	checking chan struct{}
+	resume   chan struct{}
+}
+
+func (ctx *launchdLinkContext) Done() <-chan struct{} {
+	ctx.once.Do(func() {
+		close(ctx.checking)
+		<-ctx.resume
+	})
+	return ctx.Context.Done()
+}
+
+func TestLaunchdCLIObservesStagedLinkCleanup(t *testing.T) {
+	for _, scenario := range []string{"stage removed", "stage remains", "canceled", "three links", "canonical path replaced"} {
+		t.Run(scenario, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			// This is the actual link state of the shared publisher after it
+			// creates the destination and before it removes the staging name.
+			stage := filepath.Join(m.dir, ".shipit-unit-staged-test")
+			if err := os.Link(m.path(), stage); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "three links" {
+				if err := os.Link(m.path(), stage+"-other"); err != nil {
+					t.Fatal(err)
+				}
+				launchdError(t, m.call(t.Context(), "status"), 6, "service_conflict", "conflicting", "")
+				return
+			}
+			base, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx := &launchdLinkContext{Context: base, checking: make(chan struct{}), resume: make(chan struct{})}
+			type observation struct {
+				result service.Result
+				err    error
+			}
+			result := make(chan observation, 1)
+			go func() {
+				value, err := serviceCommand(ctx, globalOptions{}, m.host, []string{"status", "--unit-dir", m.dir})
+				result <- observation{value.(service.Result), err}
+			}()
+			func() {
+				defer close(ctx.resume)
+				select {
+				case <-ctx.checking:
+				case got := <-result:
+					if scenario == "stage remains" {
+						result <- got
+						return
+					}
+					t.Fatalf("returned before rechecking the staging link: %+v", got)
+				case <-time.After(2 * time.Second):
+					t.Fatal("staging link was never rechecked")
+				}
+				if scenario == "stage removed" {
+					if err := os.Remove(stage); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if scenario == "canceled" {
+					cancel()
+				}
+				if scenario == "canonical path replaced" {
+					if err := os.Remove(m.path()); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(stage, m.path()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}()
+			got := <-result
+			var wantErr error
+			want := service.Result{Action: "status", Unit: macLabel}
+			switch scenario {
+			case "stage removed":
+				want.Status, want.UnitFile = "stopped", "present"
+			case "stage remains", "canonical path replaced":
+				want.Status, wantErr = "conflicting", service.ErrConflict
+			case "canceled":
+				wantErr = context.Canceled
+			}
+			if !errors.Is(got.err, wantErr) || got.result != want {
+				t.Fatalf("got %+v, want %+v and %v", got, want, wantErr)
+			}
+			if m.count("bootstrap") != 1 || m.count("kickstart")+m.count("kill") != 0 {
+				t.Fatalf("a reader mutated launchd: %q", m.commands)
+			}
+		})
+	}
+}
+
 func TestLaunchdCLIConflictsPreserveDefinitions(t *testing.T) {
 	t.Run("edited file", func(t *testing.T) {
 		m := newLaunchctlFixture(t)
