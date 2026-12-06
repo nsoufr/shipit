@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Test the host Make entry points with a disposable checkout and a fake Docker.
+# The fake records actual argv and stores state in the runner's real staging dir.
+sandbox=$(mktemp -d)
+trap 'rm -rf -- "$sandbox"' EXIT
+mkdir "$sandbox/.devcontainer" "$sandbox/bin"
+cp Makefile "$sandbox/"
+cp .devcontainer/{cli-tests,prepare}.sh .devcontainer/compose.yaml.in "$sandbox/.devcontainer/"
+cd "$sandbox"
+export PATH="$sandbox/bin:$PATH"
+export RUNNER_JOURNAL="$sandbox/journal"
+unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKELEVEL SHIPIT_DEVCONTAINER
+unset CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
+
+cat > bin/docker <<'DOCKER'
+#!/usr/bin/env bash
+set -euo pipefail
+while [[ "$1" != build && "$1" != run ]]; do shift; done
+if [[ "$1" == build ]]; then
+    printf 'build\n' >> "$RUNNER_JOURNAL"
+    exit
+fi
+while [[ "$1" != checks ]]; do shift; done
+shift
+if [[ "$1" == make ]]; then
+    printf 'checks %s\n' "${*:2}" >> "$RUNNER_JOURNAL"
+    exit
+fi
+[[ "$1" == bash && "$2" == scripts/cli-test-stage.sh ]]
+shift 2
+stage=${2#/workspace/}
+case "$1" in
+    compile)
+        printf 'compile %s <%s>\n' "$3" "$4" >> "$RUNNER_JOURNAL"
+        touch "$stage/binary"
+        ;;
+    run)
+        [[ -f "$stage/binary" ]]
+        printf 'run %s <%s> <%s>\n' "$3" "$4" "$5" >> "$RUNNER_JOURNAL"
+        printf 'run\n' >> "$stage/runs"
+        if [[ "$4" == "$RUNNER_FAIL_PATTERN" && $(wc -l < "$stage/runs") == 2 ]]; then
+            printf 'intentional execution failure\n' >&2
+            exit 37
+        fi
+        ;;
+    *) exit 90 ;;
+esac
+DOCKER
+chmod +x bin/docker
+export RUNNER_FAIL_PATTERN='^Selected$/^failing_leaf$'
+
+failures=0
+check() {
+    local label=$1 expected_status=$2 expected_journal=$3 actual_status=0 actual_journal
+    shift 3
+    : > "$RUNNER_JOURNAL"
+    rm -f expanded
+    "$@" > output 2>&1 || actual_status=$?
+    actual_journal=$(cat -- "$RUNNER_JOURNAL")
+    if [[ "$actual_status" != "$expected_status" || "$actual_journal" != "$expected_journal" ]]; then
+        printf 'FAIL %s (exit %s, expected %s):\n' "$label" "$actual_status" "$expected_status"
+        diff -u <(printf '%s\n' "$expected_journal") <(printf '%s\n' "$actual_journal") || true
+        cat output
+        failures=1
+    else
+        printf 'PASS %s\n' "$label"
+    fi
+    if compgen -G '.shipit-dev/cli-tests.*' > /dev/null || [[ -e expanded ]]; then
+        printf 'FAIL %s: staged binaries were left behind or Make evaluated an input\n' "$label"
+        failures=1
+    fi
+}
+
+selector='^Selected$/^anchored_leaf$|$(shell touch expanded)'
+overlay='fixture$leaf $(shell touch expanded).json'
+for target in test-cli test-cli-race; do
+    expected=$(printf 'build\ncompile %s <%s>\nrun %s <%s> <1>' "$target" "$overlay" "$target" "$selector")
+    check "$target command-line literals" 0 "$expected" \
+        make "$target" "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay"
+    check "$target environment literals" 0 "$expected" \
+        env "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" make "$target"
+done
+
+expected=$(printf '%s\n' 'build' 'compile test-cli <>' \
+    "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>")
+check 'three independent executions, one compile, middle failure retained' 2 "$expected" \
+    make test-cli 'CLI_TEST_COUNT=0003' "CLI_TEST_RUN=$RUNNER_FAIL_PATTERN"
+
+for count in '' 0 -1 1.5 1x '+2' '2+2' 2147483648 18446744073709551617 '$(shell touch expanded)'; do
+    check "invalid count <$count> before Docker work" 2 '' make test-cli "CLI_TEST_COUNT=$count"
+done
+check 'invalid environment count before Docker work' 2 '' env 'CLI_TEST_COUNT=bad' make test-cli-race
+
+expected=$(printf '%s\n' 'build' 'checks test-packages' 'compile test <>' 'run test <> <1>' \
+    'checks test-race-packages' 'compile test-race <>' 'run test-race <> <1>' \
+    'checks coverage-packages' 'compile coverage <>' 'run coverage <> <1>' 'checks coverage-combine' \
+    'compile smoke-service-macos <>' 'run smoke-service-macos <^TestLaunchdCLISmoke$> <1>')
+check 'full CLI gates ignore focused inputs' 0 "$expected" \
+    make test test-race coverage smoke-service-macos "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
+
+exit "$failures"

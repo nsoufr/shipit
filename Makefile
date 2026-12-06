@@ -108,7 +108,7 @@ clean:
 
 else
 
-.PHONY: compose-config dev-image
+.PHONY: compose-config dev-image test-cli-runner
 compose = env -u COMPOSE_PROJECT_NAME docker compose --env-file /dev/null --file .devcontainer/compose.yaml
 checks-run = $(compose) run --rm --no-deps --pull never -T -e VALIDATION_DIR checks
 cli-tests = bash .devcontainer/cli-tests.sh $@ $(checks-run)
@@ -142,6 +142,9 @@ coverage: dev-image
 	if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
 	$(checks-run) make --no-print-directory coverage-combine
 
+test-cli-runner:
+	bash .devcontainer/cli-runner-test.sh
+
 smoke-service-macos test-cli test-cli-race: dev-image
 	$(cli-tests)
 
@@ -149,6 +152,6 @@ smoke:
 	$(MAKE) --no-print-directory -k $(smokes)
 
 validate:
-	$(MAKE) --no-print-directory -k lint build test test-race coverage $(smokes) security
+	$(MAKE) --no-print-directory -k lint build test-cli-runner test test-race coverage $(smokes) security
 
 endif
