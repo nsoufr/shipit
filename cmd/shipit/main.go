@@ -92,6 +92,9 @@ func command(ctx context.Context, opts *globalOptions, args []string) (any, erro
 		if len(rest) != 0 && (rest[0] == "comment" || rest[0] == "artifact") {
 			return evidenceCommand(ctx, *opts, rest[0], rest[1:])
 		}
+		if len(rest) != 0 && workflowGroups[rest[0]] != "" {
+			return workflowCommand(ctx, *opts, rest[0], rest[1:])
+		}
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "project":
 		return trackingCommand(ctx, *opts, commandName, rest)

@@ -2,6 +2,7 @@ package tracking
 
 import (
 	jsonv2 "encoding/json/v2"
+	"math"
 	"time"
 
 	"github.com/contribyard/shipit/internal/project"
@@ -20,10 +21,15 @@ const (
 
 // DecisionInput carries the exact subjects the caller presented for review.
 type DecisionInput struct {
-	Action DecisionAction
-	Actor  string
-	Plan   PlanVersion
-	PR     PRRevision
+	Action DecisionAction `json:"action"`
+	Actor  string         `json:"actor"`
+	Plan   PlanVersion    `json:"plan,omitzero"`
+	PR     PRRevision     `json:"pr,omitzero"`
+}
+
+// Valid reports whether the decision input fields are well formed.
+func (input DecisionInput) Valid() bool {
+	return input.Action.valid() && validText(input.Actor, "") && input.Plan.Valid() && input.PR.Valid()
 }
 
 type HumanDecision struct {
@@ -41,7 +47,7 @@ type HumanDecision struct {
 // RecordHumanDecision is the only operation that releases or authorizes Build.
 // Its caller is responsible for authenticating an explicit user action.
 func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRevision uint64, input DecisionInput) (Task, HumanDecision, error) {
-	if !input.Action.valid() || !validText(input.Actor, "") || !input.Plan.valid() || !input.PR.valid() {
+	if !input.Valid() {
 		return Task{}, HumanDecision{}, ErrInvalid
 	}
 	task, previous, err := l.readWorkflowTask(owner, taskID, expectedRevision)
@@ -205,16 +211,30 @@ func decisionNamespace(owner project.ID, task TaskID) string {
 	return historyNamespace("decisions", owner, task)
 }
 
+// Valid reports whether the decision has valid record fields and subjects.
+// Checks requiring the owning task or persisted artifact history are separate.
+func (d HumanDecision) Valid() bool {
+	if !d.ProjectID.Valid() || !d.TaskID.Valid() || d.Version == 0 ||
+		d.ReviewedRevision < d.Version || d.ReviewedRevision == math.MaxUint64 ||
+		!d.Action.valid() || !validText(d.Actor, "") || !d.Plan.Valid() || !d.PR.Valid() || d.RecordedAt.IsZero() {
+		return false
+	}
+	switch d.Action {
+	case Stop:
+		return true
+	case RetryQA:
+		return d.PR != (PRRevision{})
+	default:
+		return d.Plan != (PlanVersion{})
+	}
+}
+
 func (l *Local) decisionDecoder(task Task) func(string, string, []byte) (HumanDecision, error) {
 	return func(namespace, key string, value []byte) (HumanDecision, error) {
 		var decision HumanDecision
 		if jsonv2.Unmarshal(value, &decision, jsonv2.RejectUnknownMembers(true)) != nil ||
-			!validID(string(decision.TaskID)) || !decision.ProjectID.Valid() ||
-			decisionNamespace(decision.ProjectID, decision.TaskID) != namespace ||
-			decision.Version == 0 || key != versionKey(decision.Version) || decision.ReviewedRevision < decision.Version ||
-			decision.ReviewedRevision >= task.Revision ||
-			!decision.Action.valid() || !validText(decision.Actor, "") || !decision.Plan.valid() || !decision.PR.valid() ||
-			decision.RecordedAt.IsZero() {
+			!decision.Valid() || decisionNamespace(decision.ProjectID, decision.TaskID) != namespace ||
+			key != versionKey(decision.Version) || decision.ReviewedRevision >= task.Revision {
 			return HumanDecision{}, store.ErrCorrupt
 		}
 		if !task.validDecisionSubjects(decision) {
@@ -246,9 +266,9 @@ func (task Task) validDecisionSubjects(decision HumanDecision) bool {
 	case decision.Action == Stop:
 		return false
 	case decision.Action == RetryQA:
-		return decision.PR != (PRRevision{}) && hasPlan != task.ExternalReview
+		return hasPlan != task.ExternalReview
 	default:
 		// Release, Repair, and ReturnToShaping require an internal plan.
-		return !task.ExternalReview && hasPlan
+		return !task.ExternalReview
 	}
 }

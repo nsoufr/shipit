@@ -94,8 +94,14 @@ var workflowSteps = map[WorkflowStep]struct{ from, to workflowPosition }{
 	ReportQAPass:         {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseShip, StatusWaitingForUser}},
 }
 
+// Destination returns the phase and status reached by a recognized reported step.
+func (s WorkflowStep) Destination() (Phase, Status, bool) {
+	rule, known := workflowSteps[s]
+	return rule.to.phase, rule.to.status, known
+}
+
 func (l *Local) CreateExternalReview(owner project.ID, draft NewTask, pr PRRevision) (Task, error) {
-	if pr == (PRRevision{}) || !pr.valid() {
+	if pr == (PRRevision{}) || !pr.Valid() {
 		return Task{}, ErrInvalid
 	}
 	return l.createTask(owner, draft, Task{Phase: PhaseQA, Status: StatusQueued, ExternalReview: true, PR: pr}, "workflow.external_review_created")
@@ -105,8 +111,22 @@ func (l *Local) CreateExternalReview(owner project.ID, draft NewTask, pr PRRevis
 // a build result can supply the PR head produced by the build. A failure
 // can omit the head to retain the most recently recorded one.
 func (l *Local) TransitionTask(owner project.ID, taskID TaskID, expectedRevision uint64, step WorkflowStep, pr PRRevision) (Task, error) {
+	return l.transitionTask(owner, taskID, expectedRevision, step, pr, nil)
+}
+
+// TransitionTaskForPlan requires the exact plan selected on the reviewed task.
+// For an already-linked PR, a build failure supplies either its reviewed head
+// or the new head reported by the build.
+func (l *Local) TransitionTaskForPlan(owner project.ID, taskID TaskID, expectedRevision uint64, step WorkflowStep, plan PlanVersion, pr PRRevision) (Task, error) {
+	if !plan.Valid() {
+		return Task{}, ErrInvalid
+	}
+	return l.transitionTask(owner, taskID, expectedRevision, step, pr, &plan)
+}
+
+func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision uint64, step WorkflowStep, pr PRRevision, plan *PlanVersion) (Task, error) {
 	rule, ok := workflowSteps[step]
-	if !ok || !pr.valid() || (step == ReportBuildReady && pr == (PRRevision{})) {
+	if !ok || !pr.Valid() || (step == ReportBuildReady && pr == (PRRevision{})) {
 		return Task{}, ErrInvalid
 	}
 	task, previous, err := l.readWorkflowTask(owner, taskID, expectedRevision)
@@ -115,6 +135,9 @@ func (l *Local) TransitionTask(owner project.ID, taskID TaskID, expectedRevision
 	}
 	if task.Stopped || (workflowPosition{task.Phase, task.Status}) != rule.from {
 		return Task{}, ErrTransition
+	}
+	if plan != nil && (*plan != task.Plan || (pr == (PRRevision{}) && task.PR != (PRRevision{}))) {
+		return Task{}, ErrConflict
 	}
 	buildResult := step == ReportBuildReady || step == ReportBuildFailure
 	if buildResult {
@@ -148,7 +171,7 @@ func (l *Local) TransitionTask(owner project.ID, taskID TaskID, expectedRevision
 // UpdatePRRevision records a fresh head for the current pull request. A changed
 // head invalidates Build authority and requeues tasks in QA or Ship.
 func (l *Local) UpdatePRRevision(owner project.ID, taskID TaskID, expectedRevision uint64, pr PRRevision) (Task, error) {
-	if pr == (PRRevision{}) || !pr.valid() {
+	if pr == (PRRevision{}) || !pr.Valid() {
 		return Task{}, ErrInvalid
 	}
 	task, previous, err := l.readWorkflowTask(owner, taskID, expectedRevision)
@@ -253,11 +276,13 @@ func (l *Local) planMetadataConditions(task Task, plan PlanVersion, rawHead []by
 	}, nil
 }
 
-func (p PlanVersion) valid() bool {
+// Valid reports whether the plan is absent or identifies an exact version.
+func (p PlanVersion) Valid() bool {
 	return p == (PlanVersion{}) || (validID(string(p.ArtifactID)) && p.Version != 0)
 }
 
-func (p PRRevision) valid() bool {
+// Valid reports whether the PR is absent or carries a complete subject.
+func (p PRRevision) Valid() bool {
 	return p == (PRRevision{}) || (validPRIdentifier(p.Identity) && validPRIdentifier(p.Revision))
 }
 
@@ -268,7 +293,7 @@ func validPRIdentifier(value string) bool {
 }
 
 func (t Task) validWorkflow() bool {
-	if !t.Plan.valid() || !t.PR.valid() || t.DecisionVersion >= t.Revision ||
+	if !t.Plan.Valid() || !t.PR.Valid() || t.DecisionVersion >= t.Revision ||
 		t.Stopped != (t.Status == StatusBlocked) || (t.Stopped && t.DecisionVersion == 0) {
 		return false
 	}

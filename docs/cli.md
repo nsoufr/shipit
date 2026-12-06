@@ -100,7 +100,7 @@ both modes. A failed command returns a JSON object such as
 | 3 | `unavailable` | The local daemon is unreachable |
 | 4 | `invalid_input`, `request_too_large` | Rejected tracking input |
 | 5 | `not_found` | Record absent in the requested scope |
-| 6 | `conflict` | Project already exists or a revision is stale |
+| 6 | `conflict` | Record already exists or an expected revision, subject or parent differs |
 | 7 | `uncertain_write` | A write may have committed without a usable reply |
 | 130 | `canceled` | Command interrupted without an uncertain write |
 
@@ -171,3 +171,85 @@ as `./-` for a file with that name.
 
 An interrupted or corrupt transfer leaves the requested export destination
 unpublished. A crash can leave a private `.shipit-export-*` staging directory.
+
+## Task relationships
+
+Commands take a project scope and `--task-id ID`. For parent changes, that ID
+identifies the child. For dependency changes, it identifies the task that
+waits on the prerequisite.
+
+| Command | Additional arguments |
+| --- | --- |
+| `task relationship attach` | `--parent-id ID` |
+| `task relationship detach` | `--expected-parent-id ID` |
+| `task relationship reparent` | `--expected-parent-id ID --parent-id ID` |
+| `task relationship add-dependency` | `--prerequisite-id ID` |
+| `task relationship remove-dependency` | `--prerequisite-id ID` |
+| `task relationship get` | |
+
+Every referenced task belongs to the project. A parent change checks the
+expected parent when the desired link state differs from the current one.
+Attach expects an unattached child. An operation whose desired link state
+already holds succeeds without changing the graph or writing an audit event.
+An accepted write acknowledges the requested action and IDs.
+Get returns the current parent, children, prerequisites and dependents from
+one graph read. The task revision remains independent of graph edits.
+Completion cycles across parent links and dependencies return `cycle`
+with exit code 4.
+
+## Task workflow
+
+| Command | Arguments beyond project scope |
+| --- | --- |
+| `task workflow create-external-review` | `--title TITLE --pr-id ID --pr-head HEAD`, optional `--original-report TEXT`, `--priority N`, and repeated `--label LABEL` |
+| `task workflow observe-pr` | `--task-id ID --revision N --pr-id ID --pr-head HEAD` |
+| `task workflow step` | `--task-id ID --revision N --step STEP`, with exact plan and PR subjects when applicable |
+
+Use `--plan-artifact-id ID --plan-version N` for a task with a selected
+plan. Use `--pr-id ID --pr-head HEAD` for a linked PR. Each pair must be
+supplied together. For `build_ready`, supply the draft PR and head produced
+by the build. For `build_failed`, supply the linked PR and its head if the
+task has a link, or supply a newly known link and head from the build.
+An unchanged PR head observation keeps the same task revision. A changed
+head advances the revision and invalidates any outstanding Build authority.
+These commands record local PR identifiers supplied by the caller.
+Provider verification and URL intake are future operations.
+
+Supported steps are `shaping_queued`, `shaping_started`, `shaping_waiting`,
+`build_started`, `build_failed`, `build_ready`, `qa_started`,
+`qa_findings`, `qa_incomplete`, and `qa_passed`. The
+[workflow matrix](workflow.md) specifies the eligible state and result.
+A forbidden state returns `transition` with exit code 4. A changed reviewed
+revision or subject returns `conflict` with exit code 6. Outcome reporting
+records the supplied step. The caller verifies the evidence for it.
+
+## Human decisions
+
+| Command | Additional arguments beyond project scope and `--task-id ID` |
+| --- | --- |
+| `task decision release` | `--revision N --actor LABEL --plan-artifact-id ID --plan-version N`, plus a linked PR subject when applicable |
+| `task decision repair` | `--revision N --actor LABEL`, with the current plan and any linked PR subject |
+| `task decision retry-qa` | `--revision N --actor LABEL`, with the linked PR subject and the current plan for an internal task |
+| `task decision return-to-shaping` | `--revision N --actor LABEL`, with the selected plan and any linked PR subject |
+| `task decision stop` | `--revision N --actor LABEL`, with any selected plan and linked PR subject |
+| `task decision get` | `--version N` |
+| `task decision list` | Optional `--limit N` and `--cursor CURSOR` |
+
+A user runs a decision command after inspecting the task and reviewing
+the exact artifact version and PR head involved. `task artifact export`
+retrieves the verified content of a specific plan version. Release selects
+the artifact's current version. Return to shaping and stop withdraw
+authority from the selected version even if its artifact has since been
+appended. Supply that selected version. The CLI submits the supplied
+revision and subjects once. It never substitutes a newer plan or head.
+A decision result contains the committed `task` and immutable `decision`
+from the same transaction. History lists from oldest to newest using
+task-scoped continuation cursors. Get retrieves one decision by sequence
+version.
+
+The local socket is restricted to the daemon's user. Any process running
+as that user can invoke these operations. The actor label is stored for
+audit and carries no proof of identity or human involvement. Invoke
+decision commands only for explicit human choices through a trusted
+path. Task reports, artifact provenance, and agent outcomes do not
+authorize decisions.

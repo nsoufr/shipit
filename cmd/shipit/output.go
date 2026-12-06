@@ -76,10 +76,14 @@ func diagnose(err error) problem {
 		return problem{"response_too_large", "The result exceeds the local daemon's size limit. For a list, use a smaller --limit.", 1}
 	case errors.Is(err, tracking.ErrInvalid):
 		return problem{"invalid_input", "The tracking operation contains invalid input.", 4}
+	case errors.Is(err, tracking.ErrCycle):
+		return problem{"cycle", "The relationship would create a completion cycle.", 4}
+	case errors.Is(err, tracking.ErrTransition):
+		return problem{"transition", "The task's current workflow state does not allow that operation.", 4}
 	case errors.Is(err, tracking.ErrNotFound):
 		return problem{"not_found", "The requested record was not found in this scope.", 5}
 	case errors.Is(err, tracking.ErrConflict):
-		return problem{"conflict", "The record already exists or its revision has changed. Read the current record.", 6}
+		return problem{"conflict", "The record already exists or its expected revision, subject or parent differs. Read the current record.", 6}
 	case errors.Is(err, config.ErrInvalid), errors.Is(err, config.ErrRead), errors.Is(err, config.ErrHome), errors.Is(err, config.ErrPath):
 		return problem{"configuration_error", "Unable to resolve or read Shipit configuration. Check the selected directories and config.json.", 1}
 	case errors.Is(err, project.ErrPath), errors.Is(err, project.ErrGitUnavailable),
@@ -167,6 +171,17 @@ func humanResult(value any) string {
 		return formatArtifact(result)
 	case tracking.Page[tracking.ArtifactVersion]:
 		return formatPage(result, formatArtifact)
+	case daemon.RelationshipChange:
+		return formatRelationshipChange(result)
+	case daemon.RelationshipSnapshot:
+		return fmt.Sprintf("Relationships for task %s (project %s)\n  Parent: %s\n  Children: %v\n  Prerequisites: %v\n  Dependents: %v\n",
+			result.TaskID, result.ProjectID, result.ParentID, result.ChildIDs, result.DependencyIDs, result.DependentIDs)
+	case daemon.DecisionReceipt:
+		return formatTask(result.Task) + formatDecision(result.Decision)
+	case tracking.HumanDecision:
+		return formatDecision(result)
+	case tracking.Page[tracking.HumanDecision]:
+		return formatPage(result, formatDecision)
 	case exportedArtifact:
 		return formatArtifact(result.ArtifactVersion) + fmt.Sprintf("Exported to %q\n", result.Path)
 	default: // The foreground daemon returns only after shutdown.
@@ -179,8 +194,41 @@ func formatProject(p tracking.Project) string {
 }
 
 func formatTask(t tracking.Task) string {
-	return fmt.Sprintf("Task %s (project %s, revision %d)\n  Title: %q\n  Description: %q\n  Original report: %q\n  Priority: P%d\n  Labels: %q\n  Phase: %s\n  Status: %s\n",
+	text := fmt.Sprintf("Task %s (project %s, revision %d)\n  Title: %q\n  Description: %q\n  Original report: %q\n  Priority: P%d\n  Labels: %q\n  Phase: %s\n  Status: %s\n",
 		t.ID, t.ProjectID, t.Revision, t.Title, t.Description, t.OriginalReport, t.Priority, t.Labels, t.Phase, t.Status)
+	return text + formatSubjects(t.Plan, t.PR)
+}
+
+func formatRelationshipChange(change daemon.RelationshipChange) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Task %s (project %s) accepted %s\n", change.TaskID, change.ProjectID, change.Action)
+	if change.ParentID != "" {
+		fmt.Fprintf(&b, "  Parent: %s\n", change.ParentID)
+	}
+	if change.ExpectedParentID != "" {
+		fmt.Fprintf(&b, "  Expected parent: %s\n", change.ExpectedParentID)
+	}
+	if change.PrerequisiteID != "" {
+		fmt.Fprintf(&b, "  Prerequisite: %s\n", change.PrerequisiteID)
+	}
+	return b.String()
+}
+
+func formatDecision(d tracking.HumanDecision) string {
+	return fmt.Sprintf("Decision %d (task %s, project %s)\n  Action: %s\n  Actor: %q\n  Reviewed revision: %d\n  Recorded: %s\n",
+		d.Version, d.TaskID, d.ProjectID, d.Action, d.Actor, d.ReviewedRevision, d.RecordedAt.Format(time.RFC3339Nano)) +
+		formatSubjects(d.Plan, d.PR)
+}
+
+func formatSubjects(plan tracking.PlanVersion, pr tracking.PRRevision) string {
+	var b strings.Builder
+	if plan != (tracking.PlanVersion{}) {
+		fmt.Fprintf(&b, "  Plan: %s (version %d)\n", plan.ArtifactID, plan.Version)
+	}
+	if pr != (tracking.PRRevision{}) {
+		fmt.Fprintf(&b, "  PR: %q (head %q)\n", pr.Identity, pr.Revision)
+	}
+	return b.String()
 }
 
 func formatComment(c tracking.Comment) string {

@@ -334,3 +334,44 @@ func TestWorkflowDecisionPagesTrackCommittedSequence(t *testing.T) {
 	_, err = local.ListTaskDecisions(owner, task.ID, PageRequest{Limit: MaxPageSize + 1})
 	assertError(t, err, ErrInvalid)
 }
+
+func TestExplicitWorkflowSubjectsPreserveLocalTransitionContract(t *testing.T) {
+	local, db, artifacts, owner, task := workflowFixture(t)
+	task = shape(t, local, task)
+	plan := planArtifact(t, artifacts, task)
+	task, _ = decide(t, local, task, Release, plan)
+	events, err := db.Events(0, 100)
+	require(t, err)
+	for _, tc := range []struct {
+		plan PlanVersion
+		err  error
+	}{
+		{PlanVersion{ArtifactID: plan.ArtifactID}, ErrInvalid},
+		{PlanVersion{ArtifactID: plan.ArtifactID, Version: plan.Version + 1}, ErrConflict},
+		{PlanVersion{}, ErrConflict},
+	} {
+		got, err := local.TransitionTaskForPlan(owner, task.ID, task.Revision, StartBuild, tc.plan, PRRevision{})
+		assertError(t, err, tc.err)
+		assertEqual(t, got, Task{})
+	}
+	current, err := local.GetTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, current, task)
+	currentEvents, err := db.Events(0, 100)
+	require(t, err)
+	assertEqual(t, currentEvents, events)
+
+	task, err = local.TransitionTaskForPlan(owner, task.ID, task.Revision, StartBuild, plan, PRRevision{})
+	require(t, err)
+	pr := PRRevision{Identity: "repo#1", Revision: "one"}
+	task, err = local.TransitionTaskForPlan(owner, task.ID, task.Revision, ReportBuildFailure, plan, pr)
+	require(t, err)
+	task, _ = decide(t, local, task, Repair, plan)
+	task, err = local.TransitionTaskForPlan(owner, task.ID, task.Revision, StartBuild, plan, pr)
+	require(t, err)
+	_, err = local.TransitionTaskForPlan(owner, task.ID, task.Revision, ReportBuildFailure, plan, PRRevision{})
+	assertError(t, err, ErrConflict)
+	next := advance(t, local, task, ReportBuildFailure, PRRevision{})
+	assertEqual(t, next.PR, pr)
+	assertEqual(t, next.Status, StatusFailed)
+}

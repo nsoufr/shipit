@@ -28,6 +28,11 @@ existing identities.
 | `ReportQAIncomplete` | QA/running | QA/failed | Exact current PR head and the current plan when present |
 | `ReportQAPass` | QA/running | Ship/waiting for user | Exact current PR head and the current plan when present |
 
+Daemon and CLI step reporting requires the exact selected plan and linked PR
+when present. In-process callers of the original local transition method
+supply the PR alone. A Build failure reported through the daemon includes
+the linked PR if there is one or the newly known PR from the build.
+
 QA reports preserve their distinct outcomes in the audit stream. Ship waits
 for the user's merge action or an external merge. Delivery depends on
 deployment confirmation. TAD monitors delivered changes independently.
@@ -55,11 +60,13 @@ A stopped task rejects automatic workflow changes and further decisions.
 External-review tasks can be retried in QA or stopped. A new external PR
 head can requeue QA for the new subject while the task is active.
 
-`RecordHumanDecision` requires an explicit user action. The adapter calling
-it must authenticate the user and restrict the operation to the trusted
-human decision path. Actor is caller-provided audit metadata. Artifact
-provenance, agent output, and automated outcomes provide no authority to
-call it. The caller also verifies the evidence supporting a reported step.
+`RecordHumanDecision` requires an explicit user action through a trusted
+decision path. The local daemon socket uses filesystem permissions to
+restrict access to the daemon's user. A same-user process can invoke the
+operation. Actor is caller-provided audit metadata and carries no proof
+of human invocation. Artifact provenance, agent output, and automated
+outcomes provide no authority to call it. The caller also verifies the
+evidence supporting a reported step.
 
 A release designates an existing artifact at its latest committed version
 as the plan. That artifact belongs to the same project and task. The

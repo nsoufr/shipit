@@ -51,6 +51,8 @@ const (
 	codeInvalidInput       errorCode = "invalid_input"
 	codeNotFound           errorCode = "not_found"
 	codeConflict           errorCode = "conflict"
+	codeCycle              errorCode = "cycle"
+	codeTransition         errorCode = "transition"
 	codeCorruptStore       errorCode = "corrupt_store"
 	codeInvalidTransfer    errorCode = "invalid_transfer"
 	codeArtifactTooLarge   errorCode = "artifact_too_large"
@@ -67,6 +69,8 @@ var remoteErrors = map[errorCode]error{
 	codeInvalidInput:       tracking.ErrInvalid,
 	codeNotFound:           tracking.ErrNotFound,
 	codeConflict:           tracking.ErrConflict,
+	codeCycle:              tracking.ErrCycle,
+	codeTransition:         tracking.ErrTransition,
 	codeCorruptStore:       store.ErrCorrupt,
 	codeInvalidTransfer:    ErrInvalidTransfer,
 	codeArtifactTooLarge:   ErrArtifactTooLarge,
@@ -143,7 +147,9 @@ func trackingPrefix(prefix []byte) bool {
 			}
 			switch method.String() {
 			case projectCreate, projectGet, projectUpdate, projectList, taskCreate, taskGet, taskUpdate, taskList,
-				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport:
+				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
+				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
+				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
 				return true
 			default:
 				return false
@@ -240,6 +246,10 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (
 		return track(ctx, req.Params, func(p taskPage) (tracking.Page[tracking.Task], error) {
 			return local.ListTasks(p.ProjectID, p.PageRequest)
 		})
+	case relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet:
+		return dispatchRelationship(ctx, local, req)
+	case externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
+		return dispatchWorkflow(ctx, local, req)
 	default:
 		return dispatchComments(ctx, local, req)
 	}
@@ -257,8 +267,10 @@ func track[P, R any](ctx context.Context, raw jsontext.Value, execute func(P) (R
 	return resultOrError(result, err)
 }
 
+var paramDecoders = json.JoinUnmarshalers(json.UnmarshalFunc(decodeEvidenceProvenance), workflowSubjectDecoders)
+
 func decodeParams(raw jsontext.Value, params any) bool {
-	return validParams(raw) && json.Unmarshal(raw, params, json.RejectUnknownMembers(true), evidenceProvenanceDecoder) == nil
+	return validParams(raw) && json.Unmarshal(raw, params, json.RejectUnknownMembers(true), json.WithUnmarshalers(paramDecoders)) == nil
 }
 
 func resultOrError(result any, err error) (any, errorCode) {
@@ -271,6 +283,10 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeNotFound
 	case errors.Is(err, tracking.ErrConflict):
 		return nil, codeConflict
+	case errors.Is(err, tracking.ErrCycle):
+		return nil, codeCycle
+	case errors.Is(err, tracking.ErrTransition):
+		return nil, codeTransition
 	case errors.Is(err, store.ErrCorrupt):
 		return nil, codeCorruptStore
 	case errors.Is(err, ErrInvalidTransfer):
@@ -285,6 +301,10 @@ func resultOrError(result any, err error) (any, errorCode) {
 }
 
 func validParams(raw jsontext.Value) bool {
+	return validObject(raw, "")
+}
+
+func validObject(raw jsontext.Value, nullable string) bool {
 	if raw.Kind() != '{' {
 		return false
 	}
@@ -294,8 +314,9 @@ func validParams(raw jsontext.Value) bool {
 	decoder := jsontext.NewDecoder(bytes.NewReader(raw))
 	_, _ = decoder.ReadToken()
 	for decoder.PeekKind() == '"' {
-		_, _ = decoder.ReadToken()
-		if decoder.PeekKind() == 'n' {
+		name, _ := decoder.ReadToken()
+		isNullable := name.String() == nullable
+		if decoder.PeekKind() == 'n' && !isNullable {
 			return false
 		}
 		_, _ = decoder.ReadValue()
@@ -311,6 +332,10 @@ var recordResultDecoders = json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodeCommentResult),
 	json.UnmarshalFunc(decodeArtifactResult),
 	json.UnmarshalFunc(decodeEvidenceProvenance),
+	json.UnmarshalFunc(decodeHumanDecision),
+	json.UnmarshalFunc(decodeDecisionReceipt),
+	json.UnmarshalFunc(decodeRelationshipChange),
+	json.UnmarshalFunc(decodeRelationshipSnapshot),
 )
 
 var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(
@@ -319,6 +344,7 @@ var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodePageResult[tracking.Task]),
 	json.UnmarshalFunc(decodePageResult[tracking.Comment]),
 	json.UnmarshalFunc(decodePageResult[tracking.ArtifactVersion]),
+	json.UnmarshalFunc(decodePageResult[tracking.HumanDecision]),
 ))
 
 func decodeProjectResult(data []byte, project *tracking.Project) error {
@@ -349,8 +375,9 @@ func decodeTaskResult(data []byte, task *tracking.Task) error {
 		Labels         jsontext.Value `json:"labels"`
 		UpdatedAt      *time.Time     `json:"updated_at"`
 	}
-	if err := json.Unmarshal(data, &reply, json.RejectUnknownMembers(true)); err != nil {
-		return err
+	if !validObject(jsontext.Value(data), "labels") ||
+		json.Unmarshal(data, &reply, json.RejectUnknownMembers(true), json.WithUnmarshalers(workflowSubjectDecoders)) != nil {
+		return ErrProtocol
 	}
 	if reply.Description == nil || reply.OriginalReport == nil || reply.Labels == nil || reply.UpdatedAt == nil ||
 		json.Unmarshal(reply.Labels, &reply.taskFields.Labels) != nil {
