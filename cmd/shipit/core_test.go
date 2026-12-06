@@ -51,7 +51,8 @@ func newCLIFixture(t *testing.T) cliFixture {
 
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	path, err := os.MkdirTemp("", "shipit-cli-")
+	// The canonical macOS TMPDIR can be too long for the nested XDG socket.
+	path, err := os.MkdirTemp("/tmp", "shipit-cli-")
 	if err != nil {
 		t.Fatal(err)
 	}
