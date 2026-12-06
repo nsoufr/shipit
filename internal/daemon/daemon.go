@@ -42,6 +42,13 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if !validPath(cfg.DataDir) {
 		return ErrUnsafePath
 	}
+	dbPath := cfg.DataDir + "/" + dbName
+	if atOrBelowReservedPath(cfg.RuntimeDir, dbPath) ||
+		atOrBelowReservedPath(cfg.RuntimeDir, store.OwnershipLockPath(dbPath)) ||
+		atOrBelowReservedPath(cfg.DataDir, path) ||
+		atOrBelowReservedPath(cfg.DataDir, cfg.RuntimeDir+"/"+lockName) {
+		return fmt.Errorf("%w: configured directory intersects a reserved file", ErrUnsafePath)
+	}
 	if err := ownedDirectory(cfg.RuntimeDir, true, true); err != nil {
 		return fmt.Errorf("daemon runtime directory: %w", err)
 	}
@@ -54,7 +61,7 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if err := ownedDirectory(cfg.DataDir, true, false); err != nil {
 		return fmt.Errorf("daemon data directory: %w", err)
 	}
-	db, err := store.Open(cfg.DataDir + "/" + dbName)
+	db, err := store.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("open daemon store: %w", err)
 	}

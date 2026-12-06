@@ -20,6 +20,11 @@ const lockSuffix = ".lock"
 const stagePrefix = ".shipit-store-"
 const fileMode = 0600
 
+// OwnershipLockPath returns the file reserved for a database's ownership lock.
+func OwnershipLockPath(databasePath string) string {
+	return databasePath + lockSuffix
+}
+
 type location struct {
 	dir  *os.File
 	name string
@@ -96,7 +101,7 @@ func lockFile(file *os.File, mode int) error {
 }
 
 func (p location) lockOwner() (*os.File, error) {
-	file, _, err := p.openPrivate(p.name+lockSuffix, os.O_RDWR|os.O_CREATE)
+	file, _, err := p.openPrivate(OwnershipLockPath(p.name), os.O_RDWR|os.O_CREATE)
 	if err != nil {
 		return nil, err
 	}

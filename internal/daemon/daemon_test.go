@@ -224,3 +224,72 @@ func TestUnsafePathsAndPreservation(t *testing.T) {
 		check(t, conn.Close())
 	})
 }
+
+func TestReservedPathsRejectConflictingDirectoriesWithoutMutation(t *testing.T) {
+	for _, reserved := range []struct {
+		name      string
+		inRuntime bool
+	}{
+		{"shipit.db", false},
+		{"shipit.db.lock", false},
+		{"shipit.sock", true},
+		{"shipit.lock", true},
+	} {
+		for _, suffix := range []string{"", "one/two"} {
+			base := "data"
+			if reserved.inRuntime {
+				base = "run"
+			}
+			for _, conflict := range []string{
+				filepath.Join(base, reserved.name, suffix),
+				filepath.Join(strings.ToUpper(base), strings.ToUpper(reserved.name), suffix),
+			} {
+				t.Run(conflict, func(t *testing.T) {
+					cfg := layout(t)
+					root := filepath.Dir(cfg.DataDir)
+					bad := cfg
+					if reserved.inRuntime {
+						bad.DataDir = filepath.Join(root, conflict)
+					} else {
+						bad.RuntimeDir = filepath.Join(root, conflict)
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					if err := Run(ctx, bad); !errors.Is(err, ErrUnsafePath) {
+						t.Errorf("conflicting paths returned %v, want %v", err, ErrUnsafePath)
+					}
+					entries, err := os.ReadDir(root)
+					check(t, err)
+					if len(entries) != 0 {
+						t.Errorf("conflicting paths created entries: %v", entries)
+					}
+					cancelDaemon, result := start(t, cfg)
+					cancelDaemon()
+					stopped(t, result)
+				})
+			}
+		}
+	}
+}
+
+func TestReservedPathsAllowOrdinaryDirectoryNesting(t *testing.T) {
+	for _, tt := range []struct{ data, runtime string }{
+		{"shared", "shared"},
+		{"data", "data/run"},
+		{"run/data", "run"},
+		{"data", "data/shipit.db-other"},
+		{"data", "data/shipit.db.lock-other"},
+		{"run/shipit.sock-other", "run"},
+		{"run/shipit.lock-other", "run"},
+		{"data", "data/SHIPIT.DB-other"},
+		{"run/SHIPIT.SOCK-other", "run"},
+	} {
+		t.Run(tt.data+"+"+tt.runtime, func(t *testing.T) {
+			root := filepath.Dir(layout(t).DataDir)
+			cfg := Config{DataDir: filepath.Join(root, tt.data), RuntimeDir: filepath.Join(root, tt.runtime)}
+			cancel, result := start(t, cfg)
+			cancel()
+			stopped(t, result)
+		})
+	}
+}

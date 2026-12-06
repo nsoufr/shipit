@@ -29,6 +29,17 @@ func validPath(path string) bool {
 	return filepath.IsAbs(path) && path != "/" && path == filepath.Clean(path) && !strings.ContainsRune(path, 0)
 }
 
+// Check full path components and reserve case variants for filesystems that
+// may treat them as aliases. Both paths have already been validated as absolute.
+func atOrBelowReservedPath(path, reserved string) bool {
+	for ; path != "/"; path = filepath.Dir(path) {
+		if strings.EqualFold(path, reserved) {
+			return true
+		}
+	}
+	return false
+}
+
 func socketPath(dir string) (string, error) {
 	path := dir + "/" + socketName
 	if !validPath(dir) || len(path) > maxSocketPath {

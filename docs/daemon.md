@@ -15,6 +15,12 @@ Ancestors must be owned by the effective user or root. Shared writable ancestors
 must have the sticky bit, which protects entries owned by the effective user.
 The complete socket path is limited to 103 bytes for macOS and Linux.
 
+The data and runtime directories may share a path or be nested. Startup rejects
+a directory at or beneath any of the other directory's reserved filenames
+(`shipit.db`, `shipit.db.lock`, `shipit.sock`, and `shipit.lock`)
+before creating any filesystem entries. This comparison ignores case so the
+same configuration rules apply on case-sensitive and case-insensitive volumes.
+
 The daemon holds an exclusive flock on the private `RuntimeDir/shipit.lock`
 file and holds the store's existing ownership lock. The runtime lock protects
 one endpoint from daemons configured with different data directories. Store
