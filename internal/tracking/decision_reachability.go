@@ -4,14 +4,13 @@ func (d HumanDecision) input() DecisionInput {
 	return DecisionInput{Action: d.Action, Actor: d.Actor, Plan: d.Plan, PR: d.PR}
 }
 
-func (d HumanDecision) reachableFromCreation(external bool, task *Task) bool {
-	needsEdit := task != nil && task.Description != task.OriginalReport
+func (d HumanDecision) reachableFromCreation(external, needsEdit bool, accepts func(workflowState) bool) bool {
 	return history.reaches(external, d.ReviewedRevision, d.Version-1, needsEdit, func(source workflowState) bool {
 		if source.linked != (d.PR != (PRRevision{})) {
 			return false
 		}
 		result, ok := source.decide(d.Action, d.Plan != (PlanVersion{}))
-		return ok && (task == nil || result.phase == task.Phase && result.status == task.Status)
+		return ok && (accepts == nil || accepts(result))
 	})
 }
 
@@ -24,14 +23,47 @@ func (d HumanDecision) ReachesFirstResult(task Task) bool {
 // ReachesResult checks the origin and resulting position of a validated
 // decision receipt whose task and decision subjects already agree.
 func (d HumanDecision) ReachesResult(task Task) bool {
-	return d.reachableFromCreation(task.ExternalReview, &task)
+	return d.reachableFromCreation(task.ExternalReview, task.Description != task.OriginalReport, func(result workflowState) bool {
+		return result.phase == task.Phase && result.status == task.Status
+	})
+}
+
+// reachesCurrentTask validates the latest decision against its materialized
+// task. Both rows and the reviewed revision have already been validated.
+func (d HumanDecision) reachesCurrentTask(task Task) bool {
+	remaining := task.Revision - d.ReviewedRevision - 1
+	if d.RecordedAt.Before(task.CreatedAt) || d.RecordedAt.After(task.UpdatedAt) ||
+		remaining == 0 && !d.RecordedAt.Equal(task.UpdatedAt) {
+		return false
+	}
+
+	canReach := func(editBefore bool, budget uint64) bool {
+		return d.reachableFromCreation(task.ExternalReview, editBefore, func(result workflowState) bool {
+			start := result.task()
+			start.PR, start.Stopped = d.PR, d.Action == Stop
+			if result.planned {
+				start.Plan = d.Plan
+			}
+			if result.authorized {
+				start.BuildDecisionVersion = d.Version
+			}
+			return start.Plan == task.Plan && workflowReachesWithoutDecision(start, task.PR, budget, func(reached Task) bool {
+				return reached.Phase == task.Phase && reached.Status == task.Status &&
+					reached.BuildDecisionVersion == task.BuildDecisionVersion
+			})
+		})
+	}
+
+	// A changed description requires an edit somewhere in the history.
+	// It can account for an extra revision on either side of the decision.
+	needsEdit := task.Description != task.OriginalReport
+	return canReach(needsEdit, remaining) || needsEdit && remaining > 0 && canReach(false, remaining-1)
 }
 
 // ReachableAfter reports whether the reviewed revision of a validated decision
 // allows a path from the result of the validated, consecutive predecessor.
 func (d HumanDecision) ReachableAfter(previous HumanDecision) bool {
-	if d.ReviewedRevision <= previous.ReviewedRevision || previous.Action == Stop ||
-		previous.PR.Identity != "" && previous.PR.Identity != d.PR.Identity {
+	if d.ReviewedRevision <= previous.ReviewedRevision || previous.Action == Stop {
 		return false
 	}
 	start := decisionResult(Task{
@@ -40,12 +72,19 @@ func (d HumanDecision) ReachableAfter(previous HumanDecision) bool {
 	}, previous.input())
 	// The predecessor itself consumed one revision. Task edits can account for
 	// any additional revisions beyond those required by the workflow.
-	return decisionReachable(start, d.input(), d.ReviewedRevision-previous.ReviewedRevision-1)
+	return workflowReachesWithoutDecision(start, d.PR, d.ReviewedRevision-previous.ReviewedRevision-1, func(task Task) bool {
+		return checkDecision(task, d.input()) == nil
+	})
 }
 
-func decisionReachable(start Task, input DecisionInput, budget uint64) bool {
-	// The selected plan and external-review flag cannot change between
-	// decisions. Visit only workflow positions, heads and Build authority.
+func workflowReachesWithoutDecision(start Task, targetPR PRRevision, budget uint64, accepts func(Task) bool) bool {
+	if start.PR.Identity != "" && start.PR.Identity != targetPR.Identity {
+		return false
+	}
+	// A plan and external-review flag cannot change without a decision.
+	// Visit only workflow positions, heads and Build authority. One other
+	// head is enough to model a change away from and back to the target.
+	otherPR := PRRevision{Identity: targetPR.Identity, Revision: targetPR.Revision + "/"}
 	type state struct {
 		position     workflowPosition
 		pr           PRRevision
@@ -68,17 +107,18 @@ func decisionReachable(start Task, input DecisionInput, budget uint64) bool {
 	for i := 0; i < len(queue); i++ {
 		current := queue[i]
 		task := current.task
-		if task.PR == input.PR && checkDecision(task, input) == nil {
+		if task.PR == targetPR && accepts(task) {
 			return true
 		}
-		if current.steps == budget {
+		if task.Stopped || current.steps == budget {
 			continue
 		}
-		// A shortest path needs only the original and target heads. An
-		// intermediate head would add revisions, and requeueing QA at the
-		// target head directly leaves the same decision options.
-		if task.PR != (PRRevision{}) && task.PR != input.PR {
-			enqueue(prRevisionResult(task, input.PR), current.steps+1)
+		if task.PR != (PRRevision{}) {
+			nextPR := targetPR
+			if task.PR == targetPR {
+				nextPR = otherPR
+			}
+			enqueue(prRevisionResult(task, nextPR), current.steps+1)
 		}
 		position := workflowPosition{task.Phase, task.Status}
 		for step, rule := range workflowSteps {
@@ -88,7 +128,7 @@ func decisionReachable(start Task, input DecisionInput, budget uint64) bool {
 			pr := task.PR
 			if step.reportsBuildResult() {
 				// The reported result can itself link the PR or change its head.
-				pr = input.PR
+				pr = targetPR
 				if step == ReportBuildReady && pr == (PRRevision{}) {
 					continue
 				}

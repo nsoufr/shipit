@@ -177,12 +177,7 @@ func readEligibilitySubjects(db recordGetter, task Task) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if task.BuildDecisionVersion != 0 {
-			if err := validateBuildDecision(task, decision); err != nil {
-				return false, err
-			}
-		}
-		if task.Plan != (PlanVersion{}) && (decision.Plan != task.Plan || decision.Action == ReturnToShaping) {
+		if !decision.reachesCurrentTask(task) {
 			return false, store.ErrCorrupt
 		}
 	}

@@ -238,13 +238,18 @@ func (d HumanDecision) Valid() bool {
 		!d.Action.valid() || !validText(d.Actor, "") || !d.Plan.Valid() || !d.PR.Valid() || d.RecordedAt.IsZero() {
 		return false
 	}
-	return d.reachableFromCreation(false, nil) || d.reachableFromCreation(true, nil)
+	return d.reachableFromCreation(false, false, nil) || d.reachableFromCreation(true, false, nil)
 }
+
+var decisionDecodeOptions = jsonv2.JoinOptions(
+	jsonv2.RejectUnknownMembers(true),
+	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFunc(unmarshalInboxTime)),
+)
 
 func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (HumanDecision, error) {
 	return func(namespace, key string, value []byte) (HumanDecision, error) {
 		var decision HumanDecision
-		if jsonv2.Unmarshal(value, &decision, jsonv2.RejectUnknownMembers(true)) != nil ||
+		if jsonv2.Unmarshal(value, &decision, decisionDecodeOptions) != nil ||
 			!decision.Valid() || decisionNamespace(decision.ProjectID, decision.TaskID) != namespace ||
 			key != versionKey(decision.Version) || decision.ReviewedRevision >= task.Revision {
 			return HumanDecision{}, store.ErrCorrupt
