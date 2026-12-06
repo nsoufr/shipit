@@ -77,7 +77,12 @@ func (r *Reservations) Reserve(owner project.ID, id TaskID, revision uint64) (Re
 		if err != nil {
 			return err
 		}
-		usage, err := readReservationUsage(view, head, owner, id)
+		// Only the first effective enable bounds existing claims in this project.
+		var firstEnabledAt time.Time
+		if control.Revision == 1 {
+			firstEnabledAt = control.UpdatedAt
+		}
+		usage, err := readReservationUsage(view, head, owner, id, firstEnabledAt)
 		if err != nil {
 			return err
 		}
@@ -133,13 +138,18 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 			return err
 		}
 		if revision == 2 {
-			if head.releasedCount() == 0 {
-				return store.ErrCorrupt
+			active, err := validateClaimOwnership(view, head, claim)
+			if err != nil {
+				return err
 			}
-			_, err := validateClaimOwnership(view, head, claim)
-			return err
+			seen := reservationObservation{released: 1, latest: claim.ReleasedAt}
+			if active.ID != "" {
+				seen.active = 1
+				seen.noteMutation(active.ReservedAt)
+			}
+			return seen.validate(head)
 		}
-		usage, err := readReservationUsage(view, head, owner, claim.TaskID)
+		usage, err := readReservationUsage(view, head, owner, claim.TaskID, time.Time{})
 		if err != nil {
 			return err
 		}
@@ -243,9 +253,15 @@ func (r *Reservations) ActiveForTask(owner project.ID, id TaskID) (Reservation, 
 			return err
 		}
 		claim, err = lookupActiveClaim(view, head, owner, id)
-		return err
+		if err != nil {
+			return err
+		}
+		return (reservationObservation{active: 1, latest: claim.ReservedAt}).validate(head)
 	})
-	return claim, err
+	if err != nil {
+		return Reservation{}, err
+	}
+	return claim, nil
 }
 
 // List reads a bounded project page of current and released claims.
@@ -262,7 +278,7 @@ func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reserva
 		// Multiple rows can resolve the same active claim, even outside the page.
 		activeIDs := make(map[ClaimID]struct{})
 		releasedByTask := make(map[TaskID][]Reservation)
-		var released uint64
+		var seen reservationObservation
 		page, err = list(view, reservationNamespace(owner), request, validID,
 			func(namespace, key string, value []byte) (Reservation, error) {
 				claim, err := decodeReservation(namespace, key, value)
@@ -276,8 +292,9 @@ func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reserva
 				if err != nil {
 					return Reservation{}, err
 				}
-				if active != "" {
-					activeIDs[active] = struct{}{}
+				if active.ID != "" {
+					activeIDs[active.ID] = struct{}{}
+					seen.noteMutation(active.ReservedAt)
 				}
 				if claim.Revision == 2 {
 					// Page order follows claim IDs, so either chronological order may fit.
@@ -288,14 +305,19 @@ func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reserva
 						}
 					}
 					releasedByTask[claim.TaskID] = append(previous, claim)
-					released++
-				}
-				if uint64(len(activeIDs)) > head.Active || released > head.releasedCount() {
-					return Reservation{}, store.ErrCorrupt
+					seen.released++
+					seen.noteMutation(claim.ReleasedAt)
 				}
 				return claim, nil
 			})
-		return err
+		if err != nil {
+			return err
+		}
+		seen.active = uint64(len(activeIDs))
+		return seen.validate(head)
 	})
-	return page, err
+	if err != nil {
+		return Page[Reservation]{}, err
+	}
+	return page, nil
 }

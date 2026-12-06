@@ -32,6 +32,29 @@ func (head reservationHead) releasedCount() uint64 {
 	return (head.Generation - head.Active) / 2
 }
 
+type reservationObservation struct {
+	active, released uint64
+	latest           time.Time
+}
+
+func (seen *reservationObservation) noteMutation(at time.Time) {
+	if at.After(seen.latest) {
+		seen.latest = at
+	}
+}
+
+func (seen reservationObservation) validate(head reservationHead) error {
+	released := head.releasedCount()
+	if seen.active > head.Active || seen.released > released {
+		return store.ErrCorrupt
+	}
+	// Once all lifecycles are accounted for, their latest mutation wrote the head.
+	if seen.active == head.Active && seen.released == released && !seen.latest.Equal(head.UpdatedAt) {
+		return store.ErrCorrupt
+	}
+	return nil
+}
+
 type reservationRecord struct {
 	Kind string `json:"kind"`
 	Reservation
@@ -161,18 +184,18 @@ func reservationPrecedes(released, next Reservation) bool {
 	return !released.ReleasedAt.After(next.ReservedAt) && released.TaskRevision <= next.TaskRevision
 }
 
-func validateClaimOwnership(view store.RecordView, head reservationHead, claim Reservation) (ClaimID, error) {
+func validateClaimOwnership(view store.RecordView, head reservationHead, claim Reservation) (Reservation, error) {
 	active, err := lookupActiveClaim(view, head, claim.ProjectID, claim.TaskID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
-		return "", err
+		return Reservation{}, err
 	}
 	if (active.ID == claim.ID) != (claim.Revision == 1) {
-		return "", store.ErrCorrupt
+		return Reservation{}, store.ErrCorrupt
 	}
 	if claim.Revision == 2 && err == nil && !reservationPrecedes(claim, active) {
-		return "", store.ErrCorrupt
+		return Reservation{}, store.ErrCorrupt
 	}
-	return active.ID, nil
+	return active, nil
 }
 
 func lookupActiveClaim(view store.RecordView, head reservationHead, owner project.ID, task TaskID) (Reservation, error) {
@@ -205,8 +228,9 @@ type reservationUsage struct {
 	task    ClaimID
 }
 
-func readReservationUsage(view store.RecordView, head reservationHead, owner project.ID, task TaskID) (reservationUsage, error) {
+func readReservationUsage(view store.RecordView, head reservationHead, owner project.ID, task TaskID, firstEnabledAt time.Time) (reservationUsage, error) {
 	var usage reservationUsage
+	seen := reservationObservation{active: head.Active}
 	after := ""
 	remaining := head.Active
 	for {
@@ -224,7 +248,11 @@ func readReservationUsage(view store.RecordView, head reservationHead, owner pro
 			if err != nil {
 				return reservationUsage{}, err
 			}
+			seen.noteMutation(claim.ReservedAt)
 			if rowOwner == owner {
+				if claim.ReservedAt.Before(firstEnabledAt) {
+					return reservationUsage{}, store.ErrCorrupt
+				}
 				usage.project++
 				if rowTask == task {
 					usage.task = claim.ID
@@ -239,6 +267,9 @@ func readReservationUsage(view store.RecordView, head reservationHead, owner pro
 	}
 	if remaining != 0 {
 		return reservationUsage{}, store.ErrCorrupt
+	}
+	if err := seen.validate(head); err != nil {
+		return reservationUsage{}, err
 	}
 	return usage, nil
 }
