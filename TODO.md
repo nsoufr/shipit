@@ -10,8 +10,8 @@ States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence an
 | 02 | accepted | User-scoped configuration/project identity, linked-worktree resolution, explicit path overrides |
 | 03 | accepted | Durable records/events, atomic transactions, restart, schema upgrades, backup/restore |
 | 04 | accepted | Local projects/tasks CRUD, priorities, labels, stable IDs and pagination |
-| 05 | implementing | Comments and versioned artifacts with provenance |
-| 06 | pending | Parent/child tasks and acyclic dependencies |
+| 05 | accepted | Comments and versioned artifacts with provenance |
+| 06 | implementing | Parent/child tasks and acyclic dependencies |
 | 07 | pending | Phase/status transition and versioned human-decision rules |
 | 08 | pending | Sole database-owning daemon and restricted local API |
 | 09 | pending | Human/JSON task and project CLI commands |
@@ -95,4 +95,13 @@ Acceptance: add vendor-neutral project/task types and a local tracking backend o
 ## Task 05
 
 Acceptance: add task-scoped comments and immutable versioned artifacts with explicit provenance, retaining history across edits/restarts and keeping original reports intact. Expose small vendor-neutral comment operations and local artifact operations suitable for later CLI/harness callers; stable identities, project/task scoping, deterministic bounded listings, timestamps, and explicit unknown provenance. Artifact content belongs in owned user-scoped files outside bbolt, with validated database references, content integrity and safe publication; database metadata and audit events remain atomic. Concurrent attempts must not lose versions or history. Reject invalid/cross-project references and unsafe file access; failures must not publish dangling successful records or overwrite existing content. Keep large content out of audit events; document backup requirements for external content. No workflow approvals, hierarchy, daemon/CLI, remote synchronization, cleanup/retention feature or actual user data changes. Extend smoke through comments/artifact publication and restart while preserving all independent existing smoke targets. Use real TDD, exact 100% production coverage, race tests and gosec.
+
+- Sol candidate `83ef6fd`: full validation 875/875, four independent smokes, race and gosec pass with no new suppressions. Evidence: task-05 `artifacts/validation/05/build/report.md`. Fresh independent Astra review requested.
+- Astra review 1 FINDINGS: first OpenArtifacts under restrictive umask can succeed but remain unwritable; version listing discards the committed head and silently returns unreachable/incomplete history. Failed-write unlink ownership is an unverified source observation to reproduce before changing. Full validation and independent 104-version backup control pass. Evidence: review-05 `artifacts/validation/05/review1/review.md`. Separate Sol fix requested.
+- Sol fix `f5008ef`: reproduced/fixed both findings plus replacement-file deletion on failed write; full exact-commit validation 917/917, four smokes/race/gosec and review probes/104-version backup control pass. Evidence: task-05 `artifacts/validation/05/fix1/report.md`. Very restrictive umask on older Linux kernels without nofollow chmod fails initialization explicitly; native macOS remains Task 44. Fresh Astra review requested.
+- Fresh Astra review 2 PASS at `f5008efcba7b61ba8945b13690c1b9c3ffcabd97`: prior regressions and independent concurrent history/pagination/audit probes pass. Full validation 917/917, four smokes/race/gosec pass. Evidence: review-05b `artifacts/validation/05/review2/review.md`. Coordinator full validation on the same SHA passed: task-05 `artifacts/validation/05/coordinator/validate.log`. Accepted and integrated.
+
+## Task 06
+
+Acceptance: add project-scoped task parent/child relationships and dependency operations through small vendor-neutral interfaces. Preserve one parent per child, stable task identities, existing content/history, and deterministic relationship reads. Support explicit attaching/detaching/reparenting and adding/removing dependencies with documented concurrency/no-op behavior. Reject missing or cross-project references, self-links, hierarchy cycles and dependency cycles, including completion deadlocks where a child depends on an ancestor that must await that child. Persist accepted relationship changes and their audit events atomically; concurrent graph edits must not admit a cycle or lose accepted changes. Keep task workflow, delivery aggregation execution, scheduling, approval decisions and CLI for later tasks. Test actual bbolt restart, failures, graph mutations and concurrent opposing edges; extend smoke while retaining all independent prior scenarios. Use TDD, exact 100% production coverage, race checks and gosec.
 
