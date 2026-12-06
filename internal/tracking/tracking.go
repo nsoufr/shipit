@@ -12,6 +12,7 @@ var (
 	ErrInvalid  = errors.New("invalid tracking input")
 	ErrNotFound = errors.New("tracking record not found")
 	ErrConflict = errors.New("tracking record conflict")
+	ErrCycle    = errors.New("task relationships would form a cycle")
 )
 
 // Priority orders tasks from P1 (highest) to P4 (lowest and default).
@@ -72,18 +73,45 @@ type TaskDraft struct {
 
 // AuditEvent identifies an accepted mutation without copying task or project text.
 type AuditEvent struct {
-	Kind       string     `json:"kind"`
-	ProjectID  project.ID `json:"project_id"`
-	TaskID     TaskID     `json:"task_id,omitempty"`
-	CommentID  CommentID  `json:"comment_id,omitempty"`
-	ArtifactID ArtifactID `json:"artifact_id,omitempty"`
-	Revision   uint64     `json:"revision,omitempty"`
-	At         time.Time  `json:"at"`
+	Kind             string     `json:"kind"`
+	ProjectID        project.ID `json:"project_id"`
+	TaskID           TaskID     `json:"task_id,omitempty"`
+	CommentID        CommentID  `json:"comment_id,omitempty"`
+	ArtifactID       ArtifactID `json:"artifact_id,omitempty"`
+	PreviousParentID TaskID     `json:"previous_parent_id,omitempty"`
+	ParentID         TaskID     `json:"parent_id,omitempty"`
+	DependencyID     TaskID     `json:"dependency_id,omitempty"`
+	Revision         uint64     `json:"revision,omitempty"`
+	At               time.Time  `json:"at"`
 }
 
-// TrackingBackend exposes the common project, task and comment operations. Updates
-// replace editable fields and require the current revision of the target.
+// TaskRelationships contains the immediate relationships of a task. DependencyIDs
+// are its prerequisites. DependentIDs are the tasks that depend on it.
+type TaskRelationships struct {
+	ParentID      TaskID   `json:"parent_id,omitempty"`
+	ChildIDs      []TaskID `json:"child_ids"`
+	DependencyIDs []TaskID `json:"dependency_ids"`
+	DependentIDs  []TaskID `json:"dependent_ids"`
+}
+
+// RelationshipBackend exposes project-scoped task graph operations. Requested
+// states that already hold are no-ops. Parent changes otherwise require the
+// expected parent (none for AttachTask) and return ErrConflict on mismatch.
+// Edits that would create a completion cycle return ErrCycle.
+type RelationshipBackend interface {
+	AttachTask(projectID project.ID, child, parent TaskID) error
+	DetachTask(projectID project.ID, child, expectedParent TaskID) error
+	ReparentTask(projectID project.ID, child, expectedParent, newParent TaskID) error
+	AddDependency(projectID project.ID, task, prerequisite TaskID) error
+	RemoveDependency(projectID project.ID, task, prerequisite TaskID) error
+	GetTaskRelationships(projectID project.ID, task TaskID) (TaskRelationships, error)
+}
+
+// TrackingBackend exposes the common project, task, comment and relationship
+// operations. Content updates require the current revision of the target.
 type TrackingBackend interface {
+	RelationshipBackend
+
 	CreateProject(id project.ID, draft ProjectDraft) (Project, error)
 	GetProject(id project.ID) (Project, error)
 	UpdateProject(id project.ID, expectedRevision uint64, draft ProjectDraft) (Project, error)

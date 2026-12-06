@@ -85,3 +85,48 @@ backward.
 Comments and each artifact version commit their audit event with metadata.
 Artifact events carry the stable ID and version. Comment events carry the
 comment ID. Audit payloads omit bodies, titles, and provenance details.
+
+## Task relationships
+
+Use `GetTaskRelationships` to read a task's direct parent, children,
+prerequisites and dependents from one graph snapshot. A task without a
+parent has an empty parent ID. Lists are sorted by ascending task ID, and
+the caller owns the returned slices.
+
+`AttachTask(project, child, parent)` requires an unattached child.
+`DetachTask(project, child, expectedParent)` removes the named parent link.
+`ReparentTask(project, child, expectedParent, newParent)` replaces the
+named parent link in one operation. Each parent argument names an existing
+task. Every task reference resolves in the requested project. A missing
+task or a task in another project returns `ErrNotFound`. Malformed IDs and
+self-links return `ErrInvalid`.
+
+`AddDependency(project, task, prerequisite)` makes the task wait for its
+prerequisite. `RemoveDependency` removes that directed link. For cycle
+checking, parents wait on their children as well. An edit that would make
+a task wait directly or transitively on itself returns `ErrCycle`. This
+includes a child depending on an ancestor and cycles that use both kinds
+of links.
+
+A request whose desired link state already holds succeeds without writing
+an audit event. This covers attaching to the current parent, detaching
+an unattached child, retrying a reparent to the current parent, adding
+an existing dependency, and removing an absent dependency. All supplied
+references must still be valid. If a parent change is needed and the
+current parent differs from the expected one, the operation returns
+`ErrConflict`.
+
+Local tracking stores one `tracking.relationships` record per project
+and treats an absent record as an empty graph. Concurrent edits compare
+the whole record at commit and retry against the current graph when it
+has changed. Accepted graph edits commit with one audit event containing
+the project, source task, previous and new parent IDs or prerequisite
+ID, and timestamp. Rejected operations and no-ops observe the graph
+snapshot they checked. Relationship edits leave task revisions, content
+and history intact.
+
+The local representation reads and validates the whole graph and
+rewrites it on each committed edit, so cost grows with the number of
+relationships in a project. Reads reject persisted graph records with
+invalid edges, unresolved endpoints or a completion cycle as
+`store.ErrCorrupt`.

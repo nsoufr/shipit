@@ -1,0 +1,247 @@
+package tracking
+
+import (
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"slices"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+const relationshipNamespace = "tracking.relationships"
+
+// Keep each project graph in one compare-and-swap record. Every edit validates
+// the graph it commits, so concurrent writers cannot introduce a cycle together.
+type taskGraph struct {
+	ProjectID    project.ID          `json:"project_id"`
+	Parents      map[TaskID]TaskID   `json:"parents"`
+	Dependencies map[TaskID][]TaskID `json:"dependencies"`
+}
+
+func (l *Local) AttachTask(owner project.ID, child, parent TaskID) error {
+	if parent == "" {
+		return ErrInvalid
+	}
+	return l.setTaskParent(owner, child, "", parent)
+}
+
+func (l *Local) DetachTask(owner project.ID, child, expectedParent TaskID) error {
+	if expectedParent == "" {
+		return ErrInvalid
+	}
+	return l.setTaskParent(owner, child, expectedParent, "")
+}
+
+func (l *Local) ReparentTask(owner project.ID, child, expectedParent, newParent TaskID) error {
+	if expectedParent == "" || newParent == "" {
+		return ErrInvalid
+	}
+	return l.setTaskParent(owner, child, expectedParent, newParent)
+}
+
+func (l *Local) setTaskParent(owner project.ID, child, expected, parent TaskID) error {
+	if child == expected || child == parent {
+		return ErrInvalid
+	}
+	if _, err := l.GetTask(owner, child); err != nil {
+		return err
+	}
+	for _, id := range []TaskID{expected, parent} {
+		if id != "" {
+			if _, err := l.GetTask(owner, id); err != nil {
+				return err
+			}
+		}
+	}
+	event := AuditEvent{
+		Kind: "task.parent_changed", ProjectID: owner, TaskID: child, PreviousParentID: expected, ParentID: parent,
+	}
+	return l.editTaskGraph(event, func(graph taskGraph) (bool, error) {
+		current := graph.Parents[child]
+		if current == parent {
+			return false, nil
+		}
+		if current != expected {
+			return false, ErrConflict
+		}
+		if parent == "" {
+			delete(graph.Parents, child)
+		} else {
+			graph.Parents[child] = parent
+		}
+		return true, nil
+	})
+}
+
+func (l *Local) AddDependency(owner project.ID, task, prerequisite TaskID) error {
+	return l.editDependency(owner, task, prerequisite, true)
+}
+
+func (l *Local) RemoveDependency(owner project.ID, task, prerequisite TaskID) error {
+	return l.editDependency(owner, task, prerequisite, false)
+}
+
+func (l *Local) editDependency(owner project.ID, task, prerequisite TaskID, add bool) error {
+	if task == prerequisite {
+		return ErrInvalid
+	}
+	for _, id := range []TaskID{task, prerequisite} {
+		if _, err := l.GetTask(owner, id); err != nil {
+			return err
+		}
+	}
+	kind := "task.dependency_removed"
+	if add {
+		kind = "task.dependency_added"
+	}
+	event := AuditEvent{Kind: kind, ProjectID: owner, TaskID: task, DependencyID: prerequisite}
+	return l.editTaskGraph(event, func(graph taskGraph) (bool, error) {
+		dependencies := graph.Dependencies[task]
+		index, exists := slices.BinarySearch(dependencies, prerequisite)
+		if add == exists {
+			return false, nil
+		}
+		switch {
+		case add:
+			graph.Dependencies[task] = slices.Insert(dependencies, index, prerequisite)
+		case len(dependencies) == 1:
+			delete(graph.Dependencies, task)
+		default:
+			graph.Dependencies[task] = slices.Delete(dependencies, index, index+1)
+		}
+		return true, nil
+	})
+}
+
+func (l *Local) GetTaskRelationships(owner project.ID, task TaskID) (TaskRelationships, error) {
+	if _, err := l.GetTask(owner, task); err != nil {
+		return TaskRelationships{}, err
+	}
+	graph, _, err := l.readTaskGraph(owner)
+	if err != nil {
+		return TaskRelationships{}, err
+	}
+	result := TaskRelationships{ParentID: graph.Parents[task], DependencyIDs: graph.Dependencies[task]}
+	for child, parent := range graph.Parents {
+		if parent == task {
+			result.ChildIDs = append(result.ChildIDs, child)
+		}
+	}
+	for dependent, dependencies := range graph.Dependencies {
+		if _, exists := slices.BinarySearch(dependencies, task); exists {
+			result.DependentIDs = append(result.DependentIDs, dependent)
+		}
+	}
+	slices.Sort(result.ChildIDs)
+	slices.Sort(result.DependentIDs)
+	return result, nil
+}
+
+func (l *Local) editTaskGraph(event AuditEvent, apply func(taskGraph) (bool, error)) error {
+	for {
+		graph, before, err := l.readTaskGraph(event.ProjectID)
+		if err != nil {
+			return err
+		}
+		changed, err := apply(graph)
+		if err != nil || !changed {
+			return err
+		}
+		if hasCompletionCycle(graph.completionEdges()) {
+			return ErrCycle
+		}
+		event.At = l.now().UTC()
+		_, err = commit(l.db, relationshipNamespace, string(event.ProjectID), before, graph, event)
+		if !errors.Is(err, ErrConflict) {
+			return err
+		}
+	}
+}
+
+func (l *Local) readTaskGraph(owner project.ID) (taskGraph, []byte, error) {
+	value, err := l.db.Get(relationshipNamespace, string(owner))
+	if err != nil {
+		return taskGraph{}, nil, err
+	}
+	if value == nil {
+		return taskGraph{ProjectID: owner, Parents: map[TaskID]TaskID{}, Dependencies: map[TaskID][]TaskID{}}, nil, nil
+	}
+	var graph taskGraph
+	if jsonv2.Unmarshal(value, &graph, jsonv2.RejectUnknownMembers(true)) != nil ||
+		graph.ProjectID != owner || graph.Parents == nil || graph.Dependencies == nil {
+		return taskGraph{}, nil, store.ErrCorrupt
+	}
+	for _, dependencies := range graph.Dependencies {
+		if len(dependencies) == 0 {
+			return taskGraph{}, nil, store.ErrCorrupt
+		}
+		var previous TaskID
+		for _, prerequisite := range dependencies {
+			if prerequisite <= previous {
+				return taskGraph{}, nil, store.ErrCorrupt
+			}
+			previous = prerequisite
+		}
+	}
+	edges := graph.completionEdges()
+	if hasCompletionCycle(edges) {
+		return taskGraph{}, nil, store.ErrCorrupt
+	}
+	// Task identities and ownership are immutable. Check that every persisted
+	// endpoint still resolves, including endpoints unrelated to this request.
+	for task := range edges {
+		if _, err := l.GetTask(owner, task); err != nil {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
+				err = store.ErrCorrupt
+			}
+			return taskGraph{}, nil, err
+		}
+	}
+	return graph, value, nil
+}
+
+// Both a parent and a dependent task wait for the task at the other end of an
+// edge. Include every endpoint so cycle detection can visit sink tasks too.
+func (g taskGraph) completionEdges() map[TaskID][]TaskID {
+	edges := make(map[TaskID][]TaskID)
+	for task, dependencies := range g.Dependencies {
+		edges[task] = slices.Clone(dependencies)
+		for _, prerequisite := range dependencies {
+			if _, exists := edges[prerequisite]; !exists {
+				edges[prerequisite] = nil
+			}
+		}
+	}
+	for child, parent := range g.Parents {
+		edges[parent] = append(edges[parent], child)
+		if _, exists := edges[child]; !exists {
+			edges[child] = nil
+		}
+	}
+	return edges
+}
+
+func hasCompletionCycle(edges map[TaskID][]TaskID) bool {
+	incoming := make(map[TaskID]int, len(edges))
+	for _, targets := range edges {
+		for _, task := range targets {
+			incoming[task]++
+		}
+	}
+	var ready []TaskID
+	for task := range edges {
+		if incoming[task] == 0 {
+			ready = append(ready, task)
+		}
+	}
+	for i := 0; i < len(ready); i++ {
+		for _, task := range edges[ready[i]] {
+			incoming[task]--
+			if incoming[task] == 0 {
+				ready = append(ready, task)
+			}
+		}
+	}
+	return len(ready) != len(edges)
+}
