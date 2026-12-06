@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"math/big"
 	"slices"
 
 	"github.com/contribyard/shipit/internal/project"
@@ -191,6 +192,18 @@ func (p inboxPageParams) validPage(page tracking.Page[tracking.InboxEntry], afte
 	// except when every row in the scan matched.
 	if p.InboxFilter == (tracking.InboxFilter{}) {
 		return len(page.Items) == limit && next == previous
+	}
+	if len(page.Items) < limit {
+		// An underfilled continuation requires MaxPageSize examined rows.
+		// An initial scan includes ID zero. A supplied cursor is exclusive.
+		// InboxPageBounds already validated the nonempty IDs as hexadecimal.
+		minimumNext := big.NewInt(tracking.MaxPageSize - 1)
+		if after != "" {
+			minimumNext.SetString(string(after), 16)
+			minimumNext.Add(minimumNext, big.NewInt(tracking.MaxPageSize))
+		}
+		end, _ := new(big.Int).SetString(string(next), 16)
+		return end.Cmp(minimumNext) >= 0
 	}
 	return len(page.Items) < tracking.MaxPageSize || next == previous
 }
