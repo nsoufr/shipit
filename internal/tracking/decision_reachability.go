@@ -4,13 +4,14 @@ func (d HumanDecision) input() DecisionInput {
 	return DecisionInput{Action: d.Action, Actor: d.Actor, Plan: d.Plan, PR: d.PR}
 }
 
-func (d HumanDecision) reachableFromCreation(external bool, outcome *workflowPosition) bool {
-	return history.reaches(external, d.ReviewedRevision, d.Version-1, func(source workflowState) bool {
+func (d HumanDecision) reachableFromCreation(external bool, task *Task) bool {
+	needsEdit := task != nil && task.Description != task.OriginalReport
+	return history.reaches(external, d.ReviewedRevision, d.Version-1, needsEdit, func(source workflowState) bool {
 		if source.linked != (d.PR != (PRRevision{})) {
 			return false
 		}
 		result, ok := source.decide(d.Action, d.Plan != (PlanVersion{}))
-		return ok && (outcome == nil || result.workflowPosition == *outcome)
+		return ok && (task == nil || result.phase == task.Phase && result.status == task.Status)
 	})
 }
 
@@ -23,7 +24,7 @@ func (d HumanDecision) ReachesFirstResult(task Task) bool {
 // ReachesResult checks the origin and resulting position of a validated
 // decision receipt whose task and decision subjects already agree.
 func (d HumanDecision) ReachesResult(task Task) bool {
-	return d.reachableFromCreation(task.ExternalReview, &workflowPosition{task.Phase, task.Status})
+	return d.reachableFromCreation(task.ExternalReview, &task)
 }
 
 // ReachableAfter reports whether the reviewed revision of a validated decision

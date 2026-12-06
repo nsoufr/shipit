@@ -221,11 +221,15 @@ func TestTrackingCorruptAndLegacyOversizedRecords(t *testing.T) {
 	check(t, err)
 	large, err := local.CreateTask(projectOne, tracking.NewTask{Title: "Legacy report", OriginalReport: strings.Repeat("x", maxTrackingResponse)})
 	check(t, err)
+	edited, err := local.CreateTask(projectOne, tracking.NewTask{Title: "Cleared description", OriginalReport: "kept"})
+	check(t, err)
+	edited, err = local.UpdateTask(projectOne, edited.ID, edited.Revision, tracking.TaskDraft{Title: edited.Title})
+	check(t, err)
 	badID := tracking.TaskID(strings.Repeat("0", 32))
 	legacyID := tracking.TaskID(strings.Repeat("1", 32))
 	namespace := "tracking.tasks." + string(projectOne)
 	legacy := `{"id":"` + string(legacyID) + `","project_id":"` + string(projectOne) +
-		`","title":"Legacy defaults","original_report":"kept","priority":4,"revision":1,` +
+		`","title":"Legacy defaults","original_report":"kept","priority":4,"revision":2,` +
 		`"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}`
 	check(t, db.Write([]store.Change{
 		{Namespace: namespace, Key: string(badID), Value: []byte("{}")},
@@ -236,6 +240,12 @@ func TestTrackingCorruptAndLegacyOversizedRecords(t *testing.T) {
 	cancel, done := start(t, cfg)
 	client := Client{RuntimeDir: cfg.RuntimeDir}
 	ctx := t.Context()
+	editedResult, err := client.GetTask(ctx, projectOne, edited.ID)
+	check(t, err)
+	if editedResult.Revision != 2 || editedResult.Description != "" || editedResult.OriginalReport != "kept" ||
+		!editedResult.UpdatedAt.Equal(editedResult.CreatedAt) {
+		t.Fatalf("real edit did not preserve report and clock: %+v", editedResult)
+	}
 	legacyResult, err := client.GetTask(ctx, projectOne, legacyID)
 	check(t, err)
 	if legacyResult.Description != "" || legacyResult.Labels != nil || legacyResult.OriginalReport != "kept" ||

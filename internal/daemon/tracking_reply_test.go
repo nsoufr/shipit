@@ -183,6 +183,16 @@ func TestTrackingResponseContract(t *testing.T) {
 					item := maps.Clone(record)
 					item["created_at"] = "0000-01-01T00:00:00Z"
 					tc.edit(item)
+					if tc.valid && op.task && op.revision <= 1 {
+						testRecord(t, item, false)
+						// Creation uses one instant. Reads can also return a task
+						// with a later timestamp after a revision-advancing edit.
+						if op.method == taskCreate {
+							item["updated_at"] = item["created_at"]
+						} else {
+							item["revision"] = 2
+						}
+					}
 					testRecord(t, item, tc.valid)
 				})
 			}

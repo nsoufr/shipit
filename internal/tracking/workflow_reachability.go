@@ -78,7 +78,8 @@ func (state workflowState) decide(action DecisionAction, planned bool) (workflow
 // scope, exact subjects and revision increment have already been checked.
 func (task Task) ReachesStepResult(revision uint64, step WorkflowStep) bool {
 	outcome := stateOf(task)
-	return history.reaches(task.ExternalReview, revision, task.DecisionVersion, func(source workflowState) bool {
+	needsEdit := task.Description != task.OriginalReport
+	return history.reaches(task.ExternalReview, revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
 		got, ok := source.step(step, outcome.linked)
 		return ok && got == outcome
 	})
@@ -90,7 +91,8 @@ func (task Task) ReachesPRObservationResult(revision uint64) bool {
 		return false
 	}
 	outcome := stateOf(task)
-	return history.reaches(task.ExternalReview, revision, task.DecisionVersion, func(source workflowState) bool {
+	needsEdit := task.Description != task.OriginalReport
+	return history.reaches(task.ExternalReview, revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
 		if !source.linked {
 			return false
 		}
@@ -210,7 +212,7 @@ func workflowCostsAfter(from []uint64, edges [][]uint64) []uint64 {
 	return costs
 }
 
-func (graph *workflowHistory) reaches(external bool, revision, count uint64, accepts func(workflowState) bool) bool {
+func (graph *workflowHistory) reaches(external bool, revision, count uint64, needsEdit bool, accepts func(workflowState) bool) bool {
 	if count >= revision || revision == math.MaxUint64 {
 		return false
 	}
@@ -220,6 +222,11 @@ func (graph *workflowHistory) reaches(external bool, revision, count uint64, acc
 	}
 	costs := unreachableCosts(len(graph.withoutDecisions))
 	costs[origin] = 0
+	// A task update can change the description before any workflow operation
+	// without changing the workflow state. Reserve that revision if required.
+	if needsEdit {
+		costs[origin] = 1
+	}
 	for i := 0; count != 0; i, count = i+1, count>>1 {
 		if count&1 != 0 {
 			costs = workflowCostsAfter(costs, graph.decisions[i])

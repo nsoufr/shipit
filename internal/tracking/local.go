@@ -198,7 +198,9 @@ func (t Task) Valid() bool {
 		t.Priority != 0 && validTaskDraft(TaskDraft{
 		Title: t.Title, Description: t.Description, Priority: t.Priority, Labels: t.Labels,
 	}) &&
-		validMetadata(t.Revision, t.CreatedAt, t.UpdatedAt) && t.validWorkflow()
+		validMetadata(t.Revision, t.CreatedAt, t.UpdatedAt) &&
+		(t.Revision != 1 || t.Description == t.OriginalReport && t.UpdatedAt.Equal(t.CreatedAt)) &&
+		t.validWorkflow()
 }
 
 func decodeProject(_ string, key string, value []byte) (Project, error) {

@@ -3,9 +3,109 @@ package daemon
 import (
 	"math"
 	"testing"
+	"time"
 
 	"github.com/contribyard/shipit/internal/tracking"
 )
+
+func externalQueuedTask(revision, decisions uint64) tracking.Task {
+	task := baseWorkflowTask()
+	task.ExternalReview, task.Plan = true, tracking.PlanVersion{}
+	task.Revision, task.DecisionVersion = revision, decisions
+	return task
+}
+
+func TestWorkflowReceiptContentBudget(t *testing.T) {
+	const retries = math.MaxUint64/3 - 1
+	for _, tc := range []struct {
+		name             string
+		source, earliest uint64
+		decisions        uint64
+		step             tracking.WorkflowStep
+		changed          bool
+	}{
+		{"same head at creation", 1, 1, 0, "", false},
+		{"same head after an edit", 2, 1, 0, "", false},
+		{"changed head at creation", 1, 1, 0, "", true},
+		{"changed head after an edit", 2, 1, 0, "", true},
+		{"QA start at creation", 1, 1, 0, tracking.StartQA, true},
+		{"QA start after an edit", 2, 1, 0, tracking.StartQA, true},
+		{"large count with tight budget", math.MaxUint64 - 2, math.MaxUint64 - 2, retries, tracking.StartQA, true},
+		{"large count with spare revision", math.MaxUint64 - 1, math.MaxUint64 - 2, retries, tracking.StartQA, true},
+		{"last change", math.MaxUint64 - 1, 1, 0, "", true},
+		{"exhausted same head", math.MaxUint64, 1, 0, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, edited := range []bool{false, true} {
+				task := externalQueuedTask(tc.source, tc.decisions)
+				if tc.changed {
+					task.Revision++
+				}
+				if edited {
+					// Clearing a nonempty report is also an edit.
+					task.Description = ""
+				}
+				valid := tc.source != math.MaxUint64 && (!edited || tc.source > tc.earliest)
+				if tc.step != "" {
+					task.Status = tracking.StatusRunning
+					workflowReply(t, workflowStep, task, valid, true, func(c Client) (tracking.Task, error) {
+						return c.TransitionTask(t.Context(), projectOne, task.ID, tc.source, tc.step, task.Plan, task.PR)
+					})
+				} else {
+					workflowReply(t, prObserve, task, valid, true, func(c Client) (tracking.Task, error) {
+						return c.UpdatePRRevision(t.Context(), projectOne, task.ID, tc.source, task.PR)
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestDecisionReceiptContentBudget(t *testing.T) {
+	for _, reviewed := range []uint64{4, 5} {
+		d := releaseDecision()
+		d.ReviewedRevision = reviewed
+		task := baseWorkflowTask()
+		task.Phase, task.PR = tracking.PhaseBuild, tracking.PRRevision{}
+		task.Revision, task.BuildDecisionVersion = reviewed+1, d.Version
+		task.Description = "Edited"
+		workflowReply(t, decisionRecord, DecisionReceipt{Task: task, Decision: d}, reviewed == 5, true,
+			func(c Client) (DecisionReceipt, error) {
+				return c.RecordHumanDecision(t.Context(), projectOne, d.TaskID, d.ReviewedRevision,
+					tracking.DecisionInput{Action: d.Action, Actor: d.Actor, Plan: d.Plan})
+			})
+		// A standalone history row carries no task text.
+		workflowReply(t, decisionGet, d, true, false, func(c Client) (tracking.HumanDecision, error) {
+			return c.GetTaskDecision(t.Context(), projectOne, d.TaskID, d.Version)
+		})
+	}
+}
+
+func TestWorkflowReceiptCreationTimes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		updated time.Time
+		valid   bool
+	}{
+		{"same instant with non-UTC offset", workflowTime.In(time.FixedZone("UTC+2", 2*60*60)), true},
+		{"different instant", workflowTime.Add(time.Nanosecond), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := externalQueuedTask(1, 0)
+			task.UpdatedAt = tc.updated
+			workflowReply(t, externalReviewCreate, task, tc.valid, true, func(c Client) (tracking.Task, error) {
+				return c.CreateExternalReview(t.Context(), projectOne,
+					tracking.NewTask{Title: task.Title, OriginalReport: task.OriginalReport}, task.PR)
+			})
+			for _, revision := range []uint64{1, 2} {
+				task.Revision = revision
+				workflowReply(t, prObserve, task, tc.valid || revision > 1, true, func(c Client) (tracking.Task, error) {
+					return c.UpdatePRRevision(t.Context(), projectOne, task.ID, revision, task.PR)
+				})
+			}
+		})
+	}
+}
 
 func TestWorkflowReceiptCausality(t *testing.T) {
 	const lastRetry = math.MaxUint64/3 - 1
