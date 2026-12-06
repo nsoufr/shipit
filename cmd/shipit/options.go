@@ -43,6 +43,31 @@ func newFlags() flags {
 	return flags{FlagSet: f, seen: make(map[string]bool)}
 }
 
+func (f flags) Parse(args []string) error {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if len(arg) < 2 || arg[0] != '-' || arg == "--" {
+			break
+		}
+		name, _, attached := strings.Cut(strings.TrimPrefix(arg[1:], "-"), "=")
+		option := f.Lookup(name)
+		if option == nil {
+			break // Let flag report help or the unknown option.
+		}
+		boolean, isBool := option.Value.(interface{ IsBoolFlag() bool })
+		if attached || isBool && boolean.IsBoolFlag() {
+			continue
+		}
+		i++
+		if i < len(args) && strings.HasPrefix(args[i], "-") {
+			// Parse the preceding options, including --json, and leave this
+			// option without a value so flag reports the missing argument.
+			return f.FlagSet.Parse(args[:i])
+		}
+	}
+	return f.FlagSet.Parse(args)
+}
+
 func (f flags) once(name string, set func(string) error) func(string) error {
 	return func(value string) error {
 		if f.seen[name] {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -85,14 +86,45 @@ func diagnose(err error) problem {
 	}
 }
 
-func writeProblem(w io.Writer, err problem, structured bool) {
+// The command has released its resources before writing output. A full
+// inherited pipe can block the writer until process exit without preventing
+// cancellation or changing descriptor flags shared with the parent.
+func writeOutput(ctx context.Context, grace time.Duration, write func() error) error {
+	if grace == 0 && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() { done <- write() }()
+	if ctx.Err() == nil {
+		select {
+		case err := <-done:
+			if grace == 0 {
+				return errors.Join(err, ctx.Err())
+			}
+			return err
+		case <-ctx.Done():
+		}
+	}
+	if grace != 0 {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case err := <-done:
+			return err
+		case <-timer.C:
+		}
+	}
+	return ctx.Err()
+}
+
+func writeProblem(w io.Writer, err problem, structured bool) error {
 	if structured {
-		_ = writeJSON(w, struct {
+		return writeJSON(w, struct {
 			Error problem `json:"error"`
 		}{err})
-		return
 	}
-	_, _ = fmt.Fprintf(w, "shipit: %s\n", err.Message)
+	_, writeErr := fmt.Fprintf(w, "shipit: %s\n", err.Message)
+	return writeErr
 }
 
 func writeResult(w io.Writer, value any, structured bool) error {

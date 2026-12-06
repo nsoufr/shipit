@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -78,6 +79,87 @@ func TestArgumentsAndHelp(t *testing.T) {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("failed command created %s: %v", path, err)
 		}
+	}
+}
+
+func TestCLIAmbiguousOptionValues(t *testing.T) {
+	f := newCLIFixture(t)
+	if err := os.Mkdir(f.config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, f.config, `{"secret-config-marker":true}`)
+	for _, args := range [][]string{
+		{"--config-dir", "--secret-option-marker", "health"},
+		{"--data-dir", "--help", "health"},
+		{"--runtime-dir", "--", "health"},
+		{"project", "create", "--name", "-h"},
+		{"project", "get", "--repo", "-"},
+		{"project", "get", "--project-id", "--help"},
+		{"project", "list", "--limit", "-1"},
+		{"project", "list", "--cursor", "--secret-option-marker"},
+		{"task", "create", "--title", "valid", "--original-report", "--secret-option-marker"},
+		{"task", "create", "--title", "valid", "--priority", "--help"},
+		{"task", "get", "--task-id", "--help"},
+		{"task", "update", "--task-id", strings.Repeat("a", 32), "--revision", "--help"},
+	} {
+		t.Run(strings.Join(args, "/"), func(t *testing.T) {
+			got := f.call(t, append([]string{"--json"}, args...)...)
+			jsonError(t, got, 2, "invalid_arguments")
+			if strings.Contains(got.errOut, "secret-") {
+				t.Fatalf("raw parser or configuration content leaked: %#v", got)
+			}
+		})
+	}
+	jsonError(t, f.call(t, "--json", "project", "list", "--limit=-1"), 4, "invalid_input")
+
+	writeConfig(t, f.config, `{"version":1}`)
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
+	owner := strings.Repeat("a", 64)
+	scope := []string{"--project-id", owner}
+	successJSON[tracking.Project](t, f, append([]string{"project", "create", "--name", "Project"}, scope...)...)
+	created := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Original", "--label=--keep", "--label", "normal"}, scope...)...)
+	if !reflect.DeepEqual(created.Labels, []string{"--keep", "normal"}) {
+		t.Fatalf("attached and repeated labels: %#v", created.Labels)
+	}
+	get := append([]string{"task", "get", "--task-id", string(created.ID)}, scope...)
+	update := append([]string{"task", "update", "--task-id", string(created.ID), "--revision", "1"}, scope...)
+	t.Run("update", func(t *testing.T) {
+		for _, pair := range [][]string{{"--description", "--clear-labels"}, {"--label", "--clear-labels"}} {
+			args := append(append([]string{"--json"}, update...), pair...)
+			jsonError(t, f.call(t, args...), 2, "invalid_arguments")
+		}
+		if got := successJSON[tracking.Task](t, f, get...); !reflect.DeepEqual(got, created) {
+			t.Fatalf("invalid update changed task: %#v", got)
+		}
+	})
+	t.Run("create", func(t *testing.T) {
+		jsonError(t, f.call(t, append([]string{"--json", "task", "create", "--title", "--help"}, scope...)...), 2, "invalid_arguments")
+	})
+	t.Run("backend", func(t *testing.T) {
+		writeConfig(t, f.config, `{"version":1,"backend":"todoist"}`)
+		t.Cleanup(func() { writeConfig(t, f.config, `{"version":1}`) })
+		create := append([]string{"task", "create", "--title", "Backend bypass"}, scope...)
+		jsonError(t, f.call(t, append([]string{"--json"}, create...)...), 1, "unsupported_backend")
+		got := f.call(t, append([]string{"--config-dir", "--json"}, create...)...)
+		if got.code != 2 || got.out != "" || !strings.Contains(got.errOut, "Invalid arguments.") {
+			t.Fatalf("missing config directory: %#v", got)
+		}
+		if err := os.Mkdir(filepath.Join(f.root, "--literal-config"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeConfig(t, filepath.Join(f.root, "--literal-config"), `{"version":1}`)
+		if got := successJSON[tracking.Task](t, f, append([]string{"--config-dir=--literal-config"}, get...)...); !reflect.DeepEqual(got, created) {
+			t.Fatalf("attached config directory: %#v", got)
+		}
+	})
+	page := successJSON[tracking.Page[tracking.Task]](t, f, append([]string{"task", "list"}, scope...)...)
+	if len(page.Items) != 1 || !reflect.DeepEqual(page.Items[0], created) {
+		t.Fatalf("invalid arguments changed persistent records: %#v", page)
+	}
+	updated := successJSON[tracking.Task](t, f, append(update, "--description=--clear-labels", "--clear-labels")...)
+	if updated.Revision != 2 || updated.Description != "--clear-labels" || len(updated.Labels) != 0 {
+		t.Fatalf("attached literal and label clearing: %#v", updated)
 	}
 }
 

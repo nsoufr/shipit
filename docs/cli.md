@@ -3,7 +3,8 @@
 Run `shipit help` for the command list and `shipit task update --help` for
 the arguments to a specific command. Put global options before the command
 and command options after its action. Quote text containing whitespace.
-Use the `--option=value` form when a value begins with a dash.
+Use the `--option=value` form when a value begins with a dash. A dash-leading
+token following an option that takes a value is rejected as ambiguous.
 
 ## Daemon and directories
 
@@ -106,6 +107,12 @@ both modes. A failed command returns a JSON object such as
 An uncertain write is never retried by the CLI. Read the current records
 and revisions to reconcile the outcome. A signal after dispatch can produce
 `uncertain_write` because cancellation cannot guarantee rollback.
+
+Failure or interruption while writing a completed result returns
+`output_error`. A tracking write can already be committed at that point.
+Check the current records before retrying. On interruption, Shipit gives
+diagnostics and the foreground daemon's stopped result a brief window to
+reach the reader before exiting.
 
 ```sh
 shipit --json project create --name "Application"

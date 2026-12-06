@@ -8,19 +8,20 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/contribyard/shipit/internal/daemon"
 )
 
 func main() {
-	os.Exit(runWithSignals())
+	// Keep stdio EPIPE and cancellation handling active until process exit,
+	// including when a write is still blocked after an interrupt.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	ctx, _ := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func runWithSignals() int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return run(ctx, os.Args[1:], os.Stdout, os.Stderr)
-}
+const shutdownOutputGrace = 250 * time.Millisecond
 
 type globalOptions struct {
 	json       bool
@@ -34,13 +35,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var opts globalOptions
 	value, err := command(ctx, &opts, args)
 	if err == nil {
-		if err = writeResult(stdout, value, opts.json); err == nil {
+		var grace time.Duration
+		if _, stopped := value.(daemonStatus); stopped {
+			grace = shutdownOutputGrace
+		}
+		if writeOutput(ctx, grace, func() error { return writeResult(stdout, value, opts.json) }) == nil {
 			return 0
 		}
 		err = outputError
 	}
 	problem := diagnose(err)
-	writeProblem(stderr, problem, opts.json)
+	_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeProblem(stderr, problem, opts.json) })
 	return problem.exit
 }
 
