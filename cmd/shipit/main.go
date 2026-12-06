@@ -43,6 +43,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		err = outputError
+		if _, exported := value.(exportedArtifact); exported {
+			err = exportPublishedError
+		}
 	}
 	problem := diagnose(err)
 	_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeProblem(stderr, problem, opts.json) })
@@ -85,7 +88,12 @@ func command(ctx context.Context, opts *globalOptions, args []string) (any, erro
 		return helpText(rootHelp), nil
 	case "daemon", "health":
 		return daemonCommand(ctx, *opts, commandName, rest)
-	case "project", "task":
+	case "task":
+		if len(rest) != 0 && (rest[0] == "comment" || rest[0] == "artifact") {
+			return evidenceCommand(ctx, *opts, rest[0], rest[1:])
+		}
+		return trackingCommand(ctx, *opts, commandName, rest)
+	case "project":
 		return trackingCommand(ctx, *opts, commandName, rest)
 	default:
 		return nil, argumentError

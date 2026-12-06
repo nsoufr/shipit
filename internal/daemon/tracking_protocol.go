@@ -52,6 +52,9 @@ const (
 	codeNotFound           errorCode = "not_found"
 	codeConflict           errorCode = "conflict"
 	codeCorruptStore       errorCode = "corrupt_store"
+	codeInvalidTransfer    errorCode = "invalid_transfer"
+	codeArtifactTooLarge   errorCode = "artifact_too_large"
+	codeArtifactContent    errorCode = "artifact_content"
 	codeInternal           errorCode = "internal_error"
 )
 
@@ -65,6 +68,9 @@ var remoteErrors = map[errorCode]error{
 	codeNotFound:           tracking.ErrNotFound,
 	codeConflict:           tracking.ErrConflict,
 	codeCorruptStore:       store.ErrCorrupt,
+	codeInvalidTransfer:    ErrInvalidTransfer,
+	codeArtifactTooLarge:   ErrArtifactTooLarge,
+	codeArtifactContent:    tracking.ErrArtifactContent,
 	codeInternal:           ErrServer,
 }
 
@@ -106,8 +112,7 @@ type taskPage struct {
 
 // Short requests retain the original 4096-byte framing. Before reading a
 // longer frame, identify a tracking method in the bounded first chunk.
-func readRequestFrame(r io.Reader) ([]byte, error) {
-	reader := bufio.NewReaderSize(r, maxFrame)
+func readRequestFrame(reader *bufio.Reader) ([]byte, error) {
 	prefix, err := reader.ReadSlice('\n')
 	if !errors.Is(err, bufio.ErrBufferFull) || !trackingPrefix(prefix) {
 		return prefix, err
@@ -137,7 +142,8 @@ func trackingPrefix(prefix []byte) bool {
 				return false
 			}
 			switch method.String() {
-			case projectCreate, projectGet, projectUpdate, projectList, taskCreate, taskGet, taskUpdate, taskList:
+			case projectCreate, projectGet, projectUpdate, projectList, taskCreate, taskGet, taskUpdate, taskList,
+				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport:
 				return true
 			default:
 				return false
@@ -150,12 +156,19 @@ func trackingPrefix(prefix []byte) bool {
 	return false
 }
 
-func readBoundedFrame(r io.Reader, limit int) ([]byte, error) {
-	frame, err := bufio.NewReader(io.LimitReader(r, int64(limit))).ReadBytes('\n')
-	if errors.Is(err, io.EOF) && len(frame) == limit {
-		return frame, bufio.ErrBufferFull
+// Use the caller's buffer so bytes prefetched after a stream header survive.
+func readBoundedFrame(reader *bufio.Reader, limit int) ([]byte, error) {
+	var frame []byte
+	for {
+		part, err := reader.ReadSlice('\n')
+		if len(part) > limit-len(frame) || err != nil && len(part) == limit-len(frame) {
+			return nil, bufio.ErrBufferFull
+		}
+		frame = append(frame, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return frame, err
+		}
 	}
-	return frame, err
 }
 
 func marshalTrackingFrame(value any, limit int, limitError error) ([]byte, error) {
@@ -182,17 +195,17 @@ func (b *frameBuffer) Write(p []byte) (int, error) {
 	return b.data.Write(p)
 }
 
-func writeTrackingReply(w io.Writer, reply response) {
+func writeTrackingReply(w io.Writer, reply response) error {
 	frame, err := marshalTrackingFrame(reply, maxTrackingResponse, ErrResponseTooLarge)
 	if err != nil {
 		code := codeInternal
 		if errors.Is(err, ErrResponseTooLarge) {
 			code = codeResponseTooLarge
 		}
-		_ = writeFrame(w, response{Version: protocolVersion, Error: code})
-		return
+		return errors.Join(err, writeFrame(w, response{Version: protocolVersion, Error: code}))
 	}
-	_, _ = w.Write(frame)
+	_, err = w.Write(frame)
+	return err
 }
 
 func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (any, errorCode) {
@@ -228,19 +241,27 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (
 			return local.ListTasks(p.ProjectID, p.PageRequest)
 		})
 	default:
-		return nil, codeUnknownMethod
+		return dispatchComments(ctx, local, req)
 	}
 }
 
 func track[P, R any](ctx context.Context, raw jsontext.Value, execute func(P) (R, error)) (any, errorCode) {
 	var params P
-	if !validParams(raw) || json.Unmarshal(raw, &params, json.RejectUnknownMembers(true)) != nil {
+	if !decodeParams(raw, &params) {
 		return nil, codeInvalidRequest
 	}
 	if ctx.Err() != nil {
 		return nil, codeInternal
 	}
 	result, err := execute(params)
+	return resultOrError(result, err)
+}
+
+func decodeParams(raw jsontext.Value, params any) bool {
+	return validParams(raw) && json.Unmarshal(raw, params, json.RejectUnknownMembers(true), evidenceProvenanceDecoder) == nil
+}
+
+func resultOrError(result any, err error) (any, errorCode) {
 	switch {
 	case err == nil:
 		return result, ""
@@ -252,6 +273,12 @@ func track[P, R any](ctx context.Context, raw jsontext.Value, execute func(P) (R
 		return nil, codeConflict
 	case errors.Is(err, store.ErrCorrupt):
 		return nil, codeCorruptStore
+	case errors.Is(err, ErrInvalidTransfer):
+		return nil, codeInvalidTransfer
+	case errors.Is(err, ErrArtifactTooLarge):
+		return nil, codeArtifactTooLarge
+	case errors.Is(err, tracking.ErrArtifactContent), errors.Is(err, tracking.ErrUnsafeArtifact):
+		return nil, codeArtifactContent
 	default:
 		return nil, codeInternal
 	}
@@ -281,12 +308,17 @@ func validParams(raw jsontext.Value) bool {
 var recordResultDecoders = json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodeProjectResult),
 	json.UnmarshalFunc(decodeTaskResult),
+	json.UnmarshalFunc(decodeCommentResult),
+	json.UnmarshalFunc(decodeArtifactResult),
+	json.UnmarshalFunc(decodeEvidenceProvenance),
 )
 
 var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(
 	recordResultDecoders,
 	json.UnmarshalFunc(decodePageResult[tracking.Project]),
 	json.UnmarshalFunc(decodePageResult[tracking.Task]),
+	json.UnmarshalFunc(decodePageResult[tracking.Comment]),
+	json.UnmarshalFunc(decodePageResult[tracking.ArtifactVersion]),
 ))
 
 func decodeProjectResult(data []byte, project *tracking.Project) error {

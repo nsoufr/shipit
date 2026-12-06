@@ -126,12 +126,13 @@ func exchangeHealth(conn io.ReadWriter) (Health, error) {
 	return reply, nil
 }
 
-func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local) {
+func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local, dataDir string) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
-	frame, err := readRequestFrame(conn)
+	reader := bufio.NewReaderSize(conn, maxFrame)
+	frame, err := readRequestFrame(reader)
 	reply := response{Version: protocolVersion}
 	var r request
 	switch {
@@ -145,9 +146,12 @@ func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local) {
 		reply.Error = codeUnsupportedVersion
 	case r.Method == "health":
 		reply.Status = "ready"
+	case isArtifactMethod(r.Method):
+		serveArtifact(ctx, conn, reader, local, dataDir, r)
+		return
 	default:
 		reply.Result, reply.Error = dispatchTracking(ctx, local, r)
-		writeTrackingReply(conn, reply)
+		_ = writeTrackingReply(conn, reply)
 		return
 	}
 	_ = writeFrame(conn, reply)

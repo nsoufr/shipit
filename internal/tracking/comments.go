@@ -39,13 +39,13 @@ type Comment struct {
 }
 
 type CommentDraft struct {
-	Body       string
-	Provenance Provenance
+	Body       string     `json:"body"`
+	Provenance Provenance `json:"provenance"`
 }
 
 func (l *Local) AddComment(owner project.ID, task TaskID, draft CommentDraft) (Comment, error) {
-	provenance := draft.Provenance.normalized()
-	if !validText(draft.Body, "") || !provenance.valid() {
+	provenance := draft.Provenance.Normalized()
+	if !validText(draft.Body, "") || !provenance.Valid() {
 		return Comment{}, ErrInvalid
 	}
 	if _, err := l.GetTask(owner, task); err != nil {
@@ -77,14 +77,16 @@ func (l *Local) ListComments(owner project.ID, task TaskID, request PageRequest)
 	return list(l.db, historyNamespace("comments", owner, task), request, validID, decodeComment)
 }
 
-func (p Provenance) normalized() Provenance {
+// Normalized applies the default provenance source.
+func (p Provenance) Normalized() Provenance {
 	if p.Source == "" {
 		p.Source = SourceUnknown
 	}
 	return p
 }
 
-func (p Provenance) valid() bool {
+// Valid reports whether provenance satisfies the tracking schema.
+func (p Provenance) Valid() bool {
 	switch p.Source {
 	case SourceUnknown, SourceHuman, SourceHarness, SourceExternal:
 		return utf8.ValidString(p.Author) && utf8.ValidString(p.Reference)
@@ -103,12 +105,17 @@ func newID() string {
 	return hex.EncodeToString(entropy[:])
 }
 
+// Valid reports whether a materialized comment satisfies the tracking schema.
+func (c Comment) Valid() bool {
+	return c.ProjectID.Valid() && validID(string(c.TaskID)) && validID(string(c.ID)) &&
+		validText(c.Body, "") && c.Provenance.Valid() && !c.RecordedAt.IsZero()
+}
+
 func decodeComment(namespace, key string, value []byte) (Comment, error) {
 	var comment Comment
 	if jsonv2.Unmarshal(value, &comment, jsonv2.RejectUnknownMembers(true)) != nil ||
-		!validID(string(comment.ID)) || string(comment.ID) != key ||
-		historyNamespace("comments", comment.ProjectID, comment.TaskID) != namespace ||
-		!validText(comment.Body, "") || !comment.Provenance.valid() || comment.RecordedAt.IsZero() {
+		!comment.Valid() || string(comment.ID) != key ||
+		historyNamespace("comments", comment.ProjectID, comment.TaskID) != namespace {
 		return Comment{}, store.ErrCorrupt
 	}
 	return comment, nil

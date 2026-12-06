@@ -154,3 +154,63 @@ attempts each operation once. After dispatch, disconnecting or canceling
 the caller does not guarantee rollback. Read the current records and
 revision to reconcile an uncertain write before deciding whether to
 submit another change.
+
+## Task evidence
+
+The version 1 transport also supports these one-request calls. The evidence
+methods use the tracking JSON envelope and metadata frame limits. List
+items and cursor strings are required and cursors are opaque to the client.
+
+| Method | Parameters in addition to `project_id` and `task_id` |
+| --- | --- |
+| `comment.add` | `body`, optional `provenance` |
+| `comment.get` | `comment_id` |
+| `comment.list` | Optional `limit` and `cursor` |
+| `artifact.create` | `title`, `size`, `sha256`, optional `provenance` |
+| `artifact.append` | `artifact_id`, `title`, `size`, `sha256`, optional `provenance` |
+| `artifact.get_version` | `artifact_id`, `version` |
+| `artifact.list` | Optional `limit` and `cursor` |
+| `artifact.list_versions` | `artifact_id`, optional `limit` and `cursor` |
+| `artifact.export` | `artifact_id`, `version` |
+
+`provenance` is an object with `source`, `author` and `reference` fields.
+Omitted or empty sources default to `unknown`. A comment result contains
+`id`, `project_id`, `task_id`, `body`, `provenance` and `recorded_at`.
+Artifact metadata contains `id`, `project_id`, `task_id`, `version`,
+`title`, `provenance`, `recorded_at`, `size` and `sha256`. Each page
+contains records in ascending ID or version order as specified by the method.
+Blob locations are private to the daemon.
+
+An upload declares a byte count from 0 through 1 GiB and a 64-character
+lowercase hexadecimal SHA-256. After the local operation accepts the scope and
+begins its content read, the daemon replies with
+`{"version":1,"status":"upload_ready"}` followed by LF. A client sends
+exactly the declared bytes, then the ASCII line
+`shipit-artifact-complete` followed by LF, and closes its write half.
+The daemon requires the declared byte count, matching digest, exact completion
+line and EOF before allowing the existing file and bbolt publication to
+complete. Its final reply carries the committed version or a tracking error.
+An incomplete upload never publishes a reference. A lost or invalid final
+reply after completion can leave the write uncertain. The client makes no
+automatic retry.
+
+An export replies with an ordinary result frame carrying the requested
+version metadata or an error frame. A successful header is followed by
+exactly `size` bytes, the same completion line and EOF. The daemon verifies
+the file before its response and checks the streamed bytes again before
+sending completion. The typed client binds metadata to the requested task,
+artifact and exact version. It checks the response length, digest and
+completion. A caller must stage any bytes until success is returned. Both
+sides retain prefetched bytes across the JSON and binary boundary.
+
+A transfer uses a two-minute overall budget and a two-second socket
+progress deadline during streaming. The wait for the first byte of an export
+result uses the overall budget so the daemon can verify a large local file.
+Blocking I/O in a typed caller's supplied reader or writer follows that
+reader or writer's own cancellation behavior. The fixed body ceiling is
+separate from the 1 MiB request and 4 MiB response metadata ceilings.
+
+The evidence transport also returns `invalid_transfer` for upload byte,
+digest or completion mismatches, `artifact_too_large` for bodies above
+the size ceiling, and `artifact_content` when the referenced private
+file cannot be stored or verified.

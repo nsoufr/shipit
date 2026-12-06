@@ -92,3 +92,11 @@ from subsequent commits or failed writes are safe to include. Restore the
 database and its matching files together into the destination's private data
 directory before reopening it. A missing or altered artifact file fails
 content verification.
+
+The daemon streams uploads into the same private artifact directory.
+Before bbolt can publish a version, the transport confirms the entire
+declared body and cleans up an incomplete transfer through the existing
+failed-write path. Export stages verified bytes separately in the client,
+inside the selected destination directory. The client syncs the staged data,
+publishes the filename with an exclusive hard link, and syncs the
+destination directory. A pre-existing entry at that path stays intact.

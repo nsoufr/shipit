@@ -57,8 +57,12 @@ type trackingOptions struct {
 
 func trackingCommand(ctx context.Context, global globalOptions, group string, args []string) (any, error) {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		return helpText("Usage: shipit [global options] " + group + " <create|get|update|list>\n" +
-			"Run shipit " + group + " <action> --help for arguments.\n"), nil
+		help := "Usage: shipit [global options] " + group + " <create|get|update|list>\n" +
+			"Run shipit " + group + " <action> --help for arguments.\n"
+		if group == "task" {
+			help += "Run shipit task comment --help or shipit task artifact --help for evidence commands.\n"
+		}
+		return helpText(help), nil
 	}
 	action := trackingAction(group + " " + args[0])
 	syntax, found := trackingUsage[action]
@@ -87,12 +91,9 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 	if action == projectList {
 		return client.ListProjects(ctx, opts.page)
 	}
-	owner, err := opts.project(ctx)
+	owner, err := opts.localProject(ctx, cfg)
 	if err != nil {
 		return nil, err
-	}
-	if projectSettings, _ := cfg.Project(owner); projectSettings.Backend != config.Local {
-		return nil, backendError
 	}
 	return opts.call(ctx, client, action, owner, f, priority, revision)
 }
@@ -139,9 +140,7 @@ func (opts *trackingOptions) flags(action trackingAction) flags {
 }
 
 func (opts *trackingOptions) validate(action trackingAction, f flags) (tracking.Priority, uint64, error) {
-	if f.seen["project-id"] && f.seen["repo"] ||
-		f.emptyValue("project-id", opts.projectID) || f.emptyValue("repo", opts.repo) ||
-		f.seen["clear-labels"] && len(opts.labels) != 0 ||
+	if !opts.validScopeOptions(f) || f.seen["clear-labels"] && len(opts.labels) != 0 ||
 		action == projectCreate && !f.seen["name"] || action == taskCreate && !f.seen["title"] ||
 		(action == taskGet || action == taskUpdate) && opts.taskID == "" {
 		return 0, 0, argumentError
@@ -166,12 +165,8 @@ func (opts *trackingOptions) validate(action trackingAction, f flags) (tracking.
 		}
 	}
 
-	if f.seen["limit"] {
-		n, err := strconv.Atoi(opts.limit)
-		if err != nil || n < 1 || n > tracking.MaxPageSize {
-			return 0, 0, tracking.ErrInvalid
-		}
-		opts.page.Limit = n
+	if err := opts.readPageLimit(f); err != nil {
+		return 0, 0, err
 	}
 	var priority tracking.Priority
 	if f.seen["priority"] {
@@ -184,6 +179,22 @@ func (opts *trackingOptions) validate(action trackingAction, f flags) (tracking.
 	return priority, revision, nil
 }
 
+func (opts trackingOptions) validScopeOptions(f flags) bool {
+	return !(f.seen["project-id"] && f.seen["repo"]) &&
+		!f.emptyValue("project-id", opts.projectID) && !f.emptyValue("repo", opts.repo)
+}
+
+func (opts *trackingOptions) readPageLimit(f flags) error {
+	if f.seen["limit"] {
+		n, err := strconv.Atoi(opts.limit)
+		if err != nil || n < 1 || n > tracking.MaxPageSize {
+			return tracking.ErrInvalid
+		}
+		opts.page.Limit = n
+	}
+	return nil
+}
+
 func (opts trackingOptions) project(ctx context.Context) (project.ID, error) {
 	if opts.projectID != "" {
 		id := project.ID(opts.projectID)
@@ -194,6 +205,17 @@ func (opts trackingOptions) project(ctx context.Context) (project.ID, error) {
 	}
 	identity, err := project.Discover(ctx, opts.repo)
 	return identity.ID, err
+}
+
+func (opts trackingOptions) localProject(ctx context.Context, cfg config.Config) (project.ID, error) {
+	owner, err := opts.project(ctx)
+	if err != nil {
+		return "", err
+	}
+	if projectSettings, _ := cfg.Project(owner); projectSettings.Backend != config.Local {
+		return "", backendError
+	}
+	return owner, nil
 }
 
 func (opts trackingOptions) call(ctx context.Context, client daemon.Client, action trackingAction, owner project.ID,

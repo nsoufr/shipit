@@ -66,6 +66,12 @@ func diagnose(err error) problem {
 		return problem{"protocol_error", "The local daemon returned an incompatible response.", 1}
 	case errors.Is(err, daemon.ErrRequestTooLarge):
 		return problem{"request_too_large", "The request exceeds the local daemon's size limit.", 4}
+	case errors.Is(err, daemon.ErrInvalidTransfer):
+		return problem{"invalid_transfer", "The artifact input did not match its declared size and SHA-256.", 4}
+	case errors.Is(err, daemon.ErrArtifactTooLarge):
+		return problem{"artifact_too_large", "The artifact exceeds the local transfer size limit.", 4}
+	case errors.Is(err, tracking.ErrArtifactContent):
+		return problem{"artifact_content", "The daemon could not store or verify the artifact content.", 1}
 	case errors.Is(err, daemon.ErrResponseTooLarge):
 		return problem{"response_too_large", "The result exceeds the local daemon's size limit. For a list, use a smaller --limit.", 1}
 	case errors.Is(err, tracking.ErrInvalid):
@@ -153,6 +159,16 @@ func humanResult(value any) string {
 		return formatPage(result, formatProject)
 	case tracking.Page[tracking.Task]:
 		return formatPage(result, formatTask)
+	case tracking.Comment:
+		return formatComment(result)
+	case tracking.Page[tracking.Comment]:
+		return formatPage(result, formatComment)
+	case tracking.ArtifactVersion:
+		return formatArtifact(result)
+	case tracking.Page[tracking.ArtifactVersion]:
+		return formatPage(result, formatArtifact)
+	case exportedArtifact:
+		return formatArtifact(result.ArtifactVersion) + fmt.Sprintf("Exported to %q\n", result.Path)
 	default: // The foreground daemon returns only after shutdown.
 		return "Daemon stopped\n"
 	}
@@ -165,6 +181,20 @@ func formatProject(p tracking.Project) string {
 func formatTask(t tracking.Task) string {
 	return fmt.Sprintf("Task %s (project %s, revision %d)\n  Title: %q\n  Description: %q\n  Original report: %q\n  Priority: P%d\n  Labels: %q\n  Phase: %s\n  Status: %s\n",
 		t.ID, t.ProjectID, t.Revision, t.Title, t.Description, t.OriginalReport, t.Priority, t.Labels, t.Phase, t.Status)
+}
+
+func formatComment(c tracking.Comment) string {
+	return fmt.Sprintf("Comment %s (project %s, task %s)\n  Recorded: %s\n  Body: %q\n", c.ID, c.ProjectID, c.TaskID, c.RecordedAt.Format(time.RFC3339Nano), c.Body) +
+		formatProvenance(c.Provenance)
+}
+
+func formatArtifact(v tracking.ArtifactVersion) string {
+	return fmt.Sprintf("Artifact %s (project %s, task %s, version %d)\n  Recorded: %s\n  Title: %q\n  Size: %d bytes\n  SHA-256: %s\n",
+		v.ID, v.ProjectID, v.TaskID, v.Version, v.RecordedAt.Format(time.RFC3339Nano), v.Title, v.Size, v.SHA256) + formatProvenance(v.Provenance)
+}
+
+func formatProvenance(p tracking.Provenance) string {
+	return fmt.Sprintf("  Source: %s\n  Author: %q\n  Reference: %q\n", p.Source, p.Author, p.Reference)
 }
 
 func formatPage[T any](page tracking.Page[T], format func(T) string) string {

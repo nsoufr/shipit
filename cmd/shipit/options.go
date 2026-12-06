@@ -19,7 +19,7 @@ Commands
   daemon       Run the local daemon in the foreground
   health       Check daemon readiness
   project      Create, get, update or list local projects
-  task         Create, get, update or list local tasks
+  task         Manage local tasks, comments and artifacts
   help         Show this help
   version      Print the Shipit version
 

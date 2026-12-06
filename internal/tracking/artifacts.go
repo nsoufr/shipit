@@ -30,8 +30,8 @@ type ArtifactVersion struct {
 }
 
 type ArtifactDraft struct {
-	Title      string
-	Provenance Provenance
+	Title      string     `json:"title"`
+	Provenance Provenance `json:"provenance"`
 }
 
 type artifactRecord struct {
@@ -48,8 +48,8 @@ type Artifacts struct {
 
 // CreateArtifact records version 1 of a new artifact after storing its content.
 func (a *Artifacts) CreateArtifact(owner project.ID, task TaskID, draft ArtifactDraft, body io.Reader) (ArtifactVersion, error) {
-	provenance := draft.Provenance.normalized()
-	if !validText(draft.Title, "") || !provenance.valid() || body == nil {
+	provenance := draft.Provenance.Normalized()
+	if !validText(draft.Title, "") || !provenance.Valid() || body == nil {
 		return ArtifactVersion{}, ErrInvalid
 	}
 	if _, err := a.local.GetTask(owner, task); err != nil {
@@ -74,8 +74,8 @@ func (a *Artifacts) CreateArtifact(owner project.ID, task TaskID, draft Artifact
 // AppendArtifact creates the next immutable version. Simultaneous appends
 // retry against the advancing head without rereading their input.
 func (a *Artifacts) AppendArtifact(owner project.ID, task TaskID, id ArtifactID, draft ArtifactDraft, body io.Reader) (ArtifactVersion, error) {
-	provenance := draft.Provenance.normalized()
-	if !validText(draft.Title, "") || !provenance.valid() || body == nil {
+	provenance := draft.Provenance.Normalized()
+	if !validText(draft.Title, "") || !provenance.Valid() || body == nil {
 		return ArtifactVersion{}, ErrInvalid
 	}
 	record := artifactRecord{
@@ -243,20 +243,27 @@ func decodeHead(_ string, key string, value []byte) (uint64, error) {
 	return head, nil
 }
 
+// Valid reports whether materialized version metadata satisfies the tracking schema.
+func (v ArtifactVersion) Valid() bool {
+	return v.ProjectID.Valid() && validID(string(v.TaskID)) && validID(string(v.ID)) &&
+		v.Version != 0 && validText(v.Title, "") && v.Provenance.Valid() && !v.RecordedAt.IsZero() &&
+		v.Size >= 0 && project.ID(v.SHA256).Valid()
+}
+
 func decodeVersion(namespace, key string, value []byte) (artifactRecord, error) {
 	var record struct {
 		artifactRecord
 		Size *int64 `json:"size"`
 	}
-	if jsonv2.Unmarshal(value, &record, jsonv2.RejectUnknownMembers(true)) != nil ||
-		!validID(string(record.ID)) || !validID(record.BlobID) ||
-		artifactVersionNamespace(record.ProjectID, record.TaskID, record.ID) != namespace ||
-		record.Version == 0 || versionKey(record.Version) != key ||
-		!validText(record.Title, "") || !record.Provenance.valid() || record.RecordedAt.IsZero() ||
-		record.Size == nil || *record.Size < 0 || !project.ID(record.SHA256).Valid() {
+	if jsonv2.Unmarshal(value, &record, jsonv2.RejectUnknownMembers(true)) != nil || record.Size == nil {
 		return artifactRecord{}, store.ErrCorrupt
 	}
 	record.artifactRecord.Size = *record.Size
+	if !record.ArtifactVersion.Valid() || !validID(record.BlobID) ||
+		artifactVersionNamespace(record.ProjectID, record.TaskID, record.ID) != namespace ||
+		versionKey(record.Version) != key {
+		return artifactRecord{}, store.ErrCorrupt
+	}
 	return record.artifactRecord, nil
 }
 

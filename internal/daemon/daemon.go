@@ -80,10 +80,10 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if err != nil {
 		return fmt.Errorf("activate daemon socket: %w", err)
 	}
-	return serve(ctx, listener, tracking.NewLocal(db, nil))
+	return serve(ctx, listener, tracking.NewLocal(db, nil), cfg.DataDir)
 }
 
-func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Local) error {
+func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Local, dataDir string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var requests sync.WaitGroup
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
@@ -108,7 +108,7 @@ func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Loca
 		}
 		requests.Go(func() {
 			defer func() { <-slots }()
-			handle(ctx, conn, local)
+			handle(ctx, conn, local, dataDir)
 		})
 	}
 }

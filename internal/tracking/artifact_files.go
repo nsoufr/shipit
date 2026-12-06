@@ -1,6 +1,7 @@
 package tracking
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -154,6 +155,11 @@ func sameArtifactFile(dirFD int, name string, written unix.Stat_t) bool {
 // OpenArtifactContent verifies the size and digest before returning a
 // read-only stream. The caller must close the returned stream.
 func (a *Artifacts) OpenArtifactContent(owner project.ID, task TaskID, id ArtifactID, version uint64) (io.ReadCloser, error) {
+	return a.OpenArtifactContentContext(context.Background(), owner, task, id, version)
+}
+
+// OpenArtifactContentContext also checks cancellation during file verification.
+func (a *Artifacts) OpenArtifactContentContext(ctx context.Context, owner project.ID, task TaskID, id ArtifactID, version uint64) (io.ReadCloser, error) {
 	record, err := a.getVersion(owner, task, id, version)
 	if err != nil {
 		return nil, err
@@ -180,16 +186,31 @@ func (a *Artifacts) OpenArtifactContent(owner project.ID, task TaskID, id Artifa
 		return nil, err
 	}
 	file := os.NewFile(uintptr(fd), name)
-	if info.Size != record.Size || !matchesContent(file, record) {
+	if info.Size != record.Size || !matchesContent(ctx, file, record) {
 		_ = file.Close()
-		return nil, ErrArtifactContent
+		return nil, errors.Join(ErrArtifactContent, ctx.Err())
 	}
 	return file, nil
 }
 
-func matchesContent(file *os.File, record artifactRecord) bool {
+func matchesContent(ctx context.Context, file *os.File, record artifactRecord) bool {
 	digest := sha256.New()
-	n, readErr := io.Copy(digest, file)
+	reader := artifactVerificationReader{ctx, file}
+	n, readErr := io.Copy(digest, io.LimitReader(reader, record.Size))
+	var extra [1]byte
+	_, endErr := reader.Read(extra[:])
 	_, seekErr := file.Seek(0, io.SeekStart)
-	return readErr == nil && seekErr == nil && n == record.Size && hex.EncodeToString(digest.Sum(nil)) == record.SHA256
+	return readErr == nil && endErr == io.EOF && seekErr == nil && n == record.Size && hex.EncodeToString(digest.Sum(nil)) == record.SHA256
+}
+
+type artifactVerificationReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r artifactVerificationReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }

@@ -119,3 +119,54 @@ shipit --json project create --name "Application"
 shipit --json task create --title "Fix test failure" --original-report "CI fails on Linux" --priority 2 --label ci
 shipit --json task list --limit 10
 ```
+
+## Task comments and artifacts
+
+All evidence commands take the project scope and `--task-id ID`. An evidence
+ID resolves only within its task. Commands use the same configuration and
+backend rules as task commands.
+
+| Command | Additional arguments |
+| --- | --- |
+| `task comment add` | `--body TEXT`, optional provenance |
+| `task comment get` | `--comment-id ID` |
+| `task comment list` | Optional `--limit N` and `--cursor CURSOR` |
+| `task artifact create` | `--title TITLE --input FILE`, optional provenance |
+| `task artifact append` | `--artifact-id ID --title TITLE --input FILE`, optional provenance |
+| `task artifact get` | `--artifact-id ID --version N` |
+| `task artifact list` | Optional `--limit N` and `--cursor CURSOR` |
+| `task artifact versions` | `--artifact-id ID`, optional `--limit N` and `--cursor CURSOR` |
+| `task artifact export` | `--artifact-id ID --version N --output FILE` |
+
+Use `--source human|harness|external|unknown`, `--author TEXT` and
+`--reference TEXT` to record provenance when available. The source defaults
+to `unknown`. Comments are append-only. Artifacts start at version 1 and
+append allocates the next committed version under the same artifact ID.
+Comments and latest artifact metadata list by ID. Artifact history lists
+oldest first. Each list uses its own continuation cursors.
+
+An upload takes a regular file and rejects a symbolic link in its final path
+component. Shipit computes the file's size and SHA-256, then streams the same
+opened file. Keep it stable through the upload. Zero-byte files are valid.
+The transfer limit is 1 GiB. An `uncertain_write` after upload completion
+requires reconciling the task's artifacts or version history before retrying.
+The command makes one attempt.
+
+Export retrieves one exact version. It creates a private staging file, verifies
+the received bytes, and publishes the destination without overwriting any
+existing directory entry. The destination directory must exist and support
+hard links and file and directory sync. Keep the directory in place during the
+export. The result includes the artifact metadata and the destination
+`path`. Artifact bytes go only to the destination file. A lone `-` is
+rejected for input and output. Use an explicit path such as `./-` for
+a file with that name.
+
+| Exit | JSON error code | Meaning |
+| --- | --- | --- |
+| 1 | `artifact_input`, `artifact_output`, `artifact_content` | File access, staging, or stored content verification failed |
+| 1 | `artifact_export_published` | The destination was published before a subsequent failure. Inspect it before retrying. |
+| 4 | `artifact_too_large`, `invalid_transfer` | An upload exceeded the body limit or failed the exact body checks. A stored body may also exceed the export limit. |
+| 6 | `artifact_destination_exists` | An entry already occupies the requested destination |
+
+An interrupted or corrupt transfer leaves the requested export destination
+unpublished. A crash can leave a private `.shipit-export-*` staging directory.
