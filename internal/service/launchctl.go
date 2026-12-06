@@ -25,11 +25,11 @@ type launchdManager struct {
 }
 
 func (m launchdManager) call(ctx context.Context, timeout time.Duration, args ...string) managerRun {
-	limit := outputLimit
+	stdoutLimit := outputLimit
 	if len(args) == 1 && args[0] == "list" {
-		limit = launchdListingLimit
+		stdoutLimit = launchdListingLimit
 	}
-	return runManagerCommand(ctx, timeout, limit, func(call context.Context) *exec.Cmd {
+	return runManagerCommand(ctx, timeout, stdoutLimit, func(call context.Context) *exec.Cmd {
 		cmd := m.launchctl(call)
 		cmd.Args = append(cmd.Args, args...)
 		return cmd

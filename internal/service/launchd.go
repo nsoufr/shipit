@@ -174,7 +174,8 @@ func (m launchdManager) lifecycle(ctx context.Context, result Result, before lau
 		}
 	case "stop":
 		observed, latest, err := m.status(ctx, result, before, agent)
-		if latest.pid == 0 || latest.pid != before.pid || err != nil && !errors.Is(err, ErrPending) {
+		if latest.pid == 0 || latest.pid != before.pid || errors.Is(err, daemon.ErrSocketMode) ||
+			err != nil && !errors.Is(err, ErrPending) {
 			return observed, err
 		}
 		command = []string{"kill", "SIGTERM", target}
@@ -221,6 +222,9 @@ func (m launchdManager) status(ctx context.Context, result Result, job launchdJo
 	case errors.Is(err, daemon.ErrUnavailable):
 		result.Status = "pending"
 		return result, job, ErrPending
+	case errors.Is(err, daemon.ErrSocketMode):
+		result.Status = "pending"
+		return result, job, errors.Join(ErrPending, err)
 	case err != nil || proof.PID != job.pid || proof.ID != agent.identity:
 		return result, job, ErrConflict
 	}
@@ -248,6 +252,7 @@ func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob,
 	defer cancel()
 	ticker := time.NewTicker(launchdPollInterval)
 	defer ticker.Stop()
+	seenLive := false
 
 	for {
 		var err error
@@ -258,11 +263,21 @@ func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob,
 			}
 			result.Status = "pending"
 		} else {
-			result, _, err = m.status(wait, result, job, agent)
+			seenLive = seenLive || job.pid != 0
+			var latest launchdJob
+			result, latest, err = m.status(wait, result, job, agent)
 			if wait.Err() != nil {
 				return launchdWaitInterrupted(ctx, result, dispatched)
 			}
-			if !errors.Is(err, ErrPending) && (err != nil || result.Status == "running") {
+			switch {
+			case errors.Is(err, ErrPending):
+			case err == nil && latest.pid == 0:
+				// A dormant snapshot can precede startup. Once a process
+				// appeared, a clean exit is terminal for this start.
+				if seenLive {
+					return result, ErrUnexpectedState
+				}
+			default:
 				if dispatched {
 					err = afterChange(err)
 				}
@@ -272,8 +287,13 @@ func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob,
 		}
 		select {
 		case <-wait.Done():
-			return launchdWaitInterrupted(ctx, result, dispatched)
 		case <-ticker.C:
+		}
+		if wait.Err() != nil {
+			if ctx.Err() == nil && errors.Is(err, daemon.ErrSocketMode) {
+				return result, ErrConflict
+			}
+			return launchdWaitInterrupted(ctx, result, dispatched)
 		}
 		job, err = m.observe(wait, agent)
 		if wait.Err() != nil {

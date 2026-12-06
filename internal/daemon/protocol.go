@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -25,6 +26,8 @@ const (
 var (
 	ErrUnavailable = errors.New("daemon unavailable")
 	ErrProtocol    = errors.New("invalid daemon protocol response")
+	// ErrSocketMode applies only after the runtime directory and socket ownership checks pass.
+	ErrSocketMode = fmt.Errorf("%w: expected socket mode 0600", ErrUnsafePath)
 )
 
 // Client sends typed requests to the private Unix socket in RuntimeDir.
@@ -121,7 +124,7 @@ func (c Client) checkedSocketPath() (string, error) {
 	case err != nil:
 		return "", err
 	case info.Mode().Perm() != 0600:
-		return "", ErrUnsafePath
+		return "", ErrSocketMode
 	}
 	return path, nil
 }

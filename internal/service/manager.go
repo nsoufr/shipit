@@ -85,7 +85,7 @@ func runManager(ctx context.Context, timeout time.Duration, op managerCommand, o
 	return runManagerCommand(ctx, timeout, outputLimit, func(call context.Context) *exec.Cmd { return systemctl(call, op) }, openPipe)
 }
 
-func runManagerCommand(ctx context.Context, timeout time.Duration, limit int, makeCommand func(context.Context) *exec.Cmd, openPipe func() (*os.File, *os.File, error)) managerRun {
+func runManagerCommand(ctx context.Context, timeout time.Duration, stdoutLimit int, makeCommand func(context.Context) *exec.Cmd, openPipe func() (*os.File, *os.File, error)) managerRun {
 	if err := ctx.Err(); err != nil {
 		return managerRun{err: err}
 	}
@@ -98,7 +98,7 @@ func runManagerCommand(ctx context.Context, timeout time.Duration, limit int, ma
 	// Collect the streams independently. Cmd.Wait can hide a pipe drain
 	// deadline behind a nonzero subprocess exit.
 	var streams [2]managerStream
-	for i := range streams {
+	for i, limit := range [2]int{stdoutLimit, outputLimit} {
 		reader, writer, err := openPipe()
 		if err != nil {
 			return managerRun{err: managerError(ctx, call, errors.Join(ErrManagerUnavailable, err))}

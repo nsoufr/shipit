@@ -759,6 +759,55 @@ func TestLaunchdCLIBoundedListingFallback(t *testing.T) {
 	launchdError(t, m.call(t.Context(), "status"), 1, "service_manager_output", "", "present")
 }
 
+func TestLaunchdCLIListingStreamBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		stdoutBytes int
+		stderrBytes int
+		wantInstall bool
+	}{
+		{"exact limits", 256 << 10, 32 << 10, true},
+		{"stdout exceeds limit", (256 << 10) + 1, 32 << 10, false},
+		{"stderr exceeds limit", 256 << 10, (32 << 10) + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			command := m.host.launchd.Command
+			m.host.launchd.Command = func(ctx context.Context) *exec.Cmd {
+				helper := command(ctx)
+				const script = `count=$1; shift
+if [ "$#" = 2 ] && [ "$2" = list ]; then head -c "$count" /dev/zero >&2; fi
+exec "$@"`
+				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script, "launchctl", strconv.Itoa(tc.stderrBytes), helper.Path)
+				cmd.Env = helper.Env
+				return cmd
+			}
+			row := "-\t0\t"
+			listing := macListing + row + strings.Repeat("r", tc.stdoutBytes-len(macListing)-len(row)-1) + "\n"
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if !slices.Equal(args, []string{"list"}) {
+					return false
+				}
+				fmt.Fprint(w, listing)
+				return true
+			})
+			got := m.call(t.Context(), "install")
+			_, statErr := os.Stat(m.path())
+			if tc.wantInstall {
+				launchdResult(t, got, "install", "installed", "published")
+				if statErr != nil || m.count("bootstrap") != 1 {
+					t.Fatalf("expected publication and one bootstrap: %v, %d", statErr, m.count("bootstrap"))
+				}
+				return
+			}
+			launchdError(t, got, 1, "service_manager_output", "", "")
+			if !os.IsNotExist(statErr) || m.count("bootstrap") != 0 {
+				t.Fatalf("oversized output changed the service: %v, %d bootstraps", statErr, m.count("bootstrap"))
+			}
+		})
+	}
+}
+
 func TestLaunchdCLIReconcilesChangedManagerState(t *testing.T) {
 	t.Run("bootstrap accepted with malformed confirmation", func(t *testing.T) {
 		m := newLaunchctlFixture(t)
@@ -892,19 +941,26 @@ func TestLaunchdCLIReportsFreshObservation(t *testing.T) {
 		action, name, code, status string
 		signal                     syscall.Signal
 		lastExit                   int
+		changedPIDBeforeExit       bool
 	}{
-		{"stop", "clean shutdown", "", "stopped", syscall.SIGTERM, 0},
-		{"stop", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9},
-		{"stop", "changed PID", "service_pending", "pending", 0, 0},
-		{"status", "clean shutdown", "", "stopped", syscall.SIGTERM, 0},
-		{"status", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9},
-		{"start", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9},
+		{"stop", "clean shutdown", "", "stopped", syscall.SIGTERM, 0, false},
+		{"stop", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9, false},
+		{"stop", "changed PID", "service_pending", "pending", 0, 0, false},
+		{"status", "clean shutdown", "", "stopped", syscall.SIGTERM, 0, false},
+		{"status", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9, false},
+		{"start", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9, false},
+		{"start", "clean shutdown", "service_unexpected_state", "stopped", syscall.SIGTERM, 0, false},
+		{"start", "changed PID then clean shutdown", "service_unexpected_state", "stopped", syscall.SIGTERM, 0, true},
 	} {
 		t.Run(tc.action+"/"+tc.name, func(t *testing.T) {
 			m := newLaunchctlFixture(t)
 			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
 			launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
 			observations := 0
+			exitObservation := 2
+			if tc.changedPIDBeforeExit {
+				exitObservation++
+			}
 			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
 				if args[0] == "kill" {
 					exitLaunchctl(w, 3)
@@ -914,20 +970,20 @@ func TestLaunchdCLIReportsFreshObservation(t *testing.T) {
 					return false
 				}
 				observations++
-				if tc.action == "start" && observations > 2 {
+				if tc.action == "start" && observations > exitObservation {
 					fmt.Fprintln(w, "manager observation unavailable after confirmed exit")
 					return true
 				}
-				if observations != 2 {
-					return false
-				}
-				if tc.signal == 0 {
+				if observations == 2 && (tc.signal == 0 || tc.changedPIDBeforeExit) {
 					replacement := 2
 					if m.job.cmd.Process.Pid == replacement {
 						replacement++
 					}
 					fmt.Fprint(w, legacyLaunchctlJob(m.args, replacement, 0))
 					return true
+				}
+				if observations != exitObservation {
+					return false
 				}
 				// The real daemon exits after the socket proof, while the
 				// second manager subprocess is serving the observation.
@@ -964,6 +1020,54 @@ func TestLaunchdCLIReportsFreshObservation(t *testing.T) {
 				launchdResult(t, m.call(t.Context(), "status"), "status", "running", "present")
 				launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
 			}
+		})
+	}
+}
+
+func TestLaunchdCLIStartWithDelayedOrUnreadyPID(t *testing.T) {
+	for _, name := range []string{"initially dormant", "clean exit before socket proof"} {
+		t.Run(name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			startRequested, observations := false, 0
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if args[0] == "kickstart" {
+					startRequested = true
+					return true
+				}
+				if !startRequested || !slices.Equal(args, []string{"list", macLabel}) {
+					return false
+				}
+				observations++
+				if name == "initially dormant" {
+					if observations == 2 {
+						if err := m.start(); err != nil {
+							t.Errorf("start delayed daemon: %v", err)
+						}
+					}
+					return false
+				}
+				switch observations {
+				case 1:
+					fmt.Fprint(w, legacyLaunchctlJob(m.args, 833, 0))
+					return true
+				case 2:
+					return false
+				default:
+					fmt.Fprintln(w, "manager queried after clean exit")
+					return true
+				}
+			})
+			got := m.call(t.Context(), "start")
+			if calls := m.count("kickstart"); calls != 1 {
+				t.Errorf("start sent %d kickstarts", calls)
+			}
+			if name == "initially dormant" {
+				launchdResult(t, got, "start", "running", "present")
+				launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+				return
+			}
+			launchdError(t, got, 1, "service_unexpected_state", "stopped", "present")
 		})
 	}
 }

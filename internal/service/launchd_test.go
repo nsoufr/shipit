@@ -1,9 +1,12 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -240,5 +243,133 @@ func TestLaunchdReadinessWaitDeadline(t *testing.T) {
 		if got.Status != tc.wantStatus || !errors.Is(err, tc.want) {
 			t.Fatalf("wait %v: %+v, %v", tc, got, err)
 		}
+	}
+}
+
+func TestLaunchdStartWaitsForPrivateSocket(t *testing.T) {
+	for _, name := range []string{"activation", "persistent socket mode", "unsafe runtime directory"} {
+		t.Run(name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "shipit-activation-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			runtimeDir, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, paths, _ := launchdDefinition(t)
+			paths.RuntimeDir = runtimeDir
+			agent, _, err := renderLaunchAgent(path, paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			socket := filepath.Join(runtimeDir, "shipit.sock")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			if err := os.Chmod(socket, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if name == "unsafe runtime directory" {
+				if err := os.Chmod(runtimeDir, 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			const pid = 833
+			var job strings.Builder
+			fmt.Fprintf(&job, "{\n\t\"Label\" = %q;\n\t\"LimitLoadToSessionType\" = \"Aqua\";\n", launchdLabel)
+			fmt.Fprintf(&job, "\t\"Program\" = %q;\n\t\"PID\" = %d;\n\t\"LastExitStatus\" = 0;\n", agent.arguments[0], pid)
+			job.WriteString("\t\"ProgramArguments\" = (\n")
+			for _, arg := range agent.arguments {
+				fmt.Fprintf(&job, "\t\t%q;\n", arg)
+			}
+			job.WriteString("\t);\n};\n")
+
+			queries := 0
+			proofDone := make(chan error, 1)
+			manager := launchdManager{launchctl: func(ctx context.Context) *exec.Cmd {
+				queries++
+				if name == "activation" && queries == 1 {
+					assertNoLaunchdProofConnection(t, listener)
+					if err := listener.SetDeadline(time.Now().Add(time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(socket, 0600); err != nil {
+						t.Fatal(err)
+					}
+					go func() {
+						conn, err := listener.AcceptUnix()
+						if err != nil {
+							proofDone <- err
+							return
+						}
+						defer conn.Close()
+						_ = conn.SetDeadline(time.Now().Add(time.Second))
+						frame, err := bufio.NewReader(conn).ReadString('\n')
+						if err != nil || frame != "{\"version\":1,\"method\":\"service.identity\"}\n" {
+							proofDone <- fmt.Errorf("identity request %q: %v", frame, err)
+							return
+						}
+						_, err = fmt.Fprintf(conn, "{\"version\":1,\"pid\":%d,\"id\":%q}\n", pid, agent.identity)
+						proofDone <- err
+					}()
+				}
+				return exec.CommandContext(ctx, "/bin/sh", "-c", "printf '%s' \"$1\"", "launchctl", job.String())
+			}}
+			live := launchdJob{registered: true, pid: pid}
+			if name == "activation" {
+				for _, action := range []string{"status", "stop"} {
+					got, err := manager.lifecycle(t.Context(), Result{Action: action}, live, agent)
+					if got.Status != "pending" || !errors.Is(err, ErrPending) || queries != 0 {
+						t.Errorf("%s during activation: %+v, %v, manager queries %d", action, got, err, queries)
+					}
+				}
+			}
+			limit := time.Second
+			if name == "persistent socket mode" {
+				limit = 3*launchdPollInterval + launchdPollInterval/2
+			}
+			got, err := manager.wait(t.Context(), Result{Action: "start"}, live, agent, false, limit)
+			switch name {
+			case "activation":
+				if err != nil || got.Status != "running" || queries != 2 {
+					t.Fatalf("start before mode activation: %+v, %v, manager queries %d", got, err, queries)
+				}
+				if err := <-proofDone; err != nil {
+					t.Fatal(err)
+				}
+			case "persistent socket mode":
+				assertError(t, err, ErrConflict)
+				if queries == 0 {
+					t.Fatal("start ended before polling for socket activation")
+				}
+				assertNoLaunchdProofConnection(t, listener)
+			case "unsafe runtime directory":
+				assertError(t, err, ErrConflict)
+				if queries != 0 {
+					t.Fatalf("untrusted directory caused %d additional manager queries", queries)
+				}
+				assertNoLaunchdProofConnection(t, listener)
+			}
+		})
+	}
+}
+
+func assertNoLaunchdProofConnection(t *testing.T, listener *net.UnixListener) {
+	t.Helper()
+	if err := listener.SetDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.AcceptUnix()
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("readiness contacted a socket before it had private permissions")
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("checking readiness listener: %v", err)
 	}
 }

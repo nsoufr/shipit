@@ -46,14 +46,23 @@ that PID against launchd and observes the same managed PID again. A
 foreground health response, cached PID, manager request acceptance or stale
 socket alone cannot establish readiness.
 
+During startup, an owned socket in the private runtime directory may
+briefly retain its initial mode. `status` reports pending at that point.
+`start` polls for activation and connects only when the socket has mode
+`0600`. An incorrect mode that persists through the readiness wait is a
+conflict. If a clean exit follows an observed live managed PID, `start`
+reports `stopped` with `service_unexpected_state`.
+
 `stop` asks launchd to send SIGTERM to the owned job and waits for it to
 leave the running state. Shipit checks any reachable socket identity before
-sending the signal. If a fresh observation already shows an exited job,
-stop reports that exit without signaling. A changed live PID during socket
-identity confirmation leaves stop pending. The stop preserves the plist
-and registration. A stopped agent can be started again. The daemon handles
-SIGTERM by closing its socket and database. A failed exit remains a failure.
-Service lifecycle leaves project execution and backlog unchanged.
+sending the signal. If the owned socket is still awaiting its private
+mode, stop reports pending without signaling. If a fresh observation
+already shows an exited job, stop reports that exit without signaling.
+A changed live PID during socket identity confirmation leaves stop
+pending. The stop preserves the plist and registration. A stopped agent
+can be started again. The daemon handles SIGTERM by closing its socket
+and database. A failed exit remains a failure. Service lifecycle leaves
+project execution and backlog unchanged.
 
 `status` reports a missing installation, a published but unregistered
 definition, a registered dormant agent, pending readiness, a confirmed
@@ -84,8 +93,9 @@ during service commands. The legacy observation does not offer an atomic
 compare-and-mutate operation or kernel peer credential proof.
 
 Queries have a three-second budget, operations have a 20-second budget,
-and readiness and shutdown polling have a 15-second budget. Output is
-bounded per stream to 32 KiB, with a 256 KiB bound for the full job listing.
+and readiness and shutdown polling have a 15-second budget. Standard
+error is limited to 32 KiB for every command. Standard output is limited
+to 32 KiB except for the full job listing, which has a 256 KiB limit.
 Unexpected, oversized or interrupted output cannot establish absence or
 success. Interrupted mutations and expired confirmation can leave the result
 uncertain. Inspect status before another change. Shipit does not retry a
