@@ -200,6 +200,48 @@ func TestWorkflowTaskResultContract(t *testing.T) {
 	}
 }
 
+func TestNonDecisionResultDecisionVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		revision uint64
+		prior    uint64
+	}{
+		{name: "initial revision", revision: 1, prior: 0},
+		{name: "existing decision", revision: 8, prior: 1},
+		{name: "last increment", revision: math.MaxUint64 - 1, prior: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			queued := baseWorkflowTask()
+			queued.ExternalReview, queued.Plan = true, tracking.PlanVersion{}
+			queued.Revision, queued.DecisionVersion = tc.revision+1, tc.prior
+			running := queued
+			running.Status = tracking.StatusRunning
+			startQA := func(c Client) (tracking.Task, error) {
+				return c.TransitionTask(t.Context(), projectOne, workflowTaskID, tc.revision, tracking.StartQA, running.Plan, running.PR)
+			}
+			observe := func(c Client) (tracking.Task, error) {
+				return c.UpdatePRRevision(t.Context(), projectOne, workflowTaskID, tc.revision, queued.PR)
+			}
+			t.Run("reports a step", func(t *testing.T) {
+				workflowReply(t, workflowStep, running, true, true, startQA)
+				running.DecisionVersion = tc.revision
+				workflowReply(t, workflowStep, running, false, true, startQA)
+			})
+			t.Run("observes a changed head", func(t *testing.T) {
+				workflowReply(t, prObserve, queued, true, true, observe)
+				claimed := queued
+				claimed.DecisionVersion = tc.revision
+				workflowReply(t, prObserve, claimed, false, true, observe)
+			})
+			t.Run("observes the same head", func(t *testing.T) {
+				same := queued
+				same.Revision = tc.revision
+				workflowReply(t, prObserve, same, true, true, observe)
+			})
+		})
+	}
+}
+
 func releaseDecision() tracking.HumanDecision {
 	return tracking.HumanDecision{
 		ProjectID: projectOne, TaskID: workflowTaskID, Version: 1, ReviewedRevision: 4,

@@ -114,8 +114,9 @@ func (c Client) TransitionTask(ctx context.Context, owner project.ID, task track
 		return tracking.Task{}, tracking.ErrInvalid
 	}
 	valid := func(t tracking.Task) bool {
+		// Reporting a step preserves the decision sequence at the reviewed revision.
 		if !scope.matches(t) || !updatedRevision(revision, t.Revision) || t.Phase != phase || t.Status != status ||
-			t.Plan != plan || t.PR != pr {
+			t.Plan != plan || t.PR != pr || t.DecisionVersion >= revision {
 			return false
 		}
 		switch step {
@@ -140,7 +141,7 @@ func (c Client) UpdatePRRevision(ctx context.Context, owner project.ID, task tra
 		return tracking.Task{}, tracking.ErrInvalid
 	}
 	valid := func(t tracking.Task) bool {
-		if !scope.matches(t) || t.Stopped || t.PR != pr || revision == math.MaxUint64 {
+		if !scope.matches(t) || t.Stopped || t.PR != pr || revision == math.MaxUint64 || t.DecisionVersion >= revision {
 			return false
 		}
 		return t.Revision == revision || (updatedRevision(revision, t.Revision) && t.BuildDecisionVersion == 0 &&
