@@ -93,6 +93,8 @@ func TestEvidenceReplyMetadataContract(t *testing.T) {
 	third["version"] = 3
 	backdated := maps.Clone(second)
 	backdated["recorded_at"] = "2026-02-02T23:59:59Z"
+	wrongArtifact := maps.Clone(second)
+	wrongArtifact["id"] = strings.Repeat("9", 32)
 	penultimate := maps.Clone(artifact)
 	penultimate["version"] = uint64(math.MaxUint64 - 1)
 	last := maps.Clone(artifact)
@@ -112,6 +114,7 @@ func TestEvidenceReplyMetadataContract(t *testing.T) {
 		{"continuation cannot repeat version one", []any{artifact}, opaque, "", false},
 		{"no successor after largest version", []any{penultimate, last}, opaque, "other", false},
 		{"recorded time cannot decrease", []any{artifact, backdated}, "", "", false},
+		{"every version belongs to the requested artifact", []any{artifact, wrongArtifact}, "", "", false},
 		{"first page must start at first", []any{second}, "", "", false},
 		{"cannot echo cursor", []any{second, third}, "received", "received", false},
 		{"continuation needs a full page", []any{artifact}, "", "next", false},
