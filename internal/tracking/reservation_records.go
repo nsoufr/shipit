@@ -117,6 +117,15 @@ func decodeReservationTask(namespace, key string, data []byte) (Task, error) {
 			}
 		}
 	}
+	// Admission and reference checks compare task timestamps. Apply the
+	// ledger's lossless precision rule before the inherited task decoder.
+	for _, name := range []string{"created_at", "updated_at"} {
+		var exact time.Time
+		value := members[name]
+		if value.Kind() != '"' || unmarshalInboxTime(value, &exact) != nil {
+			return Task{}, store.ErrCorrupt
+		}
+	}
 	return decodeTask(namespace, key, data)
 }
 
