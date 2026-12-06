@@ -1,0 +1,613 @@
+package tracking
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+const (
+	fixtureClaims = "execution.reservations."
+	fixtureActive = "execution.reservations.active"
+	fixtureHead   = "execution.reservations.head"
+	fixtureAudit  = "execution.reservations"
+)
+
+func reservationSettings(t *testing.T, document string) config.Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if document != "" {
+		require(t, os.WriteFile(path, []byte(document), 0o600))
+	}
+	cfg, err := config.Load(path)
+	require(t, err)
+	return cfg
+}
+
+func enableReservations(t *testing.T, backend *Local, owner project.ID) {
+	t.Helper()
+	createProject(t, backend, owner)
+	_, err := backend.EnableProjectExecution(owner, 0, "test operator")
+	require(t, err)
+}
+
+func takeReservation(t *testing.T, ledger *Reservations, task Task) Reservation {
+	t.Helper()
+	claim, err := ledger.Reserve(task.ProjectID, task.ID, task.Revision)
+	require(t, err)
+	return claim
+}
+
+type stampedReservation struct {
+	Kind string `json:"kind"`
+	Reservation
+}
+
+func reservationEvents(t *testing.T, db *store.Store) []stampedReservation {
+	t.Helper()
+	var records []stampedReservation
+	for _, event := range inboxEvents(t, db) {
+		if event.Namespace == fixtureAudit {
+			var record stampedReservation
+			require(t, json.Unmarshal(event.Data, &record))
+			records = append(records, record)
+		}
+	}
+	return records
+}
+
+func TestReservationValidationAndWorkflowBoundary(t *testing.T) {
+	backend, db := backendFixture(t)
+	cfg := reservationSettings(t, "")
+	ledger := backend.Reservations(cfg)
+	owner, other := projectID(1), projectID(2)
+	createProject(t, backend, owner)
+	enableReservations(t, backend, other)
+	task := createTask(t, backend, owner)
+
+	_, err := ledger.Reserve(owner, task.ID, task.Revision)
+	assertError(t, err, ErrConflict)
+	_, err = backend.EnableProjectExecution(owner, 0, "test operator")
+	require(t, err)
+	for _, tc := range []struct {
+		owner project.ID
+		id    TaskID
+		rev   uint64
+		want  error
+	}{
+		{"bad", task.ID, 1, ErrInvalid},
+		{owner, "bad", 1, ErrInvalid},
+		{owner, task.ID, 0, ErrInvalid},
+		{owner, task.ID, 2, ErrConflict},
+		{other, task.ID, 1, ErrNotFound},
+		{projectID(3), task.ID, 1, ErrNotFound},
+	} {
+		_, err := ledger.Reserve(tc.owner, tc.id, tc.rev)
+		assertError(t, err, tc.want)
+	}
+	_, err = backend.Reservations(config.Config{}).Reserve(owner, task.ID, task.Revision)
+	assertError(t, err, ErrInvalid)
+	_, err = ledger.ActiveForTask(owner, task.ID)
+	assertError(t, err, ErrNotFound)
+	_, err = ledger.ActiveForTask("bad", task.ID)
+	assertError(t, err, ErrInvalid)
+	_, err = ledger.ActiveForTask(owner, "bad")
+	assertError(t, err, ErrInvalid)
+	_, err = ledger.ActiveForTask(other, task.ID)
+	assertError(t, err, ErrNotFound)
+	_, err = ledger.List(projectID(3), PageRequest{})
+	assertError(t, err, ErrNotFound)
+	_, err = ledger.List(owner, PageRequest{Limit: MaxPageSize + 1})
+	assertError(t, err, ErrInvalid)
+	_, err = ledger.List(owner, PageRequest{Cursor: "broken"})
+	assertError(t, err, ErrInvalid)
+
+	waiting := shape(t, backend, createTask(t, backend, owner))
+	_, err = ledger.Reserve(owner, waiting.ID, waiting.Revision)
+	assertError(t, err, ErrConflict)
+	stopped, _, err := backend.RecordHumanDecision(owner, waiting.ID, waiting.Revision, DecisionInput{Action: Stop, Actor: "fixture"})
+	require(t, err)
+	_, err = ledger.Reserve(owner, stopped.ID, stopped.Revision)
+	assertError(t, err, ErrConflict)
+	assertEqual(t, len(reservationEvents(t, db)), 0)
+
+	claim := takeReservation(t, ledger, task)
+	assertEqual(t, claim, Reservation{
+		ID: claim.ID, ProjectID: owner, TaskID: task.ID, TaskRevision: task.Revision, Revision: 1, ReservedAt: fixtureTime,
+	})
+	if claim.ID == "" {
+		t.Fatal("reservation has no identity")
+	}
+	_, err = ledger.Reserve(owner, task.ID, task.Revision)
+	assertError(t, err, ErrConflict)
+	got, err := backend.GetTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, got, task)
+	_, err = backend.TransitionTask(owner, task.ID, task.Revision, StartBuild, PRRevision{})
+	assertError(t, err, ErrTransition)
+	decisions, err := backend.ListTaskDecisions(owner, task.ID, PageRequest{})
+	require(t, err)
+	assertEqual(t, len(decisions.Items), 0)
+	assertEqual(t, reservationEvents(t, db), []stampedReservation{{"reserved", claim}})
+}
+
+func TestReservationDefaultCapacityAndUnlimitedGlobal(t *testing.T) {
+	backend, db := backendFixture(t)
+	settings := reservationSettings(t, "")
+	ledger := backend.Reservations(settings)
+	first, second := projectID(1), projectID(2)
+	enableReservations(t, backend, first)
+	enableReservations(t, backend, second)
+	for range 23 {
+		createTask(t, backend, first)
+	}
+	_ = shape(t, backend, createTask(t, backend, second))
+	var claims []Reservation
+	for _, owner := range []project.ID{first, second} {
+		for range 20 {
+			claims = append(claims, takeReservation(t, ledger, createTask(t, backend, owner)))
+		}
+		extra := createTask(t, backend, owner)
+		_, err := ledger.Reserve(owner, extra.ID, extra.Revision)
+		assertError(t, err, ErrReservationCapacity)
+	}
+	_, err := ledger.Release(first, claims[0].ID, 1, "release fixture")
+	require(t, err)
+	takeReservation(t, ledger, createTask(t, backend, first))
+	assertEqual(t, len(reservationEvents(t, db)), 42)
+}
+
+func TestReservationLimitsReduceWithoutEvicting(t *testing.T) {
+	backend, db := backendFixture(t)
+	owner, other := projectID(1), projectID(2)
+	enableReservations(t, backend, owner)
+	enableReservations(t, backend, other)
+	loaded := reservationSettings(t, fmt.Sprintf(`{"version":1,"backend":"todoist","project_concurrency":1,"global_concurrency":3,"projects":{%q:{"concurrency":2}}}`, owner))
+	ledger := backend.Reservations(loaded)
+	first := takeReservation(t, ledger, createTask(t, backend, owner))
+	second := takeReservation(t, ledger, createTask(t, backend, owner))
+	_, err := ledger.Reserve(owner, createTask(t, backend, owner).ID, 1)
+	assertError(t, err, ErrReservationCapacity)
+	third := takeReservation(t, ledger, createTask(t, backend, other))
+	_, err = ledger.Reserve(other, createTask(t, backend, other).ID, 1)
+	assertError(t, err, ErrReservationCapacity)
+
+	reduced := backend.Reservations(reservationSettings(t, `{"version":1,"project_concurrency":1,"global_concurrency":1}`))
+	_, err = reduced.Reserve(other, createTask(t, backend, other).ID, 1)
+	assertError(t, err, ErrReservationCapacity)
+	_, err = backend.PauseProjectExecution(owner, 1, "maintenance")
+	require(t, err)
+	for _, claim := range []Reservation{first, second, third} {
+		got, err := reduced.ActiveForTask(claim.ProjectID, claim.TaskID)
+		require(t, err)
+		assertEqual(t, got, claim)
+		_, err = reduced.Release(claim.ProjectID, claim.ID, claim.Revision, "operator")
+		require(t, err)
+	}
+	next := createTask(t, backend, other)
+	takeReservation(t, reduced, next)
+	assertEqual(t, len(reservationEvents(t, db)), 7)
+}
+
+func TestReservationHistoryReopenAndOldRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reservations.db")
+	db := openFixture(t, path)
+	zone := time.FixedZone("fixture", -3*60*60)
+	at := fixtureTime.In(zone)
+	backend := NewLocal(db, func() time.Time { return at })
+	settings := reservationSettings(t, "")
+	ledger := backend.Reservations(settings)
+	owner, other := projectID(1), projectID(2)
+	enableReservations(t, backend, owner)
+	enableReservations(t, backend, other)
+	task := createTask(t, backend, owner)
+	first := takeReservation(t, ledger, task)
+	assertEqual(t, first.ReservedAt, fixtureTime)
+	require(t, db.Close())
+
+	db = openFixture(t, path)
+	backend = NewLocal(db, func() time.Time { return at.Add(-time.Hour) })
+	ledger = backend.Reservations(settings)
+	got, err := ledger.ActiveForTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, got, first)
+	for _, tc := range []struct {
+		owner project.ID
+		id    ClaimID
+		rev   uint64
+		actor string
+		want  error
+	}{
+		{"bad", first.ID, 1, "fixture", ErrInvalid},
+		{owner, "bad", 1, "fixture", ErrInvalid},
+		{owner, first.ID, 0, "fixture", ErrInvalid},
+		{owner, first.ID, 1, " ", ErrInvalid},
+		{other, first.ID, 1, "fixture", ErrNotFound},
+		{owner, first.ID, 2, "fixture", ErrConflict},
+	} {
+		_, err := ledger.Release(tc.owner, tc.id, tc.rev, tc.actor)
+		assertError(t, err, tc.want)
+	}
+	released, err := ledger.Release(owner, first.ID, 1, "first operator")
+	require(t, err)
+	want := first
+	want.Revision, want.ReleasedAt, want.ReleasedBy = 2, first.ReservedAt, "first operator"
+	assertEqual(t, released, want)
+	_, err = ledger.ActiveForTask(owner, task.ID)
+	assertError(t, err, ErrNotFound)
+
+	task, err = backend.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Edited after first release"})
+	require(t, err)
+	second := takeReservation(t, ledger, task)
+	if second.ID == first.ID {
+		t.Fatal("reservation identity reused")
+	}
+	assertEqual(t, second.TaskRevision, task.Revision)
+	assertEqual(t, second.ReservedAt, first.ReservedAt)
+	takeReservation(t, ledger, createTask(t, backend, other))
+	readOnly := NewLocal(db, func() time.Time {
+		t.Fatal("history, stale release and current-revision replay consulted the clock")
+		return time.Time{}
+	}).Reservations(settings)
+	_, err = readOnly.Release(owner, first.ID, 1, "stale")
+	assertError(t, err, ErrConflict)
+	replayed, err := readOnly.Release(owner, first.ID, 2, "repeat from different actor")
+	require(t, err)
+	assertEqual(t, replayed, released)
+	got, err = readOnly.ActiveForTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, got, second)
+	page, err := readOnly.List(owner, PageRequest{Limit: 1})
+	require(t, err)
+	ordered := []Reservation{released, second}
+	slices.SortFunc(ordered, func(left, right Reservation) int { return strings.Compare(string(left.ID), string(right.ID)) })
+	assertEqual(t, page.Items, ordered[:1])
+	if page.NextCursor == "" {
+		t.Fatal("missing history continuation")
+	}
+	_, err = readOnly.List(other, PageRequest{Cursor: page.NextCursor})
+	assertError(t, err, ErrInvalid)
+	page, err = readOnly.List(owner, PageRequest{Cursor: page.NextCursor})
+	require(t, err)
+	assertEqual(t, page, Page[Reservation]{Items: ordered[1:]})
+	history := reservationEvents(t, db)
+	assertEqual(t, history[:3], []stampedReservation{{"reserved", first}, {"released", released}, {"reserved", second}})
+	assertEqual(t, len(history), 4)
+	gotTask, err := backend.GetTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, gotTask, task)
+}
+
+func TestReservationCompetingWrappers(t *testing.T) {
+	for _, scope := range []string{"same task", "same project", "different projects", "double release", "capacity ABA"} {
+		t.Run(scope, func(t *testing.T) {
+			backend, db := backendFixture(t)
+			first, second := projectID(1), projectID(2)
+			enableReservations(t, backend, first)
+			enableReservations(t, backend, second)
+			settings := reservationSettings(t, `{"version":1,"project_concurrency":1,"global_concurrency":1}`)
+			ledger := backend.Reservations(settings)
+			task := createTask(t, backend, first)
+			other := task
+			if scope == "same project" || scope == "capacity ABA" {
+				other = createTask(t, backend, first)
+			}
+			if scope == "different projects" {
+				other = createTask(t, backend, second)
+			}
+			var initial Reservation
+			if scope == "double release" {
+				initial = takeReservation(t, ledger, task)
+			}
+
+			arrived, resume := make(chan struct{}), make(chan struct{})
+			defer closeIfOpen(resume)
+			waiting := NewLocal(db, func() time.Time {
+				close(arrived)
+				<-resume
+				return fixtureTime
+			}).Reservations(settings)
+			type outcome struct {
+				claim Reservation
+				err   error
+			}
+			result := make(chan outcome, 1)
+			go func() {
+				var got outcome
+				if scope == "double release" {
+					got.claim, got.err = waiting.Release(first, initial.ID, initial.Revision, "loser")
+				} else {
+					got.claim, got.err = waiting.Reserve(task.ProjectID, task.ID, task.Revision)
+				}
+				result <- got
+			}()
+			select {
+			case <-arrived:
+			case got := <-result:
+				t.Fatalf("operation returned before commit window: %+v", got)
+			case <-time.After(3 * time.Second):
+				t.Fatal("operation did not reach the commit window")
+			}
+			if scope == "double release" {
+				_, err := ledger.Release(first, initial.ID, initial.Revision, "winner")
+				require(t, err)
+				takeReservation(t, ledger, task)
+			} else {
+				winner := takeReservation(t, ledger, other)
+				if scope == "capacity ABA" {
+					_, err := ledger.Release(winner.ProjectID, winner.ID, winner.Revision, "winner")
+					require(t, err)
+				}
+			}
+			before := inboxEvents(t, db)
+			close(resume)
+			failed := <-result
+			assertError(t, failed.err, ErrConflict)
+			assertEqual(t, failed.claim, Reservation{})
+			assertEqual(t, inboxEvents(t, db), before)
+			if scope == "double release" {
+				got, err := ledger.ActiveForTask(first, task.ID)
+				require(t, err)
+				if got.ID == initial.ID {
+					t.Fatal("old claim still active")
+				}
+			}
+		})
+	}
+}
+
+func TestReservationObservesTaskAndControlCAS(t *testing.T) {
+	for _, change := range []string{"task edit", "pause", "pause and re-enable", "project edit"} {
+		t.Run(change, func(t *testing.T) {
+			backend, db := backendFixture(t)
+			owner := projectID(1)
+			enableReservations(t, backend, owner)
+			task := createTask(t, backend, owner)
+			settings := reservationSettings(t, "")
+			ledger := NewLocal(db, func() time.Time {
+				switch change {
+				case "task edit":
+					_, err := backend.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Current title"})
+					require(t, err)
+				case "pause", "pause and re-enable":
+					paused, err := backend.PauseProjectExecution(owner, 1, "operator")
+					require(t, err)
+					if change == "pause and re-enable" {
+						_, err = backend.EnableProjectExecution(owner, paused.Revision, "operator")
+						require(t, err)
+					}
+				case "project edit":
+					_, err := backend.UpdateProject(owner, 1, ProjectDraft{Name: "New project title"})
+					require(t, err)
+				}
+				return fixtureTime
+			}).Reservations(settings)
+			failed, err := ledger.Reserve(owner, task.ID, task.Revision)
+			assertError(t, err, ErrConflict)
+			assertEqual(t, failed, Reservation{})
+			assertEqual(t, len(reservationEvents(t, db)), 0)
+			_, err = ledger.ActiveForTask(owner, task.ID)
+			assertError(t, err, ErrNotFound)
+		})
+	}
+}
+
+func TestReservationClockAndStoreFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reservation.db")
+	db := openFixture(t, path)
+	backend := NewLocal(db, func() time.Time { return fixtureTime })
+	cfg := reservationSettings(t, "")
+	owner := projectID(1)
+	enableReservations(t, backend, owner)
+	task := createTask(t, backend, owner)
+	ledger := backend.Reservations(cfg)
+	for _, at := range []time.Time{{}, time.Date(0, 12, 31, 0, 0, 0, 0, time.UTC), time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)} {
+		invalid := NewLocal(db, func() time.Time { return at }).Reservations(cfg)
+		_, err := invalid.Reserve(owner, task.ID, task.Revision)
+		assertError(t, err, ErrInvalid)
+	}
+	backward := NewLocal(db, func() time.Time { return fixtureTime.Add(-time.Hour) }).Reservations(cfg)
+	claim := takeReservation(t, backward, task)
+	assertEqual(t, claim.ReservedAt, fixtureTime)
+	invalid := NewLocal(db, func() time.Time { return time.Time{} }).Reservations(cfg)
+	_, err := invalid.Release(owner, claim.ID, 1, "operator")
+	assertError(t, err, ErrInvalid)
+	before := inboxEvents(t, db)
+	broken := NewLocal(db, func() time.Time {
+		require(t, db.Close())
+		return fixtureTime
+	}).Reservations(cfg)
+	_, err = broken.Release(owner, claim.ID, claim.Revision, "operator")
+	assertError(t, err, store.ErrClosed)
+	_, err = ledger.ActiveForTask(owner, task.ID)
+	assertError(t, err, store.ErrClosed)
+	_, err = ledger.List(owner, PageRequest{})
+	assertError(t, err, store.ErrClosed)
+	_, err = ledger.Reserve(owner, task.ID, task.Revision)
+	assertError(t, err, store.ErrClosed)
+
+	db = openFixture(t, path)
+	ledger = NewLocal(db, func() time.Time { return fixtureTime.Add(time.Minute) }).Reservations(cfg)
+	got, err := ledger.ActiveForTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, got, claim)
+	assertEqual(t, inboxEvents(t, db), before)
+	released, err := ledger.Release(owner, claim.ID, 1, "operator")
+	require(t, err)
+	assertEqual(t, released.ReleasedAt, fixtureTime.Add(time.Minute))
+}
+
+func TestReservationRejectsObservedCorruption(t *testing.T) {
+	for _, scenario := range []string{
+		"malformed head", "missing head", "missing count", "null count", "mismatching count",
+		"count parity", "foreign index", "bad index key", "bad index value", "dangling index",
+		"missing index", "foreign claim", "bad reserved time", "bad release time", "invalid revision",
+		"unexpected release metadata", "missing task", "task revision regression", "bad task",
+		"missing project", "clock head before reservation", "unexpected claim field",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			backend, db := backendFixture(t)
+			cfg := reservationSettings(t, "")
+			ledger := backend.Reservations(cfg)
+			owner, other := projectID(1), projectID(2)
+			enableReservations(t, backend, owner)
+			enableReservations(t, backend, other)
+			task := createTask(t, backend, owner)
+			edit, err := backend.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "changed"})
+			require(t, err)
+			claim := takeReservation(t, ledger, edit)
+			extra := createTask(t, backend, other)
+			head, err := db.Get(fixtureHead, "global")
+			require(t, err)
+			raw, err := db.Get(fixtureClaims+string(owner), string(claim.ID))
+			require(t, err)
+			if len(head) == 0 || len(raw) == 0 {
+				t.Fatal("missing fixture head or claim")
+			}
+			headChange := store.Change{Namespace: fixtureHead, Key: "global", Value: head}
+			indexChange := store.Change{Namespace: fixtureActive, Key: string(owner) + "/" + string(task.ID), Value: []byte(claim.ID)}
+			claimChange := store.Change{Namespace: fixtureClaims + string(owner), Key: string(claim.ID), Value: raw}
+			taskChange := store.Change{Namespace: taskNamespace(owner), Key: string(task.ID)}
+			mutations := []store.Change{}
+			switch scenario {
+			case "malformed head":
+				headChange.Value = []byte("null")
+			case "missing head":
+				headChange.Delete = true
+			case "missing count":
+				headChange.Value = []byte(strings.Replace(string(head), `"active":1,`, "", 1))
+			case "null count":
+				headChange.Value = []byte(strings.Replace(string(head), `"active":1`, `"active":null`, 1))
+			case "mismatching count":
+				headChange.Value = []byte(strings.NewReplacer(`"active":1`, `"active":3`, `"generation":1`, `"generation":3`).Replace(string(head)))
+			case "count parity":
+				headChange.Value = []byte(strings.Replace(string(head), `"generation":1`, `"generation":2`, 1))
+			case "foreign index":
+				indexChange.Value = []byte(taskID(198))
+			case "bad index key":
+				mutations = append(mutations, store.Change{Namespace: indexChange.Namespace, Key: indexChange.Key, Delete: true})
+				indexChange.Key = "malformed"
+			case "bad index value":
+				indexChange.Value = []byte("malformed")
+			case "dangling index":
+				claimChange.Delete = true
+			case "missing index":
+				indexChange.Delete = true
+			case "foreign claim":
+				claimChange.Value = []byte(strings.Replace(string(raw), string(owner), string(other), 1))
+			case "bad reserved time":
+				claimChange.Value = []byte(strings.Replace(string(raw), ".000000006Z", ".0000000061Z", 1))
+			case "bad release time":
+				claimChange.Value = []byte(strings.Replace(string(raw), `"revision":1,`, `"revision":2,"released_at":"2026-01-02T03:04:05+00:00","released_by":"test",`, 1))
+			case "invalid revision":
+				claimChange.Value = []byte(strings.Replace(string(raw), `"revision":1`, `"revision":3`, 1))
+			case "unexpected release metadata":
+				claimChange.Value = []byte(strings.Replace(string(raw), `"revision":1,`, `"revision":1,"released_by":null,`, 1))
+			case "missing task":
+				taskChange.Delete = true
+			case "task revision regression":
+				taskChange.Value, err = json.Marshal(task)
+				require(t, err)
+			case "bad task":
+				taskChange.Value = []byte("malformed")
+			case "missing project":
+				mutations = append(mutations, store.Change{Namespace: projectNamespace, Key: string(owner), Delete: true})
+			case "clock head before reservation":
+				headChange.Value = []byte(strings.Replace(string(head), ".000000006Z", ".000000005Z", 1))
+			case "unexpected claim field":
+				claimChange.Value = []byte(strings.Replace(string(raw), `"revision":1,`, `"revision":1,"unknown":true,`, 1))
+			}
+			mutations = append(mutations, headChange, indexChange, claimChange)
+			if taskChange.Delete || taskChange.Value != nil {
+				mutations = append(mutations, taskChange)
+			}
+			require(t, db.Write(mutations, []store.NewEvent{{Namespace: "fixture"}}))
+			before := inboxEvents(t, db)
+			_, err = ledger.Reserve(other, extra.ID, extra.Revision)
+			assertError(t, err, store.ErrCorrupt)
+			assertEqual(t, inboxEvents(t, db), before)
+			for _, change := range mutations[len(mutations)-3:] {
+				data, err := db.Get(change.Namespace, change.Key)
+				require(t, err)
+				if change.Delete {
+					assertEqual(t, data, []byte(nil))
+				} else {
+					assertEqual(t, data, change.Value)
+				}
+			}
+		})
+	}
+}
+
+func TestReservationHeadOverflow(t *testing.T) {
+	backend, db := backendFixture(t)
+	owner := projectID(1)
+	enableReservations(t, backend, owner)
+	task := createTask(t, backend, owner)
+	ledger := backend.Reservations(reservationSettings(t, ""))
+	claim := takeReservation(t, ledger, task)
+	payload := fmt.Appendf(nil, `{"generation":%d,"active":1,"updated_at":"2026-01-02T03:04:05.000000006Z"}`, ^uint64(0))
+	require(t, db.Write([]store.Change{{Namespace: fixtureHead, Key: "global", Value: payload}}, []store.NewEvent{{Namespace: "fixture"}}))
+	before := inboxEvents(t, db)
+	_, err := ledger.Reserve(owner, createTask(t, backend, owner).ID, 1)
+	assertError(t, err, ErrConflict)
+	_, err = ledger.Release(owner, claim.ID, 1, "operator")
+	assertError(t, err, ErrConflict)
+	events := inboxEvents(t, db)
+	assertEqual(t, events[:len(before)], before)
+	assertEqual(t, len(events), len(before)+1)
+}
+
+func TestReservationCapacityErrorsAreDifferentFromStaleWrites(t *testing.T) {
+	if errors.Is(ErrReservationCapacity, ErrConflict) || errors.Is(ErrReservationCapacity, ErrInvalid) {
+		t.Fatal("capacity error conflicts with another condition")
+	}
+}
+
+func TestReservationRejectsAmbiguousTaskInputs(t *testing.T) {
+	backend, db := backendFixture(t)
+	owner := projectID(1)
+	enableReservations(t, backend, owner)
+	task := createTask(t, backend, owner)
+	ledger := backend.Reservations(reservationSettings(t, ""))
+	raw, err := db.Get(taskNamespace(owner), string(task.ID))
+	require(t, err)
+	for _, extra := range []string{
+		`"ID":"not the task"`, `"PROJECT_ID":"not the project"`, `"Revision":7`,
+		`"Status":"running"`, `"Phase":"build"`, `"Stopped":true`, `"stopped":null`,
+	} {
+		t.Run(extra, func(t *testing.T) {
+			payload := fmt.Appendf(nil, "{%s,%s", extra, raw[1:])
+			require(t, db.Write([]store.Change{{Namespace: taskNamespace(owner), Key: string(task.ID), Value: payload}}, []store.NewEvent{{Namespace: "fixture"}}))
+			_, err := ledger.Reserve(owner, task.ID, task.Revision)
+			assertError(t, err, store.ErrCorrupt)
+			assertEqual(t, len(reservationEvents(t, db)), 0)
+		})
+	}
+}
+
+func TestReservationAcceptsLegacyQueuedTask(t *testing.T) {
+	backend, db := backendFixture(t)
+	owner := projectID(1)
+	enableReservations(t, backend, owner)
+	task := createTask(t, backend, owner)
+	raw, err := db.Get(taskNamespace(owner), string(task.ID))
+	require(t, err)
+	payload := []byte(strings.Replace(string(raw), `,"phase":"backlog","status":"queued"`, "", 1))
+	if string(payload) == string(raw) {
+		t.Fatal("fixture did not remove workflow fields")
+	}
+	require(t, db.Write([]store.Change{{Namespace: taskNamespace(owner), Key: string(task.ID), Value: payload}}, []store.NewEvent{{Namespace: "fixture"}}))
+	claim := takeReservation(t, backend.Reservations(reservationSettings(t, "")), task)
+	assertEqual(t, claim.TaskRevision, task.Revision)
+}
