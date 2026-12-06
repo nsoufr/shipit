@@ -105,7 +105,17 @@ fields using those defaults for omitted optional fields.
 | `task.list` | `project_id` | `cursor`, `limit` | Task page |
 
 A successful tracking reply contains `version` and a typed `result` object.
-A page result includes the `items` array and the `next_cursor` string.
+Project and task results always include a description string, even when
+empty. Task results also include the original report string and a labels
+member. The labels value may be null or an array. A page contains the
+`items` array and the `next_cursor` string, including on the final page.
+Pass nonempty cursors back unchanged.
+
+The client checks returned IDs against the request, including each task's
+project on a task page. Creation returns revision 1. An update returns the
+revision immediately after the one supplied. The daemon generates the task
+ID on create. A project page can include different project IDs.
+
 An error reply contains `version` and the `error` code. Tracking requests
 are limited to 1 MiB and tracking responses to 4 MiB, both including the
 newline. A request larger than 4096 bytes must identify its tracking

@@ -220,13 +220,26 @@ func TestTrackingCorruptAndLegacyOversizedRecords(t *testing.T) {
 	large, err := local.CreateTask(projectOne, tracking.NewTask{Title: "Legacy report", OriginalReport: strings.Repeat("x", maxTrackingResponse)})
 	check(t, err)
 	badID := tracking.TaskID(strings.Repeat("0", 32))
-	check(t, db.Write([]store.Change{{Namespace: "tracking.tasks." + string(projectOne), Key: string(badID), Value: []byte("{}")}},
-		[]store.NewEvent{{Namespace: "fixture", Data: []byte("corrupt task")}}))
+	legacyID := tracking.TaskID(strings.Repeat("1", 32))
+	namespace := "tracking.tasks." + string(projectOne)
+	legacy := `{"id":"` + string(legacyID) + `","project_id":"` + string(projectOne) +
+		`","title":"Legacy defaults","original_report":"kept","priority":4,"revision":1,` +
+		`"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}`
+	check(t, db.Write([]store.Change{
+		{Namespace: namespace, Key: string(badID), Value: []byte("{}")},
+		{Namespace: namespace, Key: string(legacyID), Value: []byte(legacy)},
+	}, []store.NewEvent{{Namespace: "fixture", Data: []byte("stored task fixtures")}}))
 	check(t, db.Close())
 
 	cancel, done := start(t, cfg)
 	client := Client{RuntimeDir: cfg.RuntimeDir}
 	ctx := t.Context()
+	legacyResult, err := client.GetTask(ctx, projectOne, legacyID)
+	check(t, err)
+	if legacyResult.Description != "" || legacyResult.Labels != nil || legacyResult.OriginalReport != "kept" ||
+		legacyResult.Phase != tracking.PhaseBacklog || legacyResult.Status != tracking.StatusQueued {
+		t.Fatalf("legacy result used incorrect defaults: %+v", legacyResult)
+	}
 	_, err = client.GetTask(ctx, projectOne, badID)
 	wantError(t, err, store.ErrCorrupt)
 	_, err = client.GetTask(ctx, projectOne, large.ID)
@@ -380,13 +393,13 @@ func TestTrackingWriteFailureClassifiesCompleteFrame(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var wire bytes.Buffer
-	_, err := exchangeTracking(ctx, &wire, []byte("{}\n"), validProjectResult, true)
+	_, err := exchangeTracking(ctx, &wire, []byte("{}\n"), tracking.Project.Valid, true)
 	wantError(t, err, context.Canceled)
 	if wire.Len() != 0 || errors.Is(err, ErrUncertainWrite) {
 		t.Fatal("cancellation observed before sending dispatched a mutation")
 	}
 	for _, full := range []bool{false, true} {
-		_, err := exchangeTracking(t.Context(), writeFault{full: full}, []byte("{}\n"), validProjectResult, true)
+		_, err := exchangeTracking(t.Context(), writeFault{full: full}, []byte("{}\n"), tracking.Project.Valid, true)
 		wantError(t, err, ErrUnavailable)
 		if errors.Is(err, ErrUncertainWrite) != full {
 			t.Fatalf("full frame = %t, write error = %v", full, err)
@@ -423,14 +436,42 @@ func TestTrackingUnencodableReplyUsesInternalError(t *testing.T) {
 
 func TestTrackingTaskReplyRequiresOriginalReport(t *testing.T) {
 	base := `{"id":"` + strings.Repeat("a", 32) + `","project_id":"` + string(projectOne) +
-		`","title":"Synthetic","priority":4,"phase":"backlog","status":"queued","revision":1,` +
+		`","title":"Synthetic","description":"","priority":4,"labels":null,"phase":"backlog","status":"queued","revision":1,` +
 		`"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"`
 	for _, suffix := range []string{"", `,"original_report":null`, `,"original_report":42`} {
 		wire := &replyWire{response: strings.NewReader(`{"version":1,"result":` + base + suffix + "}}\n")}
-		_, err := exchangeTracking(t.Context(), wire, []byte("{}\n"), validTaskResult, true)
+		_, err := exchangeTracking(t.Context(), wire, []byte("{}\n"), tracking.Task.Valid, true)
 		wantError(t, err, ErrProtocol)
 		wantError(t, err, ErrUncertainWrite)
 	}
+}
+
+// A fully received bad response remains a protocol error if cancellation
+// occurs during the read that completed the frame.
+func TestTrackingInvalidSuccessSurvivesCancellation(t *testing.T) {
+	for _, mutates := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		wire := &replyWire{response: cancelOnRead{
+			Reader: strings.NewReader(`{"version":1,"result":{}}` + "\n"),
+			cancel: cancel,
+		}}
+		got, err := exchangeTracking(ctx, wire, []byte("{}\n"), tracking.Project.Valid, mutates)
+		cancel()
+		if got != (tracking.Project{}) || !errors.Is(err, ErrProtocol) || errors.Is(err, ErrUncertainWrite) != mutates {
+			t.Fatalf("bad success reply for mutation=%t returned %+v, %v", mutates, got, err)
+		}
+	}
+}
+
+type cancelOnRead struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelOnRead) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.cancel()
+	return n, err
 }
 
 type replyWire struct {

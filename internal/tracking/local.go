@@ -186,10 +186,24 @@ func validMetadata(revision uint64, created, updated time.Time) bool {
 	return revision != 0 && !created.IsZero() && !updated.Before(created)
 }
 
+// Valid reports whether a materialized project satisfies the local tracking schema.
+func (p Project) Valid() bool {
+	return p.ID.Valid() && validText(p.Name, p.Description) &&
+		validMetadata(p.Revision, p.CreatedAt, p.UpdatedAt)
+}
+
+// Valid reports whether a materialized task satisfies the local tracking schema.
+func (t Task) Valid() bool {
+	return t.ProjectID.Valid() && validID(string(t.ID)) && utf8.ValidString(t.OriginalReport) &&
+		t.Priority != 0 && validTaskDraft(TaskDraft{
+		Title: t.Title, Description: t.Description, Priority: t.Priority, Labels: t.Labels,
+	}) &&
+		validMetadata(t.Revision, t.CreatedAt, t.UpdatedAt) && t.validWorkflow()
+}
+
 func decodeProject(_ string, key string, value []byte) (Project, error) {
 	var record Project
-	if json.Unmarshal(value, &record) != nil || !record.ID.Valid() || string(record.ID) != key ||
-		!validText(record.Name, record.Description) || !validMetadata(record.Revision, record.CreatedAt, record.UpdatedAt) {
+	if json.Unmarshal(value, &record) != nil || string(record.ID) != key || !record.Valid() {
 		return Project{}, store.ErrCorrupt
 	}
 	return record, nil
@@ -205,10 +219,7 @@ func decodeTask(namespace, key string, value []byte) (Task, error) {
 		Status         jsontext.Value `json:"status"`
 	}
 	if jsonv2.Unmarshal(value, &record) != nil || record.OriginalReport == nil ||
-		!validID(string(record.ID)) || string(record.ID) != key ||
-		taskNamespace(record.ProjectID) != namespace || record.Priority == 0 ||
-		!validTaskDraft(TaskDraft{Title: record.Title, Description: record.Description, Priority: record.Priority, Labels: record.Labels}) ||
-		!validMetadata(record.Revision, record.CreatedAt, record.UpdatedAt) {
+		string(record.ID) != key || taskNamespace(record.ProjectID) != namespace {
 		return Task{}, store.ErrCorrupt
 	}
 	// Legacy tasks predate both workflow fields. Either missing field in a
@@ -219,10 +230,10 @@ func decodeTask(namespace, key string, value []byte) (Task, error) {
 		jsonv2.Unmarshal(record.Status, &record.Task.Status) != nil {
 		return Task{}, store.ErrCorrupt
 	}
-	if !record.Task.validWorkflow() {
+	record.Task.OriginalReport = *record.OriginalReport
+	if !record.Task.Valid() {
 		return Task{}, store.ErrCorrupt
 	}
-	record.Task.OriginalReport = *record.OriginalReport
 	return record.Task, nil
 }
 

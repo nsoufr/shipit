@@ -16,42 +16,61 @@ import (
 
 // CreateProject registers a repository's stable project ID.
 func (c Client) CreateProject(ctx context.Context, id project.ID, draft tracking.ProjectDraft) (tracking.Project, error) {
-	return callTracking(ctx, c, projectCreate, createProjectDraft{projectScope{id}, draft}, validProjectResult, true)
+	return callTracking(ctx, c, projectCreate, createProjectDraft{projectScope{id}, draft}, func(p tracking.Project) bool {
+		return p.ID == id && p.Revision == 1 && p.Valid()
+	}, true)
 }
 
 // GetProject returns the registered project with id.
 func (c Client) GetProject(ctx context.Context, id project.ID) (tracking.Project, error) {
-	return callTracking(ctx, c, projectGet, projectScope{id}, validProjectResult, false)
+	return callTracking(ctx, c, projectGet, projectScope{id}, func(p tracking.Project) bool {
+		return p.ID == id && p.Valid()
+	}, false)
 }
 
 // UpdateProject replaces editable project fields at the expected revision.
 func (c Client) UpdateProject(ctx context.Context, id project.ID, revision uint64, draft tracking.ProjectDraft) (tracking.Project, error) {
-	return callTracking(ctx, c, projectUpdate, projectDraft{projectScope{id}, revision, draft}, validProjectResult, true)
+	return callTracking(ctx, c, projectUpdate, projectDraft{projectScope{id}, revision, draft}, func(p tracking.Project) bool {
+		return p.ID == id && updatedRevision(revision, p.Revision) && p.Valid()
+	}, true)
 }
 
 // ListProjects reads a page of registered projects in ID order.
 func (c Client) ListProjects(ctx context.Context, page tracking.PageRequest) (tracking.Page[tracking.Project], error) {
-	return callTracking(ctx, c, projectList, page, validPageResult(validProjectResult), false)
+	valid := validPageResult(tracking.Project.Valid, func(p tracking.Project) project.ID { return p.ID })
+	return callTracking(ctx, c, projectList, page, valid, false)
 }
 
 // CreateTask records the original report and initial description.
 func (c Client) CreateTask(ctx context.Context, owner project.ID, draft tracking.NewTask) (tracking.Task, error) {
-	return callTracking(ctx, c, taskCreate, newTaskDraft{projectScope{owner}, draft}, validTaskResult, true)
+	return callTracking(ctx, c, taskCreate, newTaskDraft{projectScope{owner}, draft}, func(t tracking.Task) bool {
+		return t.ProjectID == owner && t.Revision == 1 && t.Valid()
+	}, true)
 }
 
 // GetTask returns a task scoped to owner.
 func (c Client) GetTask(ctx context.Context, owner project.ID, id tracking.TaskID) (tracking.Task, error) {
-	return callTracking(ctx, c, taskGet, taskScope{projectScope{owner}, id}, validTaskResult, false)
+	return callTracking(ctx, c, taskGet, taskScope{projectScope{owner}, id}, func(t tracking.Task) bool {
+		return t.ProjectID == owner && t.ID == id && t.Valid()
+	}, false)
 }
 
 // UpdateTask replaces editable task fields at the expected revision.
 func (c Client) UpdateTask(ctx context.Context, owner project.ID, id tracking.TaskID, revision uint64, draft tracking.TaskDraft) (tracking.Task, error) {
-	return callTracking(ctx, c, taskUpdate, taskDraft{taskScope{projectScope{owner}, id}, revision, draft}, validTaskResult, true)
+	return callTracking(ctx, c, taskUpdate, taskDraft{taskScope{projectScope{owner}, id}, revision, draft}, func(t tracking.Task) bool {
+		return t.ProjectID == owner && t.ID == id && updatedRevision(revision, t.Revision) && t.Valid()
+	}, true)
 }
 
 // ListTasks reads a page of tasks belonging to owner in ID order.
 func (c Client) ListTasks(ctx context.Context, owner project.ID, page tracking.PageRequest) (tracking.Page[tracking.Task], error) {
-	return callTracking(ctx, c, taskList, taskPage{projectScope{owner}, page}, validPageResult(validTaskResult), false)
+	validItem := func(t tracking.Task) bool { return t.ProjectID == owner && t.Valid() }
+	valid := validPageResult(validItem, func(t tracking.Task) tracking.TaskID { return t.ID })
+	return callTracking(ctx, c, taskList, taskPage{projectScope{owner}, page}, valid, false)
+}
+
+func updatedRevision(expected, actual uint64) bool {
+	return expected != 0 && actual > expected && actual-expected == 1
 }
 
 func callTracking[P, R any](ctx context.Context, c Client, method string, params P, validResult func(R) bool, mutates bool) (R, error) {
@@ -119,14 +138,11 @@ func exchangeTracking[R any](ctx context.Context, conn io.ReadWriter, frame []by
 			return zero, trackingTransportError(ctx, ErrProtocol, mutates)
 		}
 		err := remoteErrors[code]
-		if mutates && (err == ErrResponseTooLarge || err == ErrServer) {
-			return zero, errors.Join(ErrUncertainWrite, err)
-		}
-		return zero, err
+		return zero, trackingOutcomeError(err, mutates && (err == ErrResponseTooLarge || err == ErrServer))
 	}
 	var result R
 	if reply.Result.Kind() != '{' || json.Unmarshal(reply.Result, &result, json.RejectUnknownMembers(true), trackingResultDecoders) != nil || !validResult(result) {
-		return zero, trackingTransportError(ctx, ErrProtocol, mutates)
+		return zero, trackingOutcomeError(ErrProtocol, mutates)
 	}
 	return result, nil
 }
@@ -137,6 +153,10 @@ func trackingTransportError(ctx context.Context, err error, uncertain bool) erro
 	} else if !errors.Is(err, ErrProtocol) {
 		err = errors.Join(ErrUnavailable, err)
 	}
+	return trackingOutcomeError(err, uncertain)
+}
+
+func trackingOutcomeError(err error, uncertain bool) error {
 	if uncertain {
 		return errors.Join(ErrUncertainWrite, err)
 	}

@@ -4,13 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"io"
-	"slices"
-	"strings"
+	"time"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
@@ -278,43 +276,89 @@ func validParams(raw jsontext.Value) bool {
 	return true
 }
 
-func validProjectResult(p tracking.Project) bool {
-	return p.ID.Valid() && strings.TrimSpace(p.Name) != "" && p.Revision != 0 &&
-		!p.CreatedAt.IsZero() && !p.UpdatedAt.Before(p.CreatedAt)
-}
+// Wire decoding checks member presence before ordinary Go zero values can
+// obscure omissions. The tracking types validate the decoded record data.
+var recordResultDecoders = json.JoinUnmarshalers(
+	json.UnmarshalFunc(decodeProjectResult),
+	json.UnmarshalFunc(decodeTaskResult),
+)
 
-func validTaskResult(t tracking.Task) bool {
-	_, err := hex.DecodeString(string(t.ID))
-	return err == nil && len(t.ID) == 32 && string(t.ID) == strings.ToLower(string(t.ID)) &&
-		t.ProjectID.Valid() && strings.TrimSpace(t.Title) != "" && t.Priority >= tracking.P1 && t.Priority <= tracking.P4 &&
-		t.Phase != "" && t.Status != "" && t.Revision != 0 &&
-		!t.CreatedAt.IsZero() && !t.UpdatedAt.Before(t.CreatedAt)
-}
+var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(
+	recordResultDecoders,
+	json.UnmarshalFunc(decodePageResult[tracking.Project]),
+	json.UnmarshalFunc(decodePageResult[tracking.Task]),
+))
 
-var trackingResultDecoders = json.WithUnmarshalers(json.UnmarshalFunc(decodeTaskResult))
-
-func decodeTaskResult(data []byte, task *tracking.Task) error {
-	// The report is mandatory even when it is empty, including in list results.
-	type taskFields tracking.Task
+func decodeProjectResult(data []byte, project *tracking.Project) error {
+	type projectFields tracking.Project
 	var reply struct {
-		taskFields
-		OriginalReport *string `json:"original_report"`
+		projectFields
+		Description *string    `json:"description"`
+		UpdatedAt   *time.Time `json:"updated_at"`
 	}
 	if err := json.Unmarshal(data, &reply, json.RejectUnknownMembers(true)); err != nil {
 		return err
 	}
-	if reply.OriginalReport == nil {
+	if reply.Description == nil || reply.UpdatedAt == nil {
 		return ErrProtocol
 	}
-	*task = tracking.Task(reply.taskFields)
-	task.OriginalReport = *reply.OriginalReport
+	*project = tracking.Project(reply.projectFields)
+	project.Description = *reply.Description
+	project.UpdatedAt = *reply.UpdatedAt
 	return nil
 }
 
-func validPageResult[T any](validItem func(T) bool) func(tracking.Page[T]) bool {
+func decodeTaskResult(data []byte, task *tracking.Task) error {
+	type taskFields tracking.Task
+	var reply struct {
+		taskFields
+		Description    *string        `json:"description"`
+		OriginalReport *string        `json:"original_report"`
+		Labels         jsontext.Value `json:"labels"`
+		UpdatedAt      *time.Time     `json:"updated_at"`
+	}
+	if err := json.Unmarshal(data, &reply, json.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	if reply.Description == nil || reply.OriginalReport == nil || reply.Labels == nil || reply.UpdatedAt == nil ||
+		json.Unmarshal(reply.Labels, &reply.taskFields.Labels) != nil {
+		return ErrProtocol
+	}
+	*task = tracking.Task(reply.taskFields)
+	task.Description = *reply.Description
+	task.OriginalReport = *reply.OriginalReport
+	task.UpdatedAt = *reply.UpdatedAt
+	return nil
+}
+
+func decodePageResult[T any](data []byte, page *tracking.Page[T]) error {
+	var reply struct {
+		Items      []T     `json:"items"`
+		NextCursor *string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(data, &reply, json.RejectUnknownMembers(true), json.WithUnmarshalers(recordResultDecoders)); err != nil {
+		return err
+	}
+	if reply.Items == nil || reply.NextCursor == nil {
+		return ErrProtocol
+	}
+	*page = tracking.Page[T]{Items: reply.Items, NextCursor: *reply.NextCursor}
+	return nil
+}
+
+func validPageResult[T any, ID ~string](validItem func(T) bool, itemID func(T) ID) func(tracking.Page[T]) bool {
 	return func(page tracking.Page[T]) bool {
-		return page.Items != nil && len(page.Items) <= tracking.MaxPageSize && !slices.ContainsFunc(page.Items, func(item T) bool {
-			return !validItem(item)
-		})
+		if len(page.Items) > tracking.MaxPageSize {
+			return false
+		}
+		var previous ID
+		for _, item := range page.Items {
+			id := itemID(item)
+			if !validItem(item) || id <= previous {
+				return false
+			}
+			previous = id
+		}
+		return true
 	}
 }

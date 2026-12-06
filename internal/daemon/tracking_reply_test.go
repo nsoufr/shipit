@@ -1,0 +1,323 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+func TestTrackingResponseContract(t *testing.T) {
+	id := tracking.TaskID(strings.Repeat("a", 32))
+	otherID := tracking.TaskID(strings.Repeat("b", 32))
+	pd := tracking.ProjectDraft{Name: "Project"}
+	td := tracking.TaskDraft{Title: "Task"}
+	page := tracking.PageRequest{Limit: 2}
+	type call func(context.Context, Client) (any, error)
+	for _, op := range []struct {
+		method   string
+		task     bool
+		list     bool
+		revision uint64
+		zero     any
+		call     call
+	}{
+		{projectCreate, false, false, 1, tracking.Project{}, func(ctx context.Context, c Client) (any, error) {
+			return c.CreateProject(ctx, projectOne, pd)
+		}},
+		{projectGet, false, false, 0, tracking.Project{}, func(ctx context.Context, c Client) (any, error) {
+			return c.GetProject(ctx, projectOne)
+		}},
+		{projectUpdate, false, false, 8, tracking.Project{}, func(ctx context.Context, c Client) (any, error) {
+			return c.UpdateProject(ctx, projectOne, 7, pd)
+		}},
+		{projectList, false, true, 0, tracking.Page[tracking.Project]{}, func(ctx context.Context, c Client) (any, error) {
+			return c.ListProjects(ctx, page)
+		}},
+		{taskCreate, true, false, 1, tracking.Task{}, func(ctx context.Context, c Client) (any, error) {
+			return c.CreateTask(ctx, projectOne, tracking.NewTask{Title: "Task"})
+		}},
+		{taskGet, true, false, 0, tracking.Task{}, func(ctx context.Context, c Client) (any, error) {
+			return c.GetTask(ctx, projectOne, id)
+		}},
+		{taskUpdate, true, false, 8, tracking.Task{}, func(ctx context.Context, c Client) (any, error) {
+			return c.UpdateTask(ctx, projectOne, id, 7, td)
+		}},
+		{taskList, true, true, 0, tracking.Page[tracking.Task]{}, func(ctx context.Context, c Client) (any, error) {
+			return c.ListTasks(ctx, projectOne, page)
+		}},
+	} {
+		t.Run(op.method, func(t *testing.T) {
+			record := map[string]any{
+				"id": projectOne, "name": "Project", "description": "", "revision": max(op.revision, 1),
+				"created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+			}
+			if op.task {
+				delete(record, "name")
+				record["id"] = id
+				record["project_id"] = projectOne
+				record["title"] = "Task"
+				record["original_report"] = ""
+				record["priority"] = tracking.P4
+				record["labels"] = []string{}
+				record["phase"] = tracking.PhaseBacklog
+				record["status"] = tracking.StatusQueued
+			}
+
+			testResult := func(t *testing.T, result any, valid bool) {
+				t.Helper()
+				wire, err := json.Marshal(map[string]any{"version": 1, "result": result})
+				check(t, err)
+				c, once := trackingReplyPeer(t, op.method, append(wire, '\n'))
+				got, err := op.call(t.Context(), c)
+				once()
+				if valid {
+					check(t, err)
+					want := reflect.New(reflect.TypeOf(op.zero))
+					payload, err := json.Marshal(result)
+					check(t, err)
+					check(t, json.Unmarshal(payload, want.Interface()))
+					if !reflect.DeepEqual(got, want.Elem().Interface()) {
+						t.Fatalf("result = %#v, want %#v", got, want.Elem().Interface())
+					}
+					return
+				}
+				if !reflect.DeepEqual(got, op.zero) || !errors.Is(err, ErrProtocol) ||
+					errors.Is(err, ErrUncertainWrite) != (op.revision != 0) {
+					t.Fatalf("result = %#v, error = %v, want zero, protocol=true, uncertain=%t", got, err, op.revision != 0)
+				}
+			}
+			testRecord := func(t *testing.T, record map[string]any, valid bool) {
+				t.Helper()
+				if op.list {
+					testResult(t, map[string]any{"items": []any{record}, "next_cursor": ""}, valid)
+					return
+				}
+				testResult(t, record, valid)
+			}
+
+			type fieldCase struct {
+				name, field string
+				value       any
+				omit, valid bool
+			}
+			fields := []fieldCase{
+				{name: "canonical", valid: true},
+				{name: "missing description", field: "description", omit: true},
+				{name: "null description", field: "description"},
+				{name: "non-string description", field: "description", value: 42},
+				{name: "malformed id", field: "id", value: "bad"},
+				{name: "zero revision", field: "revision", value: 0},
+				{name: "backward timestamp", field: "updated_at", value: "2025-01-01T00:00:00Z"},
+				{name: "extra record member", field: "extra", value: 0},
+			}
+			if op.task {
+				fields = append(fields,
+					fieldCase{name: "wrong project", field: "project_id", value: projectTwo},
+					fieldCase{name: "undefined phase", field: "phase", value: "undefined"},
+					fieldCase{name: "invalid phase status pair", field: "status", value: "running"},
+					fieldCase{name: "undefined status", field: "status", value: "undefined"},
+					fieldCase{name: "missing workflow field", field: "phase", omit: true},
+					fieldCase{name: "null workflow field", field: "status"},
+					fieldCase{name: "invalid workflow metadata", field: "external_review", value: true},
+					fieldCase{name: "out of range priority", field: "priority", value: 0},
+					fieldCase{name: "missing labels", field: "labels", omit: true},
+					fieldCase{name: "nullable labels", field: "labels", valid: true},
+					fieldCase{name: "duplicate labels", field: "labels", value: []string{"one", "one"}},
+					fieldCase{name: "blank label", field: "labels", value: []string{""}},
+					fieldCase{name: "label whitespace", field: "labels", value: []string{" one"}},
+					fieldCase{name: "null label item", field: "labels", value: []any{nil}},
+					fieldCase{name: "non-array labels", field: "labels", value: "one"},
+					fieldCase{name: "ordered case-sensitive labels", field: "labels", value: []string{"one", "One"}, valid: true},
+					fieldCase{name: "missing original report", field: "original_report", omit: true},
+					fieldCase{name: "null original report", field: "original_report"},
+					fieldCase{name: "blank title", field: "title", value: " "},
+				)
+				if !op.list && op.method != taskCreate {
+					fields = append(fields, fieldCase{name: "wrong task id", field: "id", value: otherID})
+				}
+			} else {
+				fields = append(fields, fieldCase{name: "blank name", field: "name", value: " "})
+				if !op.list {
+					fields = append(fields, fieldCase{name: "wrong project id", field: "id", value: projectTwo})
+				}
+			}
+			if op.revision != 0 {
+				fields = append(fields, fieldCase{name: "unexpected revision", field: "revision", value: op.revision + 1})
+			}
+			if op.revision > 1 {
+				fields = append(fields, fieldCase{name: "unchanged revision", field: "revision", value: op.revision - 1})
+			}
+			for _, tc := range fields {
+				t.Run(tc.name, func(t *testing.T) {
+					item := maps.Clone(record)
+					switch {
+					case tc.omit:
+						delete(item, tc.field)
+					case tc.field != "":
+						item[tc.field] = tc.value
+					}
+					testRecord(t, item, tc.valid)
+				})
+			}
+			for _, tc := range []struct {
+				name  string
+				edit  func(map[string]any)
+				valid bool
+			}{
+				{"missing update time", func(item map[string]any) { delete(item, "updated_at") }, false},
+				{"null update time", func(item map[string]any) { item["updated_at"] = nil }, false},
+				{"explicit update time", func(item map[string]any) { item["updated_at"] = "0001-01-01T00:00:00Z" }, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					item := maps.Clone(record)
+					item["created_at"] = "0000-01-01T00:00:00Z"
+					tc.edit(item)
+					testRecord(t, item, tc.valid)
+				})
+			}
+			if op.method == taskGet || op.method == taskList {
+				t.Run("external QA task", func(t *testing.T) {
+					item := maps.Clone(record)
+					item["phase"] = tracking.PhaseQA
+					item["external_review"] = true
+					item["pr"] = tracking.PRRevision{Identity: "pull/42", Revision: "commit"}
+					testRecord(t, item, true)
+				})
+			}
+			if !op.list {
+				return
+			}
+
+			second := maps.Clone(record)
+			if op.task {
+				second["id"] = otherID
+			} else {
+				second["id"] = projectTwo
+			}
+			foreign := maps.Clone(second)
+			foreign["project_id"] = projectTwo
+			largePage := make([]any, tracking.MaxPageSize+1)
+			width := reflect.ValueOf(record["id"]).Len()
+			for i := range largePage {
+				item := maps.Clone(record)
+				item["id"] = fmt.Sprintf("%0*x", width, i+1)
+				largePage[i] = item
+			}
+			for _, tc := range []struct {
+				name   string
+				result map[string]any
+				valid  bool
+			}{
+				{"missing cursor", map[string]any{"items": []any{record}}, false},
+				{"null cursor", map[string]any{"items": []any{record}, "next_cursor": nil}, false},
+				{"non-string cursor", map[string]any{"items": []any{record}, "next_cursor": 0}, false},
+				{"missing items", map[string]any{"next_cursor": ""}, false},
+				{"null items", map[string]any{"items": nil, "next_cursor": ""}, false},
+				{"null item", map[string]any{"items": []any{nil}, "next_cursor": ""}, false},
+				{"extra page member", map[string]any{"items": []any{}, "next_cursor": "", "extra": 0}, false},
+				{"too many items", map[string]any{"items": largePage, "next_cursor": ""}, false},
+				{"empty page", map[string]any{"items": []any{}, "next_cursor": ""}, true},
+				{"opaque cursor", map[string]any{"items": []any{record, second}, "next_cursor": "opaque cursor ξ"}, true},
+				{"duplicate id", map[string]any{"items": []any{record, record}, "next_cursor": ""}, false},
+				{"out of order ids", map[string]any{"items": []any{second, record}, "next_cursor": ""}, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					testResult(t, tc.result, tc.valid)
+				})
+			}
+			if op.task {
+				t.Run("mixed project ids", func(t *testing.T) {
+					testResult(t, map[string]any{"items": []any{record, foreign}, "next_cursor": ""}, false)
+				})
+			}
+		})
+	}
+}
+
+func TestTrackingUpdateCannotAcknowledgeRevisionOverflow(t *testing.T) {
+	for _, method := range []string{projectUpdate, taskUpdate} {
+		t.Run(method, func(t *testing.T) {
+			const at = "2026-01-01T00:00:00Z"
+			id := tracking.TaskID(strings.Repeat("a", 32))
+			result := any(tracking.Project{ID: projectOne, Name: "Project", Revision: 1})
+			if method == taskUpdate {
+				result = tracking.Task{ID: id, ProjectID: projectOne, Title: "Task", Priority: tracking.P4,
+					Phase: tracking.PhaseBacklog, Status: tracking.StatusQueued, Revision: 1}
+			}
+			record, err := json.Marshal(result)
+			check(t, err)
+			var fields map[string]any
+			check(t, json.Unmarshal(record, &fields))
+			fields["created_at"], fields["updated_at"] = at, at
+			wire, err := json.Marshal(map[string]any{"version": 1, "result": fields})
+			check(t, err)
+			c, once := trackingReplyPeer(t, method, append(wire, '\n'))
+			if method == projectUpdate {
+				got, err := c.UpdateProject(t.Context(), projectOne, math.MaxUint64, tracking.ProjectDraft{Name: "Project"})
+				if got != (tracking.Project{}) || !errors.Is(err, ErrProtocol) || !errors.Is(err, ErrUncertainWrite) {
+					t.Fatalf("overflow update = %+v, %v", got, err)
+				}
+			} else {
+				got, err := c.UpdateTask(t.Context(), projectOne, id, math.MaxUint64, tracking.TaskDraft{Title: "Task"})
+				if !reflect.DeepEqual(got, tracking.Task{}) || !errors.Is(err, ErrProtocol) || !errors.Is(err, ErrUncertainWrite) {
+					t.Fatalf("overflow update = %+v, %v", got, err)
+				}
+			}
+			once()
+		})
+	}
+}
+
+func trackingReplyPeer(t *testing.T, method string, wire []byte) (Client, func()) {
+	t.Helper()
+	cfg := layout(t)
+	check(t, os.Mkdir(cfg.RuntimeDir, 0700))
+	listener := fixtureListener(t, cfg, 0600)
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			done <- err
+			return
+		}
+		frame, err := bufio.NewReader(conn).ReadBytes('\n')
+		if err == nil {
+			var req request
+			err = json.Unmarshal(frame, &req)
+			if err == nil && (req.Version != protocolVersion || req.Method != method) {
+				err = errors.New("unexpected peer fixture request")
+			}
+		}
+		if err == nil {
+			_, err = conn.Write(wire)
+		}
+		done <- err
+	}()
+	return Client{RuntimeDir: cfg.RuntimeDir}, func() {
+		t.Helper()
+		check(t, <-done)
+		check(t, listener.SetDeadline(time.Now().Add(2*time.Millisecond)))
+		extra, err := listener.AcceptUnix()
+		if err == nil {
+			extra.Close()
+			t.Fatal("client attempted the call again")
+		}
+		wantError(t, err, os.ErrDeadlineExceeded)
+	}
+}
