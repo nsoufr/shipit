@@ -572,8 +572,33 @@ func TestArtifactExportFailuresUseRealStoreAndSocket(t *testing.T) {
 	version.Size = int64(len(data))
 	frame, err = json.Marshal(map[string]any{"version": 1, "result": version})
 	check(t, err)
-	c, once := trackingReplyPeer(t, artifactExport, append(append(frame, '\n'), data+artifactCompletion...))
+	wire := append(append(frame, '\n'), data+artifactCompletion...)
+	c, once := trackingReplyPeer(t, artifactExport, wire)
 	_, err = c.ExportArtifact(t.Context(), projectOne, task.ID, version.ID, 1, writeFault{})
 	wantError(t, err, io.ErrClosedPipe)
 	once()
+
+	t.Run("cancel in destination write", func(t *testing.T) {
+		client, finish := trackingReplyPeer(t, artifactExport, wire)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var received []byte
+		destination := bodyWriterFunc(func(p []byte) (int, error) {
+			received = bytes.Clone(p)
+			cancel()
+			return 0, io.ErrClosedPipe
+		})
+		result, err := client.ExportArtifact(ctx, projectOne, task.ID, version.ID, 1, destination)
+		if len(received) == 0 || !bytes.HasPrefix([]byte(data), received) {
+			t.Fatalf("destination received %q before cancellation, want a nonempty prefix of %q", received, data)
+		}
+		if err != context.Canceled || result != (tracking.ArtifactVersion{}) {
+			t.Fatalf("canceled export returned %+v, %v, want zero metadata and context.Canceled", result, err)
+		}
+		finish()
+	})
 }
+
+type bodyWriterFunc func([]byte) (int, error)
+
+func (w bodyWriterFunc) Write(p []byte) (int, error) { return w(p) }
