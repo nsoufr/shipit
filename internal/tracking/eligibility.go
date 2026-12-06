@@ -92,26 +92,31 @@ func (e *ExecutionEligibility) InspectTask(owner project.ID, id TaskID) (Eligibi
 
 // inspect checks task-specific eligibility within the caller's coherent view.
 func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionControl, graph taskGraph, task Task, rawTask []byte, shared []store.Condition) (EligibilitySnapshot, activeReservationObservation, error) {
-	owner, id := task.ProjectID, task.ID
-	taskCondition := store.Condition{Namespace: taskNamespace(owner), Key: string(id), Expected: rawTask}
+	taskCondition := store.Condition{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Expected: rawTask}
 	// Force append to use an independent slice. A later candidate may use
 	// the same shared observations while the winner's conditions are retained.
 	observed := eligibilityRecords{view: view, conditions: append(shared[:len(shared):len(shared)], taskCondition)}
+	return e.inspectObserved(&observed, control, graph, task, Reservation{})
+}
 
-	active, err := readEligibilityReservation(&observed, control, id)
+// A nonzero own claim is supplied only by the launch barrier after it reads
+// its persisted binding. Eligibility then requires that exact active claim.
+func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, control ExecutionControl, graph taskGraph, task Task, own Reservation) (EligibilitySnapshot, activeReservationObservation, error) {
+	owner, id := task.ProjectID, task.ID
+	active, err := readEligibilityReservation(observed, control, id)
 	if err != nil {
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 	claim := active.claim
-	planCurrent, err := readEligibilitySubjects(&observed, task, claim)
+	planCurrent, err := readEligibilitySubjects(observed, task, claim)
 	if err != nil {
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 
-	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim.ID != "", planCurrent)}
+	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim != own, planCurrent)}
 	if result.Eligible() {
 		for _, prerequisite := range graph.Dependencies[id] {
-			ready, err := e.dependencyReady(&observed, owner, prerequisite)
+			ready, err := e.dependencyReady(observed, owner, prerequisite)
 			if err != nil {
 				return EligibilitySnapshot{}, activeReservationObservation{}, err
 			}
@@ -164,10 +169,14 @@ func readEligibilityReservation(db recordGetter, control ExecutionControl, id Ta
 	if err != nil {
 		return activeReservationObservation{}, err
 	}
-	if control.Revision == 0 || control.Revision == 1 && active.claim.ReservedAt.Before(control.UpdatedAt) {
+	if !validClaimControl(control, active.claim) {
 		return activeReservationObservation{}, store.ErrCorrupt
 	}
 	return active, nil
+}
+
+func validClaimControl(control ExecutionControl, claim Reservation) bool {
+	return control.Revision != 0 && (control.Revision != 1 || !claim.ReservedAt.Before(control.UpdatedAt))
 }
 
 func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (bool, error) {

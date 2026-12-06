@@ -158,33 +158,38 @@ func decodeReservationTask(namespace, key string, data []byte) (Task, error) {
 }
 
 func validateClaimReferences(view recordGetter, head reservationHead, claim Reservation) error {
+	_, err := readClaimTask(view, head, claim)
+	return err
+}
+
+func readClaimTask(view recordGetter, head reservationHead, claim Reservation) (Task, error) {
 	if claim.ReservedAt.After(head.UpdatedAt) || claim.ReleasedAt.After(head.UpdatedAt) {
-		return store.ErrCorrupt
+		return Task{}, store.ErrCorrupt
 	}
 	identityOwner, err := view.Get(reservationIdentityNamespace, string(claim.ID))
 	if err != nil || string(identityOwner) != string(claim.ProjectID) {
-		return store.ErrCorrupt
+		return Task{}, store.ErrCorrupt
 	}
 	if _, _, err := readProject(view, claim.ProjectID); err != nil {
-		return store.ErrCorrupt
+		return Task{}, store.ErrCorrupt
 	}
 	task, _, err := read(view, taskNamespace(claim.ProjectID), string(claim.TaskID), decodeReservationTask)
 	if err != nil || task.Revision < claim.TaskRevision || claim.ReservedAt.Before(task.CreatedAt) {
-		return store.ErrCorrupt
+		return Task{}, store.ErrCorrupt
 	}
 	// Later task revisions may change eligibility without invalidating the claim.
 	if task.Revision == claim.TaskRevision &&
 		(claim.ReservedAt.Before(task.UpdatedAt) || task.Status != StatusQueued || task.Stopped) {
-		return store.ErrCorrupt
+		return Task{}, store.ErrCorrupt
 	}
-	return nil
+	return task, nil
 }
 
 func reservationPrecedes(released, next Reservation) bool {
 	return !released.ReleasedAt.After(next.ReservedAt) && released.TaskRevision <= next.TaskRevision
 }
 
-func validateClaimOwnership(view store.RecordView, head reservationHead, claim Reservation) (Reservation, error) {
+func validateClaimOwnership(view recordGetter, head reservationHead, claim Reservation) (Reservation, error) {
 	active, err := lookupActiveClaim(view, head, claim.ProjectID, claim.TaskID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return Reservation{}, err

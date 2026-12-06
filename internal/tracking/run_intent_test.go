@@ -250,7 +250,7 @@ func TestExecutionRunContentionAndReadOnlyIntentReplay(t *testing.T) {
 
 func TestExecutionRunValidatesCurrentExactAuthority(t *testing.T) {
 	for _, scenario := range []string{"paused", "edited", "released", "replacement", "stopped", "new PR head",
-		"no release for PR head", "superseded plan", "aggregate", "unknown delivery", "proof error", "proof wrong scope", "proof accepted"} {
+		"no release for PR head", "superseded plan", "aggregate", "damaged graph", "unknown delivery", "proof error", "proof wrong scope", "proof accepted"} {
 		t.Run(scenario, func(t *testing.T) {
 			local, db, artifacts, owner, task := workflowFixture(t)
 			enableEligibilityProject(t, local, owner)
@@ -308,6 +308,9 @@ func TestExecutionRunValidatesCurrentExactAuthority(t *testing.T) {
 			case "aggregate":
 				child := createTask(t, local, owner)
 				require(t, local.AttachTask(owner, child.ID, task.ID))
+			case "damaged graph":
+				replaceEligibilityRow(t, db, relationshipNamespace, string(owner), []byte("{}"))
+				want = store.ErrCorrupt
 			case "unknown delivery", "proof error", "proof wrong scope", "proof accepted":
 				prerequisite := createTask(t, local, owner)
 				require(t, local.AddDependency(owner, task.ID, prerequisite.ID))
@@ -536,8 +539,8 @@ func TestExecutionRunClockAndAtomicStoreFailure(t *testing.T) {
 func TestExecutionRunRejectsDamagedObservedRecords(t *testing.T) {
 	for _, corruption := range []string{"bad ID", "wrong key", "foreign project", "wrong claim task", "wrong subject revision", "wrong phase",
 		"bad created time", "lossy created time", "unexpected launch time", "latent intent", "intent before creation", "extra field",
-		"missing index", "bad index", "dangling index", "missing claim", "missing active index", "wrong active predecessor",
-		"missing control", "missing selected plan", "missing recorded authority", "mismatched build authority"} {
+		"missing index", "bad index", "dangling index", "missing claim", "missing claim identity", "missing active index", "wrong active predecessor",
+		"missing control", "missing reservation head", "mismatched ledger time", "missing selected plan", "missing recorded authority", "mismatched build authority"} {
 		t.Run(corruption, func(t *testing.T) {
 			local, db, artifacts, owner, task := workflowFixture(t)
 			enableEligibilityProject(t, local, owner)
@@ -573,9 +576,9 @@ func TestExecutionRunRejectsDamagedObservedRecords(t *testing.T) {
 			case "unexpected launch time":
 				row["launch_intent_at"] = nil
 			case "latent intent":
-				row["state"], row["revision"] = RunLaunchIntended, 2
+				row["kind"], row["state"], row["revision"] = RunLaunchIntended, RunLaunchIntended, 2
 			case "intent before creation":
-				row["state"], row["revision"], row["launch_intent_at"] = RunLaunchIntended, 2, fixtureTime.Add(-time.Second)
+				row["kind"], row["state"], row["revision"], row["launch_intent_at"] = RunLaunchIntended, RunLaunchIntended, 2, fixtureTime.Add(-time.Second)
 			case "extra field":
 				row["pid"] = 123
 			case "missing index":
@@ -586,6 +589,8 @@ func TestExecutionRunRejectsDamagedObservedRecords(t *testing.T) {
 				change.Delete = true
 			case "missing claim":
 				change = store.Change{Namespace: fixtureClaims + string(owner), Key: string(claim.ID), Delete: true}
+			case "missing claim identity":
+				change = store.Change{Namespace: reservationIdentityNamespace, Key: string(claim.ID), Delete: true}
 			case "missing active index":
 				change = store.Change{Namespace: fixtureActive, Key: string(owner) + "/" + string(task.ID), Delete: true}
 			case "wrong active predecessor":
@@ -595,6 +600,12 @@ func TestExecutionRunRejectsDamagedObservedRecords(t *testing.T) {
 				change.Value = []byte(strings.Replace(string(claimRaw), ".000000006Z", ".000000005Z", 1))
 			case "missing control":
 				change = store.Change{Namespace: executionNamespace, Key: string(owner), Delete: true}
+			case "missing reservation head":
+				change = store.Change{Namespace: fixtureHead, Key: "global", Delete: true}
+			case "mismatched ledger time":
+				head, err := db.Get(fixtureHead, "global")
+				require(t, err)
+				change = store.Change{Namespace: fixtureHead, Key: "global", Value: []byte(strings.Replace(string(head), ".000000006Z", ".000000007Z", 1))}
 			case "missing selected plan":
 				change = store.Change{Namespace: artifactVersionNamespace(owner, task.ID, plan.ArtifactID), Key: versionKey(plan.Version), Delete: true}
 			case "missing recorded authority":
@@ -627,6 +638,112 @@ func TestExecutionRunRejectsDamagedObservedRecords(t *testing.T) {
 				assertError(t, err, store.ErrCorrupt)
 				assertEqual(t, got, Run{})
 			}
+			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
+}
+
+func TestExecutionRunListsMultiplePagesAfterReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run-pages.db")
+	db := openFixture(t, path)
+	local := NewLocal(db, func() time.Time { return fixtureTime })
+	owner, other := projectID(1), projectID(2)
+	enableReservations(t, local, owner)
+	enableReservations(t, local, other)
+	ledger := local.Reservations(reservationSettings(t, ""))
+	otherTask := createTask(t, local, other)
+	bindFixtureRun(t, local, takeReservation(t, ledger, otherTask))
+	task := createTask(t, local, owner)
+	var want []Run
+	for range MaxPageSize + 2 {
+		claim := takeReservation(t, ledger, task)
+		want = append(want, bindFixtureRun(t, local, claim))
+		_, err := ledger.Release(owner, claim.ID, claim.Revision, "operator")
+		require(t, err)
+	}
+	slices.SortFunc(want, func(a, b Run) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	require(t, db.Close())
+	db = openFixture(t, path)
+	readOnly := NewLocal(db, func() time.Time { t.Fatal("list consulted the clock"); return time.Time{} })
+	first, err := readOnly.ListRuns(owner, PageRequest{Limit: MaxPageSize})
+	require(t, err)
+	assertEqual(t, first.Items, want[:MaxPageSize])
+	if first.NextCursor == "" {
+		t.Fatal("missing cursor for runs beyond a full page")
+	}
+	second, err := readOnly.ListRuns(owner, PageRequest{Cursor: first.NextCursor})
+	require(t, err)
+	assertEqual(t, second, Page[Run]{Items: want[MaxPageSize:]})
+	_, err = readOnly.ListRuns(other, PageRequest{Cursor: first.NextCursor})
+	assertError(t, err, ErrInvalid)
+}
+
+func TestExecutionRunHistoricalReadAfterRollbackRelease(t *testing.T) {
+	local, db, ledger, task, claim := runFixture(t)
+	future := fixtureTime.Add(time.Hour)
+	runtime := NewLocal(db, func() time.Time { return future })
+	prepared := bindFixtureRun(t, runtime, claim)
+	intended, grant, err := runtime.RecordLaunchIntent(task.ProjectID, prepared.ID, 1, nil)
+	require(t, err)
+	assertEqual(t, grant, true)
+	assertEqual(t, intended.LaunchIntentAt, future)
+	released, err := ledger.Release(task.ProjectID, claim.ID, 1, "operator")
+	require(t, err)
+	if !released.ReleasedAt.Before(intended.CreatedAt) {
+		t.Fatalf("fixture did not roll back the reservation clock: %+v %+v", released, intended)
+	}
+	before := inboxEvents(t, db)
+	assertEqual(t, bindFixtureRun(t, local, claim), intended)
+	stored, err := local.GetRun(task.ProjectID, intended.ID)
+	require(t, err)
+	assertEqual(t, stored, intended)
+	replayed, grant, err := local.RecordLaunchIntent(task.ProjectID, intended.ID, 2, nil)
+	require(t, err)
+	assertEqual(t, grant, false)
+	assertEqual(t, replayed, intended)
+	assertEqual(t, inboxEvents(t, db), before)
+}
+
+func TestExecutionRunRejectsImpossibleHistoricalPosition(t *testing.T) {
+	for _, change := range []string{"origin", "decision destination", "invalid historical position"} {
+		t.Run(change, func(t *testing.T) {
+			local, db, artifacts, owner, task := workflowFixture(t)
+			enableEligibilityProject(t, local, owner)
+			if change != "origin" {
+				task = shape(t, local, task)
+				plan := planArtifact(t, artifacts, task)
+				task, _ = decide(t, local, task, Release, plan)
+				task = advance(t, local, task, StartBuild, task.PR)
+				task = advance(t, local, task, ReportBuildFailure, PRRevision{Identity: "repo#10", Revision: "head-1"})
+				task, _ = decide(t, local, task, ReturnToShaping, plan)
+				task = advance(t, local, task, StartShaping, task.PR)
+				task = advance(t, local, task, AwaitShapingDecision, task.PR)
+				task, _ = decide(t, local, task, Release, planArtifact(t, artifacts, task))
+			}
+			claim := takeReservation(t, local.Reservations(reservationSettings(t, "")), task)
+			run := bindFixtureRun(t, local, claim)
+			editEligibilityTask(t, local, task)
+			got, err := local.GetRun(owner, run.ID)
+			require(t, err)
+			assertEqual(t, got, run)
+
+			namespace := fixtureRunAudit + "." + string(owner)
+			raw, err := db.Get(namespace, string(run.ID))
+			require(t, err)
+			var row map[string]any
+			require(t, json.Unmarshal(raw, &row))
+			row["phase"] = PhaseShaping
+			if change == "decision destination" {
+				row["phase"], row["build_decision_version"] = PhaseQA, 0
+			}
+			raw, err = json.Marshal(row)
+			require(t, err)
+			replaceEligibilityRow(t, db, namespace, string(run.ID), raw)
+			before := inboxEvents(t, db)
+			got, err = local.GetRun(owner, run.ID)
+			assertError(t, err, store.ErrCorrupt)
+			assertEqual(t, got, Run{})
+			expectRunIntentError(t, local, owner, run.ID, 1, nil, store.ErrCorrupt)
 			assertEqual(t, inboxEvents(t, db), before)
 		})
 	}

@@ -1,0 +1,232 @@
+package tracking
+
+import (
+	json "encoding/json/v2"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+// RunID identifies an attempt independently of its capacity claim and any
+// eventual process or native session identifiers.
+type RunID string
+
+// Valid reports whether id has the local run identifier format.
+func (id RunID) Valid() bool {
+	suffix, found := strings.CutPrefix(string(id), "run_")
+	return found && validID(suffix)
+}
+
+// RunState describes the persisted stage of the launch barrier.
+type RunState string
+
+const (
+	// RunPrepared has a claim binding and has never been granted launch intent.
+	RunPrepared RunState = "prepared"
+	// RunLaunchIntended means an external launch may have occurred.
+	RunLaunchIntended RunState = "launch_intended"
+)
+
+// Run records the exact queued task subject bound to a claim. An intent is
+// durable before launch and carries no process acknowledgement or result.
+type Run struct {
+	ID                   RunID       `json:"id"`
+	ProjectID            project.ID  `json:"project_id"`
+	ClaimID              ClaimID     `json:"claim_id"`
+	TaskID               TaskID      `json:"task_id"`
+	TaskRevision         uint64      `json:"task_revision"`
+	Phase                Phase       `json:"phase"`
+	Plan                 PlanVersion `json:"plan"`
+	PR                   PRRevision  `json:"pr"`
+	DecisionVersion      uint64      `json:"decision_version"`
+	BuildDecisionVersion uint64      `json:"build_decision_version"`
+	Revision             uint64      `json:"revision"`
+	State                RunState    `json:"state"`
+	CreatedAt            time.Time   `json:"created_at"`
+	LaunchIntentAt       time.Time   `json:"launch_intent_at,omitzero"`
+}
+
+// BindRun records a prepared run for an intact active claim (revision one)
+// at its exact queued task revision. Replaying the original request returns
+// the current run without mutation, even after the claim is released. A
+// concurrent publication conflict must be handled by the caller. Binding
+// allocates no capacity and grants no launch authority.
+func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run, error) {
+	if !owner.Valid() || !id.Valid() || claimRevision == 0 {
+		return Run{}, ErrInvalid
+	}
+	if claimRevision != 1 {
+		return Run{}, ErrConflict
+	}
+	var run Run
+	var binding runClaimObservation
+	var observed eligibilityRecords
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		observed.view = view
+		var err error
+		run, err = readBoundRun(&observed, owner, id)
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		binding, err = observeRunClaim(&observed, owner, id)
+		if err != nil {
+			return err
+		}
+		if binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision {
+			return ErrConflict
+		}
+		_, err = readEligibilitySubjects(&observed, binding.task, binding.claim)
+		return err
+	})
+	if err != nil {
+		return Run{}, err
+	}
+	if run.ID != "" {
+		return run, nil
+	}
+
+	at, err := l.executionMutationTime(binding.claim.ReservedAt, binding.control.UpdatedAt)
+	if err != nil {
+		return Run{}, err
+	}
+	task := binding.task
+	run = Run{
+		ID: RunID("run_" + newID()), ProjectID: owner, ClaimID: id,
+		TaskID: task.ID, TaskRevision: task.Revision, Phase: task.Phase, Plan: task.Plan, PR: task.PR,
+		DecisionVersion: task.DecisionVersion, BuildDecisionVersion: task.BuildDecisionVersion,
+		Revision: 1, State: RunPrepared, CreatedAt: at,
+	}
+	observed.conditions = append(observed.conditions, store.Condition{Namespace: runNamespace(owner), Key: string(run.ID)})
+	index := store.Change{Namespace: runBindingNamespace(owner), Key: string(id), Value: []byte(run.ID)}
+	return l.publishRun(run, observed.conditions, []store.Change{index})
+}
+
+// RecordLaunchIntent grants launch once to the trusted runtime following a
+// confirmed prepared-to-intended write. A replay at the current intended
+// revision is read-only and returns false. Stale revisions conflict. After
+// any error or loss of the result, rereading intent grants no permission to
+// launch. The proof reader follows the same contract as eligibility.
+func (l *Local) RecordLaunchIntent(owner project.ID, id RunID, revision uint64, proofs DependencyProofReader) (Run, bool, error) {
+	if !owner.Valid() || !id.Valid() || revision == 0 {
+		return Run{}, false, ErrInvalid
+	}
+	var run Run
+	var controlTime time.Time
+	var observed eligibilityRecords
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		observed.view = view
+		var binding runClaimObservation
+		var err error
+		run, binding, err = readRun(&observed, owner, id)
+		if err != nil {
+			return err
+		}
+		if run.Revision != revision {
+			return ErrConflict
+		}
+		if run.State == RunLaunchIntended {
+			return nil
+		}
+		if binding.claim.Revision != 1 || binding.task.Revision != run.TaskRevision {
+			return ErrConflict
+		}
+		graph, _, err := readTaskGraph(&observed, owner)
+		if err != nil {
+			return err
+		}
+		snapshot, _, err := l.Eligibility(proofs).inspectObserved(&observed, binding.control, graph, binding.task, binding.claim)
+		if err != nil {
+			return err
+		}
+		if !snapshot.Eligible() {
+			return ErrConflict
+		}
+		controlTime = binding.control.UpdatedAt
+		return nil
+	})
+	if err != nil {
+		return Run{}, false, err
+	}
+	if run.State == RunLaunchIntended {
+		return run, false, nil
+	}
+
+	at, err := l.executionMutationTime(run.CreatedAt, controlTime)
+	if err != nil {
+		return Run{}, false, err
+	}
+	run.LaunchIntentAt, run.Revision, run.State = at, 2, RunLaunchIntended
+	result, err := l.publishRun(run, observed.conditions, nil)
+	return result, err == nil, err
+}
+
+// GetRun reads one run in its project scope.
+func (l *Local) GetRun(owner project.ID, id RunID) (Run, error) {
+	if !owner.Valid() || !id.Valid() {
+		return Run{}, ErrInvalid
+	}
+	var run Run
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		var err error
+		run, _, err = readRun(view, owner, id)
+		return err
+	})
+	return run, err
+}
+
+// RunForClaim resolves a recorded binding for one exact claim. ErrNotFound
+// means no binding was recorded at that key. A damaged index can hide a run;
+// missing metadata alone cannot establish the absence of external processes.
+func (l *Local) RunForClaim(owner project.ID, id ClaimID) (Run, error) {
+	if !owner.Valid() || !id.Valid() {
+		return Run{}, ErrInvalid
+	}
+	var run Run
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		var err error
+		run, err = readBoundRun(view, owner, id)
+		return err
+	})
+	return run, err
+}
+
+// ListRuns reads one bounded page ordered by run ID within the project.
+func (l *Local) ListRuns(owner project.ID, request PageRequest) (Page[Run], error) {
+	var page Page[Run]
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		if _, _, err := readProject(view, owner); err != nil {
+			return err
+		}
+		var err error
+		page, err = list(view, runNamespace(owner), request, func(key string) bool { return RunID(key).Valid() },
+			func(namespace, key string, value []byte) (Run, error) {
+				run, err := decodeRun(namespace, key, value)
+				if err != nil {
+					return Run{}, err
+				}
+				_, err = validateRunReferences(view, run)
+				return run, err
+			})
+		return err
+	})
+	return page, err
+}
+
+func (l *Local) publishRun(run Run, conditions []store.Condition, changes []store.Change) (Run, error) {
+	data, err := json.Marshal(runRecord{Kind: run.State, Run: run})
+	if err != nil {
+		return Run{}, ErrInvalid
+	}
+	changes = append(changes, store.Change{Namespace: runNamespace(run.ProjectID), Key: string(run.ID), Value: data})
+	err = l.db.WriteIf(conditions, changes, []store.NewEvent{{Namespace: runAuditNamespace, Data: data}})
+	if errors.Is(err, store.ErrConflict) {
+		return Run{}, ErrConflict
+	}
+	if err != nil {
+		return Run{}, err
+	}
+	return run, nil
+}

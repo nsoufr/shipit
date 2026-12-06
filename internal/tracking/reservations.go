@@ -130,7 +130,7 @@ func readReservationAdmission(view store.RecordView, control ExecutionControl, t
 
 func (r *Reservations) publishAdmission(admission reservationAdmission) (Reservation, error) {
 	head, task := admission.head, admission.task
-	at, err := r.mutationTime(head.UpdatedAt, task.UpdatedAt, admission.controlTime)
+	at, err := r.local.executionMutationTime(head.UpdatedAt, task.UpdatedAt, admission.controlTime)
 	if err != nil {
 		return Reservation{}, err
 	}
@@ -200,7 +200,7 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 		return claim, nil
 	}
 
-	at, err := r.mutationTime(head.UpdatedAt)
+	at, err := r.local.executionMutationTime(head.UpdatedAt)
 	if err != nil {
 		return Reservation{}, err
 	}
@@ -211,8 +211,8 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 	return r.publish(head, priorHead, claim, priorClaim, nil)
 }
 
-func (r *Reservations) mutationTime(previous ...time.Time) (time.Time, error) {
-	at := r.local.now().UTC()
+func (l *Local) executionMutationTime(previous ...time.Time) (time.Time, error) {
+	at := l.now().UTC()
 	if !validInboxTime(at) {
 		return time.Time{}, ErrInvalid
 	}
