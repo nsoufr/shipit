@@ -89,20 +89,29 @@ func (l *Local) pinnedPlanConditions(task Task, plan PlanVersion) ([]store.Condi
 	if plan == (PlanVersion{}) {
 		return nil, nil
 	}
-	rawHead, err := l.readCommittedPlanHead(task, plan)
+	_, rawHead, err := readCommittedPlanHead(l.db, task, plan)
 	if err != nil {
 		return nil, err
 	}
 	return l.artifactVersionConditions(task.ProjectID, task.ID, plan.ArtifactID, plan.Version, rawHead)
 }
 
-func (l *Local) readCommittedPlanHead(task Task, plan PlanVersion) ([]byte, error) {
+func readCommittedPlanHead(db recordGetter, task Task, plan PlanVersion) (uint64, []byte, error) {
 	// An append can advance the head without changing the pinned version.
-	head, rawHead, err := l.readArtifactHead(task.ProjectID, task.ID, plan.ArtifactID)
+	head, rawHead, err := readArtifactHead(db, task.ProjectID, task.ID, plan.ArtifactID)
 	if err == ErrNotFound || (err == nil && plan.Version > head) {
-		return nil, store.ErrCorrupt
+		return 0, nil, store.ErrCorrupt
 	}
-	return rawHead, err
+	return head, rawHead, err
+}
+
+func readCommittedPlan(db recordGetter, task Task, plan PlanVersion) (uint64, error) {
+	head, _, err := readCommittedPlanHead(db, task, plan)
+	if err != nil {
+		return 0, err
+	}
+	_, _, err = readArtifactVersion(db, task.ProjectID, task.ID, plan.ArtifactID, plan.Version)
+	return head, err
 }
 
 func checkDecision(task Task, input DecisionInput) error {
@@ -171,11 +180,11 @@ func (l *Local) GetTaskDecision(owner project.ID, taskID TaskID, version uint64)
 	if version > task.DecisionVersion {
 		return HumanDecision{}, ErrNotFound
 	}
-	return l.readDecision(task, version)
+	return readDecision(l.db, task, version)
 }
 
-func (l *Local) readDecision(task Task, version uint64) (HumanDecision, error) {
-	decision, _, err := read(l.db, decisionNamespace(task.ProjectID, task.ID), versionKey(version), l.decisionDecoder(task))
+func readDecision(db recordGetter, task Task, version uint64) (HumanDecision, error) {
+	decision, _, err := read(db, decisionNamespace(task.ProjectID, task.ID), versionKey(version), decisionDecoder(db, task))
 	if err == ErrNotFound {
 		return HumanDecision{}, store.ErrCorrupt
 	}
@@ -187,17 +196,21 @@ func (l *Local) ListTaskDecisions(owner project.ID, taskID TaskID, page PageRequ
 	if err != nil {
 		return Page[HumanDecision]{}, err
 	}
-	return listCommittedVersions(l.db, decisionNamespace(owner, taskID), task.DecisionVersion, page, l.decisionDecoder(task))
+	return listCommittedVersions(l.db, decisionNamespace(owner, taskID), task.DecisionVersion, page, decisionDecoder(l.db, task))
 }
 
-func (l *Local) checkBuildAuthorization(task Task) error {
+func checkBuildAuthorization(db recordGetter, task Task) error {
 	if task.BuildDecisionVersion == 0 {
 		return ErrConflict
 	}
-	decision, err := l.readDecision(task, task.BuildDecisionVersion)
+	decision, err := readDecision(db, task, task.BuildDecisionVersion)
 	if err != nil {
 		return err
 	}
+	return validateBuildDecision(task, decision)
+}
+
+func validateBuildDecision(task Task, decision HumanDecision) error {
 	if (decision.Action != Release && decision.Action != Repair) || decision.Plan != task.Plan || decision.PR != task.PR {
 		return store.ErrCorrupt
 	}
@@ -228,7 +241,7 @@ func (d HumanDecision) Valid() bool {
 	return d.reachableFromCreation(false, nil) || d.reachableFromCreation(true, nil)
 }
 
-func (l *Local) decisionDecoder(task Task) func(string, string, []byte) (HumanDecision, error) {
+func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (HumanDecision, error) {
 	return func(namespace, key string, value []byte) (HumanDecision, error) {
 		var decision HumanDecision
 		if jsonv2.Unmarshal(value, &decision, jsonv2.RejectUnknownMembers(true)) != nil ||
@@ -241,10 +254,7 @@ func (l *Local) decisionDecoder(task Task) func(string, string, []byte) (HumanDe
 		}
 
 		if plan := decision.Plan; plan != (PlanVersion{}) {
-			if _, err := l.readCommittedPlanHead(task, plan); err != nil {
-				return HumanDecision{}, err
-			}
-			if _, _, err := l.readArtifactVersion(task.ProjectID, task.ID, plan.ArtifactID, plan.Version); err != nil {
+			if _, err := readCommittedPlan(db, task, plan); err != nil {
 				return HumanDecision{}, err
 			}
 		}

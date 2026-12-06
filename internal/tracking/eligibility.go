@@ -1,10 +1,14 @@
 package tracking
 
 import (
+	"bytes"
+	"errors"
+
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
 
+// EligibilityReason describes the first applicable execution gate.
 type EligibilityReason string
 
 const (
@@ -20,31 +24,226 @@ const (
 	EligibilityDependencyUnknown EligibilityReason = "dependency_unknown"
 )
 
+// EligibilitySnapshot describes the inspected task at one point in time.
+// Admission must inspect again inside its own snapshot and fence the observed
+// records in its write transaction. A returned snapshot grants no authority.
 type EligibilitySnapshot struct {
-	Task           Task
-	Reason         EligibilityReason
+	Task   Task
+	Reason EligibilityReason
+	// PrerequisiteID is the first prerequisite whose delivery is unknown.
 	PrerequisiteID TaskID
 	conditions     []store.Condition
 }
 
 func (s EligibilitySnapshot) Eligible() bool { return s.Reason == EligibilityReady }
 
+// DependencyProof is the subject whose delivery a trusted reader verified.
+// The zero value indicates unknown delivery.
 type DependencyProof struct {
 	ProjectID      project.ID
 	PrerequisiteID TaskID
 }
 
+// DependencyProofReader verifies persisted delivery evidence for exactly the
+// requested prerequisite. It is trusted runtime code. Use get synchronously
+// during the call for all evidence reads, including any missing records that
+// affect the result. It reads the same snapshot as eligibility, and its
+// observations are fenced independently of adapter-owned values. The reader
+// must not retain get, consult external state, or perform mutations.
 type DependencyProofReader func(owner project.ID, prerequisite TaskID, get func(namespace, key string) ([]byte, error)) (DependencyProof, error)
 
+// ExecutionEligibility inspects local execution gates with trusted proof plumbing.
 type ExecutionEligibility struct {
 	local  *Local
 	proofs DependencyProofReader
 }
 
+// Eligibility configures read-only inspection. With no trusted proof reader,
+// prerequisites remain unknown until a delivery receipt adapter is available.
 func (l *Local) Eligibility(proofs DependencyProofReader) *ExecutionEligibility {
 	return &ExecutionEligibility{local: l, proofs: proofs}
 }
 
+// InspectTask reads the requested task and its execution gates in one snapshot.
 func (e *ExecutionEligibility) InspectTask(owner project.ID, task TaskID) (EligibilitySnapshot, error) {
-	return EligibilitySnapshot{}, store.ErrInvalid
+	if !owner.Valid() || !task.Valid() {
+		return EligibilitySnapshot{}, ErrInvalid
+	}
+	var snapshot EligibilitySnapshot
+	err := e.local.db.ReadRecords(func(view store.RecordView) error {
+		var err error
+		snapshot, err = e.inspect(view, owner, task)
+		return err
+	})
+	return snapshot, err
+}
+
+// inspect is also the read-side entry point for admission with validated IDs.
+func (e *ExecutionEligibility) inspect(view store.RecordView, owner project.ID, id TaskID) (EligibilitySnapshot, error) {
+	control, conditions, err := readProjectExecution(view, owner)
+	if err != nil {
+		return EligibilitySnapshot{}, err
+	}
+	taskNS := taskNamespace(owner)
+	task, rawTask, err := read(view, taskNS, string(id), decodeReservationTask)
+	if err != nil {
+		return EligibilitySnapshot{}, err
+	}
+	graph, rawGraph, err := readTaskGraph(view, owner)
+	if err != nil {
+		return EligibilitySnapshot{}, err
+	}
+	observed := eligibilityRecords{
+		view: view,
+		conditions: append(conditions,
+			store.Condition{Namespace: taskNS, Key: string(id), Expected: rawTask},
+			store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph}),
+	}
+
+	reserved, err := readEligibilityReservation(&observed, control, id)
+	if err != nil {
+		return EligibilitySnapshot{}, err
+	}
+	planCurrent, err := readEligibilitySubjects(&observed, task)
+	if err != nil {
+		return EligibilitySnapshot{}, err
+	}
+
+	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, reserved, planCurrent)}
+	if result.Eligible() {
+		for _, prerequisite := range graph.Dependencies[id] {
+			ready, err := e.dependencyReady(&observed, owner, prerequisite)
+			if err != nil {
+				return EligibilitySnapshot{}, err
+			}
+			if !ready && result.PrerequisiteID == "" {
+				result.Reason, result.PrerequisiteID = EligibilityDependencyUnknown, prerequisite
+			}
+		}
+	}
+	result.conditions = observed.conditions
+	return result, nil
+}
+
+func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, reserved, planCurrent bool) EligibilityReason {
+	switch {
+	case control.State != ExecutionEnabled:
+		return EligibilityProjectPaused
+	case task.Stopped:
+		return EligibilityTaskStopped
+	case task.Phase != PhaseBacklog && task.Phase != PhaseShaping && task.Phase != PhaseBuild && task.Phase != PhaseQA:
+		return EligibilityUnsupportedPhase
+	case task.Status != StatusQueued:
+		return EligibilityNotQueued
+	case reserved:
+		return EligibilityReserved
+	}
+	if task.Phase == PhaseBuild || task.Phase == PhaseQA {
+		// Relationship edges currently carry no child kind. Every attached
+		// child contributes to its parent's aggregate completion.
+		for _, parent := range graph.Parents {
+			if parent == task.ID {
+				return EligibilityAggregate
+			}
+		}
+	}
+	switch {
+	case task.Phase == PhaseBuild && task.BuildDecisionVersion == 0:
+		return EligibilityBuildUnauthorized
+	case !planCurrent:
+		return EligibilityPlanSuperseded
+	default:
+		return EligibilityReady
+	}
+}
+
+func readEligibilityReservation(db recordGetter, control ExecutionControl, id TaskID) (bool, error) {
+	claim, err := readActiveReservation(db, control.ProjectID, id)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if control.Revision == 0 || control.Revision == 1 && claim.ReservedAt.Before(control.UpdatedAt) {
+		return false, store.ErrCorrupt
+	}
+	return true, nil
+}
+
+func readEligibilitySubjects(db recordGetter, task Task) (bool, error) {
+	if task.DecisionVersion != 0 {
+		decision, err := readDecision(db, task, task.DecisionVersion)
+		if err != nil {
+			return false, err
+		}
+		if task.BuildDecisionVersion != 0 {
+			if err := validateBuildDecision(task, decision); err != nil {
+				return false, err
+			}
+		}
+		if task.Plan != (PlanVersion{}) && (decision.Plan != task.Plan || decision.Action == ReturnToShaping) {
+			return false, store.ErrCorrupt
+		}
+	}
+	if task.Plan == (PlanVersion{}) {
+		return true, nil
+	}
+	head, err := readCommittedPlan(db, task, task.Plan)
+	if err != nil || head == task.Plan.Version {
+		return err == nil, err
+	}
+	// A newer committed version makes the selected plan obsolete. A head
+	// pointing to missing or invalid metadata is a damaged reference.
+	_, _, err = readArtifactVersion(db, task.ProjectID, task.ID, task.Plan.ArtifactID, head)
+	return false, err
+}
+
+// eligibilityRecords retains the exact owned bytes used by accepted readers.
+type eligibilityRecords struct {
+	view       store.RecordView
+	conditions []store.Condition
+}
+
+func (r *eligibilityRecords) Get(namespace, key string) ([]byte, error) {
+	raw, err := r.view.Get(namespace, key)
+	if err == nil {
+		r.conditions = append(r.conditions, store.Condition{Namespace: namespace, Key: key, Expected: raw})
+	}
+	return raw, err
+}
+
+type proofObservations struct {
+	records *eligibilityRecords
+	present bool
+	failed  bool
+}
+
+func (p *proofObservations) get(namespace, key string) ([]byte, error) {
+	if p.records == nil {
+		return nil, ErrInvalid
+	}
+	raw, err := p.records.Get(namespace, key)
+	p.present = p.present || raw != nil
+	p.failed = p.failed || err != nil
+	return bytes.Clone(raw), err
+}
+
+func (e *ExecutionEligibility) dependencyReady(records *eligibilityRecords, owner project.ID, id TaskID) (bool, error) {
+	if e.proofs == nil {
+		return false, nil
+	}
+	observed := proofObservations{records: records}
+	defer func() { observed.records = nil }()
+	proof, err := e.proofs(owner, id, observed.get)
+	if err != nil {
+		return false, err
+	}
+	if proof == (DependencyProof{}) {
+		return false, nil
+	}
+	if proof.ProjectID != owner || proof.PrerequisiteID != id || !observed.present || observed.failed {
+		return false, store.ErrCorrupt
+	}
+	return true, nil
 }

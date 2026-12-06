@@ -68,7 +68,7 @@ func reservationActiveKey(owner project.ID, task TaskID) string {
 	return string(owner) + "/" + string(task)
 }
 
-func readReservationHead(view store.RecordView) (reservationHead, []byte, error) {
+func readReservationHead(view recordGetter) (reservationHead, []byte, error) {
 	head, raw, err := read(view, reservationHeadNamespace, reservationHeadKey, decodeReservationHead)
 	format, formatErr := view.Get(reservationHeadNamespace, reservationFormatKey)
 	switch {
@@ -96,7 +96,7 @@ func decodeReservationHead(_ string, _ string, data []byte) (reservationHead, er
 	return reservationHead{Generation: raw.Generation, Active: *raw.Active, UpdatedAt: at}, nil
 }
 
-func readClaim(view store.RecordView, owner project.ID, id ClaimID) (Reservation, []byte, error) {
+func readClaim(view recordGetter, owner project.ID, id ClaimID) (Reservation, []byte, error) {
 	return read(view, reservationNamespace(owner), string(id), decodeReservation)
 }
 
@@ -157,7 +157,7 @@ func decodeReservationTask(namespace, key string, data []byte) (Task, error) {
 	return decodeTask(namespace, key, data)
 }
 
-func validateClaimReferences(view store.RecordView, head reservationHead, claim Reservation) error {
+func validateClaimReferences(view recordGetter, head reservationHead, claim Reservation) error {
 	if claim.ReservedAt.After(head.UpdatedAt) || claim.ReleasedAt.After(head.UpdatedAt) {
 		return store.ErrCorrupt
 	}
@@ -198,7 +198,23 @@ func validateClaimOwnership(view store.RecordView, head reservationHead, claim R
 	return active, nil
 }
 
-func lookupActiveClaim(view store.RecordView, head reservationHead, owner project.ID, task TaskID) (Reservation, error) {
+// readActiveReservation validates the evidence in a task-scoped observation.
+func readActiveReservation(db recordGetter, owner project.ID, id TaskID) (Reservation, error) {
+	head, _, err := readReservationHead(db)
+	if err != nil {
+		return Reservation{}, err
+	}
+	claim, err := lookupActiveClaim(db, head, owner, id)
+	if err != nil {
+		return Reservation{}, err
+	}
+	if err := (reservationObservation{active: 1, latest: claim.ReservedAt}).validate(head); err != nil {
+		return Reservation{}, err
+	}
+	return claim, nil
+}
+
+func lookupActiveClaim(view recordGetter, head reservationHead, owner project.ID, task TaskID) (Reservation, error) {
 	value, err := view.Get(reservationActiveNamespace, reservationActiveKey(owner, task))
 	if value == nil && err == nil {
 		err = ErrNotFound
@@ -209,7 +225,7 @@ func lookupActiveClaim(view store.RecordView, head reservationHead, owner projec
 	return resolveActiveClaim(view, head, owner, task, ClaimID(value))
 }
 
-func resolveActiveClaim(view store.RecordView, head reservationHead, owner project.ID, task TaskID, id ClaimID) (Reservation, error) {
+func resolveActiveClaim(view recordGetter, head reservationHead, owner project.ID, task TaskID, id ClaimID) (Reservation, error) {
 	if !id.Valid() || head.Active == 0 {
 		return Reservation{}, store.ErrCorrupt
 	}

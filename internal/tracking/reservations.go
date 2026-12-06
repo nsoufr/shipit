@@ -248,15 +248,9 @@ func (r *Reservations) ActiveForTask(owner project.ID, id TaskID) (Reservation, 
 	}
 	var claim Reservation
 	err := r.local.db.ReadRecords(func(view store.RecordView) error {
-		head, _, err := readReservationHead(view)
-		if err != nil {
-			return err
-		}
-		claim, err = lookupActiveClaim(view, head, owner, id)
-		if err != nil {
-			return err
-		}
-		return (reservationObservation{active: 1, latest: claim.ReservedAt}).validate(head)
+		var err error
+		claim, err = readActiveReservation(view, owner, id)
+		return err
 	})
 	if err != nil {
 		return Reservation{}, err

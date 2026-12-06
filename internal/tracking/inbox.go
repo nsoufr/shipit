@@ -297,7 +297,7 @@ func (l *Local) inboxTaskConditions(owner project.ID, draft InboxDraft) ([]store
 	}
 	conditions := []store.Condition{{Namespace: taskNamespace(owner), Key: string(task), Expected: rawTask}}
 	for _, ref := range draft.Artifacts {
-		head, rawHead, err := l.readArtifactHead(owner, task, ref.ID)
+		head, rawHead, err := readArtifactHead(l.db, owner, task, ref.ID)
 		if err != nil {
 			return nil, err
 		}

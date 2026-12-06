@@ -131,7 +131,7 @@ func (a *Artifacts) getVersion(owner project.ID, task TaskID, id ArtifactID, rev
 	if revision > head {
 		return artifactRecord{}, ErrNotFound
 	}
-	record, _, err := a.local.readArtifactVersion(owner, task, id, revision)
+	record, _, err := readArtifactVersion(a.local.db, owner, task, id, revision)
 	return record, err
 }
 
@@ -147,7 +147,7 @@ func (a *Artifacts) ListArtifacts(owner project.ID, task TaskID, request PageReq
 			if err != nil {
 				return ArtifactVersion{}, err
 			}
-			record, _, err := a.local.readArtifactVersion(owner, task, id, head)
+			record, _, err := readArtifactVersion(a.local.db, owner, task, id, head)
 			return record.ArtifactVersion, err
 		})
 }
@@ -175,7 +175,7 @@ func (a *Artifacts) readHead(owner project.ID, task TaskID, id ArtifactID) (uint
 	if _, err := a.local.GetTask(owner, task); err != nil {
 		return 0, err
 	}
-	head, _, err := a.local.readArtifactHead(owner, task, id)
+	head, _, err := readArtifactHead(a.local.db, owner, task, id)
 	return head, err
 }
 
@@ -184,16 +184,16 @@ func (a *Artifacts) latestVersion(owner project.ID, task TaskID, id ArtifactID) 
 	if err != nil {
 		return ArtifactVersion{}, err
 	}
-	record, _, err := a.local.readArtifactVersion(owner, task, id, head)
+	record, _, err := readArtifactVersion(a.local.db, owner, task, id, head)
 	return record.ArtifactVersion, err
 }
 
-func (l *Local) readArtifactHead(owner project.ID, task TaskID, id ArtifactID) (uint64, []byte, error) {
-	return read(l.db, historyNamespace("artifacts", owner, task), string(id), decodeHead)
+func readArtifactHead(db recordGetter, owner project.ID, task TaskID, id ArtifactID) (uint64, []byte, error) {
+	return read(db, historyNamespace("artifacts", owner, task), string(id), decodeHead)
 }
 
-func (l *Local) readArtifactVersion(owner project.ID, task TaskID, id ArtifactID, revision uint64) (artifactRecord, []byte, error) {
-	record, raw, err := read(l.db, artifactVersionNamespace(owner, task, id), versionKey(revision), decodeVersion)
+func readArtifactVersion(db recordGetter, owner project.ID, task TaskID, id ArtifactID, revision uint64) (artifactRecord, []byte, error) {
+	record, raw, err := read(db, artifactVersionNamespace(owner, task, id), versionKey(revision), decodeVersion)
 	if errors.Is(err, ErrNotFound) {
 		return artifactRecord{}, nil, store.ErrCorrupt
 	}
@@ -204,7 +204,7 @@ func (l *Local) artifactVersionConditions(owner project.ID, task TaskID, id Arti
 	namespace := historyNamespace("artifacts", owner, task)
 	versionNamespace := artifactVersionNamespace(owner, task, id)
 	key := versionKey(version)
-	_, rawVersion, err := l.readArtifactVersion(owner, task, id, version)
+	_, rawVersion, err := readArtifactVersion(l.db, owner, task, id, version)
 	if err != nil {
 		return nil, err
 	}

@@ -112,10 +112,14 @@ func (l *Local) GetTask(owner project.ID, id TaskID) (Task, error) {
 }
 
 func (l *Local) readTask(owner project.ID, id TaskID) (Task, []byte, error) {
+	return readTask(l.db, owner, id)
+}
+
+func readTask(db recordGetter, owner project.ID, id TaskID) (Task, []byte, error) {
 	if !owner.Valid() || !id.Valid() {
 		return Task{}, nil, ErrInvalid
 	}
-	return read(l.db, taskNamespace(owner), string(id), decodeTask)
+	return read(db, taskNamespace(owner), string(id), decodeTask)
 }
 
 func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64, draft TaskDraft) (Task, error) {

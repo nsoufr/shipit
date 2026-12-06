@@ -462,12 +462,93 @@ func TestExecutionEligibilityConcurrentProofReadsShareSnapshot(t *testing.T) {
 }
 
 func TestExecutionEligibilityPlanSupersededInBuild(t *testing.T) {
-	local, _, artifacts, owner, task := workflowFixture(t)
+	local, db, artifacts, owner, task := workflowFixture(t)
 	enableEligibilityProject(t, local, owner)
 	task = shape(t, local, task)
 	plan := planArtifact(t, artifacts, task)
 	task, _ = decide(t, local, task, Release, plan)
-	_, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "New plan"}, strings.NewReader("Plan v2"))
+	next, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "New plan"}, strings.NewReader("Plan v2"))
 	require(t, err)
-	expectEligibility(t, local.Eligibility(nil), task, EligibilityPlanSuperseded)
+	inspector := local.Eligibility(nil)
+	expectEligibility(t, inspector, task, EligibilityPlanSuperseded)
+	replaceEligibilityRow(t, db, artifactVersionNamespace(owner, task.ID, plan.ArtifactID), versionKey(next.Version), nil)
+	_, err = inspector.InspectTask(owner, task.ID)
+	assertError(t, err, store.ErrCorrupt)
+}
+
+func TestExecutionEligibilityProofObservationScope(t *testing.T) {
+	local, db, _, owner, task := workflowFixture(t)
+	enableEligibilityProject(t, local, owner)
+	prerequisite := createTask(t, local, owner)
+	var outside func(string, string) ([]byte, error)
+	provider := local.Eligibility(func(owner project.ID, id TaskID, get func(string, string) ([]byte, error)) (DependencyProof, error) {
+		outside = get
+		if _, err := get(syntheticProofNamespace, "absent"); err != nil {
+			return DependencyProof{}, err
+		}
+		return DependencyProof{owner, id}, nil
+	})
+	expectEligibility(t, provider, task, EligibilityReady)
+	if outside != nil {
+		t.Fatal("task without prerequisites consulted proof adapter")
+	}
+	require(t, local.AddDependency(owner, task.ID, prerequisite.ID))
+	_, err := provider.InspectTask(owner, task.ID)
+	assertError(t, err, store.ErrCorrupt)
+	_, err = outside(syntheticProofNamespace, "absent")
+	assertError(t, err, ErrInvalid)
+
+	key := syntheticProofKey(owner, prerequisite.ID)
+	replaceEligibilityRow(t, db, syntheticProofNamespace, key, []byte("confirmed-fixture"))
+	ignoreFailedObservation := local.Eligibility(func(owner project.ID, id TaskID, get func(string, string) ([]byte, error)) (DependencyProof, error) {
+		if _, err := get(syntheticProofNamespace, ""); !errors.Is(err, store.ErrInvalid) {
+			return DependencyProof{}, fmt.Errorf("invalid fixture read returned %v", err)
+		}
+		return syntheticDependencyProof(owner, id, get)
+	})
+	_, err = ignoreFailedObservation.InspectTask(owner, task.ID)
+	assertError(t, err, store.ErrCorrupt)
+}
+
+func TestExecutionEligibilityRejectsActiveBeforeFirstEnable(t *testing.T) {
+	local, db, _, owner, task := workflowFixture(t)
+	enableEligibilityProject(t, local, owner)
+	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.json"))
+	require(t, err)
+	claim, err := local.Reservations(cfg).Reserve(owner, task.ID, task.Revision)
+	require(t, err)
+	inspector := local.Eligibility(nil)
+	expectEligibility(t, inspector, task, EligibilityReserved)
+
+	ctrl, err := local.GetProjectExecution(owner)
+	require(t, err)
+	ctrl.UpdatedAt = claim.ReservedAt.Add(time.Nanosecond)
+	raw, err := json.Marshal(ctrl)
+	require(t, err)
+	for _, row := range [][]byte{raw, nil} {
+		replaceEligibilityRow(t, db, executionNamespace, string(owner), row)
+		got, err := inspector.InspectTask(owner, task.ID)
+		assertError(t, err, store.ErrCorrupt)
+		assertEqual(t, got, EligibilitySnapshot{})
+	}
+}
+
+func TestExecutionEligibilityRejectsInternalQAWithDifferentDecisionPlan(t *testing.T) {
+	local, db, artifacts, owner, task := workflowFixture(t)
+	enableEligibilityProject(t, local, owner)
+	task = shape(t, local, task)
+	plan := planArtifact(t, artifacts, task)
+	otherPlan := planArtifact(t, artifacts, task)
+	task, decision := decide(t, local, task, Release, plan)
+	task = advance(t, local, task, StartBuild, task.PR)
+	pr := PRRevision{Identity: "repo#5", Revision: "head-a"}
+	task = advance(t, local, task, ReportBuildReady, pr)
+	inspector := local.Eligibility(nil)
+	expectEligibility(t, inspector, task, EligibilityReady)
+
+	decision.Plan = otherPlan
+	replaceDecisionRow(t, db, decision)
+	got, err := inspector.InspectTask(owner, task.ID)
+	assertError(t, err, store.ErrCorrupt)
+	assertEqual(t, got, EligibilitySnapshot{})
 }

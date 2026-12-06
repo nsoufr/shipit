@@ -154,7 +154,7 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 		return Task{}, ErrConflict
 	}
 	if task.Phase == PhaseBuild {
-		if err := l.checkBuildAuthorization(task); err != nil {
+		if err := checkBuildAuthorization(l.db, task); err != nil {
 			return Task{}, err
 		}
 	}
@@ -262,7 +262,7 @@ func (l *Local) planConditions(task Task, plan PlanVersion) ([]store.Condition, 
 	if plan == (PlanVersion{}) {
 		return nil, nil
 	}
-	head, rawHead, err := l.readArtifactHead(task.ProjectID, task.ID, plan.ArtifactID)
+	head, rawHead, err := readArtifactHead(l.db, task.ProjectID, task.ID, plan.ArtifactID)
 	if err != nil {
 		return nil, err
 	}

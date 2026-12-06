@@ -160,7 +160,11 @@ func (l *Local) editTaskGraph(event AuditEvent, apply func(taskGraph) (bool, err
 }
 
 func (l *Local) readTaskGraph(owner project.ID) (taskGraph, []byte, error) {
-	value, err := l.db.Get(relationshipNamespace, string(owner))
+	return readTaskGraph(l.db, owner)
+}
+
+func readTaskGraph(db recordGetter, owner project.ID) (taskGraph, []byte, error) {
+	value, err := db.Get(relationshipNamespace, string(owner))
 	if err != nil {
 		return taskGraph{}, nil, err
 	}
@@ -191,7 +195,7 @@ func (l *Local) readTaskGraph(owner project.ID) (taskGraph, []byte, error) {
 	// Task identities and ownership are immutable. Check that every persisted
 	// endpoint still resolves, including endpoints unrelated to this request.
 	for task := range edges {
-		if _, err := l.GetTask(owner, task); err != nil {
+		if _, _, err := readTask(db, owner, task); err != nil {
 			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
 				err = store.ErrCorrupt
 			}
