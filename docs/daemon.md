@@ -50,6 +50,9 @@ checks the path, cleanup leaves it in place.
 
 ## Health protocol
 
+The Linux systemd unit uses a separate startup notification from the
+daemon process. See the [systemd readiness contract](systemd.md#readiness).
+
 `daemon.Client{RuntimeDir: ...}.Health(ctx)` performs a typed compatibility
 and readiness check. Each connection carries a single request and response.
 Both are UTF-8 JSON objects terminated by a newline, with a maximum size of

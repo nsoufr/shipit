@@ -24,6 +24,8 @@ const (
 type Config struct {
 	DataDir    string
 	RuntimeDir string
+	// OnReady is called after the database and protected socket are ready.
+	OnReady func(context.Context) error
 }
 
 // Run owns the store until ctx is canceled or the listener fails. Cancellation
@@ -80,7 +82,16 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if err != nil {
 		return fmt.Errorf("activate daemon socket: %w", err)
 	}
-	return serve(ctx, listener, tracking.NewLocal(db, nil), cfg.DataDir)
+	local := tracking.NewLocal(db, nil)
+	if cfg.OnReady != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := cfg.OnReady(ctx); err != nil {
+			return err
+		}
+	}
+	return serve(ctx, listener, local, cfg.DataDir)
 }
 
 func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Local, dataDir string) error {

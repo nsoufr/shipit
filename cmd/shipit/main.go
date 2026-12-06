@@ -7,10 +7,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/service"
 )
 
 func main() {
@@ -48,7 +50,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	problem := diagnose(err)
-	_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeProblem(stderr, problem, opts.json) })
+	var detail *service.Result
+	if result, ok := value.(service.Result); ok {
+		detail = &result
+	}
+	_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeProblem(stderr, problem, opts.json, detail) })
 	return problem.exit
 }
 
@@ -87,7 +93,9 @@ func command(ctx context.Context, opts *globalOptions, args []string) (any, erro
 		}
 		return helpText(rootHelp), nil
 	case "daemon", "health":
-		return daemonCommand(ctx, *opts, commandName, rest)
+		return daemonCommand(ctx, *opts, runtime.GOOS, commandName, rest)
+	case "service":
+		return serviceCommand(ctx, *opts, runtime.GOOS, rest)
 	case "task":
 		if len(rest) != 0 && (rest[0] == "comment" || rest[0] == "artifact") {
 			return evidenceCommand(ctx, *opts, rest[0], rest[1:])
@@ -103,11 +111,16 @@ func command(ctx context.Context, opts *globalOptions, args []string) (any, erro
 	}
 }
 
-func daemonCommand(ctx context.Context, opts globalOptions, name string, args []string) (any, error) {
+func daemonCommand(ctx context.Context, opts globalOptions, platform, name string, args []string) (any, error) {
 	help := "Usage: shipit [global options] " + name + "\n"
-	if err := newFlags().Parse(args); errors.Is(err, flag.ErrHelp) {
+	var notify bool
+	f := newFlags()
+	if name == "daemon" {
+		f.boolean("systemd-notify", &notify)
+	}
+	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return helpText(help), nil
-	} else if len(args) != 0 {
+	} else if err != nil || f.NArg() != 0 || len(args) != 0 && args[0] == "--" {
 		return nil, argumentError
 	}
 	_, settings, err := opts.settings()
@@ -116,6 +129,14 @@ func daemonCommand(ctx context.Context, opts globalOptions, name string, args []
 	}
 	if name == "health" {
 		return (daemon.Client{RuntimeDir: settings.RuntimeDir}).Health(ctx)
+	}
+	if notify {
+		if err := service.Available(platform); err != nil {
+			return nil, err
+		}
+		settings.OnReady = func(ctx context.Context) error {
+			return service.NotifyReady(ctx, os.Getenv("NOTIFY_SOCKET"))
+		}
 	}
 	err = daemon.Run(ctx, settings)
 	return daemonStatus{Status: "stopped"}, err

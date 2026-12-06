@@ -18,6 +18,7 @@ const rootHelp = `Usage: shipit [global options] <command>
 Commands
   daemon       Run the local daemon in the foreground
   health       Check daemon readiness
+  service      Install, start, stop or inspect the user service
   project      Create, get, update or list local projects
   task         Manage local tasks, evidence and workflow
   help         Show this help
@@ -98,16 +99,21 @@ func (f flags) emptyValue(name, value string) bool {
 }
 
 func (opts globalOptions) settings() (config.Config, daemon.Config, error) {
-	paths, err := config.ResolvePaths(opts.configDir, opts.dataDir)
-	if err != nil {
-		return config.Config{}, daemon.Config{}, err
-	}
-	runtime, err := runtimeDirectory(opts.runtimeDir, "/tmp")
+	paths, runtime, err := opts.directories()
 	if err != nil {
 		return config.Config{}, daemon.Config{}, err
 	}
 	cfg, err := config.Load(paths.ConfigFile)
 	return cfg, daemon.Config{DataDir: paths.DataDir, RuntimeDir: runtime}, err
+}
+
+func (opts globalOptions) directories() (config.Paths, string, error) {
+	paths, err := config.ResolvePaths(opts.configDir, opts.dataDir)
+	if err != nil {
+		return config.Paths{}, "", err
+	}
+	runtime, err := runtimeDirectory(opts.runtimeDir, "/tmp")
+	return paths, runtime, err
 }
 
 func runtimeDirectory(explicit, systemTemp string) (string, error) {

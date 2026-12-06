@@ -16,6 +16,26 @@ import (
 )
 
 func TestStartFailuresReleaseResources(t *testing.T) {
+	t.Run("canceled before readiness notification", func(t *testing.T) {
+		cfg := layout(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cfg.OnReady = func(context.Context) error {
+			t.Error("canceled startup notified the manager")
+			return nil
+		}
+		check(t, run(ctx, cfg, func(network string, addr *net.UnixAddr) (*net.UnixListener, error) {
+			listener, err := net.ListenUnix(network, addr)
+			cancel()
+			return listener, err
+		}))
+		_, err := os.Lstat(filepath.Join(cfg.RuntimeDir, socketName))
+		wantError(t, err, os.ErrNotExist)
+		db, err := store.Open(filepath.Join(cfg.DataDir, dbName))
+		check(t, err)
+		check(t, db.Close())
+	})
+
 	t.Run("canceled before startup", func(t *testing.T) {
 		cfg := layout(t)
 		ctx, cancel := context.WithCancel(t.Context())

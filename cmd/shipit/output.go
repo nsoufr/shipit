@@ -14,6 +14,7 @@ import (
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/service"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -48,9 +49,12 @@ var (
 
 func diagnose(err error) problem {
 	var cliProblem problem
+	var serviceFailure service.Failure
 	switch {
 	case errors.As(err, &cliProblem):
 		return cliProblem
+	case errors.As(err, &serviceFailure) && serviceProblems[serviceFailure].exit != 0:
+		return serviceProblems[serviceFailure]
 	case errors.Is(err, daemon.ErrUncertainWrite):
 		return problem{"uncertain_write", "The write may have committed. Check current records and revisions before trying again.", 7}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -127,11 +131,20 @@ func writeOutput(ctx context.Context, grace time.Duration, write func() error) e
 	return ctx.Err()
 }
 
-func writeProblem(w io.Writer, err problem, structured bool) error {
+func writeProblem(w io.Writer, err problem, structured bool, serviceState *service.Result) error {
 	if structured {
 		return writeJSON(w, struct {
-			Error problem `json:"error"`
-		}{err})
+			Error   problem         `json:"error"`
+			Service *service.Result `json:"service,omitempty"`
+		}{err, serviceState})
+	}
+	if serviceState != nil {
+		if serviceState.Action == "install" && serviceState.UnitFile != "" {
+			err.Message += " The unit file is on disk."
+		}
+		if serviceState.Status != "" {
+			err.Message += fmt.Sprintf(" Observed service state %s.", serviceState.Status)
+		}
 	}
 	_, writeErr := fmt.Fprintf(w, "shipit: %s\n", err.Message)
 	return writeErr
@@ -155,6 +168,8 @@ func humanResult(value any) string {
 		return "shipit " + result.Version + "\n"
 	case daemon.Health:
 		return fmt.Sprintf("Daemon %s (protocol %d)\n", result.Status, result.Version)
+	case service.Result:
+		return fmt.Sprintf("User service %s is %s\n", result.Unit, result.Status)
 	case tracking.Project:
 		return formatProject(result)
 	case tracking.Task:

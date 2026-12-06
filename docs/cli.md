@@ -41,6 +41,40 @@ the Unix socket. Use the same runtime directory for the daemon and its clients.
 Use separate runtime and data directories to isolate daemon instances. The
 [daemon documentation](daemon.md) describes path ownership and socket limits.
 
+## Linux user service
+
+```sh
+shipit service install
+shipit service start
+shipit --json service status
+shipit service stop
+```
+
+`install` publishes `shipit.service` in `$XDG_CONFIG_HOME/systemd/user`
+when `XDG_CONFIG_HOME` is absolute, or in `~/.config/systemd/user`.
+Use `service install --unit-dir DIR` to select another absolute directory
+already searched by the user manager and pass that same option to the
+other service actions. The unit directory must be owned by the calling
+user. It and its ancestors must be real directories with trusted ownership
+and permissions. The [unit lifecycle contract](systemd.md) describes
+the path checks and manager states.
+
+Installation records the current executable and resolved configuration,
+data and runtime directories. Supply any global directory flags at
+installation. Start, stop and status use the registered definition and
+reject those flags. Point ordinary clients at the same runtime directory.
+Use `start` to activate the service. The unit's install target is available
+for separate, explicit user-manager activation on login. Service
+lifecycle manages the daemon. Project execution is a separate operation.
+
+Successful commands report `action`, `unit` and `status`. Status values
+are `installed`, `running` and `stopped`. A JSON error includes a
+`service` object when unit information is available. It can carry an
+observed state, such as `failed` or `pending`, and a `unit_file` value
+of `published` or `present`. This lets a caller distinguish a locally
+published file from a manager-confirmed installation. Check service
+status before submitting a new change after an interrupted operation.
+
 ## Projects and tasks
 
 Scoped commands accept either `--project-id ID` or `--repo DIR`. Without
