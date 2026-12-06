@@ -1134,3 +1134,90 @@ func TestReservationPageCountsResolvedSuccessorsOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestReservationPageRejectsIncompatibleReleasedClaims(t *testing.T) {
+	for _, defect := range []string{"overlapping intervals", "interior zero-duration claim", "decreasing task revision"} {
+		t.Run(defect, func(t *testing.T) {
+			_, db := backendFixture(t)
+			at := fixtureTime
+			backend := NewLocal(db, func() time.Time { return at })
+			owner := projectID(1)
+			enableReservations(t, backend, owner)
+			subject, other := createTask(t, backend, owner), createTask(t, backend, owner)
+			subject, err := backend.UpdateTask(owner, subject.ID, subject.Revision, TaskDraft{Title: "Before first reservation"})
+			require(t, err)
+			settings := reservationSettings(t, "")
+			ledger := backend.Reservations(settings)
+			release := func(claim Reservation) Reservation {
+				t.Helper()
+				released, err := ledger.Release(owner, claim.ID, claim.Revision, "operator")
+				require(t, err)
+				return released
+			}
+			concurrent := takeReservation(t, ledger, other)
+			left := takeReservation(t, ledger, subject)
+			at = at.Add(time.Hour)
+			left = release(left)
+			point := release(takeReservation(t, ledger, subject))
+			subject, err = backend.UpdateTask(owner, subject.ID, subject.Revision, TaskDraft{Title: "Edit at shared boundary"})
+			require(t, err)
+			nextPoint := release(takeReservation(t, ledger, subject))
+			right := takeReservation(t, ledger, subject)
+			at = at.Add(time.Hour)
+			right, concurrent = release(right), release(concurrent)
+			active := takeReservation(t, ledger, subject)
+
+			reader := NewLocal(db, func() time.Time {
+				t.Fatal("reservation inspection consulted the clock")
+				return time.Time{}
+			}).Reservations(settings)
+			ordered := func() []Reservation {
+				claims := []Reservation{left, point, nextPoint, right, concurrent, active}
+				slices.SortFunc(claims, func(a, b Reservation) int { return strings.Compare(string(a.ID), string(b.ID)) })
+				return claims
+			}
+			before := inboxEvents(t, db)
+			page, err := reader.List(owner, PageRequest{})
+			require(t, err)
+			assertEqual(t, page, Page[Reservation]{Items: ordered()})
+			assertEqual(t, inboxEvents(t, db), before)
+
+			switch defect {
+			case "overlapping intervals":
+				left.ReleasedAt = right.ReservedAt.Add(time.Minute)
+				replaceReservationFixtureField(t, db, left, "released_at", left.ReleasedAt)
+			case "interior zero-duration claim":
+				point.ReservedAt = left.ReservedAt.Add(time.Minute)
+				point.ReleasedAt = point.ReservedAt
+				replaceReservationFixtureField(t, db, point, "reserved_at", point.ReservedAt)
+				replaceReservationFixtureField(t, db, point, "released_at", point.ReleasedAt)
+			case "decreasing task revision":
+				right.TaskRevision = 1
+				replaceReservationFixtureField(t, db, right, "task_revision", right.TaskRevision)
+			}
+
+			before = inboxEvents(t, db)
+			var cursor string
+			claims := ordered()
+			for i, want := range claims {
+				page, err := reader.List(owner, PageRequest{Limit: 1, Cursor: cursor})
+				require(t, err)
+				assertEqual(t, page.Items, []Reservation{want})
+				assertEqual(t, page.NextCursor == "", i == len(claims)-1)
+				cursor = page.NextCursor
+			}
+			got, err := reader.ActiveForTask(owner, subject.ID)
+			require(t, err)
+			assertEqual(t, got, active)
+			t.Run("combined page", func(t *testing.T) {
+				page, err := reader.List(owner, PageRequest{})
+				assertError(t, err, store.ErrCorrupt)
+				assertEqual(t, page, Page[Reservation]{})
+			})
+			got, err = reader.ActiveForTask(owner, subject.ID)
+			require(t, err)
+			assertEqual(t, got, active)
+			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
+}
