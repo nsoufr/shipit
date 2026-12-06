@@ -331,6 +331,7 @@ func TestHistoryFailureDoesNotPublishMetadata(t *testing.T) {
 	sourceFailure := errors.New("synthetic source failure")
 	_, err = artifacts.AppendArtifact(owner, task.ID, good.ID, draft, io.MultiReader(strings.NewReader("partial"), failingReader{sourceFailure}))
 	assertError(t, err, ErrArtifactContent)
+	assertError(t, err, sourceFailure)
 	items, err := os.ReadDir(filepath.Join(data, "artifacts"))
 	require(t, err)
 	assertEqual(t, len(items), 1)

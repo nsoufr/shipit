@@ -21,6 +21,13 @@ var (
 
 const artifactsDirectory = "artifacts"
 
+func artifactFilesystemError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.Join(ErrArtifactContent, err)
+}
+
 // OpenArtifacts uses the fixed artifacts child of an existing, owned data
 // directory. It creates the child if needed and leaves the database open.
 func OpenArtifacts(local *Local, dataDir string) (*Artifacts, error) {
@@ -38,7 +45,7 @@ func OpenArtifacts(local *Local, dataDir string) (*Artifacts, error) {
 func openArtifactsDirectory(dataDir string, create bool) (*os.File, error) {
 	parent, err := unix.Open(dataDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, artifactFilesystemError(err)
 	}
 	defer unix.Close(parent)
 	if _, err := ownedFile(parent, unix.S_IFDIR, 0022); err != nil {
@@ -48,7 +55,7 @@ func openArtifactsDirectory(dataDir string, create bool) (*os.File, error) {
 	if create {
 		err := unix.Mkdirat(parent, artifactsDirectory, 0700)
 		if err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, err
+			return nil, artifactFilesystemError(err)
 		}
 		created = err == nil
 	}
@@ -65,17 +72,17 @@ func openArtifactsDirectory(dataDir string, create bool) (*os.File, error) {
 		return nil, ErrUnsafeArtifact
 	}
 	if err != nil {
-		return nil, err
+		return nil, artifactFilesystemError(err)
 	}
 	info, err := ownedFile(fd, unix.S_IFDIR, 0077)
 	if create && err == nil && uint32(info.Mode)&0700 != 0700 {
 		err = ErrUnsafeArtifact
 		if created {
-			err = unix.Fchmod(fd, 0700)
+			err = artifactFilesystemError(unix.Fchmod(fd, 0700))
 		}
 	}
 	if err == nil && create {
-		err = unix.Fsync(parent)
+		err = artifactFilesystemError(unix.Fsync(parent))
 	}
 	if err != nil {
 		_ = unix.Close(fd)
@@ -87,7 +94,7 @@ func openArtifactsDirectory(dataDir string, create bool) (*os.File, error) {
 func ownedFile(fd int, kind uint32, forbiddenMode uint32) (unix.Stat_t, error) {
 	var info unix.Stat_t
 	if err := unix.Fstat(fd, &info); err != nil {
-		return info, err
+		return info, artifactFilesystemError(err)
 	}
 	mode := uint32(info.Mode)
 	if mode&unix.S_IFMT != kind || int64(info.Uid) != int64(os.Geteuid()) || mode&forbiddenMode != 0 ||
@@ -107,7 +114,7 @@ func (a *Artifacts) writeContent(record *artifactRecord, body io.Reader) error {
 	dirFD := int(dir.Fd())
 	fd, err := unix.Openat(dirFD, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
 	if err != nil {
-		return errors.Join(ErrArtifactContent, err)
+		return artifactFilesystemError(err)
 	}
 	file := os.NewFile(uintptr(fd), name)
 	digest := sha256.New()
@@ -116,11 +123,14 @@ func (a *Artifacts) writeContent(record *artifactRecord, body io.Reader) error {
 	info, statErr := ownedFile(fd, unix.S_IFREG, 0077)
 	writeErr = errors.Join(writeErr, modeErr, statErr, file.Sync())
 	// Keep the descriptor open during cleanup so its inode cannot be reused.
-	if (writeErr != nil || info.Size != n) && statErr == nil && sameArtifactFile(dirFD, name, info) {
+	if (writeErr != nil || info.Size != n) && statErr == nil && checkArtifactFile(dirFD, name, info) == nil {
 		_ = unix.Unlinkat(dirFD, name, 0)
 	}
 	err = errors.Join(writeErr, file.Close(), unix.Fsync(dirFD))
-	if err != nil || info.Size != n {
+	if err != nil {
+		return artifactFilesystemError(err)
+	}
+	if info.Size != n {
 		return ErrArtifactContent
 	}
 	if err := verifyPublishedFile(a.dataDir, name, info); err != nil {
@@ -139,17 +149,19 @@ func verifyPublishedFile(dataDir, name string, written unix.Stat_t) error {
 		return err
 	}
 	defer dir.Close()
-	if !sameArtifactFile(int(dir.Fd()), name, written) {
+	return checkArtifactFile(int(dir.Fd()), name, written)
+}
+
+func checkArtifactFile(dirFD int, name string, written unix.Stat_t) error {
+	var current unix.Stat_t
+	if err := unix.Fstatat(dirFD, name, &current, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return artifactFilesystemError(err)
+	}
+	if current.Dev != written.Dev || current.Ino != written.Ino || current.Nlink != 1 ||
+		current.Mode != written.Mode || current.Size != written.Size {
 		return ErrUnsafeArtifact
 	}
 	return nil
-}
-
-func sameArtifactFile(dirFD int, name string, written unix.Stat_t) bool {
-	var current unix.Stat_t
-	err := unix.Fstatat(dirFD, name, &current, unix.AT_SYMLINK_NOFOLLOW)
-	return err == nil && current.Dev == written.Dev && current.Ino == written.Ino &&
-		current.Nlink == 1 && current.Mode == written.Mode && current.Size == written.Size
 }
 
 // OpenArtifactContent verifies the size and digest before returning a
@@ -172,13 +184,11 @@ func (a *Artifacts) OpenArtifactContentContext(ctx context.Context, owner projec
 	name := record.blobName()
 	// Reject links and do not block on a substituted pipe.
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, ErrArtifactContent
-	case errors.Is(err, unix.ELOOP):
+	if errors.Is(err, unix.ELOOP) {
 		return nil, ErrUnsafeArtifact
-	case err != nil:
-		return nil, err
+	}
+	if err != nil {
+		return nil, artifactFilesystemError(err)
 	}
 	info, err := ownedFile(fd, unix.S_IFREG, 0077)
 	if err != nil {
@@ -186,21 +196,33 @@ func (a *Artifacts) OpenArtifactContentContext(ctx context.Context, owner projec
 		return nil, err
 	}
 	file := os.NewFile(uintptr(fd), name)
-	if info.Size != record.Size || !matchesContent(ctx, file, record) {
+	err = ErrArtifactContent
+	if info.Size == record.Size {
+		err = verifyArtifactContent(ctx, file, record)
+	}
+	if err != nil {
 		_ = file.Close()
-		return nil, errors.Join(ErrArtifactContent, ctx.Err())
+		return nil, errors.Join(err, ctx.Err())
 	}
 	return file, nil
 }
 
-func matchesContent(ctx context.Context, file *os.File, record artifactRecord) bool {
+func verifyArtifactContent(ctx context.Context, file *os.File, record artifactRecord) error {
 	digest := sha256.New()
 	reader := artifactVerificationReader{ctx, file}
-	n, readErr := io.Copy(digest, io.LimitReader(reader, record.Size))
+	n, err := io.Copy(digest, io.LimitReader(reader, record.Size))
+	if err != nil {
+		return artifactFilesystemError(err)
+	}
 	var extra [1]byte
-	_, endErr := reader.Read(extra[:])
-	_, seekErr := file.Seek(0, io.SeekStart)
-	return readErr == nil && endErr == io.EOF && seekErr == nil && n == record.Size && hex.EncodeToString(digest.Sum(nil)) == record.SHA256
+	if _, err := reader.Read(extra[:]); err != io.EOF {
+		return errors.Join(ErrArtifactContent, err)
+	}
+	if n != record.Size || hex.EncodeToString(digest.Sum(nil)) != record.SHA256 {
+		return ErrArtifactContent
+	}
+	_, err = file.Seek(0, io.SeekStart)
+	return artifactFilesystemError(err)
 }
 
 type artifactVerificationReader struct {

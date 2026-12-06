@@ -3,6 +3,7 @@ package tracking
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"math"
 	"os"
@@ -19,10 +20,13 @@ func TestArtifactDirectoryOwnershipAndPublicationCollision(t *testing.T) {
 	local, artifacts, _, task, data := historyFixture(t)
 	_, err := OpenArtifacts(nil, data)
 	assertError(t, err, ErrInvalid)
+	assertNoArtifactContentError(t, err)
 	_, err = OpenArtifacts(local, "relative")
 	assertError(t, err, ErrInvalid)
+	assertNoArtifactContentError(t, err)
 	_, err = OpenArtifacts(local, filepath.Join(data, "absent"))
 	assertError(t, err, fs.ErrNotExist)
+	assertError(t, err, ErrArtifactContent)
 	_, err = ownedFile(-1, unix.S_IFDIR, 0077)
 	assertError(t, err, unix.EBADF)
 
@@ -31,17 +35,25 @@ func TestArtifactDirectoryOwnershipAndPublicationCollision(t *testing.T) {
 	_, err = OpenArtifacts(local, unwritable)
 	require(t, os.Chmod(unwritable, 0700))
 	assertError(t, err, fs.ErrPermission)
+	assertError(t, err, ErrArtifactContent)
+	entries, err := os.ReadDir(unwritable)
+	require(t, err)
+	assertEqual(t, len(entries), 0)
+	_, err = OpenArtifacts(local, unwritable)
+	require(t, err)
 
 	unsafe := t.TempDir()
 	require(t, os.Chmod(unsafe, 0770))
 	_, err = OpenArtifacts(local, unsafe)
 	assertError(t, err, ErrUnsafeArtifact)
+	assertNoArtifactContentError(t, err)
 	require(t, os.Chmod(unsafe, 0700))
 	child := filepath.Join(unsafe, "artifacts")
 	require(t, os.Mkdir(child, 0700))
 	require(t, os.Chmod(child, 0750))
 	_, err = OpenArtifacts(local, unsafe)
 	assertError(t, err, ErrUnsafeArtifact)
+	assertNoArtifactContentError(t, err)
 
 	draft := ArtifactDraft{Title: "Collision fixture"}
 	version, err := artifacts.CreateArtifact(task.ProjectID, task.ID, draft, strings.NewReader("stable"))
@@ -72,8 +84,10 @@ func TestArtifactDirectoryOwnershipAndPublicationCollision(t *testing.T) {
 	require(t, os.Rename(root, filepath.Join(data, "moved-dir")))
 	_, err = artifacts.CreateArtifact(task.ProjectID, task.ID, draft, strings.NewReader("inaccessible directory"))
 	assertError(t, err, fs.ErrNotExist)
+	assertError(t, err, ErrArtifactContent)
 	_, err = artifacts.OpenArtifactContent(task.ProjectID, task.ID, version.ID, 1)
 	assertError(t, err, fs.ErrNotExist)
+	assertError(t, err, ErrArtifactContent)
 }
 
 func TestArtifactRejectsMissingModifiedAndUnsafeFiles(t *testing.T) {
@@ -85,23 +99,30 @@ func TestArtifactRejectsMissingModifiedAndUnsafeFiles(t *testing.T) {
 	path := filepath.Join(data, "artifacts", record.blobName())
 	backup := filepath.Join(data, "original-file")
 	require(t, os.Rename(path, backup))
-	open := func(want error) {
+	open := func(wants ...error) {
 		t.Helper()
 		file, err := artifacts.OpenArtifactContent(task.ProjectID, task.ID, version.ID, 1)
-		assertError(t, err, want)
+		for _, want := range wants {
+			if !errors.Is(err, want) {
+				t.Errorf("got error %v, want %v", err, want)
+			}
+		}
 		if file != nil {
 			t.Fatal("returned a stream for invalid content")
 		}
 	}
-	open(ErrArtifactContent)
+	open(ErrArtifactContent, fs.ErrNotExist)
 	require(t, os.WriteFile(path, []byte("changed length"), 0600))
 	open(ErrArtifactContent)
 	require(t, os.WriteFile(path, []byte("forged"), 0600))
 	open(ErrArtifactContent)
 	require(t, os.Chmod(path, 0644))
 	open(ErrUnsafeArtifact)
-	require(t, os.Chmod(path, 0000))
-	open(fs.ErrPermission)
+	require(t, os.Chmod(path, 0200))
+	open(ErrArtifactContent, fs.ErrPermission)
+	metadata, err := artifacts.GetArtifactVersion(task.ProjectID, task.ID, version.ID, 1)
+	require(t, err)
+	assertEqual(t, metadata, version)
 	require(t, os.Remove(path))
 	require(t, os.Symlink(backup, path))
 	open(ErrUnsafeArtifact)
@@ -137,6 +158,87 @@ func TestArtifactRejectsReplacedBlobDuringPublication(t *testing.T) {
 	events, err := db.Events(0, 8)
 	require(t, err)
 	assertEqual(t, len(events), 2)
+}
+
+func TestArtifactRejectsVanishedBlobDuringPublication(t *testing.T) {
+	_, artifacts, db, task, data := historyFixture(t)
+	dir := filepath.Join(data, artifactsDirectory)
+	moved := filepath.Join(data, "moved-unpublished-file")
+	version, err := artifacts.CreateArtifact(task.ProjectID, task.ID, ArtifactDraft{Title: "Vanished file"}, &beforeRead{
+		callback: func() {
+			files, err := os.ReadDir(dir)
+			require(t, err)
+			assertEqual(t, len(files), 1)
+			require(t, os.Rename(filepath.Join(dir, files[0].Name()), moved))
+		},
+		Reader: strings.NewReader("original"),
+	})
+	assertError(t, err, ErrArtifactContent)
+	assertError(t, err, fs.ErrNotExist)
+	assertEqual(t, version, ArtifactVersion{})
+	content, err := os.ReadFile(moved)
+	require(t, err)
+	assertEqual(t, string(content), "original")
+	page, err := artifacts.ListArtifacts(task.ProjectID, task.ID, PageRequest{})
+	require(t, err)
+	assertEqual(t, len(page.Items), 0)
+	events, err := db.Events(0, 8)
+	require(t, err)
+	assertEqual(t, len(events), 2)
+}
+
+func TestArtifactRejectsSizeChangeDuringWrite(t *testing.T) {
+	_, artifacts, _, task, data := historyFixture(t)
+	dir := filepath.Join(data, artifactsDirectory)
+	version, err := artifacts.CreateArtifact(task.ProjectID, task.ID, ArtifactDraft{Title: "Changed file size"}, &beforeRead{
+		callback: func() {
+			files, err := os.ReadDir(dir)
+			require(t, err)
+			assertEqual(t, len(files), 1)
+			require(t, os.Truncate(filepath.Join(dir, files[0].Name()), 100))
+		},
+		Reader: strings.NewReader("original"),
+	})
+	assertError(t, err, ErrArtifactContent)
+	assertEqual(t, version, ArtifactVersion{})
+	files, err := os.ReadDir(dir)
+	require(t, err)
+	assertEqual(t, len(files), 0)
+	page, err := artifacts.ListArtifacts(task.ProjectID, task.ID, PageRequest{})
+	require(t, err)
+	assertEqual(t, len(page.Items), 0)
+}
+
+func TestArtifactVerificationRetainsFilesystemCause(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "blob")
+	writeOnly, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0600)
+	require(t, err)
+	_, err = writeOnly.WriteString("extra")
+	require(t, err)
+	defer writeOnly.Close()
+
+	record := artifactRecord{ArtifactVersion: ArtifactVersion{SHA256: emptyArtifactSHA256}}
+	err = verifyArtifactContent(t.Context(), writeOnly, record)
+	assertError(t, err, ErrArtifactContent)
+	assertError(t, err, unix.EBADF)
+	record.Size = 1
+	err = verifyArtifactContent(t.Context(), writeOnly, record)
+	assertError(t, err, ErrArtifactContent)
+	assertError(t, err, unix.EBADF)
+
+	file, err := os.Open(path)
+	require(t, err)
+	defer file.Close()
+	record.Size = 0
+	assertError(t, verifyArtifactContent(t.Context(), file, record), ErrArtifactContent)
+
+	readPipe, writePipe, err := os.Pipe()
+	require(t, err)
+	defer readPipe.Close()
+	require(t, writePipe.Close())
+	err = verifyArtifactContent(t.Context(), readPipe, record)
+	assertError(t, err, ErrArtifactContent)
+	assertError(t, err, unix.ESPIPE)
 }
 
 func TestHistoryRejectsCorruptMetadata(t *testing.T) {
@@ -189,6 +291,7 @@ func TestHistoryRejectsCorruptMetadata(t *testing.T) {
 	overwriteHistory(t, db, historyNS, key, bytes.Replace(valid, []byte("{"), []byte(`{"blob_id":"../escape",`), 1))
 	_, err = artifacts.OpenArtifactContent(owner, task.ID, version.ID, 1)
 	assertError(t, err, store.ErrCorrupt)
+	assertNoArtifactContentError(t, err)
 	require(t, db.Write([]store.Change{{Namespace: historyNS, Key: key, Delete: true}}, []store.NewEvent{{Namespace: "fixture"}}))
 	_, err = artifacts.GetArtifactVersion(owner, task.ID, version.ID, 1)
 	assertError(t, err, store.ErrCorrupt)
@@ -197,6 +300,13 @@ func TestHistoryRejectsCorruptMetadata(t *testing.T) {
 	assertError(t, err, store.ErrCorrupt)
 	_, err = artifacts.GetArtifactVersion(owner, task.ID, version.ID, 1)
 	assertError(t, err, store.ErrCorrupt)
+}
+
+func assertNoArtifactContentError(t *testing.T, err error) {
+	t.Helper()
+	if errors.Is(err, ErrArtifactContent) {
+		t.Fatalf("unexpected artifact content error: %v", err)
+	}
 }
 
 func TestArtifactVersionCannotOverwriteExistingNumber(t *testing.T) {
