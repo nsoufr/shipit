@@ -27,6 +27,11 @@ type reservationHead struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
+func (head reservationHead) releasedCount() uint64 {
+	// An active claim accounts for one mutation, and a released claim for two.
+	return (head.Generation - head.Active) / 2
+}
+
 type reservationRecord struct {
 	Kind string `json:"kind"`
 	Reservation
@@ -152,19 +157,19 @@ func validateClaimReferences(view store.RecordView, head reservationHead, claim 
 	return nil
 }
 
-func validateClaimOwnership(view store.RecordView, head reservationHead, claim Reservation) error {
+func validateClaimOwnership(view store.RecordView, head reservationHead, claim Reservation) (ClaimID, error) {
 	active, err := lookupActiveClaim(view, head, claim.ProjectID, claim.TaskID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
-		return err
+		return "", err
 	}
 	if (active.ID == claim.ID) != (claim.Revision == 1) {
-		return store.ErrCorrupt
+		return "", store.ErrCorrupt
 	}
 	if claim.Revision == 2 && err == nil &&
 		(claim.ReleasedAt.After(active.ReservedAt) || claim.TaskRevision > active.TaskRevision) {
-		return store.ErrCorrupt
+		return "", store.ErrCorrupt
 	}
-	return nil
+	return active.ID, nil
 }
 
 func lookupActiveClaim(view store.RecordView, head reservationHead, owner project.ID, task TaskID) (Reservation, error) {

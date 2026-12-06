@@ -133,7 +133,11 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 			return err
 		}
 		if revision == 2 {
-			return validateClaimOwnership(view, head, claim)
+			if head.releasedCount() == 0 {
+				return store.ErrCorrupt
+			}
+			_, err := validateClaimOwnership(view, head, claim)
+			return err
 		}
 		usage, err := readReservationUsage(view, head, owner, claim.TaskID)
 		if err != nil {
@@ -255,6 +259,9 @@ func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reserva
 		if err != nil {
 			return err
 		}
+		// Multiple rows can resolve the same active claim, even outside the page.
+		activeIDs := make(map[ClaimID]struct{})
+		var released uint64
 		page, err = list(view, reservationNamespace(owner), request, validID,
 			func(namespace, key string, value []byte) (Reservation, error) {
 				claim, err := decodeReservation(namespace, key, value)
@@ -264,7 +271,20 @@ func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reserva
 				if err := validateClaimReferences(view, head, claim); err != nil {
 					return Reservation{}, err
 				}
-				return claim, validateClaimOwnership(view, head, claim)
+				active, err := validateClaimOwnership(view, head, claim)
+				if err != nil {
+					return Reservation{}, err
+				}
+				if active != "" {
+					activeIDs[active] = struct{}{}
+				}
+				if claim.Revision == 2 {
+					released++
+				}
+				if uint64(len(activeIDs)) > head.Active || released > head.releasedCount() {
+					return Reservation{}, store.ErrCorrupt
+				}
+				return claim, nil
 			})
 		return err
 	})
