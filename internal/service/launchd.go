@@ -97,7 +97,7 @@ func (l Launchd) Run(ctx context.Context, action, dir string, paths DaemonPaths)
 		return result, err
 	}
 	before, err := m.observe(ctx, agent)
-	if (action == "install" || action == "status") && (err == errLaunchdListed || !present && err == ErrConflict) {
+	if err == errLaunchdListed || !present && err == ErrConflict {
 		// A parallel install may have published since the original file
 		// lookup or registered between the targeted and full listings.
 		current, found, loadErr := m.loadAgent(ctx, expected)

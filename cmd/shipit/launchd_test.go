@@ -570,6 +570,107 @@ func TestLaunchdCLIReconcilesConcurrentPublication(t *testing.T) {
 	}
 }
 
+func TestLaunchdCLIActionsAcrossInitialRegistration(t *testing.T) {
+	for _, scenario := range []struct {
+		name        string
+		heldCommand []string
+		published   bool
+	}{
+		{"after initial file lookup", []string{"manageruid"}, false},
+		{"between listings with no initial file", []string{"list", macLabel}, false},
+		{"between listings with a published file", []string{"list", macLabel}, true},
+	} {
+		for _, action := range []string{"install", "status", "start", "stop"} {
+			t.Run(scenario.name+"/"+action, func(t *testing.T) {
+				m := newLaunchctlFixture(t)
+				bootstraps, winnerFile := 1, "published"
+				if scenario.published {
+					m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+						if args[0] != "bootstrap" {
+							return false
+						}
+						exitLaunchctl(w, 5)
+						return true
+					})
+					launchdError(t, m.call(t.Context(), "install"), 1, "service_manager_command", "unregistered", "published")
+					bootstraps, winnerFile = 2, "present"
+				}
+
+				entered, release := make(chan struct{}), make(chan struct{})
+				held := false
+				m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+					if !held && slices.Equal(args, scenario.heldCommand) {
+						held = true
+						if m.args != nil {
+							t.Error("registration existed before the held query")
+						}
+						m.mu.Unlock()
+						close(entered)
+						<-release
+						m.mu.Lock()
+						if args[0] == "manageruid" {
+							fmt.Fprintln(w, m.host.launchd.UID)
+						} else {
+							exitLaunchctl(w, 113)
+						}
+						return true
+					}
+					if m.args != nil && slices.Equal(args, []string{"list"}) {
+						fmt.Fprintf(w, "%s-\t0\t%s\n", macListing, macLabel)
+						return true
+					}
+					return false
+				})
+				first := make(chan cliResult, 1)
+				go func() { first <- m.call(t.Context(), action) }()
+				var saved []byte
+				func() {
+					defer close(release)
+					select {
+					case <-entered:
+					case <-time.After(2 * time.Second):
+						t.Fatal("first caller never reached the held query")
+					}
+					launchdResult(t, m.call(t.Context(), "install"), "install", "installed", winnerFile)
+					launchdResult(t, m.call(t.Context(), "status"), "status", "stopped", "present")
+					var err error
+					saved, err = os.ReadFile(m.path())
+					if err != nil {
+						t.Fatal(err)
+					}
+				}()
+
+				got := <-first
+				status, kickstarts := "stopped", 0
+				switch action {
+				case "install":
+					launchdResult(t, got, action, "installed", "present")
+				case "start":
+					status, kickstarts = "running", 1
+					launchdResult(t, got, action, status, "present")
+					project := successJSON[tracking.Project](t, m.f, "project", "create", "--project-id", strings.Repeat("a", 64), "--name", "Overlapping macOS start")
+					if project.Name != "Overlapping macOS start" {
+						t.Fatalf("started daemon did not write to its store: %+v", project)
+					}
+				default:
+					launchdResult(t, got, action, status, "present")
+				}
+				launchdResult(t, m.call(t.Context(), "status"), "status", status, "present")
+				if m.count("bootstrap") != bootstraps || m.count("kickstart") != kickstarts || m.count("kill") != 0 {
+					t.Fatalf("unexpected manager mutations: %q", m.commands)
+				}
+				data, err := os.ReadFile(m.path())
+				if err != nil || !bytes.Equal(data, saved) {
+					t.Fatalf("overlapping action changed the winning definition: %v", err)
+				}
+				if action == "start" {
+					launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+				}
+			})
+		}
+	}
+}
+
 func TestLaunchdCLIReconcilesConcurrentBootstrap(t *testing.T) {
 	for _, outcome := range []string{"identical winner", "changed file", "missing file", "foreign registration", "malformed confirmation"} {
 		t.Run(outcome, func(t *testing.T) {

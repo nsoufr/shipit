@@ -85,8 +85,7 @@ running daemon, or an observed failure. A fresh manager observation of an
 exited job supersedes its earlier socket proof. A changed live PID leaves
 status pending while start can poll for fresh identity and confirmation.
 Conflicting registrations and unsupported or unreachable managers are
-errors. Status can observe a definition published during its initial
-manager query and confirms the registration against the newly read file.
+errors.
 
 ## Observation and bounds
 
@@ -95,7 +94,10 @@ single-job format. It checks the label, Aqua restriction, executable and
 complete argument vector against the owned plist. It validates the job
 fields it accepts and fails closed if the form changes. A rejected targeted
 query requires a complete valid `launchctl list` table before Shipit
-reports absence. This table has tab-delimited fields and unique literal job
+reports absence. If registration appears after the initial file lookup or
+between the targeted and full listings, each service command can re-read
+the owned plist once and confirm the registration with a fresh manager
+query. The full table has tab-delimited fields and unique literal job
 labels. Its status field contains an exit code, a negated signal number, or a
 legacy placeholder (`-` or `???`). The single-job response carries a Darwin
 wait status and may include a `TimeOut` field encoded as an unsigned
