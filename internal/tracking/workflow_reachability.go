@@ -138,6 +138,13 @@ type workflowHistory struct {
 
 const internalOrigin, externalOrigin = 0, 1
 
+func workflowOrigin(external bool) int {
+	if external {
+		return externalOrigin
+	}
+	return internalOrigin
+}
+
 var history = newWorkflowHistory()
 
 func newWorkflowHistory() workflowHistory {
@@ -212,14 +219,23 @@ func workflowCostsAfter(from []uint64, edges [][]uint64) []uint64 {
 	return costs
 }
 
+// reachesFromOriginWithoutDecisions checks a validated current task against
+// the shortest paths that never require a human decision.
+func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task) bool {
+	steps, reachable := graph.withoutDecisions[workflowOrigin(task.ExternalReview)][stateOf(task)]
+	// Creation starts at revision one. A changed description needs an edit.
+	minimumRevision := steps + 1
+	if task.Description != task.OriginalReport {
+		minimumRevision++
+	}
+	return reachable && task.Revision >= minimumRevision
+}
+
 func (graph *workflowHistory) reaches(external bool, revision, count uint64, needsEdit bool, accepts func(workflowState) bool) bool {
 	if count >= revision || revision == math.MaxUint64 {
 		return false
 	}
-	origin := internalOrigin
-	if external {
-		origin = externalOrigin
-	}
+	origin := workflowOrigin(external)
 	costs := unreachableCosts(len(graph.withoutDecisions))
 	costs[origin] = 0
 	// A task update can change the description before any workflow operation

@@ -180,6 +180,8 @@ func readEligibilitySubjects(db recordGetter, task Task) (bool, error) {
 		if !decision.reachesCurrentTask(task) {
 			return false, store.ErrCorrupt
 		}
+	} else if !history.reachesFromOriginWithoutDecisions(task) {
+		return false, store.ErrCorrupt
 	}
 	if task.Plan == (PlanVersion{}) {
 		return true, nil
