@@ -439,7 +439,7 @@ Split durable run identity and a one-time launch-intent barrier from restart rec
 | Unit | State | Outcome |
 |---|---|---|
 | 14a | accepted | Durable run identities bound to exact claims and a fenced one-time launch intent |
-| 14b | pending | Restart reconciliation, interrupted-run inbox and conservative claim recovery |
+| 14b | implementing | Restart reconciliation, interrupted-run inbox and conservative claim recovery |
 
 ### Task 14a
 
@@ -476,3 +476,15 @@ This unit records and fences intent only: no actual process launch, automatic da
 - Correction `4c4f989` passed both frozen builder and coordinator full GREEN gates and independent audits: 5,134/5,134 statements, 3,802 blocks, 56 production sources, 588 actual main entries, all 20 smokes and inherited G304 only. All five unchanged reviewer probes and seven new regression/control groups passed twice under race; four platform inventories and both Darwin builds passed. Coordinator evidence: audit-14a `artifacts/validation/14a/coordinator-fix1/audit.log`. Awaiting the Sol final report before fresh Astra review.
 
 - Under the user's updated one-review-cycle instruction, Task 14a is accepted at `4c4f989ac95ececc8d7dfaed6d108d61e1db0729` after its single Astra review and separate Sol corrections. All original findings passed unchanged regression probes and the full exact-coverage/security/smoke gate. No second Astra review was performed or claimed. The exact validated SHA was fast-forward integrated.
+
+### Task 14b
+
+Acceptance: reconcile outstanding local execution claims once during daemon startup, before reporting readiness or serving workflow requests. Work with the sole database owner and local metadata for every tracking backend. Inspect relevant active claims and their canonical run/lookup records in bounded pages. Validate observed ledger consistency and exact subjects; do not treat a missing lookup alone as proof that no run was recorded. Do not scan unrelated task or event history. Stop startup with an honest error if reconciliation cannot safely complete; preserve already committed recovery receipts for the next attempt.
+
+Distinguish claims with no recorded launch intent from claims whose run crossed the intent barrier. For a validated unbound claim or a prepared run, record that no launch was authorized and release only that exact claim; do not report a process failure or change the task's workflow or human decisions. This permits normal future scheduling of work that had not been launched. For an intended run, record uncertainty and create one actionable interrupted-run inbox entry tied to the exact run, claim and task. Retain its claim until future trusted process reconciliation establishes the appropriate disposition. Missing acknowledgement and daemon restart never establish process termination and never justify another launch grant. Do not relaunch a process, fabricate a human decision, mark delivery or automatically repair a reported execution failure.
+
+Persist each recovery disposition, applicable claim/index/count changes, inbox creation and audit events atomically. Use durable deduplication and exact compare-and-swap conditions so repeated startup, a lost response or interruption during reconciliation cannot duplicate receipts/inbox entries, release a successor claim or overwrite a concurrent launch intent. A resolved/read inbox entry remains the same entry on subsequent recovery; inbox acknowledgement or resolution grants no execution permission. Store the time of recovery observation without presenting it as the unknown time a process stopped. Provide the small local read surface needed to inspect recovery receipts. Keep independent clock semantics and legitimate historical run evolution intact.
+
+Before production edits, present a concise API/transaction/startup integration proposal to the coordinator. Reuse the accepted claim/run/inbox validation and publication mechanics through small private refactors where needed, rather than copying weaker versions. No continuous scheduler, actual harness/process liveness probe, resource lease, new workflow retry policy, user-facing CLI or remote operation belongs in this unit; those retain their later plan tasks.
+
+Use TDD for clean startup, unbound/prepared/intended claims, repeat recovery and inbox resolution, reopen and partial-pass recovery, precise stale-claim/intent races, corruption, clock/storage failures and startup readiness/error handling. Add an independent real-store daemon recovery smoke, retaining the 20 existing smoke targets and the synthetic harness/SCM foundation. Follow the updated single-review-cycle protocol: exact 100% production coverage including real main, gosec/race/full candidate validation, one Astra review and at most one separate Sol correction round. Reuse frozen full-gate evidence on unchanged code; include the foundation smoke with focused validation steps.
