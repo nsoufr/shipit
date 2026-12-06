@@ -144,6 +144,11 @@ func validateClaimReferences(view store.RecordView, head reservationHead, claim 
 	if err != nil || task.Revision < claim.TaskRevision || claim.ReservedAt.Before(task.CreatedAt) {
 		return store.ErrCorrupt
 	}
+	// Later task revisions may change eligibility without invalidating the claim.
+	if task.Revision == claim.TaskRevision &&
+		(claim.ReservedAt.Before(task.UpdatedAt) || task.Status != StatusQueued || task.Stopped) {
+		return store.ErrCorrupt
+	}
 	return nil
 }
 
@@ -153,6 +158,10 @@ func validateClaimOwnership(view store.RecordView, head reservationHead, claim R
 		return err
 	}
 	if (active.ID == claim.ID) != (claim.Revision == 1) {
+		return store.ErrCorrupt
+	}
+	if claim.Revision == 2 && err == nil &&
+		(claim.ReleasedAt.After(active.ReservedAt) || claim.TaskRevision > active.TaskRevision) {
 		return store.ErrCorrupt
 	}
 	return nil
