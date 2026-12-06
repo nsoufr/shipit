@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 
 	jsontext "encoding/json/jsontext"
 
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -89,6 +91,13 @@ func TestEvidenceReplyMetadataContract(t *testing.T) {
 	second["version"] = 2
 	third := maps.Clone(artifact)
 	third["version"] = 3
+	backdated := maps.Clone(second)
+	backdated["recorded_at"] = "2026-02-02T23:59:59Z"
+	penultimate := maps.Clone(artifact)
+	penultimate["version"] = uint64(math.MaxUint64 - 1)
+	last := maps.Clone(artifact)
+	last["version"] = uint64(math.MaxUint64)
+	opaque := "other-scope:opaque-token/備考\x01"
 	for _, tc := range []struct {
 		name         string
 		items        []any
@@ -97,6 +106,12 @@ func TestEvidenceReplyMetadataContract(t *testing.T) {
 	}{
 		{"consecutive", []any{artifact, second}, "", "noncanonical-token", true},
 		{"opaque continuation", []any{third}, "other-scope:opaque-token", "", true},
+		{"Unicode cursor with control", []any{artifact, second}, "", opaque, true},
+		{"empty final continuation", []any{}, opaque, "", true},
+		{"final possible version", []any{penultimate, last}, opaque, "", true},
+		{"continuation cannot repeat version one", []any{artifact}, opaque, "", false},
+		{"no successor after largest version", []any{penultimate, last}, opaque, "other", false},
+		{"recorded time cannot decrease", []any{artifact, backdated}, "", "", false},
 		{"first page must start at first", []any{second}, "", "", false},
 		{"cannot echo cursor", []any{second, third}, "received", "received", false},
 		{"continuation needs a full page", []any{artifact}, "", "next", false},
@@ -118,6 +133,9 @@ func TestEvidenceReplyMetadataContract(t *testing.T) {
 				return
 			}
 			wantError(t, err, ErrProtocol)
+			if result.Items != nil || result.NextCursor != "" {
+				t.Fatalf("rejected reply returned a page: %+v", result)
+			}
 		})
 	}
 	badPage := tracking.PageRequest{Limit: tracking.MaxPageSize + 1}
@@ -138,6 +156,53 @@ func TestEvidenceReplyMetadataContract(t *testing.T) {
 		t.Fatal("oversized response reached the destination")
 	}
 	once()
+}
+
+func TestEvidencePageScopeWithoutItems(t *testing.T) {
+	c := Client{RuntimeDir: layout(t).RuntimeDir}
+	task := tracking.TaskID(strings.Repeat("1", 32))
+	id := tracking.ArtifactID(strings.Repeat("2", 32))
+	page := tracking.PageRequest{Cursor: "opaque 備考\x01"}
+	for _, tc := range []struct {
+		owner project.ID
+		task  tracking.TaskID
+	}{
+		{"bad", task},
+		{projectOne, "bad"},
+	} {
+		_, err := c.ListComments(t.Context(), tc.owner, tc.task, page)
+		if !errors.Is(err, tracking.ErrInvalid) {
+			t.Errorf("comment list with invalid scope: %v", err)
+		}
+		_, err = c.ListArtifacts(t.Context(), tc.owner, tc.task, page)
+		if !errors.Is(err, tracking.ErrInvalid) {
+			t.Errorf("artifact list with invalid scope: %v", err)
+		}
+		_, err = c.ListArtifactVersions(t.Context(), tc.owner, tc.task, id, page)
+		if !errors.Is(err, tracking.ErrInvalid) {
+			t.Errorf("version history with invalid scope: %v", err)
+		}
+	}
+	_, err := c.ListArtifactVersions(t.Context(), projectOne, task, "bad", page)
+	if !errors.Is(err, tracking.ErrInvalid) {
+		t.Errorf("version history with invalid artifact: %v", err)
+	}
+
+	empty := map[string]any{"items": []any{}, "next_cursor": ""}
+	peer, once := evidenceResultPeer(t, commentList, empty)
+	comments, err := peer.ListComments(t.Context(), projectOne, task, page)
+	check(t, err)
+	once()
+	if comments.Items == nil || len(comments.Items) != 0 || comments.NextCursor != "" {
+		t.Fatalf("empty comment page = %+v", comments)
+	}
+	peer, once = evidenceResultPeer(t, artifactList, empty)
+	artifacts, err := peer.ListArtifacts(t.Context(), projectOne, task, page)
+	check(t, err)
+	once()
+	if artifacts.Items == nil || len(artifacts.Items) != 0 || artifacts.NextCursor != "" {
+		t.Fatalf("empty artifact page = %+v", artifacts)
+	}
 }
 
 func evidenceResultPeer(t *testing.T, method string, result any) (Client, func()) {
@@ -298,6 +363,66 @@ func TestArtifactClientFailedTransportBeforeCompletion(t *testing.T) {
 		t.Fatalf("source cancellation reported uncertain: %v", err)
 	}
 	finish()
+}
+
+func TestArtifactClientRecoversRejectionBeforeCompletion(t *testing.T) {
+	task := tracking.TaskID(strings.Repeat("5", 32))
+	for _, tc := range []struct {
+		name, data, reply string
+		want              error
+	}{
+		{"body write rejected", strings.Repeat("x", 100_000), `{"version":1,"error":"artifact_content"}`, tracking.ErrArtifactContent},
+		{"completion line write rejected", "", `{"version":1,"error":"artifact_content"}`, tracking.ErrArtifactContent},
+		{"malformed rejection", "x", `{"version":1,"error":"artifact_content","result":{}}`, ErrUnavailable},
+		{"success before completion", "x", `{"version":1,"result":{}}`, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, finish := artifactFaultPeer(t, func(conn *net.UnixConn) error {
+				if _, err := bufio.NewReader(conn).ReadBytes('\n'); err != nil {
+					return err
+				}
+				if err := conn.CloseRead(); err != nil {
+					return err
+				}
+				_, err := io.WriteString(conn, "{\"version\":1,\"status\":\"upload_ready\"}\n"+tc.reply+"\n")
+				return err
+			})
+			manifest := ArtifactContent{Size: int64(len(tc.data)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(tc.data)))}
+			version, err := c.CreateArtifact(t.Context(), projectOne, task, tracking.ArtifactDraft{Title: "Fixture"}, manifest, strings.NewReader(tc.data))
+			finish()
+			wantError(t, err, tc.want)
+			if version != (tracking.ArtifactVersion{}) || errors.Is(err, ErrUncertainWrite) {
+				t.Fatalf("incomplete upload = %+v, %v", version, err)
+			}
+		})
+	}
+
+	t.Run("no terminal reply before socket deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*ioTimeout)
+		defer cancel()
+		clientDone := make(chan struct{})
+		c, finish := artifactFaultPeer(t, func(conn *net.UnixConn) error {
+			if _, err := bufio.NewReader(conn).ReadBytes('\n'); err != nil {
+				return err
+			}
+			if err := conn.CloseRead(); err != nil {
+				return err
+			}
+			if _, err := io.WriteString(conn, "{\"version\":1,\"status\":\"upload_ready\"}\n"); err != nil {
+				return err
+			}
+			<-clientDone
+			return nil
+		})
+		manifest := ArtifactContent{Size: 1, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("x")))}
+		version, err := c.CreateArtifact(ctx, projectOne, task, tracking.ArtifactDraft{Title: "Fixture"}, manifest, strings.NewReader("x"))
+		close(clientDone)
+		finish()
+		wantError(t, err, ErrUnavailable)
+		if version != (tracking.ArtifactVersion{}) || errors.Is(err, ErrUncertainWrite) || ctx.Err() != nil {
+			t.Fatalf("silent peer returned %+v, %v, context %v", version, err, ctx.Err())
+		}
+	})
 }
 
 func artifactFaultPeer(t *testing.T, reply func(*net.UnixConn) error) (Client, func()) {

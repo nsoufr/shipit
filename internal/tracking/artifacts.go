@@ -17,6 +17,9 @@ import (
 
 type ArtifactID string
 
+// Valid reports whether id has the local artifact ID format.
+func (id ArtifactID) Valid() bool { return validID(string(id)) }
+
 type ArtifactVersion struct {
 	ID         ArtifactID `json:"id"`
 	ProjectID  project.ID `json:"project_id"`
@@ -164,7 +167,7 @@ func (a *Artifacts) listCommittedVersions(namespace string, head uint64, request
 }
 
 func (a *Artifacts) readHead(owner project.ID, task TaskID, id ArtifactID) (uint64, error) {
-	if !validID(string(id)) {
+	if !id.Valid() {
 		return 0, ErrInvalid
 	}
 	if _, err := a.local.GetTask(owner, task); err != nil {
@@ -245,7 +248,7 @@ func decodeHead(_ string, key string, value []byte) (uint64, error) {
 
 // Valid reports whether materialized version metadata satisfies the tracking schema.
 func (v ArtifactVersion) Valid() bool {
-	return v.ProjectID.Valid() && validID(string(v.TaskID)) && validID(string(v.ID)) &&
+	return v.ProjectID.Valid() && v.TaskID.Valid() && v.ID.Valid() &&
 		v.Version != 0 && validText(v.Title, "") && v.Provenance.Valid() && !v.RecordedAt.IsZero() &&
 		v.Size >= 0 && project.ID(v.SHA256).Valid()
 }

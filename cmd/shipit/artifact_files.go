@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -80,7 +81,7 @@ const exportStageFile = "content"
 
 func exportFile(ctx context.Context, path string, transfer func(io.Writer) (tracking.ArtifactVersion, error)) (result exportedArtifact, err error) {
 	dir, name := filepath.Split(path)
-	if name == "" || name == "." || name == ".." {
+	if name == "" || name == "." || name == ".." || !utf8.ValidString(path) {
 		return result, exportFileError
 	}
 	if dir == "" {
@@ -101,8 +102,16 @@ func exportFile(ctx context.Context, path string, transfer func(io.Writer) (trac
 	if err := unix.Mkdirat(parent, stageName, 0700); err != nil {
 		return result, exportFileError
 	}
+	// Capture the identity even when a restrictive umask prevents opening
+	// the directory. Remove only the empty private stage at that identity.
+	var created unix.Stat_t
+	statErr := unix.Fstatat(parent, stageName, &created, unix.AT_SYMLINK_NOFOLLOW)
 	stage, err := openExportStage(parent, stageName)
 	if err != nil {
+		if statErr == nil && created.Mode&unix.S_IFMT == unix.S_IFDIR &&
+			int64(created.Uid) == int64(os.Geteuid()) && created.Mode&0077 == 0 && sameExportPath(parent, stageName, created) {
+			_ = unix.Unlinkat(parent, stageName, unix.AT_REMOVEDIR)
+		}
 		return result, err
 	}
 	defer unix.Close(stage)

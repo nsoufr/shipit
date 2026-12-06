@@ -92,7 +92,7 @@ func TestTaskEvidenceCLISmoke(t *testing.T) {
 	if got := successJSON[tracking.ArtifactVersion](t, f, args("artifact", "get", exact...)...); got != firstVersion {
 		t.Fatalf("historical metadata after restart = %+v", got)
 	}
-	output := filepath.Join(f.root, "export.bin")
+	output := filepath.Join(f.root, "export-備考.bin")
 	export := args("artifact", "export", append(append([]string{}, exact...), "--output", output)...)
 	got := f.call(t, append([]string{"--json"}, export...)...)
 	if got.code != 0 || got.errOut != "" || len(got.out) > 2000 || !strings.Contains(got.out, firstVersion.SHA256) || !strings.Contains(got.out, output) {
@@ -105,6 +105,20 @@ func TestTaskEvidenceCLISmoke(t *testing.T) {
 	if err != nil || !bytes.Equal(actual, body) {
 		t.Fatalf("historical body after restart or existing-file attempt: %d bytes, error %v", len(actual), err)
 	}
+	t.Run("non-UTF-8 output", func(t *testing.T) {
+		output := filepath.Join(f.root, "export-\xff.bin")
+		badExport := args("artifact", "export", append(append([]string{}, exact...), "--output", output)...)
+		jsonError(t, f.call(t, append([]string{"--json"}, badExport...)...), 1, "artifact_output")
+		entries, err := os.ReadDir(f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.Name() == filepath.Base(output) || strings.HasPrefix(entry.Name(), ".shipit-export-") {
+				t.Fatalf("invalid export left %q", entry.Name())
+			}
+		}
+	})
 	current := successJSON[tracking.Task](t, f, append([]string{"task", "get"}, scope...)...)
 	if !reflect.DeepEqual(current, task) {
 		t.Fatalf("task changed after evidence: %+v / %+v", current, task)
@@ -405,6 +419,7 @@ func TestArtifactLocalFileFailures(t *testing.T) {
 	}{
 		{"read-only destination directory", 0500, 0, "output"},
 		{"staging directory cannot be opened", 0700, 0700, "output"},
+		{"staging directory lacks owner read", 0700, 0477, "output"},
 		{"staging directory cannot create file", 0700, 0200, "output"},
 		{"invalid destination name", 0700, 0, strings.Repeat("x", 4096)},
 	} {
@@ -419,6 +434,9 @@ func TestArtifactLocalFileFailures(t *testing.T) {
 			_, err := exportFile(t.Context(), filepath.Join(root, tc.destination), transfer)
 			if !errors.Is(err, exportFileError) {
 				t.Fatalf("path failure = %v, want %v", err, exportFileError)
+			}
+			if tc.destination == "output" {
+				assertNoExport(t, root, filepath.Join(root, tc.destination))
 			}
 		})
 	}

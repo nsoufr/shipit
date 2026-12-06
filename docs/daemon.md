@@ -179,7 +179,8 @@ Omitted or empty sources default to `unknown`. A comment result contains
 Artifact metadata contains `id`, `project_id`, `task_id`, `version`,
 `title`, `provenance`, `recorded_at`, `size` and `sha256`. Each page
 contains records in ascending ID or version order as specified by the method.
-Blob locations are private to the daemon.
+Artifact history versions are consecutive and recorded times are
+nondecreasing. Blob locations are private to the daemon.
 
 An upload declares a byte count from 0 through 1 GiB and a 64-character
 lowercase hexadecimal SHA-256. After the local operation accepts the scope and
@@ -190,7 +191,9 @@ exactly the declared bytes, then the ASCII line
 The daemon requires the declared byte count, matching digest, exact completion
 line and EOF before allowing the existing file and bbolt publication to
 complete. Its final reply carries the committed version or a tracking error.
-An incomplete upload never publishes a reference. A lost or invalid final
+An incomplete upload never publishes a reference. If a socket write fails
+before sending the completion line, the client checks for a pending
+rejection within the socket progress deadline. A lost or invalid final
 reply after completion can leave the write uncertain. The client makes no
 automatic retry.
 
@@ -207,8 +210,10 @@ A transfer uses a two-minute overall budget and a two-second socket
 progress deadline during streaming. The wait for the first byte of an export
 result uses the overall budget so the daemon can verify a large local file.
 Blocking I/O in a typed caller's supplied reader or writer follows that
-reader or writer's own cancellation behavior. The fixed body ceiling is
-separate from the 1 MiB request and 4 MiB response metadata ceilings.
+reader or writer's own cancellation behavior. An upload reader can return
+transient empty reads. The client stops after repeated empty reads without
+progress. The fixed body ceiling is separate from the 1 MiB request and
+4 MiB response metadata ceilings.
 
 The evidence transport also returns `invalid_transfer` for upload byte,
 digest or completion mismatches, `artifact_too_large` for bodies above

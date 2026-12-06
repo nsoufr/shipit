@@ -29,6 +29,9 @@ const (
 // TaskID is the stable identifier of a task. Local IDs use 128 random bits.
 type TaskID string
 
+// Valid reports whether id has the local task ID format.
+func (id TaskID) Valid() bool { return validID(string(id)) }
+
 type Project struct {
 	ID          project.ID `json:"id"`
 	Name        string     `json:"name"`

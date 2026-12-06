@@ -157,9 +157,10 @@ the received bytes, and publishes the destination without overwriting any
 existing directory entry. The destination directory must exist and support
 hard links and file and directory sync. Keep the directory in place during the
 export. The result includes the artifact metadata and the destination
-`path`. Artifact bytes go only to the destination file. A lone `-` is
-rejected for input and output. Use an explicit path such as `./-` for
-a file with that name.
+`path`. Use a valid UTF-8 destination path so the receipt identifies the
+published file exactly. Artifact bytes go only to the destination file.
+A lone `-` is rejected for input and output. Use an explicit path such
+as `./-` for a file with that name.
 
 | Exit | JSON error code | Meaning |
 | --- | --- | --- |

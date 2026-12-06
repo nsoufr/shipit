@@ -107,7 +107,7 @@ func newID() string {
 
 // Valid reports whether a materialized comment satisfies the tracking schema.
 func (c Comment) Valid() bool {
-	return c.ProjectID.Valid() && validID(string(c.TaskID)) && validID(string(c.ID)) &&
+	return c.ProjectID.Valid() && c.TaskID.Valid() && validID(string(c.ID)) &&
 		validText(c.Body, "") && c.Provenance.Valid() && !c.RecordedAt.IsZero()
 }
 

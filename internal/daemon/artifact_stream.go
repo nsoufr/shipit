@@ -17,10 +17,11 @@ import (
 
 const (
 	// MaxArtifactBytes is the largest artifact body carried by the local API.
-	MaxArtifactBytes     = 1 << 30
-	artifactTransferTime = 2 * time.Minute
-	artifactCompletion   = "shipit-artifact-complete\n"
-	uploadReady          = "upload_ready"
+	MaxArtifactBytes      = 1 << 30
+	artifactTransferTime  = 2 * time.Minute
+	artifactCompletion    = "shipit-artifact-complete\n"
+	uploadReady           = "upload_ready"
+	maxEmptyArtifactReads = 100
 )
 
 var (
@@ -71,6 +72,24 @@ type artifactSocketReader struct {
 func (r artifactSocketReader) Read(p []byte) (int, error) {
 	_ = r.link.SetReadDeadline(r.link.progressDeadline())
 	return r.reader.Read(p)
+}
+
+type artifactInputReader struct {
+	ctx    context.Context
+	source io.Reader
+}
+
+func (r artifactInputReader) Read(p []byte) (int, error) {
+	for range maxEmptyArtifactReads {
+		if err := r.ctx.Err(); err != nil {
+			return 0, err
+		}
+		n, err := r.source.Read(p)
+		if n != 0 || err != nil || len(p) == 0 {
+			return n, err
+		}
+	}
+	return 0, io.ErrNoProgress
 }
 
 // An upload may commit only after this reader returns EOF. A body error stays

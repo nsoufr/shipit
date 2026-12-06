@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,77 @@ import (
 )
 
 const wireCompletion = "shipit-artifact-complete\n"
+
+func TestArtifactUploadToleratesTransientEmptyReads(t *testing.T) {
+	cfg := layout(t)
+	cancel, done := start(t, cfg)
+	defer func() { cancel(); stopped(t, done) }()
+	client, task := taskEvidenceFixture(t, cfg)
+	data := "finite artifact body"
+	manifest := ArtifactContent{Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(data)))}
+	draft := tracking.ArtifactDraft{Title: "Fixture"}
+	for _, tc := range []struct {
+		name    string
+		emptyAt int
+	}{
+		{"before body bytes", 1},
+		{"before final EOF", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.NewReader(data)
+			reads := 0
+			source := bodyReaderFunc(func(p []byte) (int, error) {
+				reads++
+				if reads == tc.emptyAt {
+					return 0, nil
+				}
+				return body.Read(p)
+			})
+			version, err := client.CreateArtifact(t.Context(), task.ProjectID, task.ID, draft, manifest, source)
+			check(t, err)
+			var saved strings.Builder
+			exported, err := client.ExportArtifact(t.Context(), task.ProjectID, task.ID, version.ID, 1, &saved)
+			check(t, err)
+			if version != exported || version.SHA256 != manifest.SHA256 || saved.String() != data {
+				t.Fatalf("uploaded %+v, exported %+v and %q", version, exported, saved.String())
+			}
+		})
+	}
+
+	for _, size := range []int64{0, manifest.Size} {
+		input := manifest
+		if size == 0 {
+			input = ArtifactContent{SHA256: fmt.Sprintf("%x", sha256.Sum256(nil))}
+		}
+		reads := 0
+		source := bodyReaderFunc(func([]byte) (int, error) {
+			reads++
+			if reads > 200 {
+				t.Fatal("upload failed to bound consecutive empty reads")
+			}
+			return 0, nil
+		})
+		version, err := client.CreateArtifact(t.Context(), task.ProjectID, task.ID, draft, input, source)
+		wantError(t, err, io.ErrNoProgress)
+		wantError(t, err, ErrInvalidTransfer)
+		if version != (tracking.ArtifactVersion{}) || errors.Is(err, ErrUncertainWrite) {
+			t.Fatalf("empty reader with size %d returned %+v, %v", size, version, err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		source = bodyReaderFunc(func([]byte) (int, error) {
+			cancel()
+			return 0, nil
+		})
+		_, err = client.CreateArtifact(ctx, task.ProjectID, task.ID, draft, input, source)
+		cancel()
+		wantError(t, err, context.Canceled)
+	}
+	page, err := client.ListArtifacts(t.Context(), task.ProjectID, task.ID, tracking.PageRequest{})
+	check(t, err)
+	if len(page.Items) != 2 {
+		t.Fatalf("expected only the successful uploads to be published, got %+v", page)
+	}
+}
 
 func TestUploadPublishesOnlyCompleteVerifiedContent(t *testing.T) {
 	cfg := layout(t)

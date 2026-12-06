@@ -28,10 +28,10 @@ func (c Client) GetComment(ctx context.Context, owner project.ID, task tracking.
 
 func (c Client) ListComments(ctx context.Context, owner project.ID, task tracking.TaskID, page tracking.PageRequest) (tracking.Page[tracking.Comment], error) {
 	limit, err := page.EffectiveLimit()
-	if err != nil {
-		return tracking.Page[tracking.Comment]{}, err
-	}
 	p := evidencePage{taskScope{projectScope{owner}, task}, page}
+	if err != nil || !p.valid() {
+		return tracking.Page[tracking.Comment]{}, tracking.ErrInvalid
+	}
 	valid := validPageResult(limit, page.Cursor, p.matchesComment, func(v tracking.Comment) tracking.CommentID { return v.ID })
 	return callTracking(ctx, c, commentList, p, valid, false)
 }
@@ -43,20 +43,20 @@ func (c Client) GetArtifactVersion(ctx context.Context, owner project.ID, task t
 
 func (c Client) ListArtifacts(ctx context.Context, owner project.ID, task tracking.TaskID, page tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error) {
 	limit, err := page.EffectiveLimit()
-	if err != nil {
-		return tracking.Page[tracking.ArtifactVersion]{}, err
-	}
 	p := evidencePage{taskScope{projectScope{owner}, task}, page}
+	if err != nil || !p.valid() {
+		return tracking.Page[tracking.ArtifactVersion]{}, tracking.ErrInvalid
+	}
 	valid := validPageResult(limit, page.Cursor, p.matchesArtifact, func(v tracking.ArtifactVersion) tracking.ArtifactID { return v.ID })
 	return callTracking(ctx, c, artifactList, p, valid, false)
 }
 
 func (c Client) ListArtifactVersions(ctx context.Context, owner project.ID, task tracking.TaskID, id tracking.ArtifactID, page tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error) {
 	limit, err := page.EffectiveLimit()
-	if err != nil {
-		return tracking.Page[tracking.ArtifactVersion]{}, err
-	}
 	p := artifactPage{artifactScope{taskScope{projectScope{owner}, task}, id}, page}
+	if err != nil || !p.valid() || !id.Valid() {
+		return tracking.Page[tracking.ArtifactVersion]{}, tracking.ErrInvalid
+	}
 	return callTracking(ctx, c, artifactListVersions, p, consecutiveVersions(limit, page.Cursor, p.matchesID), false)
 }
 
@@ -68,6 +68,10 @@ func (c Client) CreateArtifact(ctx context.Context, owner project.ID, task track
 // AppendArtifact uploads one complete new version under the requested ID.
 func (c Client) AppendArtifact(ctx context.Context, owner project.ID, task tracking.TaskID, id tracking.ArtifactID, draft tracking.ArtifactDraft, content ArtifactContent, body io.Reader) (tracking.ArtifactVersion, error) {
 	return c.writeArtifact(ctx, artifactAppend, artifactUpload{taskScope{projectScope{owner}, task}, &id, draft, &content.Size, content.SHA256}, content, body)
+}
+
+func (p taskScope) valid() bool {
+	return p.ProjectID.Valid() && p.TaskID.Valid()
 }
 
 func (p taskScope) matchesComment(c tracking.Comment) bool {
@@ -109,7 +113,7 @@ func (c Client) writeArtifact(ctx context.Context, method string, params artifac
 	}
 	transfer, cancel := context.WithDeadline(ctx, conn.end)
 	defer cancel()
-	body := checkArtifactBody(transfer, source, manifest, requireArtifactEOF)
+	body := checkArtifactBody(transfer, artifactInputReader{transfer, source}, manifest, requireArtifactEOF)
 	if _, err := io.Copy(conn, body); err != nil {
 		if transfer.Err() != nil {
 			return tracking.ArtifactVersion{}, transfer.Err()
@@ -117,17 +121,31 @@ func (c Client) writeArtifact(ctx context.Context, method string, params artifac
 		if body.err != nil {
 			return tracking.ArtifactVersion{}, body.err
 		}
-		return tracking.ArtifactVersion{}, trackingTransportError(ctx, err, false)
+		return tracking.ArtifactVersion{}, conn.uploadTransportError(ctx, reader, err, false)
 	}
 	n, err := io.WriteString(conn, artifactCompletion)
 	if err == nil {
 		err = conn.CloseWrite()
 	}
 	if err != nil {
-		return tracking.ArtifactVersion{}, trackingTransportError(ctx, err, n == len(artifactCompletion))
+		return tracking.ArtifactVersion{}, conn.uploadTransportError(ctx, reader, err, n == len(artifactCompletion))
 	}
 	_ = conn.SetReadDeadline(conn.progressDeadline())
 	return readTrackingResult(ctx, reader, params.matchesUpload, true)
+}
+
+func (c artifactSocket) uploadTransportError(ctx context.Context, reader *bufio.Reader, writeErr error, completionSent bool) error {
+	if !completionSent && ctx.Err() == nil {
+		// A daemon that stops reading the body can still have a terminal
+		// rejection pending. A result cannot be trusted before completion.
+		_ = c.SetReadDeadline(c.progressDeadline())
+		if frame, err := readTrackingFrame(ctx, reader, false); err == nil {
+			if _, err := decodeTrackingReply(frame, false); err != nil && !errors.Is(err, ErrProtocol) {
+				return err
+			}
+		}
+	}
+	return trackingTransportError(ctx, writeErr, completionSent)
 }
 
 func readUploadReady(ctx context.Context, reader *bufio.Reader) error {

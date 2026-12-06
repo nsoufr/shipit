@@ -107,7 +107,7 @@ func (l *Local) GetTask(owner project.ID, id TaskID) (Task, error) {
 }
 
 func (l *Local) readTask(owner project.ID, id TaskID) (Task, []byte, error) {
-	if !owner.Valid() || !validID(string(id)) {
+	if !owner.Valid() || !id.Valid() {
 		return Task{}, nil, ErrInvalid
 	}
 	return read(l.db, taskNamespace(owner), string(id), decodeTask)
@@ -194,7 +194,7 @@ func (p Project) Valid() bool {
 
 // Valid reports whether a materialized task satisfies the local tracking schema.
 func (t Task) Valid() bool {
-	return t.ProjectID.Valid() && validID(string(t.ID)) && utf8.ValidString(t.OriginalReport) &&
+	return t.ProjectID.Valid() && t.ID.Valid() && utf8.ValidString(t.OriginalReport) &&
 		t.Priority != 0 && validTaskDraft(TaskDraft{
 		Title: t.Title, Description: t.Description, Priority: t.Priority, Labels: t.Labels,
 	}) &&

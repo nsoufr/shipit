@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"math"
 
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -137,14 +138,26 @@ func decodeArtifactResult(data []byte, v *tracking.ArtifactVersion) error {
 
 func consecutiveVersions(limit int, cursor string, validItem func(tracking.ArtifactVersion) bool) func(tracking.Page[tracking.ArtifactVersion]) bool {
 	return func(page tracking.Page[tracking.ArtifactVersion]) bool {
-		if len(page.Items) > limit || cursor == "" && len(page.Items) == 0 ||
-			page.NextCursor != "" && (len(page.Items) != limit || page.NextCursor == cursor) {
+		items := page.Items
+		if len(items) > limit || page.NextCursor != "" && (len(items) != limit || page.NextCursor == cursor) {
 			return false
 		}
-		for i, item := range page.Items {
-			if !validItem(item) || i == 0 && cursor == "" && item.Version != 1 ||
-				i > 0 && !updatedRevision(page.Items[i-1].Version, item.Version) {
+		if len(items) == 0 {
+			return cursor != ""
+		}
+		if (items[0].Version == 1) != (cursor == "") ||
+			page.NextCursor != "" && items[len(items)-1].Version == math.MaxUint64 {
+			return false
+		}
+		for i, item := range items {
+			if !validItem(item) {
 				return false
+			}
+			if i > 0 {
+				previous := items[i-1]
+				if !updatedRevision(previous.Version, item.Version) || item.RecordedAt.Before(previous.RecordedAt) {
+					return false
+				}
 			}
 		}
 		return true
