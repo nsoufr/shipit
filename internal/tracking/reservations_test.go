@@ -945,3 +945,192 @@ func TestReservationRejectsContradictoryObservedLifecycles(t *testing.T) {
 		})
 	}
 }
+
+func setReservationFixtureHead(t *testing.T, db *store.Store, generation, active uint64) {
+	t.Helper()
+	payload := fmt.Appendf(nil, `{"generation":%d,"active":%d,"updated_at":%q}`, generation, active, fixtureTime.Format(time.RFC3339Nano))
+	require(t, db.Write([]store.Change{{Namespace: fixtureHead, Key: "global", Value: payload}}, []store.NewEvent{{Namespace: "fixture"}}))
+}
+
+func TestReservationTerminalReplayChecksReleasedCount(t *testing.T) {
+	backend, db := backendFixture(t)
+	owner := projectID(1)
+	enableReservations(t, backend, owner)
+	task := createTask(t, backend, owner)
+	settings := reservationSettings(t, "")
+	ledger := backend.Reservations(settings)
+	first := takeReservation(t, ledger, task)
+	released, err := ledger.Release(owner, first.ID, first.Revision, "operator")
+	require(t, err)
+	active := takeReservation(t, ledger, task)
+	assertEqual(t, active.TaskRevision, released.TaskRevision)
+	assertEqual(t, active.ReservedAt, released.ReleasedAt)
+
+	readOnly := NewLocal(db, func() time.Time {
+		t.Fatal("terminal replay or inspection consulted the clock")
+		return time.Time{}
+	}).Reservations(settings)
+	setReservationFixtureHead(t, db, ^uint64(0), 1)
+	before := inboxEvents(t, db)
+	replayed, err := readOnly.Release(owner, released.ID, released.Revision, "repeat")
+	require(t, err)
+	assertEqual(t, replayed, released)
+	page, err := readOnly.List(owner, PageRequest{})
+	require(t, err)
+	assertEqual(t, len(page.Items), 2)
+	assertEqual(t, inboxEvents(t, db), before)
+
+	setReservationFixtureHead(t, db, 1, 1)
+	before = inboxEvents(t, db)
+	t.Run("replay", func(t *testing.T) {
+		got, err := readOnly.Release(owner, released.ID, released.Revision, "repeat")
+		assertError(t, err, store.ErrCorrupt)
+		assertEqual(t, got, Reservation{})
+	})
+	t.Run("page", func(t *testing.T) {
+		got, err := readOnly.List(owner, PageRequest{})
+		assertError(t, err, store.ErrCorrupt)
+		assertEqual(t, got, Page[Reservation]{})
+	})
+	_, err = readOnly.Release(owner, released.ID, first.Revision, "stale")
+	assertError(t, err, ErrConflict)
+	got, err := readOnly.ActiveForTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, got, active)
+	assertEqual(t, inboxEvents(t, db), before)
+}
+
+func TestReservationPageChecksDistinctClaimCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		release            bool
+		generation, active uint64
+	}{
+		{name: "active", generation: 3, active: 1},
+		{name: "released", release: true, generation: 2, active: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, db := backendFixture(t)
+			owner := projectID(1)
+			enableReservations(t, backend, owner)
+			ledger := backend.Reservations(reservationSettings(t, ""))
+			var claims []Reservation
+			for range 2 {
+				claim := takeReservation(t, ledger, createTask(t, backend, owner))
+				if tc.release {
+					var err error
+					claim, err = ledger.Release(owner, claim.ID, claim.Revision, "operator")
+					require(t, err)
+				}
+				claims = append(claims, claim)
+			}
+			slices.SortFunc(claims, func(left, right Reservation) int { return strings.Compare(string(left.ID), string(right.ID)) })
+			whole, err := ledger.List(owner, PageRequest{Limit: 2})
+			require(t, err)
+			assertEqual(t, whole, Page[Reservation]{Items: claims})
+
+			setReservationFixtureHead(t, db, tc.generation, tc.active)
+			before := inboxEvents(t, db)
+			first, err := ledger.List(owner, PageRequest{Limit: 1})
+			require(t, err)
+			assertEqual(t, first.Items, claims[:1])
+			if first.NextCursor == "" {
+				t.Fatal("missing history continuation")
+			}
+			second, err := ledger.List(owner, PageRequest{Limit: 1, Cursor: first.NextCursor})
+			require(t, err)
+			assertEqual(t, second, Page[Reservation]{Items: claims[1:]})
+
+			t.Run("two claims", func(t *testing.T) {
+				got, err := ledger.List(owner, PageRequest{Limit: 2})
+				assertError(t, err, store.ErrCorrupt)
+				assertEqual(t, got, Page[Reservation]{})
+			})
+			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
+}
+
+func TestReservationPageCountsResolvedSuccessorsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		shared bool
+	}{{"shared successor", true}, {"distinct successors", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, db := backendFixture(t)
+			owner := projectID(1)
+			enableReservations(t, backend, owner)
+			first := createTask(t, backend, owner)
+			second := first
+			active := uint64(1)
+			if !tc.shared {
+				second = createTask(t, backend, owner)
+				active = 2
+			}
+			subjects := []Task{first, second, first}
+			if !tc.shared {
+				subjects = append(subjects, second)
+			}
+
+			// Ordered IDs place both released claims before their active successors.
+			var claims []Reservation
+			var changes []store.Change
+			var events []store.NewEvent
+			for i, subject := range subjects {
+				claim := Reservation{ID: ClaimID(taskID(i + 1)), ProjectID: owner, TaskID: subject.ID,
+					TaskRevision: subject.Revision, Revision: 1, ReservedAt: fixtureTime}
+				record := stampedReservation{"reserved", claim}
+				raw, err := json.Marshal(record)
+				require(t, err)
+				events = append(events, store.NewEvent{Namespace: fixtureAudit, Data: raw})
+				if i < 2 {
+					claim.Revision, claim.ReleasedAt, claim.ReleasedBy = 2, fixtureTime, "operator"
+					raw, err = json.Marshal(stampedReservation{"released", claim})
+					require(t, err)
+					events = append(events, store.NewEvent{Namespace: fixtureAudit, Data: raw})
+				} else {
+					changes = append(changes, store.Change{Namespace: fixtureActive,
+						Key: string(owner) + "/" + string(subject.ID), Value: []byte(claim.ID)})
+				}
+				claims = append(claims, claim)
+				changes = append(changes,
+					store.Change{Namespace: fixtureClaims + string(owner), Key: string(claim.ID), Value: raw},
+					store.Change{Namespace: "execution.reservations.identities", Key: string(claim.ID), Value: []byte(owner)},
+				)
+			}
+			changes = append(changes, store.Change{Namespace: fixtureHead, Key: "format", Value: []byte("1")})
+			require(t, db.Write(changes, events))
+			setReservationFixtureHead(t, db, 4+active, active)
+
+			ledger := backend.Reservations(reservationSettings(t, ""))
+			page, err := ledger.List(owner, PageRequest{Limit: 2})
+			require(t, err)
+			assertEqual(t, page.Items, claims[:2])
+			if page.NextCursor == "" {
+				t.Fatal("missing successor page")
+			}
+			next, err := ledger.List(owner, PageRequest{Limit: 2, Cursor: page.NextCursor})
+			require(t, err)
+			assertEqual(t, next, Page[Reservation]{Items: claims[2:]})
+			whole, err := ledger.List(owner, PageRequest{})
+			require(t, err)
+			assertEqual(t, whole, Page[Reservation]{Items: claims})
+			if tc.shared {
+				return
+			}
+
+			// Both released rows fit, but resolving them observes two distinct active IDs.
+			setReservationFixtureHead(t, db, 5, 1)
+			before := inboxEvents(t, db)
+			single, err := ledger.List(owner, PageRequest{Limit: 1})
+			require(t, err)
+			assertEqual(t, single.Items, claims[:1])
+			t.Run("two resolved successors", func(t *testing.T) {
+				got, err := ledger.List(owner, PageRequest{Limit: 2})
+				assertError(t, err, store.ErrCorrupt)
+				assertEqual(t, got, Page[Reservation]{})
+			})
+			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
+}
