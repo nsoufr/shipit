@@ -29,12 +29,18 @@ import (
 
 func TestMain(m *testing.M) {
 	if endpoint := os.Getenv("SHIPIT_TEST_SYSTEMCTL_URL"); filepath.Base(os.Args[0]) == "systemctl" && endpoint != "" {
-		os.Exit(syntheticSystemctl(endpoint))
+		os.Exit(syntheticServiceManager(endpoint))
+	}
+	if endpoint := os.Getenv("SHIPIT_TEST_LAUNCHCTL_URL"); filepath.Base(os.Args[0]) == "launchctl" && endpoint != "" {
+		os.Exit(syntheticServiceManager(endpoint))
+	}
+	if len(os.Args) == 3 && os.Args[1] == "shipit-launchd-synthetic-harness" {
+		os.Exit(syntheticLaunchdHarness(os.Args[2]))
 	}
 	os.Exit(m.Run())
 }
 
-func syntheticSystemctl(endpoint string) int {
+func syntheticServiceManager(endpoint string) int {
 	body, err := json.Marshal(os.Args[1:])
 	if err != nil {
 		return 125
@@ -312,8 +318,6 @@ func assertServiceResult(t *testing.T, got cliResult, action, status string) {
 
 func TestUserServiceCLISmoke(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		f := newCLIFixture(t)
-		jsonError(t, f.call(t, "--json", "service", "status"), 1, "service_unsupported")
 		return
 	}
 	m := newManagerFixture(t)
@@ -444,7 +448,6 @@ func TestServiceArgumentAndPathErrors(t *testing.T) {
 		jsonError(t, f.call(t, append([]string{"--json"}, args...)...), 2, "invalid_arguments")
 	}
 	if runtime.GOOS != "linux" {
-		jsonError(t, f.call(t, "--json", "service", "status", "--unit-dir", f.root), 1, "service_unsupported")
 		return
 	}
 	jsonError(t, f.call(t, "--json", "service", "status", "--unit-dir", "relative"), 1, "service_path")
@@ -464,8 +467,8 @@ func TestServiceArgumentAndPathErrors(t *testing.T) {
 func TestServiceDispatchAndConfigSelection(t *testing.T) {
 	root := shortTempDir(t)
 	options := globalOptions{configDir: "/", dataDir: root, runtimeDir: root}
-	if _, err := serviceCommand(t.Context(), options, "darwin", []string{"install"}); diagnose(err).Code != "service_unsupported" {
-		t.Fatalf("Darwin service dispatch: %v", err)
+	if _, err := serviceCommand(t.Context(), options, localServiceHost("freebsd"), []string{"install"}); diagnose(err).Code != "service_unsupported" {
+		t.Fatalf("unsupported service dispatch: %v", err)
 	}
 	daemonOptions := globalOptions{configDir: root, dataDir: root, runtimeDir: root}
 	if _, err := daemonCommand(t.Context(), daemonOptions, "darwin", "daemon", []string{"--systemd-notify"}); diagnose(err).Code != "service_unsupported" {

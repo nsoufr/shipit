@@ -1,0 +1,99 @@
+# macOS launchd user service
+
+Run the service commands as the logged-in user from that user's Aqua
+session. Shipit checks the real and effective UID, the caller's manager
+UID and the manager name before using the domain `gui/<uid>`. Root, a
+mismatched UID, headless sessions and other launchd contexts are rejected.
+The adapter uses `/bin/launchctl` with individual arguments.
+
+## Installation and login
+
+`shipit service install` publishes
+`~/Library/LaunchAgents/com.contribyard.shipit.plist` in the local
+account's home directory, then registers it with `launchctl bootstrap`.
+To isolate the definition, add `--unit-dir DIR` and use that absolute
+directory for all four service commands. Registration uses the explicit
+plist path. The default directory is searched by launchd at GUI login.
+An override outside that search directory requires an explicit install
+in the new session.
+
+The agent has no launch triggers. Registration and later GUI login leave
+the process stopped until an explicit start. The definition contains the
+absolute executable and literal, saved configuration, data and runtime
+arguments. It carries no configured credentials. Spaces, single quotes,
+shell metacharacters and XML punctuation are ordinary path characters.
+Control characters, double quotes, backslashes, invalid UTF-8 and Unicode
+noncharacters in these arguments are rejected before publication because
+the legacy observation must represent the same arguments unambiguously.
+
+Shipit requires an owned, private regular file and trusted directory
+ancestors. A synchronized staging file is linked into place without
+replacing an existing definition. Repeating an identical installation
+reuses that file and, if already registered, the current registration.
+A foreign, edited, linked or unsafe definition is preserved. A manager
+rejection can leave a published plist with an unregistered status.
+Administrative disablement may cause such a rejection. Shipit preserves
+launchd eligibility and approval settings. It uses neither launchd
+enablement nor a login-time launch trigger.
+
+## Lifecycle and readiness
+
+`start` requests a single `kickstart` for the owned agent and waits for
+readiness. A fresh `service.identity` request to the saved private socket
+must return the definition identity and the daemon's own PID after the
+daemon opens the bbolt database and activates the socket. Shipit checks
+that PID against launchd and observes the same managed PID again. A
+foreground health response, cached PID, manager request acceptance or stale
+socket alone cannot establish readiness.
+
+`stop` asks launchd to send SIGTERM to the owned job and waits for it to
+leave the running state. Shipit checks any reachable socket identity before
+sending the signal. The stop preserves the plist and registration. A
+stopped agent can be started again. The daemon handles SIGTERM by closing
+its socket and database. A failed exit remains a failure. Service lifecycle
+leaves project execution and backlog unchanged.
+
+`status` reports a missing installation, a published but unregistered
+definition, a registered dormant agent, pending readiness, a confirmed
+running daemon, or an observed failure. Conflicting registrations and
+unsupported or unreachable managers are errors.
+
+## Observation and bounds
+
+The adapter consumes the backward-compatible legacy `launchctl list <label>`
+single-job format. It checks the label, Aqua restriction, executable and
+complete argument vector against the owned plist. It validates the job
+fields it accepts and fails closed if the form changes. A rejected targeted
+query requires a complete valid `launchctl list` table before Shipit
+reports absence. Job exit status is observed through the legacy listing
+contract. A running PID is checked against the daemon socket. The adapter
+does not parse `print`, `print-disabled` or localized diagnostics.
+
+The process reports its own PID and a deterministic identity derived
+from the saved arguments and plist path. The identity is public. The
+private runtime directory, socket permissions and same-user trust model
+are described in the [daemon documentation](daemon.md). Reserve the agent
+label and its file for Shipit, and avoid external launchctl replacements
+during service commands. The legacy observation does not offer an atomic
+compare-and-mutate operation or kernel peer credential proof.
+
+Queries have a three-second budget, operations have a 20-second budget,
+and readiness and shutdown polling have a 15-second budget. Output is
+bounded per stream to 32 KiB, with a 256 KiB bound for the full job listing.
+Unexpected, oversized or interrupted output cannot establish absence or
+success. Interrupted mutations and expired confirmation can leave the result
+uncertain. Inspect status before another change. Shipit does not retry a
+mutation or remove the plist or socket to compensate.
+
+This contract uses the current macOS 26-series documentation for
+`launchctl` and `launchd.plist`, including the distinction between
+legacy list compatibility and newer diagnostic output. Validation in Task 11
+uses synthetic launchctl processes and a real Shipit daemon and store.
+Native login-domain behavior, legacy output on supported releases, plist
+registration, start, stop and relogin still require native execution in
+Task 44.
+
+[Apple Terminal User Guide](https://support.apple.com/guide/terminal/script-management-with-launchd-apdc6c1077b-5d5d-4d35-9c19-60f2397b2369/2.15/mac) ·
+[Apple Developer Guide to Launch Agents](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) ·
+[macOS launchctl(1)](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=macOS+26.7&query=launchctl&sektion=1) ·
+[macOS launchd.plist(5)](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=macOS+26.7&query=launchd.plist&sektion=5)

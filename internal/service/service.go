@@ -1,4 +1,4 @@
-// Package service manages Shipit's Linux systemd user unit.
+// Package service manages Shipit's Linux systemd unit and macOS launchd agent.
 package service
 
 import (
@@ -32,7 +32,7 @@ const (
 )
 
 func Available(platform string) error {
-	if platform != "linux" {
+	if platform != "linux" && platform != "darwin" {
 		return ErrUnsupported
 	}
 	return nil

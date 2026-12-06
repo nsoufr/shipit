@@ -1,0 +1,997 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/service"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+const (
+	macLabel   = "com.contribyard.shipit"
+	macListing = "PID\tStatus\tLabel\n-\t0\tcom.example.unrelated\n"
+)
+
+func TestLaunchdCLIInstallationRequiresUserManager(t *testing.T) {
+	root := shortTempDir(t)
+	unitDir := filepath.Join(root, "agent directory & %")
+	opts := globalOptions{configDir: filepath.Join(root, "config"), dataDir: filepath.Join(root, "data"), runtimeDir: filepath.Join(root, "run")}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := serviceCommand(ctx, opts, localServiceHost("darwin"), []string{"install", "--unit-dir", unitDir})
+	if got := diagnose(err).Code; got != "canceled" {
+		t.Fatalf("canceled macOS installation code = %q, want canceled", got)
+	}
+	if _, err := os.Stat(unitDir); !os.IsNotExist(err) {
+		t.Fatalf("canceled installation created agent directory: %v", err)
+	}
+}
+
+func TestLaunchdCLIRejectsRelativeAgentDirectory(t *testing.T) {
+	_, err := serviceCommand(t.Context(), globalOptions{}, localServiceHost("darwin"), []string{"status", "--unit-dir", "relative"})
+	if got := diagnose(err).Code; got != "service_path" {
+		t.Fatalf("invalid directory code = %q, want service_path", got)
+	}
+}
+
+type launchctlFixture struct {
+	mu       sync.Mutex
+	t        *testing.T
+	f        cliFixture
+	dir      string
+	host     serviceHost
+	args     []string
+	job      *managedProcess
+	lastExit int
+	commands [][]string
+	override func(http.ResponseWriter, *http.Request, []string) bool
+}
+
+func newLaunchctlFixture(t *testing.T) *launchctlFixture {
+	t.Helper()
+	f := newCLIFixture(t)
+	m := &launchctlFixture{t: t, f: f, dir: filepath.Join(f.root, "Launch Agents [%] &")}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchctl := filepath.Join(f.root, "launchctl")
+	if err := os.Symlink(executable, launchctl); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(m.serve))
+	t.Cleanup(func() {
+		server.Close()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.job != nil {
+			_ = m.job.cmd.Process.Kill()
+			<-m.job.done
+		}
+	})
+	m.host = serviceHost{platform: "darwin", executable: func() (string, error) { return m.f.binary, nil },
+		launchd: service.Launchd{UID: os.Getuid(), EffectiveUID: os.Geteuid(),
+			HomeDir: func() (string, error) { return f.root, nil },
+			Command: func(ctx context.Context) *exec.Cmd {
+				cmd := exec.CommandContext(ctx, launchctl)
+				cmd.Env = append(cmd.Environ(), "SHIPIT_TEST_LAUNCHCTL_URL="+server.URL,
+					"GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
+				return cmd
+			},
+		}}
+	server.Start()
+	return m
+}
+
+func (m *launchctlFixture) path() string { return filepath.Join(m.dir, macLabel+".plist") }
+
+func (m *launchctlFixture) call(ctx context.Context, action string, global ...string) cliResult {
+	args := []string{"--json"}
+	if action == "install" {
+		args = append(args, "--config-dir", m.f.config, "--data-dir", m.f.data, "--runtime-dir", m.f.run)
+	}
+	args = append(args, global...)
+	args = append(args, "service", action, "--unit-dir", m.dir)
+	var stdout, stderr bytes.Buffer
+	code := runForHost(ctx, args, &stdout, &stderr, m.host)
+	return cliResult{code: code, out: stdout.String(), errOut: stderr.String()}
+}
+
+func (m *launchctlFixture) respond(override func(http.ResponseWriter, *http.Request, []string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.override = override
+}
+
+func (m *launchctlFixture) count(action string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, args := range m.commands {
+		if args[0] == action {
+			n++
+		}
+	}
+	return n
+}
+
+func exitLaunchctl(w http.ResponseWriter, code int) {
+	w.Header().Set("X-Exit-Code", strconv.Itoa(code))
+}
+
+func (m *launchctlFixture) serve(w http.ResponseWriter, req *http.Request) {
+	var args []string
+	if json.NewDecoder(req.Body).Decode(&args) != nil || len(args) == 0 {
+		exitLaunchctl(w, 125)
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.commands = append(m.commands, args)
+	exitLaunchctl(w, 0)
+	if m.override != nil && m.override(w, req, args) {
+		return
+	}
+	domain := "gui/" + strconv.Itoa(m.host.launchd.UID)
+	target := domain + "/" + macLabel
+	switch {
+	case slices.Equal(args, []string{"manageruid"}):
+		fmt.Fprintln(w, m.host.launchd.UID)
+	case slices.Equal(args, []string{"managername"}):
+		fmt.Fprintln(w, "Aqua")
+	case slices.Equal(args, []string{"list", macLabel}):
+		if m.args == nil {
+			exitLaunchctl(w, 113)
+			return
+		}
+		fmt.Fprint(w, m.jobOutput())
+	case slices.Equal(args, []string{"list"}):
+		fmt.Fprint(w, macListing)
+	case slices.Equal(args, []string{"bootstrap", domain, m.path()}):
+		argv, err := parseFixturePlist(m.path())
+		if err != nil || m.args != nil {
+			m.t.Errorf("unexpected bootstrap: %v", err)
+			exitLaunchctl(w, 5)
+			return
+		}
+		m.args = argv
+	case slices.Equal(args, []string{"kickstart", target}):
+		if err := m.start(); err != nil {
+			m.t.Errorf("synthetic launchd spawn: %v", err)
+			exitLaunchctl(w, 5)
+		}
+	case slices.Equal(args, []string{"kill", "SIGTERM", target}):
+		if err := m.job.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			m.t.Errorf("synthetic launchd signal: %v", err)
+			exitLaunchctl(w, 5)
+		}
+	default:
+		m.t.Errorf("unexpected launchctl command: %q", args)
+		exitLaunchctl(w, 125)
+	}
+}
+
+func (m *launchctlFixture) jobOutput() string {
+	var pid int
+	if m.job != nil {
+		select {
+		case err := <-m.job.done:
+			m.job = nil
+			m.lastExit = 0
+			if err != nil {
+				m.lastExit = 256
+			}
+		default:
+			pid = m.job.cmd.Process.Pid
+		}
+	}
+	return legacyLaunchctlJob(m.args, pid, m.lastExit)
+}
+
+func legacyLaunchctlJob(args []string, pid, exit int) string {
+	var out strings.Builder
+	out.WriteString("{\n\t\"OnDemand\" = true;\n\t\"Label\" = \"" + macLabel + "\";\n")
+	out.WriteString("\t\"LimitLoadToSessionType\" = \"Aqua\";\n")
+	fmt.Fprintf(&out, "\t\"LastExitStatus\" = %d;\n\t\"Program\" = \"%s\";\n", exit, args[0])
+	if pid != 0 {
+		fmt.Fprintf(&out, "\t\"PID\" = %d;\n", pid)
+	}
+	out.WriteString("\t\"ProgramArguments\" = (\n")
+	for _, arg := range args {
+		fmt.Fprintf(&out, "\t\t\"%s\";\n", arg)
+	}
+	out.WriteString("\t);\n};\n")
+	return out.String()
+}
+
+func (m *launchctlFixture) start() error {
+	if m.args == nil || m.job != nil {
+		return errors.New("invalid synthetic job state")
+	}
+	cmd := m.f.command(m.t, m.args[1:]...)
+	cmd.Path, cmd.Args[0] = m.args[0], m.args[0]
+	cmd.Env = append(cmd.Env,
+		"SHIPIT_CONFIG_DIR="+filepath.Join(m.f.root, "wrong configuration"),
+		"SHIPIT_DATA_DIR="+filepath.Join(m.f.root, "wrong data"),
+		"SHIPIT_RUNTIME_DIR="+filepath.Join(m.f.root, "wrong runtime"),
+		"GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0",
+	)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	job := &managedProcess{cmd: cmd, done: make(chan error, 1)}
+	m.job = job
+	go func() { job.done <- cmd.Wait() }()
+	return nil
+}
+
+// Decode the XML property list using a dictionary-specific token grammar
+// independent of the production canonicalization and readiness parsing.
+func parseFixturePlist(path string) ([]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		XMLName xml.Name `xml:"plist"`
+		Version string   `xml:"version,attr"`
+		Dict    struct {
+			Content string `xml:",innerxml"`
+		} `xml:"dict"`
+	}
+	if err := xml.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	if doc.Version != "1.0" {
+		return nil, errors.New("unexpected property list version")
+	}
+	decoder := xml.NewDecoder(strings.NewReader("<dict>" + doc.Dict.Content + "</dict>"))
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	values := make(map[string]any)
+	var key string
+	for {
+		tok, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		elem, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		var value string
+		if key == "" {
+			if elem.Name.Local != "key" {
+				return nil, errors.New("property list value without key")
+			}
+			if err := decoder.DecodeElement(&key, &elem); err != nil {
+				return nil, err
+			}
+			if key == "" || values[key] != nil {
+				return nil, errors.New("empty or duplicate plist key")
+			}
+			continue
+		}
+		switch elem.Name.Local {
+		case "string":
+			if err := decoder.DecodeElement(&value, &elem); err != nil {
+				return nil, err
+			}
+			values[key] = value
+		case "array":
+			var arr struct {
+				Strings []string `xml:"string"`
+			}
+			if err := decoder.DecodeElement(&arr, &elem); err != nil {
+				return nil, err
+			}
+			values[key] = arr.Strings
+		default:
+			return nil, fmt.Errorf("unexpected plist value %q", elem.Name.Local)
+		}
+		key = ""
+	}
+	args, ok := values["ProgramArguments"].([]string)
+	if !ok || key != "" || len(values) != 4 || values["Label"] != macLabel ||
+		values["LimitLoadToSessionType"] != "Aqua" || len(args) != 9 || values["Program"] != args[0] {
+		return nil, errors.New("unexpected launch agent property list")
+	}
+	return args, nil
+}
+
+func launchdResult(t *testing.T, got cliResult, action, status, file string) {
+	t.Helper()
+	var result service.Result
+	if got.code != 0 || got.errOut != "" || json.Unmarshal([]byte(got.out), &result) != nil ||
+		result.Action != action || result.Status != status || result.UnitFile != file || result.Unit != macLabel {
+		t.Fatalf("want %s %s %s, got %#v", action, status, file, got)
+	}
+}
+
+func launchdError(t *testing.T, got cliResult, exit int, code, status, file string) {
+	t.Helper()
+	jsonError(t, got, exit, code)
+	var detail struct {
+		Service service.Result `json:"service"`
+	}
+	if json.Unmarshal([]byte(got.errOut), &detail) != nil || detail.Service.Unit != macLabel ||
+		detail.Service.Status != status || detail.Service.UnitFile != file {
+		t.Fatalf("want launchd details %q %q, got %#v", status, file, got)
+	}
+}
+
+func TestLaunchdCLISmoke(t *testing.T) {
+	m := newLaunchctlFixture(t)
+	const literal = " space ' ${LITERAL} $(touch NO) %n <&> []?* é"
+	m.mu.Lock()
+	m.f.config += literal
+	m.f.data += literal
+	m.f.run += " & %"
+	binary := m.f.binary + literal
+	err := os.Rename(m.f.binary, binary)
+	m.f.binary = binary
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchdError(t, m.call(t.Context(), "status"), 5, "service_not_installed", "not_installed", "")
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "present")
+	launchdResult(t, m.call(t.Context(), "status"), "status", "stopped", "present")
+	if m.count("bootstrap") != 1 || m.count("kickstart") != 0 || m.count("kill") != 0 {
+		t.Fatalf("installation was not an idempotent registration: %v", m.commands)
+	}
+	argv, err := parseFixturePlist(m.path())
+	want := []string{m.f.binary, "--config-dir", m.f.config, "--data-dir", m.f.data, "--runtime-dir", m.f.run, "daemon"}
+	if err != nil || !slices.Equal(argv[:8], want) || !strings.HasPrefix(argv[8], "--launchd-identity=") {
+		t.Fatalf("launch agent did not round trip literal argv: %q, %v", argv, err)
+	}
+	if _, err := os.Stat(m.f.data); !os.IsNotExist(err) {
+		t.Fatalf("registration created daemon data: %v", err)
+	}
+
+	launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+	launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+	launchdResult(t, m.call(t.Context(), "status"), "status", "running", "present")
+	if m.count("kickstart") != 1 {
+		t.Fatal("idempotent start dispatched another kickstart")
+	}
+
+	revision := observeLaunchdSmokeRevision(t, m.f.root)
+	project := strings.Repeat("a", 64)
+	f := m.f
+	successJSON[tracking.Project](t, f, "project", "create", "--project-id", project, "--name", "macOS service fixture")
+	task := successJSON[tracking.Task](t, f, "task", "create", "--project-id", project, "--title", "Persist a synthetic PR revision", "--original-report", revision)
+
+	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+	if m.count("kill") != 1 {
+		t.Fatal("idempotent stop dispatched another signal")
+	}
+	jsonError(t, f.call(t, "--json", "health"), 3, "unavailable")
+	launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+	restored := successJSON[tracking.Task](t, f, "task", "get", "--project-id", project, "--task-id", string(task.ID))
+	if restored.OriginalReport != revision || restored.Revision != task.Revision || restored.Phase != task.Phase || restored.Status != task.Status {
+		t.Fatalf("restart lost real bbolt state: %+v", restored)
+	}
+	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+	t.Log("independent launchd adapter smoke registered a real plist and verified ready start, shutdown, and bbolt restart with a synthetic harness and SCM")
+}
+
+func syntheticLaunchdHarness(repo string) int {
+	cmd := exec.Command("git", "-C", repo, "rev-parse", "--verify", "HEAD")
+	out, err := cmd.Output()
+	if err != nil || json.NewEncoder(os.Stdout).Encode(strings.TrimSpace(string(out))) != nil {
+		return 1
+	}
+	return 0
+}
+
+func observeLaunchdSmokeRevision(t *testing.T, root string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	repo := filepath.Join(root, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(cmd.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_DATE=2026-01-02T03:04:05Z", "GIT_COMMITTER_DATE=2026-01-02T03:04:05Z")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fixture git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "Fixture")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, executable, "shipit-launchd-synthetic-harness", repo)
+	cmd.Env = append(cmd.Environ(), "GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
+	payload, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/fixture/shipit/pulls/1", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/repos/fixture/shipit/pulls/1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var revision string
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&revision) != nil || len(revision) != 40 {
+		t.Fatalf("unexpected synthetic SCM revision: %d, %q", resp.StatusCode, revision)
+	}
+	return revision
+}
+
+func TestLaunchdCLIPartialRegistration(t *testing.T) {
+	m := newLaunchctlFixture(t)
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if args[0] != "bootstrap" {
+			return false
+		}
+		exitLaunchctl(w, 5)
+		w.Header().Set("X-Manager-Stderr", "yes")
+		fmt.Fprintln(w, "arbitrary localized disabled-or-rejected diagnostic")
+		return true
+	})
+	launchdError(t, m.call(t.Context(), "install"), 1, "service_manager_command", "unregistered", "published")
+	for _, action := range []string{"status", "start", "stop"} {
+		launchdError(t, m.call(t.Context(), action), 1, "service_unregistered", "unregistered", "present")
+	}
+	if m.count("bootstrap") != 1 || m.count("kickstart")+m.count("kill") != 0 {
+		t.Fatalf("rejected bootstrap caused another mutation: %q", m.commands)
+	}
+	m.respond(nil)
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "present")
+}
+
+func TestLaunchdCLIConflictsPreserveDefinitions(t *testing.T) {
+	t.Run("edited file", func(t *testing.T) {
+		m := newLaunchctlFixture(t)
+		launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+		data, err := os.ReadFile(m.path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		edited := append(bytes.Clone(data), []byte("<!-- local edit -->\n")...)
+		if err := os.WriteFile(m.path(), edited, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, action := range []string{"install", "status", "start", "stop"} {
+			launchdError(t, m.call(t.Context(), action), 6, "service_conflict", "conflicting", "present")
+		}
+		data, err = os.ReadFile(m.path())
+		if err != nil || !bytes.Equal(data, edited) || m.count("bootstrap") != 1 ||
+			m.count("kickstart")+m.count("kill") != 0 {
+			t.Fatalf("edited definition or registered job changed: %v, %q", err, m.commands)
+		}
+	})
+	t.Run("owned file with stale manager arguments", func(t *testing.T) {
+		m := newLaunchctlFixture(t)
+		launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+		m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+			if !slices.Equal(args, []string{"list", macLabel}) {
+				return false
+			}
+			foreign := slices.Clone(m.args)
+			foreign[4] += " foreign"
+			fmt.Fprint(w, legacyLaunchctlJob(foreign, 4242, 0))
+			return true
+		})
+		for _, action := range []string{"install", "status", "start", "stop"} {
+			launchdError(t, m.call(t.Context(), action), 6, "service_conflict", "conflicting", "present")
+		}
+		if m.count("bootstrap") != 1 || m.count("kickstart")+m.count("kill") != 0 {
+			t.Fatalf("a different job's label was mutated: %q", m.commands)
+		}
+	})
+	t.Run("foreign file appears during publish", func(t *testing.T) {
+		m := newLaunchctlFixture(t)
+		m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+			if !slices.Equal(args, []string{"list"}) {
+				return false
+			}
+			if err := os.Mkdir(m.dir, 0700); err != nil {
+				t.Error(err)
+			}
+			if err := os.WriteFile(m.path(), []byte("foreign plist"), 0600); err != nil {
+				t.Error(err)
+			}
+			fmt.Fprint(w, macListing)
+			return true
+		})
+		launchdError(t, m.call(t.Context(), "install"), 6, "service_conflict", "conflicting", "")
+		raw, err := os.ReadFile(m.path())
+		entries, entriesErr := os.ReadDir(m.dir)
+		if err != nil || string(raw) != "foreign plist" || entriesErr != nil || len(entries) != 1 || m.count("bootstrap") != 0 {
+			t.Fatalf("publication clobbered foreign file or leaked a staged file: %q %v %v %v", raw, err, entries, entriesErr)
+		}
+	})
+	t.Run("directory replaced before publish", func(t *testing.T) {
+		m := newLaunchctlFixture(t)
+		m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+			if !slices.Equal(args, []string{"list"}) {
+				return false
+			}
+			if err := os.Symlink(m.f.root, m.dir); err != nil {
+				t.Error(err)
+			}
+			fmt.Fprint(w, macListing)
+			return true
+		})
+		launchdError(t, m.call(t.Context(), "install"), 1, "service_unit_file", "", "")
+		if _, err := os.Stat(filepath.Join(m.f.root, macLabel+".plist")); !os.IsNotExist(err) || m.count("bootstrap") != 0 {
+			t.Fatalf("unsafe directory was used: %v", err)
+		}
+	})
+}
+
+func TestLaunchdCLIReportsUnavailableAndMalformedState(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, output, code, status string
+		exit, commandExit                  int
+	}{
+		{"different manager user", "manageruid", "123456789\n", "service_manager_unavailable", "unavailable", 3, 0},
+		{"headless context", "managername", "Background\n", "service_manager_unavailable", "unavailable", 3, 0},
+		{"invalid user", "manageruid", "0x2\n", "service_manager_output", "", 1, 0},
+		{"invalid session", "managername", "Aqua\nSystem\n", "service_manager_output", "", 1, 0},
+		{"missing manager", "manageruid", "", "service_manager_unavailable", "unavailable", 3, 1},
+		{"session query rejected", "managername", "", "service_manager_unavailable", "unavailable", 3, 1},
+		{"jobs query rejected", "list all", "", "service_manager_unavailable", "unavailable", 3, 1},
+		{"target query oversized", "list", strings.Repeat("x", 32<<10+1), "service_manager_output", "", 1, 0},
+		{"malformed jobs", "list all", "unexpected output\n", "service_manager_output", "", 1, 0},
+		{"manager changed during lookup", "list all", macListing + "-\t0\t" + macLabel + "\n", "service_manager_command", "", 1, 0},
+		{"output overflow", "manageruid", strings.Repeat("x", 32<<10+1), "service_manager_output", "", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if tc.action != args[0] && !(tc.action == "list all" && slices.Equal(args, []string{"list"})) {
+					return false
+				}
+				exitLaunchctl(w, tc.commandExit)
+				fmt.Fprint(w, tc.output)
+				return true
+			})
+			launchdError(t, m.call(t.Context(), "install"), tc.exit, tc.code, tc.status, "")
+			if _, err := os.Stat(m.dir); !os.IsNotExist(err) || m.count("bootstrap") != 0 {
+				t.Fatalf("invalid context or state published an agent: %v", err)
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIRejectsUnrelatedDaemonAndStaleProof(t *testing.T) {
+	m := newLaunchctlFixture(t)
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+
+	// A live foreground daemon has normal health. Even a matching PID
+	// observed by launchctl cannot turn that into managed readiness.
+	foreign := m.f.command(t, "daemon")
+	stop := startCLIDaemon(t, foreign, m.f.run)
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if !slices.Equal(args, []string{"list", macLabel}) {
+			return false
+		}
+		fmt.Fprint(w, legacyLaunchctlJob(m.args, foreign.Process.Pid, 0))
+		return true
+	})
+	for _, action := range []string{"status", "start", "stop"} {
+		launchdError(t, m.call(t.Context(), action), 6, "service_conflict", "conflicting", "present")
+	}
+	if health := successJSON[daemon.Health](t, m.f, "health"); health.Status != "ready" ||
+		m.count("kickstart")+m.count("kill") != 0 {
+		t.Fatalf("the unrelated foreground daemon was affected: %+v, %q", health, m.commands)
+	}
+	stop(syscall.SIGTERM)
+
+	m.respond(nil)
+	launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if !slices.Equal(args, []string{"list", macLabel}) {
+			return false
+		}
+		fmt.Fprint(w, legacyLaunchctlJob(m.args, 4242, 0))
+		return true
+	})
+	launchdError(t, m.call(t.Context(), "status"), 6, "service_conflict", "conflicting", "present")
+	m.respond(nil)
+	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+}
+
+func TestLaunchdCLIReportsMutationCancellationWithoutRetry(t *testing.T) {
+	for _, action := range []string{"install", "start", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			if action != "install" {
+				launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			}
+			if action == "stop" {
+				launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+			}
+			op := map[string]string{"install": "bootstrap", "start": "kickstart", "stop": "kill"}[action]
+			dispatched := make(chan struct{})
+			m.respond(func(w http.ResponseWriter, req *http.Request, args []string) bool {
+				if args[0] != op {
+					return false
+				}
+				close(dispatched)
+				select {
+				case <-req.Context().Done():
+				case <-time.After(2 * time.Second):
+				}
+				return true
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan cliResult, 1)
+			go func() { done <- m.call(ctx, action) }()
+			select {
+			case <-dispatched:
+				cancel()
+			case <-time.After(2 * time.Second):
+				t.Fatal("mutation did not dispatch")
+			}
+			select {
+			case got := <-done:
+				file := "present"
+				if action == "install" {
+					file = "published"
+				}
+				launchdError(t, got, 7, "service_uncertain", "", file)
+			case <-time.After(2 * time.Second):
+				t.Fatal("canceled launchctl did not return")
+			}
+			if m.count(op) != 1 {
+				t.Fatalf("interrupted mutation retried: %q", m.commands)
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIValidatesPathsBeforeManager(t *testing.T) {
+	t.Run("saved argument", func(t *testing.T) {
+		m := newLaunchctlFixture(t)
+		m.f.config += "\"unsupported"
+		launchdError(t, m.call(t.Context(), "install"), 1, "service_path", "", "")
+		if len(m.commands) != 0 {
+			t.Fatalf("invalid paths reached launchctl: %q", m.commands)
+		}
+	})
+	t.Run("unsafe definition directory", func(t *testing.T) {
+		m := newLaunchctlFixture(t)
+		if err := os.Symlink(m.f.root, m.dir); err != nil {
+			t.Fatal(err)
+		}
+		launchdError(t, m.call(t.Context(), "install"), 1, "service_unit_file", "", "")
+		if len(m.commands) != 0 {
+			t.Fatalf("unsafe directory reached launchctl: %q", m.commands)
+		}
+	})
+	for _, args := range [][]string{
+		{"--launchd-identity="}, {"--launchd-identity=not-hex"},
+		{"--launchd-identity=" + strings.Repeat("x", 64)}, {"--launchd-identity=" + strings.Repeat("a", 64), "--systemd-notify"},
+	} {
+		f := newCLIFixture(t)
+		jsonError(t, f.call(t, append([]string{"--json", "daemon"}, args...)...), 2, "invalid_arguments")
+	}
+}
+
+func TestLaunchdCLIBoundedListingFallback(t *testing.T) {
+	m := newLaunchctlFixture(t)
+	var large strings.Builder
+	large.WriteString(macListing)
+	for i := 0; i < 1200; i++ {
+		fmt.Fprintf(&large, "-\t0\tcom.example.unrelated.application.%d\n", i)
+	}
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if slices.Equal(args, []string{"list"}) {
+			fmt.Fprint(w, large.String())
+			return true
+		}
+		return false
+	})
+	launchdError(t, m.call(t.Context(), "status"), 5, "service_not_installed", "not_installed", "")
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if slices.Equal(args, []string{"list"}) {
+			t.Error("registered targeted query unexpectedly fetched all jobs")
+			return true
+		}
+		return false
+	})
+	launchdResult(t, m.call(t.Context(), "status"), "status", "stopped", "present")
+
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		switch {
+		case slices.Equal(args, []string{"list", macLabel}):
+			exitLaunchctl(w, 113)
+			return true
+		case slices.Equal(args, []string{"list"}):
+			fmt.Fprint(w, strings.Repeat(large.String(), 8))
+			return true
+		default:
+			return false
+		}
+	})
+	launchdError(t, m.call(t.Context(), "status"), 1, "service_manager_output", "", "present")
+}
+
+func TestLaunchdCLIReconcilesChangedManagerState(t *testing.T) {
+	t.Run("bootstrap accepted with malformed confirmation", func(t *testing.T) {
+		m := newLaunchctlFixture(t)
+		m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+			if slices.Equal(args, []string{"list", macLabel}) && m.args != nil {
+				fmt.Fprintln(w, "undocumented manager output")
+				return true
+			}
+			return false
+		})
+		launchdError(t, m.call(t.Context(), "install"), 1, "service_manager_output", "", "published")
+		m.respond(nil)
+		launchdResult(t, m.call(t.Context(), "status"), "status", "stopped", "present")
+	})
+	for _, tc := range []struct {
+		name, code, status string
+		mutate             func(http.ResponseWriter, *launchctlFixture)
+	}{
+		{"rejected", "service_manager_command", "stopped", func(w http.ResponseWriter, _ *launchctlFixture) {
+			exitLaunchctl(w, 5)
+		}},
+		{"excess output on successful invocation", "service_manager_output", "stopped", func(w http.ResponseWriter, _ *launchctlFixture) {
+			fmt.Fprint(w, strings.Repeat("x", 32<<10+1))
+		}},
+		{"agent vanishes", "service_unregistered", "unregistered", func(_ http.ResponseWriter, m *launchctlFixture) {
+			m.args = nil
+		}},
+		{"known daemon failure", "service_failed", "failed", func(_ http.ResponseWriter, m *launchctlFixture) {
+			m.lastExit = 256
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if args[0] != "kickstart" {
+					return false
+				}
+				tc.mutate(w, m)
+				return true
+			})
+			launchdError(t, m.call(t.Context(), "start"), 1, tc.code, tc.status, "present")
+			if m.count("kickstart") != 1 {
+				t.Fatal("unsuccessful mutation was retried")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name         string
+		failAt       int
+		unregistered bool
+	}{
+		{"first start confirmation malformed", 1, false},
+		{"polling confirmation malformed", 2, false},
+		{"polling detects lost registration", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			changed := false
+			polls := 0
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if args[0] == "kickstart" {
+					changed = true
+					return true
+				}
+				if changed && slices.Equal(args, []string{"list", macLabel}) {
+					polls++
+					if polls == tc.failAt {
+						if tc.unregistered {
+							m.args = nil
+							return false
+						}
+						fmt.Fprintln(w, "undocumented output")
+						return true
+					}
+				}
+				return false
+			})
+			if tc.unregistered {
+				launchdError(t, m.call(t.Context(), "start"), 1, "service_unregistered", "unregistered", "present")
+			} else {
+				launchdError(t, m.call(t.Context(), "start"), 1, "service_manager_output", "", "present")
+			}
+			if m.count("kickstart") != 1 {
+				t.Fatal("confirmation failure retried kickstart")
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIReobservesAfterLiveIdentity(t *testing.T) {
+	m := newLaunchctlFixture(t)
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+	launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+	for _, tc := range []struct {
+		code, status string
+		reply        func(http.ResponseWriter)
+	}{
+		{"service_pending", "pending", func(w http.ResponseWriter) {
+			fmt.Fprint(w, legacyLaunchctlJob(m.args, 0, 0))
+		}},
+		{"service_manager_output", "", func(w http.ResponseWriter) {
+			fmt.Fprintln(w, "unexpected legacy job format")
+		}},
+		{"service_unregistered", "unregistered", func(w http.ResponseWriter) { exitLaunchctl(w, 113) }},
+	} {
+		n := 0
+		m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+			if slices.Equal(args, []string{"list", macLabel}) {
+				n++
+				if n == 2 {
+					tc.reply(w)
+					return true
+				}
+			}
+			return false
+		})
+		launchdError(t, m.call(t.Context(), "status"), 1, tc.code, tc.status, "present")
+	}
+	m.respond(nil)
+	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+}
+
+func TestLaunchdCLIWaitsForStopConfirmation(t *testing.T) {
+	m := newLaunchctlFixture(t)
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+	var signaled bool
+	observed := 0
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if args[0] == "kill" {
+			signaled = true
+			return true
+		}
+		if !slices.Equal(args, []string{"list", macLabel}) {
+			return false
+		}
+		pid := 4242
+		if signaled {
+			observed++
+			if observed > 1 {
+				pid = 0
+			}
+		}
+		fmt.Fprint(w, legacyLaunchctlJob(m.args, pid, 0))
+		return true
+	})
+	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+	if m.count("kill") != 1 || !signaled || observed < 2 {
+		t.Fatal("stop reported before observing the exit")
+	}
+}
+
+func TestLaunchdCLIReportsInterruptedConfirmation(t *testing.T) {
+	for _, failedCommand := range []bool{false, true} {
+		name := "wait for a pending service"
+		if failedCommand {
+			name = "reconcile a rejected request"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			if failedCommand {
+				launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+			}
+			confirmation := make(chan struct{})
+			changed := false
+			polls := 0
+			m.respond(func(w http.ResponseWriter, req *http.Request, args []string) bool {
+				if args[0] == "kickstart" {
+					changed = true
+					if failedCommand {
+						exitLaunchctl(w, 5)
+					}
+					return true
+				}
+				if !slices.Equal(args, []string{"list", macLabel}) {
+					return false
+				}
+				if !changed && failedCommand {
+					fmt.Fprint(w, legacyLaunchctlJob(m.args, 0, 0))
+					return true
+				}
+				if changed {
+					polls++
+					if polls == 2 {
+						close(confirmation)
+						select {
+						case <-req.Context().Done():
+						case <-time.After(2 * time.Second):
+						}
+						return true
+					}
+				}
+				return false
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan cliResult, 1)
+			go func() { done <- m.call(ctx, "start") }()
+			select {
+			case <-confirmation:
+				cancel()
+			case <-time.After(2 * time.Second):
+				t.Fatal("never reached confirmation query")
+			}
+			select {
+			case got := <-done:
+				launchdError(t, got, 7, "service_uncertain", "", "present")
+			case <-time.After(2 * time.Second):
+				t.Fatal("interrupted confirmation did not return")
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIFailedDaemonKeepsRegistration(t *testing.T) {
+	m := newLaunchctlFixture(t)
+	if err := os.Mkdir(m.f.config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(m.f.config, "config.json")
+	if err := os.WriteFile(config, []byte("invalid JSON"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+	launchdError(t, m.call(t.Context(), "start"), 1, "service_failed", "failed", "present")
+	launchdError(t, m.call(t.Context(), "status"), 1, "service_failed", "failed", "present")
+	if _, err := os.Stat(m.f.data); !os.IsNotExist(err) {
+		t.Fatalf("daemon startup passed invalid configuration: %v", err)
+	}
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+	if m.count("bootstrap") != 1 || m.count("kickstart") != 2 {
+		t.Fatalf("startup recovery changed registration or retried: %q", m.commands)
+	}
+}

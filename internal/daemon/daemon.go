@@ -24,6 +24,8 @@ const (
 type Config struct {
 	DataDir    string
 	RuntimeDir string
+	// ServiceID identifies a launchd definition for the local readiness proof.
+	ServiceID string
 	// OnReady is called after the database and protected socket are ready.
 	OnReady func(context.Context) error
 }
@@ -91,10 +93,10 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 			return err
 		}
 	}
-	return serve(ctx, listener, local, cfg.DataDir)
+	return serve(ctx, listener, local, cfg)
 }
 
-func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Local, dataDir string) error {
+func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Local, cfg Config) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var requests sync.WaitGroup
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
@@ -119,7 +121,7 @@ func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Loca
 		}
 		requests.Go(func() {
 			defer func() { <-slots }()
-			handle(ctx, conn, local, dataDir)
+			handle(ctx, conn, local, cfg)
 		})
 	}
 }

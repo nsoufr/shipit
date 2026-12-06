@@ -57,11 +57,12 @@ func systemctl(ctx context.Context, op managerCommand) *exec.Cmd {
 type limitedOutput struct {
 	buffer   bytes.Buffer
 	overflow bool
+	limit    int
 }
 
 func (b *limitedOutput) Write(p []byte) (int, error) {
-	// Drain excess output without retaining it or sending SIGPIPE to systemctl.
-	keep := min(len(p), outputLimit-b.buffer.Len())
+	// Drain excess output without retaining it or sending SIGPIPE to the manager.
+	keep := min(len(p), b.limit-b.buffer.Len())
 	b.overflow = b.overflow || keep < len(p)
 	b.buffer.Write(p[:keep])
 	return len(p), nil
@@ -81,12 +82,16 @@ type managerStream struct {
 }
 
 func runManager(ctx context.Context, timeout time.Duration, op managerCommand, openPipe func() (*os.File, *os.File, error)) managerRun {
+	return runManagerCommand(ctx, timeout, outputLimit, func(call context.Context) *exec.Cmd { return systemctl(call, op) }, openPipe)
+}
+
+func runManagerCommand(ctx context.Context, timeout time.Duration, limit int, makeCommand func(context.Context) *exec.Cmd, openPipe func() (*os.File, *os.File, error)) managerRun {
 	if err := ctx.Err(); err != nil {
 		return managerRun{err: err}
 	}
 	call, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := systemctl(call, op)
+	cmd := makeCommand(call)
 	if !filepath.IsAbs(cmd.Path) {
 		return managerRun{err: ErrManagerUnavailable}
 	}
@@ -100,7 +105,7 @@ func runManager(ctx context.Context, timeout time.Duration, op managerCommand, o
 		}
 		defer reader.Close()
 		defer writer.Close()
-		streams[i] = managerStream{reader: reader, writer: writer, done: make(chan error, 1)}
+		streams[i] = managerStream{reader: reader, writer: writer, output: limitedOutput{limit: limit}, done: make(chan error, 1)}
 	}
 	cmd.Stdout, cmd.Stderr = streams[0].writer, streams[1].writer
 	if err := cmd.Start(); err != nil {
@@ -176,7 +181,10 @@ func commandRejected(err error) bool {
 }
 
 func (m manager) change(ctx context.Context, op managerCommand) (bool, error) {
-	result := runManager(ctx, jobTimeout, op, os.Pipe)
+	return managerChangeResult(runManager(ctx, jobTimeout, op, os.Pipe))
+}
+
+func managerChangeResult(result managerRun) (bool, error) {
 	if !result.dispatched {
 		return false, result.err
 	}

@@ -52,6 +52,11 @@ checks the path, cleanup leaves it in place.
 
 The Linux systemd unit uses a separate startup notification from the
 daemon process. See the [systemd readiness contract](systemd.md#readiness).
+The macOS launchd adapter uses a separate version 1
+`{"version":1,"method":"service.identity"}` request. A managed daemon returns
+`version`, `pid` and `id` after the data store and socket are ready.
+This retains the ordinary health contract for all clients. See the [launchd
+readiness contract](launchd.md#lifecycle-and-readiness).
 
 `daemon.Client{RuntimeDir: ...}.Health(ctx)` performs a typed compatibility
 and readiness check. Each connection carries a single request and response.

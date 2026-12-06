@@ -104,6 +104,10 @@ func unitDir(explicit, xdg string, homeDir func() (string, error)) (string, erro
 		}
 		path = strings.TrimSuffix(xdg, "/") + "/systemd/user"
 	}
+	return checkedUnitDir(path)
+}
+
+func checkedUnitDir(path string) (string, error) {
 	if !filepath.IsAbs(path) || path == "/" || path != filepath.Clean(path) ||
 		!utf8.ValidString(path) || strings.ContainsFunc(path, asciiControl) {
 		return "", ErrPath
@@ -151,6 +155,10 @@ func ownedUnitDirectory(path string, create bool) error {
 // readUnit returns nil content when the path is absent. It refuses altered
 // definitions and files that may be aliases or controlled by another user.
 func readUnit(path string) ([]byte, error) {
+	return readDefinition(path, readManagedUnit)
+}
+
+func readDefinition(path string, read func(*os.File) ([]byte, error)) ([]byte, error) {
 	if err := ownedUnitDirectory(filepath.Dir(path), false); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
@@ -168,10 +176,22 @@ func readUnit(path string) ([]byte, error) {
 	}
 	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
-	return readManagedUnit(file)
+	return read(file)
 }
 
 func readManagedUnit(file *os.File) ([]byte, error) {
+	data, err := readOwnedDefinitionData(file)
+	if err != nil {
+		return nil, err
+	}
+	header, body, _ := bytes.Cut(data, []byte("\n"))
+	if !bytes.Equal(header, bytes.TrimSuffix(managedHeader(body), []byte("\n"))) {
+		return nil, ErrConflict
+	}
+	return data, nil
+}
+
+func readOwnedDefinitionData(file *os.File) ([]byte, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return nil, errors.Join(ErrUnitFile, err)
@@ -184,8 +204,7 @@ func readManagedUnit(file *os.File) ([]byte, error) {
 	if err != nil {
 		return nil, errors.Join(ErrUnitFile, err)
 	}
-	header, body, _ := bytes.Cut(data, []byte("\n"))
-	if len(data) > maxUnit || !bytes.Equal(header, bytes.TrimSuffix(managedHeader(body), []byte("\n"))) {
+	if len(data) > maxUnit {
 		return nil, ErrConflict
 	}
 	return data, nil

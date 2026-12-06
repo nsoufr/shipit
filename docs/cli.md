@@ -41,7 +41,7 @@ the Unix socket. Use the same runtime directory for the daemon and its clients.
 Use separate runtime and data directories to isolate daemon instances. The
 [daemon documentation](daemon.md) describes path ownership and socket limits.
 
-## Linux user service
+## User service
 
 ```sh
 shipit service install
@@ -49,6 +49,8 @@ shipit service start
 shipit --json service status
 shipit service stop
 ```
+
+### Linux
 
 `install` publishes `shipit.service` in `$XDG_CONFIG_HOME/systemd/user`
 when `XDG_CONFIG_HOME` is absolute, or in `~/.config/systemd/user`.
@@ -66,6 +68,20 @@ reject those flags. Point ordinary clients at the same runtime directory.
 Use `start` to activate the service. The unit's install target is available
 for separate, explicit user-manager activation on login. Service
 lifecycle manages the daemon. Project execution is a separate operation.
+
+### macOS
+
+`install` publishes and registers `com.contribyard.shipit.plist` for the
+invoking user's Aqua session. It defaults to the local account's
+`~/Library/LaunchAgents` directory. An explicit `--unit-dir DIR` selects
+an isolated absolute directory. Use the same directory for all actions.
+Supply global configuration, data and runtime flags during installation.
+Start, stop and status use the saved definition. Point ordinary clients at
+the saved runtime directory.
+
+Use `start` to run the daemon and `stop` to leave the registration dormant.
+The default plist can be registered on later GUI logins with the process
+still stopped. See the [launchd lifecycle contract](launchd.md).
 
 Successful commands report `action`, `unit` and `status`. Status values
 are `installed`, `running` and `stopped`. A JSON error includes a

@@ -47,7 +47,8 @@ func TestUnitDirectorySelection(t *testing.T) {
 	}
 	_, err := unitDir("", "", func() (string, error) { return "", fs.ErrNotExist })
 	assertError(t, err, ErrPath)
-	assertError(t, Available("darwin"), ErrUnsupported)
+	assertError(t, Available("freebsd"), ErrUnsupported)
+	must(t, Available("darwin"))
 	must(t, Available("linux"))
 }
 

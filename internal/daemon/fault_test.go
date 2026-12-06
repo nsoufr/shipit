@@ -327,7 +327,7 @@ func TestClientWriteFailure(t *testing.T) {
 	client, peer := net.Pipe()
 	defer client.Close()
 	check(t, peer.Close())
-	_, err := exchangeHealth(client)
+	_, err := exchangeProbe[Health](client, "health")
 	wantError(t, err, io.ErrClosedPipe)
 }
 

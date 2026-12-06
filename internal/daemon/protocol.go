@@ -9,6 +9,8 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/contribyard/shipit/internal/tracking"
@@ -17,6 +19,7 @@ import (
 const (
 	protocolVersion = 1
 	maxFrame        = 4096
+	identityMethod  = "service.identity"
 )
 
 var (
@@ -35,6 +38,19 @@ type Health struct {
 	Status  string `json:"status"`
 }
 
+// Identity ties a fresh connection to a ready, managed daemon instance.
+type Identity struct {
+	Version int    `json:"version"`
+	PID     int    `json:"pid"`
+	ID      string `json:"id"`
+}
+
+func ValidServiceIdentity(id string) bool {
+	return len(id) == 64 && !strings.ContainsFunc(id, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	})
+}
+
 type request struct {
 	Version int            `json:"version"`
 	Method  string         `json:"method"`
@@ -50,23 +66,45 @@ type response struct {
 
 // Health checks protocol compatibility and that the daemon is accepting calls.
 func (c Client) Health(ctx context.Context) (Health, error) {
-	if err := ctx.Err(); err != nil {
-		return Health{}, err
-	}
-	path, err := c.checkedSocketPath()
+	reply, err := probe[Health](ctx, c, "health")
 	if err != nil {
 		return Health{}, err
 	}
-	reply, err := callHealth(ctx, path)
+	if reply.Version != protocolVersion || reply.Status != "ready" {
+		return Health{}, ErrProtocol
+	}
+	return reply, nil
+}
+
+// ServiceIdentity checks the managed daemon on a fresh socket connection.
+func (c Client) ServiceIdentity(ctx context.Context) (Identity, error) {
+	reply, err := probe[Identity](ctx, c, identityMethod)
+	if err != nil {
+		return Identity{}, err
+	}
+	if reply.Version != protocolVersion || reply.PID <= 1 || !ValidServiceIdentity(reply.ID) {
+		return Identity{}, ErrProtocol
+	}
+	return reply, nil
+}
+
+func probe[T any](ctx context.Context, c Client, method string) (T, error) {
+	var zero T
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	path, err := c.checkedSocketPath()
+	if err != nil {
+		return zero, err
+	}
+	reply, err := callProbe[T](ctx, path, method)
 	switch {
 	case ctx.Err() != nil:
-		return Health{}, ctx.Err()
+		return zero, ctx.Err()
 	case errors.Is(err, ErrProtocol):
-		return Health{}, ErrProtocol
+		return zero, ErrProtocol
 	case err != nil:
-		return Health{}, errors.Join(ErrUnavailable, err)
-	case reply.Version != protocolVersion || reply.Status != "ready":
-		return Health{}, ErrProtocol
+		return zero, errors.Join(ErrUnavailable, err)
 	}
 	return reply, nil
 }
@@ -95,38 +133,40 @@ func clientSocket(path, dir string) (fs.FileInfo, error) {
 	return socketInfo(path)
 }
 
-func callHealth(ctx context.Context, path string) (Health, error) {
+func callProbe[T any](ctx context.Context, path, method string) (T, error) {
 	dialer := net.Dialer{Timeout: ioTimeout}
 	conn, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
-		return Health{}, err
+		var zero T
+		return zero, err
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
-	return exchangeHealth(conn)
+	return exchangeProbe[T](conn, method)
 }
 
-func exchangeHealth(conn io.ReadWriter) (Health, error) {
-	if err := writeFrame(conn, request{Version: protocolVersion, Method: "health"}); err != nil {
-		return Health{}, err
+func exchangeProbe[T any](conn io.ReadWriter, method string) (T, error) {
+	var reply T
+	if err := writeFrame(conn, request{Version: protocolVersion, Method: method}); err != nil {
+		return reply, err
 	}
 	frame, err := readFrame(conn)
 	switch {
 	case errors.Is(err, bufio.ErrBufferFull), errors.Is(err, io.EOF) && len(frame) != 0:
-		return Health{}, ErrProtocol
+		return reply, ErrProtocol
 	case err != nil:
-		return Health{}, err
+		return reply, err
 	}
-	var reply Health
 	if json.Unmarshal(frame, &reply, json.RejectUnknownMembers(true)) != nil {
-		return Health{}, ErrProtocol
+		var zero T
+		return zero, ErrProtocol
 	}
 	return reply, nil
 }
 
-func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local, dataDir string) {
+func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local, cfg Config) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -140,14 +180,17 @@ func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local, data
 		reply.Error = codeRequestTooLarge
 	case err != nil || json.Unmarshal(frame, &r, json.RejectUnknownMembers(true)) != nil || r.Version <= 0 || r.Method == "":
 		reply.Error = codeInvalidRequest
-	case r.Method == "health" && r.Params != nil:
+	case (r.Method == "health" || r.Method == identityMethod) && r.Params != nil:
 		reply.Error = codeInvalidRequest
 	case r.Version != protocolVersion:
 		reply.Error = codeUnsupportedVersion
 	case r.Method == "health":
 		reply.Status = "ready"
+	case r.Method == identityMethod && cfg.ServiceID != "":
+		_ = writeFrame(conn, Identity{Version: protocolVersion, PID: os.Getpid(), ID: cfg.ServiceID})
+		return
 	case isArtifactMethod(r.Method):
-		serveArtifact(ctx, conn, reader, local, dataDir, r)
+		serveArtifact(ctx, conn, reader, local, cfg.DataDir, r)
 		return
 	default:
 		reply.Result, reply.Error = dispatchTracking(ctx, local, r)
