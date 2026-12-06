@@ -39,8 +39,8 @@ type Project struct {
 }
 
 type ProjectDraft struct {
-	Name        string
-	Description string
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 type Task struct {
@@ -66,18 +66,18 @@ type Task struct {
 
 // NewTask sets the original report and initial description to the same text.
 type NewTask struct {
-	Title          string
-	OriginalReport string
-	Priority       Priority
-	Labels         []string
+	Title          string   `json:"title"`
+	OriginalReport string   `json:"original_report"`
+	Priority       Priority `json:"priority"`
+	Labels         []string `json:"labels,omitzero"`
 }
 
 // TaskDraft supplies every editable field of an existing task.
 type TaskDraft struct {
-	Title       string
-	Description string
-	Priority    Priority
-	Labels      []string
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Priority    Priority `json:"priority"`
+	Labels      []string `json:"labels,omitzero"`
 }
 
 // AuditEvent identifies an accepted mutation without copying task or project text.

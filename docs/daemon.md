@@ -71,3 +71,74 @@ reports `ErrUnavailable` for a missing or unreachable daemon, `ErrUnsafePath`
 for an unsafe socket or path, and `ErrProtocol` when the peer's reply fails the
 version 1 health handshake. A caller cancellation or deadline during a call
 returns the corresponding context error.
+
+## Project and task API
+
+An in-process caller uses the context-aware project and task methods on
+`daemon.Client`. These methods take the same IDs, drafts, revisions and page
+requests as [local tracking](tracking.md). The daemon owns the open store
+and invokes the local tracking backend. Results belong to the caller,
+including the labels and items slices.
+
+Tracking uses the existing version 1 envelope and adds a `params` object.
+For example, this request lists the first 10 projects.
+
+```json
+{"version":1,"method":"project.list","params":{"limit":10}}
+```
+
+Use the exact method and parameter names below. A frame carries one JSON
+object terminated by a newline. Unknown or duplicate members, null
+parameters, invalid UTF-8 and malformed JSON are rejected. Omit optional
+parameters to use the local defaults. An update replaces all editable
+fields using those defaults for omitted optional fields.
+
+| Method | Required parameters | Optional parameters | Result |
+| --- | --- | --- | --- |
+| `project.create` | `project_id`, `name` | `description` | Project |
+| `project.get` | `project_id` | | Project |
+| `project.update` | `project_id`, `revision`, `name` | `description` | Project |
+| `project.list` | | `cursor`, `limit` | Project page |
+| `task.create` | `project_id`, `title` | `original_report`, `priority`, `labels` | Task |
+| `task.get` | `project_id`, `task_id` | | Task |
+| `task.update` | `project_id`, `task_id`, `revision`, `title` | `description`, `priority`, `labels` | Task |
+| `task.list` | `project_id` | `cursor`, `limit` | Task page |
+
+A successful tracking reply contains `version` and a typed `result` object.
+A page result includes the `items` array and the `next_cursor` string.
+An error reply contains `version` and the `error` code. Tracking requests
+are limited to 1 MiB and tracking responses to 4 MiB, both including the
+newline. A request larger than 4096 bytes must identify its tracking
+`method` within the first 4096 bytes. Put `version` and `method` before
+`params` to meet that requirement. The health frame limit remains 4096
+bytes. Use a smaller `limit` when a page exceeds the response budget. A
+single legacy record can itself exceed the budget. The daemon returns an
+explicit error when it cannot fit a result and never truncates data.
+
+| Additional code | Go error | Meaning |
+| --- | --- | --- |
+| `request_too_large` | `daemon.ErrRequestTooLarge` | The tracking request exceeds its frame limit. |
+| `response_too_large` | `daemon.ErrResponseTooLarge` | The result exceeds its frame limit. |
+| `invalid_input` | `tracking.ErrInvalid` | Local tracking rejected an ID, draft, revision or page request. |
+| `not_found` | `tracking.ErrNotFound` | The record is absent in the requested scope. |
+| `conflict` | `tracking.ErrConflict` | The project exists or the expected revision is stale. |
+| `corrupt_store` | `store.ErrCorrupt` | A persisted tracking record failed validation. |
+| `internal_error` | `daemon.ErrServer` | The operation or its response failed unexpectedly. |
+
+For tracking calls, the three health error codes map to
+`daemon.ErrInvalidRequest`, `daemon.ErrVersion`, and
+`daemon.ErrUnknownMethod`, respectively. The client also reports
+`daemon.ErrUnavailable`, `daemon.ErrUnsafePath`, and `daemon.ErrProtocol`
+for local transport and protocol failures.
+
+A failed dial or a write that did not send a complete request frame cannot
+dispatch a mutation. The daemon checks its own context before dispatch.
+When the complete mutation frame may have reached the daemon, a lost or
+invalid reply or caller cancellation can leave the outcome unknown.
+The client reports `daemon.ErrUncertainWrite` in that case, and also when
+a mutation receives `internal_error` or `response_too_large`. The
+underlying error remains available through `errors.Is`. The client
+attempts each operation once. After dispatch, disconnecting or canceling
+the caller does not guarantee rollback. Read the current records and
+revision to reconcile an uncertain write before deciding whether to
+submit another change.

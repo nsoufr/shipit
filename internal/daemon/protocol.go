@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"net"
 	"time"
+
+	"github.com/contribyard/shipit/internal/tracking"
 )
 
 const (
@@ -34,14 +36,16 @@ type Health struct {
 }
 
 type request struct {
-	Version int    `json:"version"`
-	Method  string `json:"method"`
+	Version int            `json:"version"`
+	Method  string         `json:"method"`
+	Params  jsontext.Value `json:"params,omitempty"`
 }
 
 type response struct {
-	Version int    `json:"version"`
-	Status  string `json:"status,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Version int       `json:"version"`
+	Status  string    `json:"status,omitempty"`
+	Error   errorCode `json:"error,omitempty"`
+	Result  any       `json:"result,omitempty"`
 }
 
 // Health checks protocol compatibility and that the daemon is accepting calls.
@@ -49,18 +53,9 @@ func (c Client) Health(ctx context.Context) (Health, error) {
 	if err := ctx.Err(); err != nil {
 		return Health{}, err
 	}
-	path, err := socketPath(c.RuntimeDir)
+	path, err := c.checkedSocketPath()
 	if err != nil {
 		return Health{}, err
-	}
-	info, err := clientSocket(path, c.RuntimeDir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return Health{}, ErrUnavailable
-	case err != nil:
-		return Health{}, err
-	case info.Mode().Perm() != 0600:
-		return Health{}, ErrUnsafePath
 	}
 	reply, err := callHealth(ctx, path)
 	switch {
@@ -74,6 +69,23 @@ func (c Client) Health(ctx context.Context) (Health, error) {
 		return Health{}, ErrProtocol
 	}
 	return reply, nil
+}
+
+func (c Client) checkedSocketPath() (string, error) {
+	path, err := socketPath(c.RuntimeDir)
+	if err != nil {
+		return "", err
+	}
+	info, err := clientSocket(path, c.RuntimeDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", ErrUnavailable
+	case err != nil:
+		return "", err
+	case info.Mode().Perm() != 0600:
+		return "", ErrUnsafePath
+	}
+	return path, nil
 }
 
 func clientSocket(path, dir string) (fs.FileInfo, error) {
@@ -114,23 +126,29 @@ func exchangeHealth(conn io.ReadWriter) (Health, error) {
 	return reply, nil
 }
 
-func handle(ctx context.Context, conn *net.UnixConn) {
+func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
-	frame, err := readFrame(conn)
+	frame, err := readRequestFrame(conn)
 	reply := response{Version: protocolVersion}
 	var r request
 	switch {
+	case errors.Is(err, ErrRequestTooLarge):
+		reply.Error = codeRequestTooLarge
 	case err != nil || json.Unmarshal(frame, &r, json.RejectUnknownMembers(true)) != nil || r.Version <= 0 || r.Method == "":
-		reply.Error = "invalid_request"
+		reply.Error = codeInvalidRequest
+	case r.Method == "health" && r.Params != nil:
+		reply.Error = codeInvalidRequest
 	case r.Version != protocolVersion:
-		reply.Error = "unsupported_version"
-	case r.Method != "health":
-		reply.Error = "unknown_method"
-	default:
+		reply.Error = codeUnsupportedVersion
+	case r.Method == "health":
 		reply.Status = "ready"
+	default:
+		reply.Result, reply.Error = dispatchTracking(ctx, local, r)
+		writeTrackingReply(conn, reply)
+		return
 	}
 	_ = writeFrame(conn, reply)
 }

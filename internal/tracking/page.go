@@ -17,15 +17,15 @@ const (
 // DefaultPageSize. An issued cursor can be reused with another valid limit
 // in the collection that issued it.
 type PageRequest struct {
-	Cursor string
-	Limit  int
+	Cursor string `json:"cursor"`
+	Limit  int    `json:"limit"`
 }
 
 // Page has a continuation cursor only when more records follow. Local lists
 // use ascending IDs or version numbers and read current records.
 type Page[T any] struct {
-	Items      []T
-	NextCursor string
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor"`
 }
 
 func (l *Local) ListProjects(request PageRequest) (Page[Project], error) {
