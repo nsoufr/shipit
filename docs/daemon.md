@@ -128,7 +128,7 @@ ID on create. A project page can include different project IDs.
 
 An error reply contains `version` and the `error` code. Tracking requests
 are limited to 1 MiB and tracking responses to 4 MiB, both including the
-newline. A request larger than 4096 bytes must identify its tracking
+newline. The inbox list reply limit is 8 MiB. A request larger than 4096 bytes must identify its tracking
 `method` within the first 4096 bytes. Put `version` and `method` before
 `params` to meet that requirement. The health frame limit remains 4096
 bytes. Use a smaller `limit` when a page exceeds the response budget. A
@@ -295,3 +295,47 @@ Filesystem ownership and permissions establish the same-user boundary.
 caller. An actor value is an audit label. The socket makes no separate
 human identity check. Reported workflow outcomes and PR observations
 carry no authority to create a human decision.
+
+## Inbox API
+
+The typed `daemon.Client` exposes `CreateInboxEntry`, `GetInboxEntry`,
+`ListInboxEntries`, `AcknowledgeInboxEntry`, and `ResolveInboxEntry`. The
+same private socket and daemon-owned local store serve every project,
+including projects configured with another tracking backend.
+
+| Method | Required parameters beyond `project_id` | Optional parameters |
+| --- | --- | --- |
+| `inbox.create` | `kind`, `message` | `provenance`, `task_id`, `action_hint`, `artifacts` |
+| `inbox.get` | `entry_id` | |
+| `inbox.list` | | `unread`, `unresolved`, `limit`, `cursor` |
+| `inbox.read` | `entry_id`, `revision`, `actor` | |
+| `inbox.resolve` | `entry_id`, `revision`, `actor`, `disposition` | `note` |
+
+An artifact reference contains `id` and a positive `version`. Each
+reference identifies a version of an artifact belonging to `task_id`.
+An entry result includes its `id`, `project_id`, immutable draft,
+`revision`, `created_at`, and `updated_at`. After an action has been
+recorded, its `read` or `resolution` receipt contains `actor`, `at`, and
+`revision`. A resolution also carries `disposition` and the supplied
+`note` when nonempty. Omit absent optional members. Inbox requests and
+results reject explicit nulls, including in nested members.
+
+Lists return an `items` array and a `next_cursor` string. The cursor
+binds the project and both filter flags. A filtered page can be short
+or empty and still return a cursor. All inbox frames use the usual
+tracking limits except `inbox.list`, which allows an 8 MiB reply
+including the newline. One row can hold 13,056 bytes of bounded text.
+With six-byte JSON escaping, both receipts, sixteen references with
+20-digit versions, and all fixed fields, a row can occupy 80,097 bytes.
+A full page with its cursor and envelope fits in 8,009,975 bytes.
+
+The client checks the entry scope and identity, the request's exact
+draft context on create, and receipt history on edits. Create starts
+at revision 1. An edit advances by one with the requested receipt, or
+can return the same revision on a documented no-op. A read replay
+retains the first reader even when the replay supplies a different
+actor. A resolution replay must echo the requested disposition, actor
+and note. All edits require the current expected revision. An invalid
+or lost result after dispatch can yield `daemon.ErrUncertainWrite`.
+The client makes one attempt. See [local inbox semantics](inbox.md)
+for history and [CLI recovery](cli.md#inbox) for reconciliation.

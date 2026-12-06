@@ -174,6 +174,10 @@ func humanResult(value any) string {
 		return formatProject(result)
 	case tracking.Task:
 		return formatTask(result)
+	case tracking.InboxEntry:
+		return formatInboxEntry(result)
+	case tracking.Page[tracking.InboxEntry]:
+		return formatPage(result, formatInboxEntry)
 	case tracking.Page[tracking.Project]:
 		return formatPage(result, formatProject)
 	case tracking.Page[tracking.Task]:
@@ -202,6 +206,37 @@ func humanResult(value any) string {
 	default: // The foreground daemon returns only after shutdown.
 		return "Daemon stopped\n"
 	}
+}
+
+func formatInboxEntry(entry tracking.InboxEntry) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "Inbox entry %s (project %s, revision %d)\n  Kind: %s\n  Message: %q\n  Created: %s\n  Updated: %s\n",
+		entry.ID, entry.ProjectID, entry.Revision, entry.Kind, entry.Message,
+		entry.CreatedAt.Format(time.RFC3339Nano), entry.UpdatedAt.Format(time.RFC3339Nano))
+	out.WriteString(formatProvenance(entry.Provenance))
+	if entry.TaskID != "" {
+		fmt.Fprintf(&out, "  Task: %s\n", entry.TaskID)
+	}
+	if entry.ActionHint != "" {
+		fmt.Fprintf(&out, "  Action hint: %q\n", entry.ActionHint)
+	}
+	for _, artifact := range entry.Artifacts {
+		fmt.Fprintf(&out, "  Artifact: %s (version %d)\n", artifact.ID, artifact.Version)
+	}
+	if entry.Read == nil {
+		out.WriteString("  Unread\n")
+	} else {
+		fmt.Fprintf(&out, "  Read by %q at %s (revision %d)\n", entry.Read.Actor,
+			entry.Read.At.Format(time.RFC3339Nano), entry.Read.Revision)
+	}
+	if entry.Resolution == nil {
+		out.WriteString("  Unresolved\n")
+	} else {
+		fmt.Fprintf(&out, "  Resolution: %s by %q at %s (revision %d)\n  Note: %q\n",
+			entry.Resolution.Disposition, entry.Resolution.Actor, entry.Resolution.At.Format(time.RFC3339Nano),
+			entry.Resolution.Revision, entry.Resolution.Note)
+	}
+	return out.String()
 }
 
 func formatProject(p tracking.Project) string {

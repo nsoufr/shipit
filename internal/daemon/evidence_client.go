@@ -131,7 +131,7 @@ func (c Client) writeArtifact(ctx context.Context, method string, params artifac
 		return tracking.ArtifactVersion{}, conn.uploadTransportError(ctx, reader, err, n == len(artifactCompletion))
 	}
 	_ = conn.SetReadDeadline(conn.progressDeadline())
-	return readTrackingResult(ctx, reader, params.matchesUpload, true)
+	return readTrackingResult(ctx, reader, method, params.matchesUpload, true)
 }
 
 func (c artifactSocket) uploadTransportError(ctx context.Context, reader *bufio.Reader, writeErr error, completionSent bool) error {
@@ -139,8 +139,8 @@ func (c artifactSocket) uploadTransportError(ctx context.Context, reader *bufio.
 		// A daemon that stops reading the body can still have a terminal
 		// rejection pending. A result cannot be trusted before completion.
 		_ = c.SetReadDeadline(c.progressDeadline())
-		if frame, err := readTrackingFrame(ctx, reader, false); err == nil {
-			if _, err := decodeTrackingReply(frame, false); err != nil && !errors.Is(err, ErrProtocol) {
+		if frame, err := readTrackingFrame(ctx, reader, maxTrackingResponse, false); err == nil {
+			if _, err := decodeTrackingReply(frame, "", false); err != nil && !errors.Is(err, ErrProtocol) {
 				return err
 			}
 		}
@@ -149,7 +149,7 @@ func (c artifactSocket) uploadTransportError(ctx context.Context, reader *bufio.
 }
 
 func readUploadReady(ctx context.Context, reader *bufio.Reader) error {
-	frame, err := readTrackingFrame(ctx, reader, false)
+	frame, err := readTrackingFrame(ctx, reader, maxTrackingResponse, false)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func readUploadReady(ctx context.Context, reader *bufio.Reader) error {
 		ready.Version == protocolVersion && ready.Status == uploadReady {
 		return nil
 	}
-	if _, err := decodeTrackingReply(frame, false); err != nil {
+	if _, err := decodeTrackingReply(frame, "", false); err != nil {
 		return err
 	}
 	return ErrProtocol
@@ -182,7 +182,7 @@ func (c Client) ExportArtifact(ctx context.Context, owner project.ID, task track
 		return tracking.ArtifactVersion{}, trackingTransportError(ctx, err, false)
 	}
 	_ = conn.SetReadDeadline(conn.progressDeadline())
-	result, err := readTrackingResult(ctx, reader, p.matchesVersion, false)
+	result, err := readTrackingResult(ctx, reader, artifactExport, p.matchesVersion, false)
 	if err != nil {
 		return tracking.ArtifactVersion{}, err
 	}

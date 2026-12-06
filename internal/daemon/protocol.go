@@ -197,7 +197,7 @@ func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local, cfg 
 		return
 	default:
 		reply.Result, reply.Error = dispatchTracking(ctx, local, r)
-		_ = writeTrackingReply(conn, reply)
+		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return
 	}
 	_ = writeFrame(conn, reply)

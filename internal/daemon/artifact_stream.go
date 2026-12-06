@@ -181,7 +181,7 @@ func serveArtifact(ctx context.Context, conn *net.UnixConn, reader *bufio.Reader
 	artifacts, err := tracking.OpenArtifacts(local, dataDir)
 	if err != nil {
 		reply.Result, reply.Error = resultOrError(nil, err)
-		_ = writeTrackingReply(conn, reply)
+		_ = writeTrackingReply(conn, reply, maxTrackingResponse)
 		return
 	}
 	switch req.Method {
@@ -195,10 +195,10 @@ func serveArtifact(ctx context.Context, conn *net.UnixConn, reader *bufio.Reader
 			return
 		}
 		reply.Result, reply.Error = serveArtifactUpload(ctx, link, reader, artifacts, req)
-		_ = writeTrackingReply(link, reply)
+		_ = writeTrackingReply(link, reply, maxTrackingResponse)
 	default:
 		reply.Result, reply.Error = dispatchArtifactMetadata(ctx, artifacts, req)
-		_ = writeTrackingReply(conn, reply)
+		_ = writeTrackingReply(conn, reply, maxTrackingResponse)
 	}
 }
 
@@ -230,7 +230,7 @@ func serveArtifactExport(ctx context.Context, conn artifactSocket, artifacts *tr
 	var p artifactVersionScope
 	if !decodeParams(req.Params, &p) {
 		reply.Error = codeInvalidRequest
-		_ = writeTrackingReply(conn, reply)
+		_ = writeTrackingReply(conn, reply, maxTrackingResponse)
 		return
 	}
 	version, err := artifacts.GetArtifactVersion(p.ProjectID, p.TaskID, p.ArtifactID, p.Version)
@@ -243,13 +243,13 @@ func serveArtifactExport(ctx context.Context, conn artifactSocket, artifacts *tr
 	}
 	if err != nil {
 		reply.Result, reply.Error = resultOrError(nil, err)
-		_ = writeTrackingReply(conn, reply)
+		_ = writeTrackingReply(conn, reply, maxTrackingResponse)
 		return
 	}
 	defer source.Close()
 
 	reply.Result = version
-	if err := writeTrackingReply(conn, reply); err != nil {
+	if err := writeTrackingReply(conn, reply, maxTrackingResponse); err != nil {
 		return
 	}
 	body := checkArtifactBody(ctx, source, ArtifactContent{version.Size, version.SHA256}, requireArtifactEOF)

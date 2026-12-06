@@ -98,7 +98,7 @@ func callTracking[P, R any](ctx context.Context, c Client, method string, params
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
-	return exchangeTracking(ctx, conn, frame, validResult, mutates)
+	return exchangeTracking(ctx, conn, frame, method, validResult, mutates)
 }
 
 func trackingRequest(method string, params any) ([]byte, error) {
@@ -127,7 +127,7 @@ func (c Client) dialTracking(ctx context.Context) (*net.UnixConn, error) {
 	return conn.(*net.UnixConn), nil
 }
 
-func exchangeTracking[R any](ctx context.Context, conn io.ReadWriter, frame []byte, validResult func(R) bool, mutates bool) (R, error) {
+func exchangeTracking[R any](ctx context.Context, conn io.ReadWriter, frame []byte, method string, validResult func(R) bool, mutates bool) (R, error) {
 	var zero R
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -137,11 +137,11 @@ func exchangeTracking[R any](ctx context.Context, conn io.ReadWriter, frame []by
 		// Only a complete frame, including its newline, can dispatch.
 		return zero, trackingTransportError(ctx, err, mutates && written == len(frame))
 	}
-	return readTrackingResult(ctx, bufio.NewReaderSize(conn, maxFrame), validResult, mutates)
+	return readTrackingResult(ctx, bufio.NewReaderSize(conn, maxFrame), method, validResult, mutates)
 }
 
-func readTrackingFrame(ctx context.Context, reader *bufio.Reader, uncertain bool) ([]byte, error) {
-	frame, err := readBoundedFrame(reader, maxTrackingResponse)
+func readTrackingFrame(ctx context.Context, reader *bufio.Reader, limit int, uncertain bool) ([]byte, error) {
+	frame, err := readBoundedFrame(reader, limit)
 	switch {
 	case errors.Is(err, bufio.ErrBufferFull), errors.Is(err, io.EOF) && len(frame) != 0:
 		return nil, trackingTransportError(ctx, ErrProtocol, uncertain)
@@ -157,14 +157,15 @@ type trackingReply struct {
 	Error   jsontext.Value `json:"error"`
 }
 
-func decodeTrackingReply(frame []byte, uncertain bool) (trackingReply, error) {
+func decodeTrackingReply(frame []byte, method string, uncertain bool) (trackingReply, error) {
 	var reply trackingReply
 	if json.Unmarshal(frame, &reply, json.RejectUnknownMembers(true)) != nil || reply.Version != protocolVersion {
 		return trackingReply{}, trackingOutcomeError(ErrProtocol, uncertain)
 	}
 	if reply.Error != nil {
 		var code errorCode
-		if reply.Result != nil || json.Unmarshal(reply.Error, &code) != nil || remoteErrors[code] == nil {
+		if reply.Result != nil || json.Unmarshal(reply.Error, &code) != nil || remoteErrors[code] == nil ||
+			isInboxMethod(method) && !inboxErrorAllowed(code, uncertain) {
 			return trackingReply{}, trackingOutcomeError(ErrProtocol, uncertain)
 		}
 		err := remoteErrors[code]
@@ -173,13 +174,13 @@ func decodeTrackingReply(frame []byte, uncertain bool) (trackingReply, error) {
 	return reply, nil
 }
 
-func readTrackingResult[R any](ctx context.Context, reader *bufio.Reader, validResult func(R) bool, uncertain bool) (R, error) {
+func readTrackingResult[R any](ctx context.Context, reader *bufio.Reader, method string, validResult func(R) bool, uncertain bool) (R, error) {
 	var zero R
-	frame, err := readTrackingFrame(ctx, reader, uncertain)
+	frame, err := readTrackingFrame(ctx, reader, trackingResponseLimit(method), uncertain)
 	if err != nil {
 		return zero, err
 	}
-	reply, err := decodeTrackingReply(frame, uncertain)
+	reply, err := decodeTrackingReply(frame, method, uncertain)
 	if err != nil {
 		return zero, err
 	}

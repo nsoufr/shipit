@@ -152,7 +152,7 @@ func trackingPrefix(prefix []byte) bool {
 				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
 				return true
 			default:
-				return false
+				return isInboxMethod(method.String())
 			}
 		}
 		if _, err := decoder.ReadValue(); err != nil {
@@ -201,8 +201,15 @@ func (b *frameBuffer) Write(p []byte) (int, error) {
 	return b.data.Write(p)
 }
 
-func writeTrackingReply(w io.Writer, reply response) error {
-	frame, err := marshalTrackingFrame(reply, maxTrackingResponse, ErrResponseTooLarge)
+func trackingResponseLimit(method string) int {
+	if method == inboxList {
+		return maxInboxListResponse
+	}
+	return maxTrackingResponse
+}
+
+func writeTrackingReply(w io.Writer, reply response, limit int) error {
+	frame, err := marshalTrackingFrame(reply, limit, ErrResponseTooLarge)
 	if err != nil {
 		code := codeInternal
 		if errors.Is(err, ErrResponseTooLarge) {
@@ -215,6 +222,9 @@ func writeTrackingReply(w io.Writer, reply response) error {
 }
 
 func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (any, errorCode) {
+	if isInboxMethod(req.Method) {
+		return dispatchInbox(ctx, local, req)
+	}
 	switch req.Method {
 	case projectCreate:
 		return track(ctx, req.Params, func(p createProjectDraft) (tracking.Project, error) {
@@ -333,6 +343,7 @@ var recordResultDecoders = json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodeArtifactResult),
 	json.UnmarshalFunc(decodeEvidenceProvenance),
 	json.UnmarshalFunc(decodeHumanDecision),
+	json.UnmarshalFunc(decodeInboxEntryResult),
 	json.UnmarshalFunc(decodeDecisionReceipt),
 	json.UnmarshalFunc(decodeRelationshipChange),
 	json.UnmarshalFunc(decodeRelationshipSnapshot),
@@ -345,6 +356,7 @@ var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodePageResult[tracking.Comment]),
 	json.UnmarshalFunc(decodePageResult[tracking.ArtifactVersion]),
 	json.UnmarshalFunc(decodePageResult[tracking.HumanDecision]),
+	json.UnmarshalFunc(decodePageResult[tracking.InboxEntry]),
 ))
 
 func decodeProjectResult(data []byte, project *tracking.Project) error {

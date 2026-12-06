@@ -405,13 +405,13 @@ func TestTrackingWriteFailureClassifiesCompleteFrame(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var wire bytes.Buffer
-	_, err := exchangeTracking(ctx, &wire, []byte("{}\n"), tracking.Project.Valid, true)
+	_, err := exchangeTracking(ctx, &wire, []byte("{}\n"), projectCreate, tracking.Project.Valid, true)
 	wantError(t, err, context.Canceled)
 	if wire.Len() != 0 || errors.Is(err, ErrUncertainWrite) {
 		t.Fatal("cancellation observed before sending dispatched a mutation")
 	}
 	for _, full := range []bool{false, true} {
-		_, err := exchangeTracking(t.Context(), writeFault{full: full}, []byte("{}\n"), tracking.Project.Valid, true)
+		_, err := exchangeTracking(t.Context(), writeFault{full: full}, []byte("{}\n"), projectCreate, tracking.Project.Valid, true)
 		wantError(t, err, ErrUnavailable)
 		if errors.Is(err, ErrUncertainWrite) != full {
 			t.Fatalf("full frame = %t, write error = %v", full, err)
@@ -440,7 +440,7 @@ func TestTrackingClientDoesNotDispatchToAnUnavailableSocket(t *testing.T) {
 
 func TestTrackingUnencodableReplyUsesInternalError(t *testing.T) {
 	var buffer bytes.Buffer
-	writeTrackingReply(&buffer, response{Version: protocolVersion, Result: make(chan int)})
+	writeTrackingReply(&buffer, response{Version: protocolVersion, Result: make(chan int)}, maxTrackingResponse)
 	if buffer.String() != `{"version":1,"error":"internal_error"}`+"\n" {
 		t.Fatalf("reply = %s", buffer.String())
 	}
@@ -452,7 +452,7 @@ func TestTrackingTaskReplyRequiresOriginalReport(t *testing.T) {
 		`"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"`
 	for _, suffix := range []string{"", `,"original_report":null`, `,"original_report":42`} {
 		wire := &replyWire{response: strings.NewReader(`{"version":1,"result":` + base + suffix + "}}\n")}
-		_, err := exchangeTracking(t.Context(), wire, []byte("{}\n"), tracking.Task.Valid, true)
+		_, err := exchangeTracking(t.Context(), wire, []byte("{}\n"), taskUpdate, tracking.Task.Valid, true)
 		wantError(t, err, ErrProtocol)
 		wantError(t, err, ErrUncertainWrite)
 	}
@@ -476,7 +476,7 @@ func TestTrackingReplyClassificationSurvivesCancellation(t *testing.T) {
 			for _, mutates := range []bool{false, true} {
 				ctx, cancel := context.WithCancel(t.Context())
 				wire := &replyWire{response: cancelOnRead{Reader: strings.NewReader(tc.frame), cancel: cancel}}
-				got, err := exchangeTracking(ctx, wire, []byte("{}\n"), tracking.Project.Valid, mutates)
+				got, err := exchangeTracking(ctx, wire, []byte("{}\n"), projectCreate, tracking.Project.Valid, mutates)
 				cancel()
 				uncertain := mutates && tc.want != tracking.ErrConflict
 				if got != (tracking.Project{}) || !errors.Is(err, tc.want) || errors.Is(err, ErrUncertainWrite) != uncertain {

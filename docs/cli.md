@@ -130,6 +130,57 @@ and accepts 1 through 100. Use the returned `next_cursor` value as
 `--cursor` for the next page. An empty value marks the last page.
 Use the JSON value to pass arbitrary cursor text unchanged.
 
+## Inbox
+
+All inbox commands use `--project-id ID`, `--repo DIR`, or the current
+Git worktree for scope. The inbox is available from the local daemon
+for any registered project, including projects configured for Todoist.
+
+| Command | Arguments beyond project scope |
+| --- | --- |
+| `inbox create` | `--kind KIND --message TEXT`, optional `--task-id ID`, `--action-hint TEXT`, provenance and repeated `--artifact ID:VERSION` |
+| `inbox get` | `--entry-id ID` |
+| `inbox list` | Optional `--unread`, `--unresolved`, `--limit N` and `--cursor CURSOR` |
+| `inbox read` | `--entry-id ID --revision N --actor LABEL` |
+| `inbox resolve` | `--entry-id ID --revision N --actor LABEL --disposition acknowledged\|dismissed`, optional `--note TEXT` |
+
+Inbox IDs are 32 lowercase hexadecimal characters. Kinds are `decision`,
+`shaping_handoff`, `findings`, `interrupted_run`, `integration_failure`,
+`missed_tad`, `defect` and `notification`. Supply `--source`, `--author`
+and `--reference` for provenance as in task evidence commands.
+Each `--artifact` value pins an exact committed version of an artifact
+on the entry's `--task-id`. The same artifact can appear at distinct
+versions. See [local inbox](inbox.md) for input bounds.
+
+Get and list leave both receipts untouched. Filters combine when both are
+enabled. Pages contain up to the requested limit, which defaults to 50
+and accepts 1 through 100. Pass the JSON `next_cursor` back unchanged with
+the same project and filters. Keep going until the cursor is empty, even
+when a filtered page has no entries.
+
+Use the current inbox revision for each action, including replays.
+An accepted read records the first reader. A read replay at the current
+revision returns that original actor and time. An accepted resolution
+records a disposition. Repeat the exact actor, disposition and note at
+the current revision to retrieve the same resolution. To find the
+current revision after a conflict, use `inbox get`. Read and resolution
+remain independent. Recording a disposition leaves the task's workflow
+and authorization unchanged. The action hint is display text.
+
+After `uncertain_write` or a result output failure, reconcile a read or
+resolution with `inbox get` before submitting another operation. After an
+uncertain create, list the project's inbox and compare the message,
+provenance and pinned references. Each successful creation gets a new
+ID, so a second create can duplicate an entry that already committed.
+
+```sh
+shipit --json inbox create --kind decision --message "Review the implementation plan"
+shipit --json inbox list --unresolved --unread
+shipit --json inbox get --entry-id "$entry"
+shipit --json inbox read --entry-id "$entry" --revision 1 --actor "Reviewer"
+shipit --json inbox resolve --entry-id "$entry" --revision 2 --actor "Reviewer" --disposition acknowledged
+```
+
 ## Output and exit codes
 
 Command results go to stdout and errors go to stderr. Human results quote

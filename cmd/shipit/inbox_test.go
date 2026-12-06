@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -10,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -251,4 +255,86 @@ func TestInboxCLIArgumentsWithoutDaemon(t *testing.T) {
 	}
 	jsonError(t, f.call(t, "--json", "inbox", "get", "--entry-id", entry, "--project-id", owner), 3, "unavailable")
 	jsonError(t, f.call(t, "--json", "inbox", "list", "--repo", f.root), 1, "project_discovery")
+	overfull := []string{"--json", "inbox", "create", "--project-id", owner, "--kind", "notification", "--message", "Message", "--task-id", entry}
+	for range tracking.MaxInboxArtifactRefs + 1 {
+		overfull = append(overfull, "--artifact", entry+":1")
+	}
+	jsonError(t, f.call(t, overfull...), 2, "invalid_arguments")
+	if err := os.Mkdir(f.config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.config, "config.json"), []byte("not JSON"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	jsonError(t, f.call(t, "--json", "inbox", "list", "--project-id", owner), 1, "configuration_error")
+}
+
+func TestInboxCLITransportOutcomes(t *testing.T) {
+	f := newCLIFixture(t)
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
+	owner := strings.Repeat("a", 64)
+	successJSON[tracking.Project](t, f, "project", "create", "--project-id", owner, "--name", "Inbox")
+	entry := successJSON[tracking.InboxEntry](t, f, "inbox", "create", "--project-id", owner,
+		"--kind", "notification", "--message", "Review")
+	scope := []string{"--project-id", owner, "--entry-id", string(entry.ID)}
+	read := append([]string{"inbox", "read", "--revision", "1", "--actor", "Reader"}, scope...)
+	get := append([]string{"inbox", "get"}, scope...)
+
+	cmd := f.command(t, append([]string{"--json"}, read...)...)
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = closedReaderPipe(t), &stderr
+	jsonError(t, cliResult{code: startPipeCommand(t, cmd)(), errOut: stderr.String()}, 1, "output_error")
+	afterRead := successJSON[tracking.InboxEntry](t, f, get...)
+	if afterRead.Read == nil || afterRead.Read.Actor != "Reader" || afterRead.Revision != 2 {
+		t.Fatalf("output failure lost committed read: %+v", afterRead)
+	}
+
+	for _, tc := range []struct {
+		name, method, code string
+		args               []string
+		exit               int
+	}{
+		{"mutates", "inbox.resolve", "uncertain_write", append([]string{"inbox", "resolve", "--revision", "2", "--actor", "Resolver",
+			"--disposition", "acknowledged"}, scope...), 7},
+		{"read-only", "inbox.get", "canceled", get, 130},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy, listener := f.withPeer(t, tc.name)
+			dispatched := make(chan struct{})
+			await := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
+				if req.Method != tc.method {
+					return fmt.Errorf("unexpected method %s", req.Method)
+				}
+				if _, err := forwardFrame(f.run, req); err != nil {
+					return err
+				}
+				close(dispatched)
+				var byteReceived [1]byte
+				if n, err := conn.Read(byteReceived[:]); n != 0 || !errors.Is(err, io.EOF) {
+					return fmt.Errorf("client did not close on cancellation: %d bytes, %w", n, err)
+				}
+				return nil
+			})
+			var stdout, stderr bytes.Buffer
+			cmd := proxy.command(t, append([]string{"--json"}, tc.args...)...)
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			wait := startPipeCommand(t, cmd)
+			select {
+			case <-dispatched:
+			case <-time.After(5 * time.Second):
+				t.Fatal("inbox command did not dispatch")
+			}
+			if err := cmd.Process.Signal(os.Interrupt); err != nil {
+				t.Fatal(err)
+			}
+			jsonError(t, cliResult{code: wait(), out: stdout.String(), errOut: stderr.String()}, tc.exit, tc.code)
+			await()
+		})
+	}
+	if got := successJSON[tracking.InboxEntry](t, f, get...); got.Resolution == nil ||
+		got.Resolution.Actor != "Resolver" || got.Resolution.Disposition != tracking.InboxAcknowledged ||
+		!reflect.DeepEqual(got.Read, afterRead.Read) || got.Revision != 3 {
+		t.Fatalf("canceled resolve lost committed result: %+v", got)
+	}
 }

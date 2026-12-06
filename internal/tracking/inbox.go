@@ -14,7 +14,8 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
-const maxInboxArtifactRefs = 16
+// MaxInboxArtifactRefs is the maximum number of pinned versions on one entry.
+const MaxInboxArtifactRefs = 16
 
 // InboxID is a stable 128-bit identifier within a project.
 type InboxID string
@@ -103,14 +104,32 @@ type InboxFilter struct {
 	Unresolved bool `json:"unresolved"`
 }
 
+// Matches reports whether an entry belongs in this filtered view.
+func (f InboxFilter) Matches(entry InboxEntry) bool {
+	return (!f.Unread || entry.Read == nil) && (!f.Unresolved || entry.Resolution == nil)
+}
+
+func inboxCursorScope(owner project.ID, filter InboxFilter) string {
+	return inboxNamespace(owner) + "." + strconv.FormatBool(filter.Unread) + "." + strconv.FormatBool(filter.Unresolved)
+}
+
+// InboxPageBounds validates the scoped cursor and applies the default limit.
+func InboxPageBounds(owner project.ID, filter InboxFilter, request PageRequest) (InboxID, int, error) {
+	if !owner.Valid() {
+		return "", 0, ErrInvalid
+	}
+	key, limit, err := pageBounds(inboxCursorScope(owner, filter), request, validID)
+	return InboxID(key), limit, err
+}
+
 // CreateInboxEntry records immutable context with a new project-scoped ID.
 func (l *Local) CreateInboxEntry(owner project.ID, draft InboxDraft) (InboxEntry, error) {
-	if len(draft.Artifacts) > maxInboxArtifactRefs {
+	if len(draft.Artifacts) > MaxInboxArtifactRefs {
 		return InboxEntry{}, ErrInvalid
 	}
 	draft.Artifacts = append([]InboxArtifactRef(nil), draft.Artifacts...)
 	draft.Provenance = draft.Provenance.Normalized()
-	if !draft.valid() {
+	if !draft.Valid() {
 		return InboxEntry{}, ErrInvalid
 	}
 	conditions, err := l.inboxSubjectConditions(owner, draft)
@@ -140,12 +159,8 @@ func (l *Local) GetInboxEntry(owner project.ID, id InboxID) (InboxEntry, error) 
 // empty page. Keep paging until NextCursor is empty. Limits may change
 // between pages, but the project and filter must match.
 func (l *Local) ListInboxEntries(owner project.ID, filter InboxFilter, request PageRequest) (Page[InboxEntry], error) {
-	if !owner.Valid() {
-		return Page[InboxEntry]{}, ErrInvalid
-	}
 	namespace := inboxNamespace(owner)
-	scope := namespace + "." + strconv.FormatBool(filter.Unread) + "." + strconv.FormatBool(filter.Unresolved)
-	after, limit, err := pageBounds(scope, request, validID)
+	after, limit, err := InboxPageBounds(owner, filter, request)
 	if err != nil {
 		return Page[InboxEntry]{}, err
 	}
@@ -153,7 +168,7 @@ func (l *Local) ListInboxEntries(owner project.ID, filter InboxFilter, request P
 	if filter == (InboxFilter{}) {
 		scanLimit = limit + 1
 	}
-	rows, err := l.db.Scan(namespace, after, scanLimit)
+	rows, err := l.db.Scan(namespace, string(after), scanLimit)
 	if err != nil {
 		return Page[InboxEntry]{}, err
 	}
@@ -172,9 +187,9 @@ func (l *Local) ListInboxEntries(owner project.ID, filter InboxFilter, request P
 		if _, err := l.inboxTaskConditions(owner, entry.InboxDraft); err != nil {
 			return Page[InboxEntry]{}, inboxReferenceError(err)
 		}
-		matches := (!filter.Unread || entry.Read == nil) && (!filter.Unresolved || entry.Resolution == nil)
+		matches := filter.Matches(entry)
 		if i == MaxPageSize || matches && len(page.Items) == limit {
-			page.NextCursor = scope + ":" + rows[i-1].Key
+			page.NextCursor = inboxCursorScope(owner, filter) + ":" + rows[i-1].Key
 			break
 		}
 		if matches {
@@ -187,7 +202,7 @@ func (l *Local) ListInboxEntries(owner project.ID, filter InboxFilter, request P
 // AcknowledgeInboxEntry records the first read at the expected revision.
 // Repeating it at the current revision preserves the original reader and time.
 func (l *Local) AcknowledgeInboxEntry(owner project.ID, id InboxID, expectedRevision uint64, actor string) (InboxEntry, error) {
-	if !validInboxText(actor, 256, true) {
+	if !ValidInboxActor(actor) {
 		return InboxEntry{}, ErrInvalid
 	}
 	return l.updateInbox(owner, id, expectedRevision, actor, nil)
@@ -197,7 +212,7 @@ func (l *Local) AcknowledgeInboxEntry(owner project.ID, id InboxID, expectedRevi
 // the same input at the current revision is a no-op. A different disposition
 // input conflicts, and inbox resolution leaves task authorization independent.
 func (l *Local) ResolveInboxEntry(owner project.ID, id InboxID, expectedRevision uint64, resolution InboxResolutionInput) (InboxEntry, error) {
-	if !resolution.valid() {
+	if !resolution.Valid() {
 		return InboxEntry{}, ErrInvalid
 	}
 	return l.updateInbox(owner, id, expectedRevision, resolution.Actor, &resolution)
@@ -338,9 +353,18 @@ var inboxDecodeOptions = jsonv2.JoinOptions(
 )
 
 func decodeInboxEntry(namespace, key string, value []byte) (InboxEntry, error) {
+	entry, err := DecodeInboxEntry(value)
+	if err != nil || string(entry.ID) != key || inboxNamespace(entry.ProjectID) != namespace {
+		return InboxEntry{}, store.ErrCorrupt
+	}
+	return entry, nil
+}
+
+// DecodeInboxEntry validates an inbox JSON record, including lossless times
+// and consistent action history. The caller checks the expected scope and ID.
+func DecodeInboxEntry(value []byte) (InboxEntry, error) {
 	var entry InboxEntry
-	if jsonv2.Unmarshal(value, &entry, inboxDecodeOptions) != nil ||
-		string(entry.ID) != key || inboxNamespace(entry.ProjectID) != namespace || !entry.valid() {
+	if jsonv2.Unmarshal(value, &entry, inboxDecodeOptions) != nil || !entry.valid() {
 		return InboxEntry{}, store.ErrCorrupt
 	}
 	return entry, nil
@@ -362,12 +386,13 @@ func unmarshalInboxTime(value []byte, at *time.Time) error {
 	return jsonv2.Unmarshal(value, at)
 }
 
-func (draft InboxDraft) valid() bool {
+// Valid reports whether a draft with normalized provenance satisfies the inbox schema.
+func (draft InboxDraft) Valid() bool {
 	if !draft.Kind.valid() || !validInboxText(draft.Message, 8192, true) ||
 		!validInboxText(draft.ActionHint, 1024, false) || !draft.Provenance.Valid() ||
 		len(draft.Provenance.Reference) > 1024 || len(draft.Provenance.Author) > 256 ||
 		(draft.TaskID == "" && len(draft.Artifacts) != 0) ||
-		(draft.TaskID != "" && !draft.TaskID.Valid()) || len(draft.Artifacts) > maxInboxArtifactRefs {
+		(draft.TaskID != "" && !draft.TaskID.Valid()) || len(draft.Artifacts) > MaxInboxArtifactRefs {
 		return false
 	}
 	for i, ref := range draft.Artifacts {
@@ -388,10 +413,16 @@ func (kind InboxKind) valid() bool {
 	}
 }
 
-func (resolution InboxResolutionInput) valid() bool {
-	return validInboxText(resolution.Actor, 256, true) &&
+// Valid reports whether a resolution input can be recorded on an entry.
+func (resolution InboxResolutionInput) Valid() bool {
+	return ValidInboxActor(resolution.Actor) &&
 		(resolution.Disposition == InboxAcknowledged || resolution.Disposition == InboxDismissed) &&
 		validInboxText(resolution.Note, 2048, false)
+}
+
+// ValidInboxActor checks a caller-supplied audit label.
+func ValidInboxActor(actor string) bool {
+	return validInboxText(actor, 256, true)
 }
 
 func validInboxText(value string, limit int, required bool) bool {
@@ -403,7 +434,7 @@ func validInboxTime(at time.Time) bool {
 }
 
 func (entry InboxEntry) valid() bool {
-	if !entry.ID.Valid() || !entry.ProjectID.Valid() || !entry.InboxDraft.valid() ||
+	if !entry.ID.Valid() || !entry.ProjectID.Valid() || !entry.InboxDraft.Valid() ||
 		!validInboxTime(entry.CreatedAt) || !validInboxTime(entry.UpdatedAt) {
 		return false
 	}
@@ -412,14 +443,14 @@ func (entry InboxEntry) valid() bool {
 	times := [4]time.Time{1: entry.CreatedAt}
 	revision := uint64(1)
 	if read := entry.Read; read != nil {
-		if read.Revision < 2 || read.Revision > 3 || !validInboxText(read.Actor, 256, true) {
+		if read.Revision < 2 || read.Revision > 3 || !ValidInboxActor(read.Actor) {
 			return false
 		}
 		times[read.Revision] = read.At
 		revision++
 	}
 	if resolution := entry.Resolution; resolution != nil {
-		if resolution.Revision < 2 || resolution.Revision > 3 || !resolution.InboxResolutionInput.valid() {
+		if resolution.Revision < 2 || resolution.Revision > 3 || !resolution.InboxResolutionInput.Valid() {
 			return false
 		}
 		times[resolution.Revision] = resolution.At

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -38,35 +37,41 @@ func TestInboxWireRequestsRejectMalformedMetadata(t *testing.T) {
 	_, err := c.CreateProject(t.Context(), projectOne, tracking.ProjectDraft{Name: "Inbox"})
 	check(t, err)
 	create := `,"kind":"notification","message":"Fixture"`
-	for _, tc := range []struct{ method, fields, code string }{
-		{"create", create + `,"extra":true`, "invalid_request"},
-		{"create", create + `,"message":"alternate"`, "invalid_request"},
-		{"create", create + `,"Message":"alternate"`, "invalid_request"},
-		{"create", create + `,"provenance":{"source":"unknown","author":null}`, "invalid_request"},
-		{"create", create + `,"provenance":{"source":"unknown","source":"human"}`, "invalid_request"},
-		{"create", create + `,"artifacts":[null]`, "invalid_request"},
-		{"create", create + `,"artifacts":[{"id":"irrelevant","version":null}]`, "invalid_request"},
-		{"create", create + `,"artifacts":[{"id":"irrelevant","version":1,"future":true}]`, "invalid_request"},
-		{"create", create + `,"task_id":null`, "invalid_request"},
-		{"create", create + `,"action_hint":"\uD800"`, "invalid_request"},
-		{"create", create + `,"action_hint":"` + "\xff" + `"`, "invalid_request"},
-		{"create", create + `,"action_hint":"` + strings.Repeat("a", maxTrackingRequest) + `"`, "request_too_large"},
-		{"create", `,"kind":"notify","message":"Fixture"`, "invalid_input"},
-		{"get", `,"entry_id":0`, "invalid_request"},
-		{"list", `,"unread":"true"`, "invalid_request"},
-		{"list", `,"cursor":null`, "invalid_request"},
-		{"list", `,"limit":101`, "invalid_input"},
-		{"read", `,"revision":-1`, "invalid_request"},
-		{"resolve", `,"note":null`, "invalid_request"},
-		{"resolve", `,"disposition":"approved"`, "invalid_input"},
+	for _, tc := range []struct{ name, method, fields, code string }{
+		{"unknown draft member", "create", create + `,"extra":true`, "invalid_request"},
+		{"duplicate message", "create", create + `,"message":"alternate"`, "invalid_request"},
+		{"case variant message", "create", create + `,"Message":"alternate"`, "invalid_request"},
+		{"null provenance author", "create", create + `,"provenance":{"source":"unknown","author":null}`, "invalid_request"},
+		{"duplicate source", "create", create + `,"provenance":{"source":"unknown","source":"human"}`, "invalid_request"},
+		{"null artifact", "create", create + `,"artifacts":[null]`, "invalid_request"},
+		{"null artifact version", "create", create + `,"artifacts":[{"id":"irrelevant","version":null}]`, "invalid_request"},
+		{"unknown artifact member", "create", create + `,"artifacts":[{"id":"irrelevant","version":1,"future":true}]`, "invalid_request"},
+		{"null task ID", "create", create + `,"task_id":null`, "invalid_request"},
+		{"invalid Unicode escape", "create", create + `,"action_hint":"\uD800"`, "invalid_request"},
+		{"invalid UTF-8", "create", create + `,"action_hint":"` + "\xff" + `"`, "invalid_request"},
+		{"oversized confirmed inbox frame", "create", create + `,"action_hint":"` + strings.Repeat("a", maxTrackingRequest) + `"`, "request_too_large"},
+		{"invalid kind", "create", `,"kind":"notify","message":"Fixture"`, "invalid_input"},
+		{"numeric ID", "get", `,"entry_id":0`, "invalid_request"},
+		{"string filter", "list", `,"unread":"true"`, "invalid_request"},
+		{"null cursor", "list", `,"cursor":null`, "invalid_request"},
+		{"out-of-range limit", "list", `,"limit":101`, "invalid_input"},
+		{"negative revision", "read", `,"revision":-1`, "invalid_request"},
+		{"null note", "resolve", `,"note":null`, "invalid_request"},
+		{"invalid disposition", "resolve", `,"disposition":"approved"`, "invalid_input"},
 	} {
-		t.Run(tc.method+"/"+tc.code+"/"+strconv.Itoa(len(tc.fields)), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			wire := fmt.Sprintf("{\"version\":1,\"method\":\"inbox.%s\",\"params\":{\"project_id\":%q%s}}\n", tc.method, projectOne, tc.fields)
 			want := fmt.Sprintf("{\"version\":1,\"error\":%q}\n", tc.code)
 			if reply := rawTracking(t, cfg, wire); string(reply) != want {
 				t.Fatalf("reply = %.500s, want %s", reply, want)
 			}
 		})
+	}
+	for _, payload := range []string{"", `,"params":null`, `,"params":[]`} {
+		wire := `{"version":1,"method":"inbox.create"` + payload + "}\n"
+		if reply := rawTracking(t, cfg, wire); string(reply) != `{"version":1,"error":"invalid_request"}`+"\n" {
+			t.Fatalf("malformed envelope %q got %q", wire, reply)
+		}
 	}
 	page, err := c.ListInboxEntries(t.Context(), projectOne, tracking.InboxFilter{}, tracking.PageRequest{})
 	check(t, err)
@@ -363,7 +368,7 @@ func TestInboxMaximumEscapedPage(t *testing.T) {
 	actor := strings.Repeat("\x04", 256)
 	resolution := tracking.InboxResolutionInput{Actor: actor, Disposition: tracking.InboxAcknowledged, Note: strings.Repeat("\x05", 2048)}
 	want := make(map[tracking.InboxID]tracking.InboxEntry)
-	for range tracking.MaxPageSize {
+	for range tracking.MaxPageSize + 1 {
 		entry, err := c.CreateInboxEntry(t.Context(), projectOne, draft)
 		check(t, err)
 		_, err = c.AcknowledgeInboxEntry(t.Context(), projectOne, entry.ID, 1, actor)
@@ -374,13 +379,30 @@ func TestInboxMaximumEscapedPage(t *testing.T) {
 	}
 	page, err := c.ListInboxEntries(t.Context(), projectOne, tracking.InboxFilter{}, tracking.PageRequest{Limit: tracking.MaxPageSize})
 	check(t, err)
-	if len(page.Items) != tracking.MaxPageSize || page.NextCursor != "" {
+	if len(page.Items) != tracking.MaxPageSize || page.NextCursor == "" {
 		t.Fatalf("maximum page has %d rows and cursor %q", len(page.Items), page.NextCursor)
 	}
 	for _, entry := range page.Items {
 		if !reflect.DeepEqual(entry, want[entry.ID]) {
 			t.Fatalf("maximum page altered row %s", entry.ID)
 		}
+	}
+	last, err := c.ListInboxEntries(t.Context(), projectOne, tracking.InboxFilter{}, tracking.PageRequest{Limit: 1, Cursor: page.NextCursor})
+	check(t, err)
+	if len(last.Items) != 1 || last.NextCursor != "" || last.Items[0].ID <= page.Items[len(page.Items)-1].ID ||
+		!reflect.DeepEqual(last.Items[0], want[last.Items[0].ID]) {
+		t.Fatalf("missing final entry after maximum page: %d entries, cursor %q", len(last.Items), last.NextCursor)
+	}
+	filter := tracking.InboxFilter{Unread: true}
+	sparse, err := c.ListInboxEntries(t.Context(), projectOne, filter, tracking.PageRequest{Limit: 1})
+	check(t, err)
+	if sparse.Items == nil || len(sparse.Items) != 0 || sparse.NextCursor == "" {
+		t.Fatalf("empty filtered page lost continuation: %+v", sparse)
+	}
+	sparse, err = c.ListInboxEntries(t.Context(), projectOne, filter, tracking.PageRequest{Limit: 2, Cursor: sparse.NextCursor})
+	check(t, err)
+	if sparse.Items == nil || len(sparse.Items) != 0 || sparse.NextCursor != "" {
+		t.Fatalf("empty final filtered page: %+v", sparse)
 	}
 }
 
