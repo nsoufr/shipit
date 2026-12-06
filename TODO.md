@@ -11,8 +11,8 @@ States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence an
 | 03 | accepted | Durable records/events, atomic transactions, restart, schema upgrades, backup/restore |
 | 04 | accepted | Local projects/tasks CRUD, priorities, labels, stable IDs and pagination |
 | 05 | accepted | Comments and versioned artifacts with provenance |
-| 06 | implementing | Parent/child tasks and acyclic dependencies |
-| 07 | pending | Phase/status transition and versioned human-decision rules |
+| 06 | accepted | Parent/child tasks and acyclic dependencies |
+| 07 | implementing | Phase/status transition and versioned human-decision rules |
 | 08 | pending | Sole database-owning daemon and restricted local API |
 | 09 | pending | Human/JSON task and project CLI commands |
 | 10 | pending | Linux user-service lifecycle |
@@ -104,4 +104,11 @@ Acceptance: add task-scoped comments and immutable versioned artifacts with expl
 ## Task 06
 
 Acceptance: add project-scoped task parent/child relationships and dependency operations through small vendor-neutral interfaces. Preserve one parent per child, stable task identities, existing content/history, and deterministic relationship reads. Support explicit attaching/detaching/reparenting and adding/removing dependencies with documented concurrency/no-op behavior. Reject missing or cross-project references, self-links, hierarchy cycles and dependency cycles, including completion deadlocks where a child depends on an ancestor that must await that child. Persist accepted relationship changes and their audit events atomically; concurrent graph edits must not admit a cycle or lose accepted changes. Keep task workflow, delivery aggregation execution, scheduling, approval decisions and CLI for later tasks. Test actual bbolt restart, failures, graph mutations and concurrent opposing edges; extend smoke while retaining all independent prior scenarios. Use TDD, exact 100% production coverage, race checks and gosec.
+
+- Sol candidate `5259942`: full exact-commit validation 1044/1044, five independent smokes, race and gosec pass with no new suppressions. Whole-project graph validation/rewrite is documented. Evidence: task-06 `artifacts/validation/06/build/report.md`. Fresh independent Astra review requested.
+- Fresh Astra review 1 PASS at `5259942153c7737a3c26a2dfdd756b1ec8559af5`: independent graph model, contended mixed edges, stale reparent, corruption and history checks pass. Full validation 1044/1044, five smokes/race/gosec pass. Evidence: review-06 `artifacts/validation/06/review1/review.md`. Coordinator full validation on same SHA passed: task-06 `artifacts/validation/06/coordinator/validate.log`. Accepted and integrated.
+
+## Task 07
+
+Acceptance: persist workflow phase and status as separate values with an explicit documented transition matrix, current revision, and immutable versioned human-decision history. Default new tasks to Backlog/queued. Bind decisions to the reviewed plan artifact version and current PR revision where applicable; reject stale or cross-task subjects and concurrent stale updates without partial records/events. Only an explicit human-decision operation authorizes release or a repair after reported failure/findings; automated outcomes cannot manufacture that authorization. Preserve prior decisions when their subjects change, making obsolete approvals ineffective. Support external QA intake without inventing shaping/build artifacts. Keep delivery and TAD monitoring conceptually separate; do not mark delivery from merge or ordinary phase movement. Commit accepted state/decision changes and audit events atomically, retain originals and existing history, and provide bounded deterministic decision reads. This task supplies deterministic rules and storage only: no harness execution, scheduler, inbox orchestration, SCM/deployment calls or CLI. Document the trusted caller boundary for human actions rather than claiming proof of human identity from an actor label. Test transition/decision rejection, restart and concurrency with real bbolt; extend independent smoke. TDD, exact 100% production coverage, race checks and gosec remain mandatory.
 
