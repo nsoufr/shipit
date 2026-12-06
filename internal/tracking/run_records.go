@@ -1,6 +1,8 @@
 package tracking
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -15,6 +17,13 @@ func runNamespace(owner project.ID) string { return runAuditNamespace + "." + st
 
 func runBindingNamespace(owner project.ID) string {
 	return runAuditNamespace + ".claims." + string(owner)
+}
+
+// A claim's canonical primary key protects its binding even if the lookup
+// index is missing. Claim identities are globally unique.
+func runIDForClaim(claim ClaimID) RunID {
+	digest := sha256.Sum256([]byte("shipit.execution.run.v1\x00" + string(claim)))
+	return RunID("run_" + hex.EncodeToString(digest[:16]))
 }
 
 type runRecord struct {
@@ -39,8 +48,8 @@ func decodeRun(namespace, key string, data []byte) (Run, error) {
 	run := row.Run
 	run.Plan, run.PR = *row.Plan, *row.PR
 	run.DecisionVersion, run.BuildDecisionVersion = *row.DecisionVersion, *row.BuildDecisionVersion
-	if !run.ProjectID.Valid() || !run.ID.Valid() || !run.ClaimID.Valid() || !run.TaskID.Valid() ||
-		run.TaskRevision == 0 || string(run.ID) != key || runNamespace(run.ProjectID) != namespace ||
+	if !run.ProjectID.Valid() || !run.ClaimID.Valid() || !run.TaskID.Valid() || run.TaskRevision == 0 ||
+		run.ID != runIDForClaim(run.ClaimID) || string(run.ID) != key || runNamespace(run.ProjectID) != namespace ||
 		row.Kind != run.State || !decodeExecutionTime(row.CreatedAt, &run.CreatedAt) {
 		return Run{}, store.ErrCorrupt
 	}
@@ -101,6 +110,10 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		run.DecisionVersion > current.DecisionVersion || run.PR.Identity != "" && run.PR.Identity != current.PR.Identity {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
+	revisionGap := current.Revision - run.TaskRevision
+	if current.DecisionVersion-run.DecisionVersion > revisionGap {
+		return runClaimObservation{}, store.ErrCorrupt
+	}
 	// For a historical revision, the reservation time bounds the queued
 	// subject's update. The decision itself fixes the time of its immediate
 	// result. Other editable task fields were outside the run binding.
@@ -124,16 +137,26 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		if !history.reachesFromOriginWithoutDecisions(subject, claim.TaskRevision) {
 			return runClaimObservation{}, store.ErrCorrupt
 		}
-		return binding, nil
+	} else {
+		decision, err := readDecision(db, subject, run.DecisionVersion)
+		if err != nil || decision.RecordedAt.After(current.UpdatedAt) {
+			return runClaimObservation{}, store.ErrCorrupt
+		}
+		if current.Revision != run.TaskRevision && run.TaskRevision == decision.ReviewedRevision+1 {
+			subject.UpdatedAt = decision.RecordedAt
+		}
+		if !decision.reachesCurrentTaskWithReservation(subject, claim) {
+			return runClaimObservation{}, store.ErrCorrupt
+		}
 	}
-	decision, err := readDecision(db, subject, run.DecisionVersion)
-	if err != nil || decision.RecordedAt.After(current.UpdatedAt) {
-		return runClaimObservation{}, store.ErrCorrupt
-	}
-	if current.Revision != run.TaskRevision && run.TaskRevision == decision.ReviewedRevision+1 {
-		subject.UpdatedAt = decision.RecordedAt
-	}
-	if !decision.reachesCurrentTaskWithReservation(subject, claim) {
+	// Equal decision versions bound a decision-free interval. The run pins
+	// the workflow subject, while ordinary edits can fill unused revisions.
+	if subject.DecisionVersion == current.DecisionVersion &&
+		(subject.Plan != current.Plan || subject.Stopped != current.Stopped ||
+			!workflowReachesWithoutDecision(subject, current.PR, revisionGap, func(reached Task) bool {
+				return reached.Phase == current.Phase && reached.Status == current.Status &&
+					reached.BuildDecisionVersion == current.BuildDecisionVersion
+			})) {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	return binding, nil
@@ -141,6 +164,8 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 
 type runClaimObservation struct {
 	claim   Reservation
+	active  Reservation
+	head    reservationHead
 	task    Task
 	control ExecutionControl
 }
@@ -178,5 +203,5 @@ func observeRunClaim(db recordGetter, owner project.ID, id ClaimID) (runClaimObs
 	if err := seen.validate(head); err != nil {
 		return runClaimObservation{}, err
 	}
-	return runClaimObservation{claim: claim, task: task, control: control}, nil
+	return runClaimObservation{claim: claim, active: active, head: head, task: task, control: control}, nil
 }

@@ -10,8 +10,7 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
-// RunID identifies an attempt independently of its capacity claim and any
-// eventual process or native session identifiers.
+// RunID identifies an execution attempt in its own namespace.
 type RunID string
 
 // Valid reports whether id has the local run identifier format.
@@ -51,8 +50,9 @@ type Run struct {
 
 // BindRun records a prepared run for an intact active claim (revision one)
 // at its exact queued task revision. Replaying the original request returns
-// the current run without mutation, even after the claim is released. A
-// concurrent publication conflict must be handled by the caller. Binding
+// the current run without mutation, even after the claim is released. If the
+// canonical run exists without its binding index, binding reports corruption.
+// A concurrent publication conflict must be handled by the caller. Binding
 // allocates no capacity and grants no launch authority.
 func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run, error) {
 	if !owner.Valid() || !id.Valid() || claimRevision == 0 {
@@ -61,6 +61,7 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 	if claimRevision != 1 {
 		return Run{}, ErrConflict
 	}
+	runID := runIDForClaim(id)
 	var run Run
 	var binding runClaimObservation
 	var observed eligibilityRecords
@@ -70,6 +71,10 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 		run, err = readBoundRun(&observed, owner, id)
 		if !errors.Is(err, ErrNotFound) {
 			return err
+		}
+		primary, err := observed.Get(runNamespace(owner), string(runID))
+		if err != nil || primary != nil {
+			return store.ErrCorrupt
 		}
 		binding, err = observeRunClaim(&observed, owner, id)
 		if err != nil {
@@ -94,12 +99,11 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 	}
 	task := binding.task
 	run = Run{
-		ID: RunID("run_" + newID()), ProjectID: owner, ClaimID: id,
+		ID: runID, ProjectID: owner, ClaimID: id,
 		TaskID: task.ID, TaskRevision: task.Revision, Phase: task.Phase, Plan: task.Plan, PR: task.PR,
 		DecisionVersion: task.DecisionVersion, BuildDecisionVersion: task.BuildDecisionVersion,
 		Revision: 1, State: RunPrepared, CreatedAt: at,
 	}
-	observed.conditions = append(observed.conditions, store.Condition{Namespace: runNamespace(owner), Key: string(run.ID)})
 	index := store.Change{Namespace: runBindingNamespace(owner), Key: string(id), Value: []byte(run.ID)}
 	return l.publishRun(run, observed.conditions, []store.Change{index})
 }
@@ -200,6 +204,10 @@ func (l *Local) ListRuns(owner project.ID, request PageRequest) (Page[Run], erro
 		if _, _, err := readProject(view, owner); err != nil {
 			return err
 		}
+		// Several released claims can resolve the same current active claim.
+		activeIDs := make(map[ClaimID]struct{})
+		var head reservationHead
+		var seen reservationObservation
 		var err error
 		page, err = list(view, runNamespace(owner), request, func(key string) bool { return RunID(key).Valid() },
 			func(namespace, key string, value []byte) (Run, error) {
@@ -207,12 +215,31 @@ func (l *Local) ListRuns(owner project.ID, request PageRequest) (Page[Run], erro
 				if err != nil {
 					return Run{}, err
 				}
-				_, err = validateRunReferences(view, run)
-				return run, err
+				binding, err := validateRunReferences(view, run)
+				if err != nil {
+					return Run{}, err
+				}
+				head = binding.head
+				if binding.active.ID != "" {
+					activeIDs[binding.active.ID] = struct{}{}
+					seen.noteMutation(binding.active.ReservedAt)
+				}
+				if binding.claim.Revision == 2 {
+					seen.released++
+					seen.noteMutation(binding.claim.ReleasedAt)
+				}
+				return run, nil
 			})
-		return err
+		if err != nil {
+			return err
+		}
+		seen.active = uint64(len(activeIDs))
+		return seen.validate(head)
 	})
-	return page, err
+	if err != nil {
+		return Page[Run]{}, err
+	}
+	return page, nil
 }
 
 func (l *Local) publishRun(run Run, conditions []store.Condition, changes []store.Change) (Run, error) {
