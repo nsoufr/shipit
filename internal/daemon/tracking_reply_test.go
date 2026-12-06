@@ -23,7 +23,7 @@ func TestTrackingResponseContract(t *testing.T) {
 	pd := tracking.ProjectDraft{Name: "Project"}
 	td := tracking.TaskDraft{Title: "Task"}
 	page := tracking.PageRequest{Limit: 2}
-	type call func(context.Context, Client) (any, error)
+	type call func(context.Context, Client, tracking.PageRequest) (any, error)
 	for _, op := range []struct {
 		method   string
 		task     bool
@@ -32,28 +32,28 @@ func TestTrackingResponseContract(t *testing.T) {
 		zero     any
 		call     call
 	}{
-		{projectCreate, false, false, 1, tracking.Project{}, func(ctx context.Context, c Client) (any, error) {
+		{projectCreate, false, false, 1, tracking.Project{}, func(ctx context.Context, c Client, _ tracking.PageRequest) (any, error) {
 			return c.CreateProject(ctx, projectOne, pd)
 		}},
-		{projectGet, false, false, 0, tracking.Project{}, func(ctx context.Context, c Client) (any, error) {
+		{projectGet, false, false, 0, tracking.Project{}, func(ctx context.Context, c Client, _ tracking.PageRequest) (any, error) {
 			return c.GetProject(ctx, projectOne)
 		}},
-		{projectUpdate, false, false, 8, tracking.Project{}, func(ctx context.Context, c Client) (any, error) {
+		{projectUpdate, false, false, 8, tracking.Project{}, func(ctx context.Context, c Client, _ tracking.PageRequest) (any, error) {
 			return c.UpdateProject(ctx, projectOne, 7, pd)
 		}},
-		{projectList, false, true, 0, tracking.Page[tracking.Project]{}, func(ctx context.Context, c Client) (any, error) {
+		{projectList, false, true, 0, tracking.Page[tracking.Project]{}, func(ctx context.Context, c Client, page tracking.PageRequest) (any, error) {
 			return c.ListProjects(ctx, page)
 		}},
-		{taskCreate, true, false, 1, tracking.Task{}, func(ctx context.Context, c Client) (any, error) {
+		{taskCreate, true, false, 1, tracking.Task{}, func(ctx context.Context, c Client, _ tracking.PageRequest) (any, error) {
 			return c.CreateTask(ctx, projectOne, tracking.NewTask{Title: "Task"})
 		}},
-		{taskGet, true, false, 0, tracking.Task{}, func(ctx context.Context, c Client) (any, error) {
+		{taskGet, true, false, 0, tracking.Task{}, func(ctx context.Context, c Client, _ tracking.PageRequest) (any, error) {
 			return c.GetTask(ctx, projectOne, id)
 		}},
-		{taskUpdate, true, false, 8, tracking.Task{}, func(ctx context.Context, c Client) (any, error) {
+		{taskUpdate, true, false, 8, tracking.Task{}, func(ctx context.Context, c Client, _ tracking.PageRequest) (any, error) {
 			return c.UpdateTask(ctx, projectOne, id, 7, td)
 		}},
-		{taskList, true, true, 0, tracking.Page[tracking.Task]{}, func(ctx context.Context, c Client) (any, error) {
+		{taskList, true, true, 0, tracking.Page[tracking.Task]{}, func(ctx context.Context, c Client, page tracking.PageRequest) (any, error) {
 			return c.ListTasks(ctx, projectOne, page)
 		}},
 	} {
@@ -74,12 +74,12 @@ func TestTrackingResponseContract(t *testing.T) {
 				record["status"] = tracking.StatusQueued
 			}
 
-			testResult := func(t *testing.T, result any, valid bool) {
+			testResult := func(t *testing.T, request tracking.PageRequest, result any, valid bool) {
 				t.Helper()
 				wire, err := json.Marshal(map[string]any{"version": 1, "result": result})
 				check(t, err)
 				c, once := trackingReplyPeer(t, op.method, append(wire, '\n'))
-				got, err := op.call(t.Context(), c)
+				got, err := op.call(t.Context(), c, request)
 				once()
 				if valid {
 					check(t, err)
@@ -100,10 +100,10 @@ func TestTrackingResponseContract(t *testing.T) {
 			testRecord := func(t *testing.T, record map[string]any, valid bool) {
 				t.Helper()
 				if op.list {
-					testResult(t, map[string]any{"items": []any{record}, "next_cursor": ""}, valid)
+					testResult(t, page, map[string]any{"items": []any{record}, "next_cursor": ""}, valid)
 					return
 				}
-				testResult(t, record, valid)
+				testResult(t, page, record, valid)
 			}
 
 			type fieldCase struct {
@@ -226,22 +226,69 @@ func TestTrackingResponseContract(t *testing.T) {
 				{"null items", map[string]any{"items": nil, "next_cursor": ""}, false},
 				{"null item", map[string]any{"items": []any{nil}, "next_cursor": ""}, false},
 				{"extra page member", map[string]any{"items": []any{}, "next_cursor": "", "extra": 0}, false},
-				{"too many items", map[string]any{"items": largePage, "next_cursor": ""}, false},
-				{"empty page", map[string]any{"items": []any{}, "next_cursor": ""}, true},
-				{"opaque cursor", map[string]any{"items": []any{record, second}, "next_cursor": "opaque cursor ξ"}, true},
 				{"duplicate id", map[string]any{"items": []any{record, record}, "next_cursor": ""}, false},
 				{"out of order ids", map[string]any{"items": []any{second, record}, "next_cursor": ""}, false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					testResult(t, tc.result, tc.valid)
+					testResult(t, page, tc.result, tc.valid)
 				})
 			}
 			if op.task {
 				t.Run("mixed project ids", func(t *testing.T) {
-					testResult(t, map[string]any{"items": []any{record, foreign}, "next_cursor": ""}, false)
+					testResult(t, page, map[string]any{"items": []any{record, foreign}, "next_cursor": ""}, false)
+				})
+			}
+
+			const cursor, next = "opaque cursor ξ", "opaque cursor é"
+			for _, tc := range []struct {
+				name         string
+				limit, count int
+				next         string
+				valid        bool
+			}{
+				{"exceeds requested limit", 1, 2, "", false},
+				{"exceeds default limit", 0, tracking.DefaultPageSize + 1, "", false},
+				{"exceeds maximum limit", tracking.MaxPageSize, tracking.MaxPageSize + 1, "", false},
+				{"repeats cursor", 1, 1, cursor, false},
+				{"empty page with cursor", 1, 0, next, false},
+				{"short page with cursor", 2, 1, next, false},
+				{"short default page with cursor", 0, tracking.DefaultPageSize - 1, next, false},
+				{"empty final page", 1, 0, "", true},
+				{"short final page", 2, 1, "", true},
+				{"full page with cursor", 1, 1, next, true},
+				{"full default page with cursor", 0, tracking.DefaultPageSize, next, true},
+				{"full maximum page with cursor", tracking.MaxPageSize, tracking.MaxPageSize, next, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					request := tracking.PageRequest{Limit: tc.limit, Cursor: cursor}
+					testResult(t, request, map[string]any{"items": largePage[:tc.count], "next_cursor": tc.next}, tc.valid)
 				})
 			}
 		})
+	}
+}
+
+func TestTrackingListsRejectInvalidArgumentsBeforeConnecting(t *testing.T) {
+	client := Client{RuntimeDir: t.TempDir()}
+	for _, limit := range []int{-1, tracking.MaxPageSize + 1} {
+		t.Run(fmt.Sprintf("limit %d", limit), func(t *testing.T) {
+			page := tracking.PageRequest{Limit: limit}
+			projects, err := client.ListProjects(t.Context(), page)
+			wantError(t, err, tracking.ErrInvalid)
+			if projects.Items != nil || projects.NextCursor != "" {
+				t.Fatalf("invalid project list returned %+v", projects)
+			}
+			tasks, err := client.ListTasks(t.Context(), projectOne, page)
+			wantError(t, err, tracking.ErrInvalid)
+			if tasks.Items != nil || tasks.NextCursor != "" {
+				t.Fatalf("invalid task list returned %+v", tasks)
+			}
+		})
+	}
+	tasks, err := client.ListTasks(t.Context(), "bad", tracking.PageRequest{})
+	wantError(t, err, tracking.ErrInvalid)
+	if tasks.Items != nil || tasks.NextCursor != "" {
+		t.Fatalf("invalid task owner returned %+v", tasks)
 	}
 }
 

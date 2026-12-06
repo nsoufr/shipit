@@ -346,9 +346,12 @@ func decodePageResult[T any](data []byte, page *tracking.Page[T]) error {
 	return nil
 }
 
-func validPageResult[T any, ID ~string](validItem func(T) bool, itemID func(T) ID) func(tracking.Page[T]) bool {
+func validPageResult[T any, ID ~string](limit int, cursor string, validItem func(T) bool, itemID func(T) ID) func(tracking.Page[T]) bool {
 	return func(page tracking.Page[T]) bool {
-		if len(page.Items) > tracking.MaxPageSize {
+		if len(page.Items) > limit {
+			return false
+		}
+		if page.NextCursor != "" && (len(page.Items) != limit || page.NextCursor == cursor) {
 			return false
 		}
 		var previous ID

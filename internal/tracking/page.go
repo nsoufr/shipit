@@ -21,6 +21,17 @@ type PageRequest struct {
 	Limit  int    `json:"limit"`
 }
 
+// EffectiveLimit applies the default and checks the requested page size.
+func (r PageRequest) EffectiveLimit() (int, error) {
+	if r.Limit < 0 || r.Limit > MaxPageSize {
+		return 0, ErrInvalid
+	}
+	if r.Limit == 0 {
+		return DefaultPageSize, nil
+	}
+	return r.Limit, nil
+}
+
 // Page has a continuation cursor only when more records follow. Local lists
 // use ascending IDs or version numbers and read current records.
 type Page[T any] struct {
@@ -66,12 +77,9 @@ func list[T any](db *store.Store, namespace string, request PageRequest, validID
 }
 
 func pageBounds(namespace string, request PageRequest, validKey func(string) bool) (string, int, error) {
-	limit := request.Limit
-	if limit == 0 {
-		limit = DefaultPageSize
-	}
-	if limit < 0 || limit > MaxPageSize {
-		return "", 0, ErrInvalid
+	limit, err := request.EffectiveLimit()
+	if err != nil {
+		return "", 0, err
 	}
 	if request.Cursor == "" {
 		return "", limit, nil

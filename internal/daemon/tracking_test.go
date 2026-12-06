@@ -84,6 +84,8 @@ func TestMalformedTrackingRequestsDoNotMutate(t *testing.T) {
 		{"oversized", prefix + base + `,"description":"` + strings.Repeat("x", maxTrackingRequest) + `"}}` + "\n", "request_too_large"},
 		{"incomplete frame", prefix + base + "}}", "invalid_request"},
 		{"invalid ID", prefix + `{"project_id":"bad","name":"Shipit"}}` + "\n", "invalid_input"},
+		{"invalid project page size", `{"version":1,"method":"project.list","params":{"limit":101}}` + "\n", "invalid_input"},
+		{"invalid task page owner", `{"version":1,"method":"task.list","params":{"project_id":"bad"}}` + "\n", "invalid_input"},
 		{"health with params", `{"version":1,"method":"health","params":{}}` + "\n", "invalid_request"},
 		{"unsupported health with params", `{"version":2,"method":"health","params":{}}` + "\n", "invalid_request"},
 		{"long bad key", `{"\q"` + strings.Repeat(" ", maxFrame) + "\n", "invalid_request"},
@@ -448,18 +450,30 @@ func TestTrackingTaskReplyRequiresOriginalReport(t *testing.T) {
 
 // A fully received bad response remains a protocol error if cancellation
 // occurs during the read that completed the frame.
-func TestTrackingInvalidSuccessSurvivesCancellation(t *testing.T) {
-	for _, mutates := range []bool{false, true} {
-		ctx, cancel := context.WithCancel(t.Context())
-		wire := &replyWire{response: cancelOnRead{
-			Reader: strings.NewReader(`{"version":1,"result":{}}` + "\n"),
-			cancel: cancel,
-		}}
-		got, err := exchangeTracking(ctx, wire, []byte("{}\n"), tracking.Project.Valid, mutates)
-		cancel()
-		if got != (tracking.Project{}) || !errors.Is(err, ErrProtocol) || errors.Is(err, ErrUncertainWrite) != mutates {
-			t.Fatalf("bad success reply for mutation=%t returned %+v, %v", mutates, got, err)
-		}
+func TestTrackingReplyClassificationSurvivesCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame string
+		want        error
+	}{
+		{"invalid result", `{"version":1,"result":{}}` + "\n", ErrProtocol},
+		{"wrong version", `{"version":2,"result":{}}` + "\n", ErrProtocol},
+		{"unknown field", `{"version":1,"result":{},"other":true}` + "\n", ErrProtocol},
+		{"both result and error", `{"version":1,"result":{},"error":"conflict"}` + "\n", ErrProtocol},
+		{"definite conflict", `{"version":1,"error":"conflict"}` + "\n", tracking.ErrConflict},
+		{"incomplete frame", `{"version":1,"result":{}`, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mutates := range []bool{false, true} {
+				ctx, cancel := context.WithCancel(t.Context())
+				wire := &replyWire{response: cancelOnRead{Reader: strings.NewReader(tc.frame), cancel: cancel}}
+				got, err := exchangeTracking(ctx, wire, []byte("{}\n"), tracking.Project.Valid, mutates)
+				cancel()
+				uncertain := mutates && tc.want != tracking.ErrConflict
+				if got != (tracking.Project{}) || !errors.Is(err, tc.want) || errors.Is(err, ErrUncertainWrite) != uncertain {
+					t.Fatalf("mutation=%t returned %+v, %v, want zero, %v and uncertain=%t", mutates, got, err, tc.want, uncertain)
+				}
+			}
+		})
 	}
 }
 

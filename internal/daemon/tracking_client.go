@@ -37,7 +37,11 @@ func (c Client) UpdateProject(ctx context.Context, id project.ID, revision uint6
 
 // ListProjects reads a page of registered projects in ID order.
 func (c Client) ListProjects(ctx context.Context, page tracking.PageRequest) (tracking.Page[tracking.Project], error) {
-	valid := validPageResult(tracking.Project.Valid, func(p tracking.Project) project.ID { return p.ID })
+	limit, err := page.EffectiveLimit()
+	if err != nil {
+		return tracking.Page[tracking.Project]{}, err
+	}
+	valid := validPageResult(limit, page.Cursor, tracking.Project.Valid, func(p tracking.Project) project.ID { return p.ID })
 	return callTracking(ctx, c, projectList, page, valid, false)
 }
 
@@ -64,8 +68,12 @@ func (c Client) UpdateTask(ctx context.Context, owner project.ID, id tracking.Ta
 
 // ListTasks reads a page of tasks belonging to owner in ID order.
 func (c Client) ListTasks(ctx context.Context, owner project.ID, page tracking.PageRequest) (tracking.Page[tracking.Task], error) {
+	limit, err := page.EffectiveLimit()
+	if err != nil || !owner.Valid() {
+		return tracking.Page[tracking.Task]{}, tracking.ErrInvalid
+	}
 	validItem := func(t tracking.Task) bool { return t.ProjectID == owner && t.Valid() }
-	valid := validPageResult(validItem, func(t tracking.Task) tracking.TaskID { return t.ID })
+	valid := validPageResult(limit, page.Cursor, validItem, func(t tracking.Task) tracking.TaskID { return t.ID })
 	return callTracking(ctx, c, taskList, taskPage{projectScope{owner}, page}, valid, false)
 }
 
@@ -130,12 +138,12 @@ func exchangeTracking[R any](ctx context.Context, conn io.ReadWriter, frame []by
 		Error   jsontext.Value `json:"error"`
 	}
 	if json.Unmarshal(frame, &reply, json.RejectUnknownMembers(true)) != nil || reply.Version != protocolVersion {
-		return zero, trackingTransportError(ctx, ErrProtocol, mutates)
+		return zero, trackingOutcomeError(ErrProtocol, mutates)
 	}
 	if reply.Error != nil {
 		var code errorCode
 		if reply.Result != nil || json.Unmarshal(reply.Error, &code) != nil || remoteErrors[code] == nil {
-			return zero, trackingTransportError(ctx, ErrProtocol, mutates)
+			return zero, trackingOutcomeError(ErrProtocol, mutates)
 		}
 		err := remoteErrors[code]
 		return zero, trackingOutcomeError(err, mutates && (err == ErrResponseTooLarge || err == ErrServer))
