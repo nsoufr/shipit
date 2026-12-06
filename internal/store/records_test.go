@@ -70,3 +70,30 @@ func TestWriteIfRequiresMatchingStateAndCommitsOrRollsBack(t *testing.T) {
 	requireRecord(t, db, "fixture", "a", "new")
 	requireEvents(t, db, 0, 10, Event{1, "fixture", []byte("first")}, Event{2, "fixture", []byte("second")})
 }
+
+func TestRecordViewCopiesAndValidatesInputs(t *testing.T) {
+	db := openStore(t, filepath.Join(t.TempDir(), "record-view.db"))
+	write(t, db, []Change{{Namespace: "fixture", Key: "a", Value: []byte("one")}}, []NewEvent{{Namespace: "fixture"}})
+	var viewValue []byte
+	err := db.ReadRecords(func(view RecordView) error {
+		_, err := view.Get("fixture", "")
+		wantError(t, err, ErrInvalid)
+		_, err = view.Scan("fixture", "", 0)
+		wantError(t, err, ErrInvalid)
+		viewValue, err = view.Get("fixture", "a")
+		must(t, err)
+		rows, err := view.Scan("fixture", "", 1)
+		must(t, err)
+		if len(rows) != 1 || string(rows[0].Value) != "one" {
+			t.Fatalf("unexpected view rows: %+v", rows)
+		}
+		rows[0].Value[0] = 'x'
+		if string(viewValue) != "one" {
+			t.Fatalf("view results share storage: %q", viewValue)
+		}
+		return ErrConflict
+	})
+	wantError(t, err, ErrConflict)
+	viewValue[0] = 'y'
+	requireRecord(t, db, "fixture", "a", "one")
+}

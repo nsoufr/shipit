@@ -1,0 +1,218 @@
+package tracking
+
+import (
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+const (
+	reservationAuditNamespace    = "execution.reservations"
+	reservationHeadNamespace     = "execution.reservations.head"
+	reservationActiveNamespace   = "execution.reservations.active"
+	reservationIdentityNamespace = "execution.reservations.identities"
+	reservationHeadKey           = "global"
+	reservationFormatKey         = "format"
+	reservationFormat            = "1"
+)
+
+type reservationHead struct {
+	Generation uint64    `json:"generation"`
+	Active     uint64    `json:"active"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type reservationRecord struct {
+	Kind string `json:"kind"`
+	Reservation
+}
+
+func reservationNamespace(owner project.ID) string {
+	return reservationAuditNamespace + "." + string(owner)
+}
+
+func reservationActiveKey(owner project.ID, task TaskID) string {
+	return string(owner) + "/" + string(task)
+}
+
+func readReservationHead(view store.RecordView) (reservationHead, []byte, error) {
+	head, raw, err := read(view, reservationHeadNamespace, reservationHeadKey, decodeReservationHead)
+	format, formatErr := view.Get(reservationHeadNamespace, reservationFormatKey)
+	switch {
+	case errors.Is(err, ErrNotFound) && formatErr == nil && format == nil:
+		return reservationHead{}, nil, nil
+	case err != nil || formatErr != nil || string(format) != reservationFormat:
+		return reservationHead{}, nil, store.ErrCorrupt
+	default:
+		return head, raw, nil
+	}
+}
+
+func decodeReservationHead(_ string, _ string, data []byte) (reservationHead, error) {
+	var raw struct {
+		Generation uint64         `json:"generation"`
+		Active     *uint64        `json:"active"`
+		UpdatedAt  jsontext.Value `json:"updated_at"`
+	}
+	var at time.Time
+	if json.Unmarshal(data, &raw, json.RejectUnknownMembers(true)) != nil ||
+		raw.Generation == 0 || raw.Active == nil || *raw.Active > raw.Generation ||
+		(raw.Generation-*raw.Active)%2 != 0 || !decodeExecutionTime(raw.UpdatedAt, &at) {
+		return reservationHead{}, store.ErrCorrupt
+	}
+	return reservationHead{Generation: raw.Generation, Active: *raw.Active, UpdatedAt: at}, nil
+}
+
+func readClaim(view store.RecordView, owner project.ID, id ClaimID) (Reservation, []byte, error) {
+	return read(view, reservationNamespace(owner), string(id), decodeReservation)
+}
+
+func decodeReservation(namespace, key string, data []byte) (Reservation, error) {
+	var raw struct {
+		Reservation
+		Kind       string         `json:"kind"`
+		ReservedAt jsontext.Value `json:"reserved_at"`
+		ReleasedAt jsontext.Value `json:"released_at"`
+		ReleasedBy jsontext.Value `json:"released_by"`
+	}
+	if json.Unmarshal(data, &raw, json.RejectUnknownMembers(true)) != nil {
+		return Reservation{}, store.ErrCorrupt
+	}
+	claim := raw.Reservation
+	if !claim.ID.Valid() || string(claim.ID) != key || !claim.ProjectID.Valid() ||
+		reservationNamespace(claim.ProjectID) != namespace || !claim.TaskID.Valid() || claim.TaskRevision == 0 ||
+		!decodeExecutionTime(raw.ReservedAt, &claim.ReservedAt) {
+		return Reservation{}, store.ErrCorrupt
+	}
+	switch {
+	case claim.Revision == 1 && raw.Kind == "reserved" && raw.ReleasedAt == nil && raw.ReleasedBy == nil:
+		return claim, nil
+	case claim.Revision == 2 && raw.Kind == "released" && decodeExecutionTime(raw.ReleasedAt, &claim.ReleasedAt) &&
+		!claim.ReleasedAt.Before(claim.ReservedAt) && json.Unmarshal(raw.ReleasedBy, &claim.ReleasedBy) == nil && ValidInboxActor(claim.ReleasedBy):
+		return claim, nil
+	default:
+		return Reservation{}, store.ErrCorrupt
+	}
+}
+
+func decodeReservationTask(namespace, key string, data []byte) (Task, error) {
+	var members map[string]jsontext.Value
+	if json.Unmarshal(data, &members) != nil {
+		return Task{}, store.ErrCorrupt
+	}
+	// Task decoding allows unknown fields and the original schema without
+	// workflow fields. Reject aliases of admission fields even if a legacy
+	// fallback would otherwise hide them.
+	for name, value := range members {
+		canonical := strings.ToLower(name)
+		switch canonical {
+		case "id", "project_id", "revision", "phase", "status", "stopped":
+			if name != canonical || value.Kind() == 'n' {
+				return Task{}, store.ErrCorrupt
+			}
+		}
+	}
+	return decodeTask(namespace, key, data)
+}
+
+func validateClaimReferences(view store.RecordView, head reservationHead, claim Reservation) error {
+	if claim.ReservedAt.After(head.UpdatedAt) || claim.ReleasedAt.After(head.UpdatedAt) {
+		return store.ErrCorrupt
+	}
+	identityOwner, err := view.Get(reservationIdentityNamespace, string(claim.ID))
+	if err != nil || string(identityOwner) != string(claim.ProjectID) {
+		return store.ErrCorrupt
+	}
+	if _, _, err := readProject(view, claim.ProjectID); err != nil {
+		return store.ErrCorrupt
+	}
+	task, _, err := read(view, taskNamespace(claim.ProjectID), string(claim.TaskID), decodeReservationTask)
+	if err != nil || task.Revision < claim.TaskRevision || claim.ReservedAt.Before(task.CreatedAt) {
+		return store.ErrCorrupt
+	}
+	return nil
+}
+
+func validateClaimOwnership(view store.RecordView, head reservationHead, claim Reservation) error {
+	active, err := lookupActiveClaim(view, head, claim.ProjectID, claim.TaskID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if (active.ID == claim.ID) != (claim.Revision == 1) {
+		return store.ErrCorrupt
+	}
+	return nil
+}
+
+func lookupActiveClaim(view store.RecordView, head reservationHead, owner project.ID, task TaskID) (Reservation, error) {
+	value, err := view.Get(reservationActiveNamespace, reservationActiveKey(owner, task))
+	if value == nil && err == nil {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return Reservation{}, err
+	}
+	return resolveActiveClaim(view, head, owner, task, ClaimID(value))
+}
+
+func resolveActiveClaim(view store.RecordView, head reservationHead, owner project.ID, task TaskID, id ClaimID) (Reservation, error) {
+	if !id.Valid() || head.Active == 0 {
+		return Reservation{}, store.ErrCorrupt
+	}
+	claim, _, err := readClaim(view, owner, id)
+	if err != nil || claim.TaskID != task || claim.Revision != 1 {
+		return Reservation{}, store.ErrCorrupt
+	}
+	if err := validateClaimReferences(view, head, claim); err != nil {
+		return Reservation{}, err
+	}
+	return claim, nil
+}
+
+type reservationUsage struct {
+	project uint64
+	task    ClaimID
+}
+
+func readReservationUsage(view store.RecordView, head reservationHead, owner project.ID, task TaskID) (reservationUsage, error) {
+	var usage reservationUsage
+	after := ""
+	remaining := head.Active
+	for {
+		rows, err := view.Scan(reservationActiveNamespace, after, MaxPageSize)
+		if err != nil || uint64(len(rows)) > remaining {
+			return reservationUsage{}, store.ErrCorrupt
+		}
+		for _, row := range rows {
+			prefix, suffix, _ := strings.Cut(row.Key, "/")
+			rowOwner, rowTask := project.ID(prefix), TaskID(suffix)
+			if !rowOwner.Valid() || !rowTask.Valid() {
+				return reservationUsage{}, store.ErrCorrupt
+			}
+			claim, err := resolveActiveClaim(view, head, rowOwner, rowTask, ClaimID(row.Value))
+			if err != nil {
+				return reservationUsage{}, err
+			}
+			if rowOwner == owner {
+				usage.project++
+				if rowTask == task {
+					usage.task = claim.ID
+				}
+			}
+		}
+		remaining -= uint64(len(rows))
+		if len(rows) < MaxPageSize {
+			break
+		}
+		after = rows[len(rows)-1].Key
+	}
+	if remaining != 0 {
+		return reservationUsage{}, store.ErrCorrupt
+	}
+	return usage, nil
+}

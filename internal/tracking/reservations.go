@@ -1,17 +1,26 @@
 package tracking
 
 import (
+	json "encoding/json/v2"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
 )
 
+// ErrReservationCapacity means an effective project or global limit was reached.
 var ErrReservationCapacity = errors.New("execution reservation capacity reached")
 
+// ClaimID identifies an independent reservation lifecycle.
 type ClaimID string
 
+func (id ClaimID) Valid() bool { return validID(string(id)) }
+
+// Reservation records a task slot and its immutable subject. A reservation
+// grants no workflow authority and carries no information about a process.
 type Reservation struct {
 	ID           ClaimID    `json:"id"`
 	ProjectID    project.ID `json:"project_id"`
@@ -23,24 +32,240 @@ type Reservation struct {
 	ReleasedBy   string     `json:"released_by,omitempty"`
 }
 
-type Reservations struct{}
-
-func (l *Local) Reservations(config.Config) *Reservations {
-	return &Reservations{}
+// Reservations binds a local store to the owning runtime's configuration
+// snapshot. Only admission uses the limits from that snapshot.
+type Reservations struct {
+	local    *Local
+	settings config.Config
 }
 
-func (r *Reservations) Reserve(project.ID, TaskID, uint64) (Reservation, error) {
-	return Reservation{}, ErrInvalid
+func (l *Local) Reservations(settings config.Config) *Reservations {
+	return &Reservations{local: l, settings: settings}
 }
 
-func (r *Reservations) Release(project.ID, ClaimID, uint64, string) (Reservation, error) {
-	return Reservation{}, ErrInvalid
+// Reserve allocates one slot for a queued task at the exact revision. Full
+// workflow eligibility and orchestration are responsibilities of the caller.
+func (r *Reservations) Reserve(owner project.ID, id TaskID, revision uint64) (Reservation, error) {
+	if !owner.Valid() || !id.Valid() || revision == 0 {
+		return Reservation{}, ErrInvalid
+	}
+	settings, _ := r.settings.Project(owner)
+	global := r.settings.GlobalLimit()
+	if settings.Concurrency <= 0 || global < 0 {
+		return Reservation{}, ErrInvalid
+	}
+
+	var head reservationHead
+	var priorHead []byte
+	var conditions []store.Condition
+	var taskTime, controlTime time.Time
+	err := r.local.db.ReadRecords(func(view store.RecordView) error {
+		control, checked, err := readProjectExecution(view, owner)
+		if err != nil {
+			return err
+		}
+		taskNS := taskNamespace(owner)
+		task, rawTask, err := read(view, taskNS, string(id), decodeReservationTask)
+		if err != nil {
+			return err
+		}
+		if control.State != ExecutionEnabled || task.Revision != revision || task.Status != StatusQueued || task.Stopped {
+			return ErrConflict
+		}
+		head, priorHead, err = readReservationHead(view)
+		if err != nil {
+			return err
+		}
+		usage, err := readReservationUsage(view, head, owner, id)
+		if err != nil {
+			return err
+		}
+		if usage.task != "" || head.Generation == math.MaxUint64 {
+			return ErrConflict
+		}
+		if usage.project >= uint64(settings.Concurrency) || (global > 0 && head.Active >= uint64(global)) {
+			return ErrReservationCapacity
+		}
+		conditions = append(checked, store.Condition{Namespace: taskNS, Key: string(id), Expected: rawTask})
+		taskTime, controlTime = task.UpdatedAt, control.UpdatedAt
+		return nil
+	})
+	if err != nil {
+		return Reservation{}, err
+	}
+
+	at, err := r.mutationTime(head.UpdatedAt, taskTime, controlTime)
+	if err != nil {
+		return Reservation{}, err
+	}
+	head.Active++
+	head.Generation++
+	head.UpdatedAt = at
+	claim := Reservation{ID: ClaimID(newID()), ProjectID: owner, TaskID: id, TaskRevision: revision, Revision: 1, ReservedAt: at}
+	return r.publish(head, priorHead, claim, nil, conditions)
 }
 
-func (r *Reservations) ActiveForTask(project.ID, TaskID) (Reservation, error) {
-	return Reservation{}, ErrInvalid
+// Release relinquishes the slot of one exact claim. A repeat at its current
+// released revision returns the stored record without writing.
+func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, actor string) (Reservation, error) {
+	if !owner.Valid() || !id.Valid() || revision == 0 || !ValidInboxActor(actor) {
+		return Reservation{}, ErrInvalid
+	}
+
+	var head reservationHead
+	var claim Reservation
+	var priorHead, priorClaim []byte
+	err := r.local.db.ReadRecords(func(view store.RecordView) error {
+		var err error
+		claim, priorClaim, err = readClaim(view, owner, id)
+		if err != nil {
+			return err
+		}
+		if claim.Revision != revision {
+			return ErrConflict
+		}
+		head, priorHead, err = readReservationHead(view)
+		if err != nil {
+			return err
+		}
+		if err := validateClaimReferences(view, head, claim); err != nil {
+			return err
+		}
+		if revision == 2 {
+			return validateClaimOwnership(view, head, claim)
+		}
+		usage, err := readReservationUsage(view, head, owner, claim.TaskID)
+		if err != nil {
+			return err
+		}
+		if usage.task != id {
+			return store.ErrCorrupt
+		}
+		if head.Generation == math.MaxUint64 {
+			return ErrConflict
+		}
+		return nil
+	})
+	if err != nil {
+		return Reservation{}, err
+	}
+	if revision == 2 {
+		return claim, nil
+	}
+
+	at, err := r.mutationTime(head.UpdatedAt)
+	if err != nil {
+		return Reservation{}, err
+	}
+	head.Active--
+	head.Generation++
+	head.UpdatedAt = at
+	claim.Revision, claim.ReleasedAt, claim.ReleasedBy = 2, at, actor
+	return r.publish(head, priorHead, claim, priorClaim, nil)
 }
 
-func (r *Reservations) List(project.ID, PageRequest) (Page[Reservation], error) {
-	return Page[Reservation]{}, ErrInvalid
+func (r *Reservations) mutationTime(previous ...time.Time) (time.Time, error) {
+	at := r.local.now().UTC()
+	if !validInboxTime(at) {
+		return time.Time{}, ErrInvalid
+	}
+	for _, candidate := range previous {
+		if candidate.After(at) {
+			at = candidate.UTC()
+		}
+	}
+	return at, nil
+}
+
+func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Reservation, priorClaim []byte, conditions []store.Condition) (Reservation, error) {
+	claimNS := reservationNamespace(claim.ProjectID)
+	activeKey := reservationActiveKey(claim.ProjectID, claim.TaskID)
+	activeRow := store.Change{Namespace: reservationActiveNamespace, Key: activeKey, Value: []byte(claim.ID)}
+	identityRow := store.Change{Namespace: reservationIdentityNamespace, Key: string(claim.ID), Value: []byte(claim.ProjectID)}
+	kind := "reserved"
+	var priorActive, priorFormat, priorIdentity []byte
+	if claim.Revision == 2 {
+		kind = "released"
+		priorActive, activeRow.Value, activeRow.Delete = activeRow.Value, nil, true
+		priorIdentity = identityRow.Value
+	}
+	data, dataErr := json.Marshal(reservationRecord{Kind: kind, Reservation: claim})
+	headData, headErr := json.Marshal(head)
+	if dataErr != nil || headErr != nil {
+		return Reservation{}, ErrInvalid
+	}
+	changes := []store.Change{
+		{Namespace: reservationHeadNamespace, Key: reservationHeadKey, Value: headData},
+		{Namespace: claimNS, Key: string(claim.ID), Value: data},
+		activeRow,
+	}
+	if claim.Revision == 1 {
+		changes = append(changes, identityRow)
+	}
+	if priorHead == nil {
+		changes = append(changes, store.Change{Namespace: reservationHeadNamespace, Key: reservationFormatKey, Value: []byte(reservationFormat)})
+	} else {
+		priorFormat = []byte(reservationFormat)
+	}
+	// Every membership change advances this retained head. The original
+	// bytes fence phantoms even when competing writes restore the count.
+	conditions = append(conditions,
+		store.Condition{Namespace: reservationHeadNamespace, Key: reservationHeadKey, Expected: priorHead},
+		store.Condition{Namespace: reservationHeadNamespace, Key: reservationFormatKey, Expected: priorFormat},
+		store.Condition{Namespace: claimNS, Key: string(claim.ID), Expected: priorClaim},
+		store.Condition{Namespace: identityRow.Namespace, Key: identityRow.Key, Expected: priorIdentity},
+		store.Condition{Namespace: reservationActiveNamespace, Key: activeKey, Expected: priorActive},
+	)
+	err := r.local.db.WriteIf(conditions, changes, []store.NewEvent{{Namespace: reservationAuditNamespace, Data: data}})
+	if errors.Is(err, store.ErrConflict) {
+		return Reservation{}, ErrConflict
+	}
+	if err != nil {
+		return Reservation{}, err
+	}
+	return claim, nil
+}
+
+// ActiveForTask finds the current reservation in the task's project scope.
+func (r *Reservations) ActiveForTask(owner project.ID, id TaskID) (Reservation, error) {
+	if !owner.Valid() || !id.Valid() {
+		return Reservation{}, ErrInvalid
+	}
+	var claim Reservation
+	err := r.local.db.ReadRecords(func(view store.RecordView) error {
+		head, _, err := readReservationHead(view)
+		if err != nil {
+			return err
+		}
+		claim, err = lookupActiveClaim(view, head, owner, id)
+		return err
+	})
+	return claim, err
+}
+
+// List reads a bounded project page of current and released claims.
+func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reservation], error) {
+	var page Page[Reservation]
+	err := r.local.db.ReadRecords(func(view store.RecordView) error {
+		if _, _, err := readProject(view, owner); err != nil {
+			return err
+		}
+		head, _, err := readReservationHead(view)
+		if err != nil {
+			return err
+		}
+		page, err = list(view, reservationNamespace(owner), request, validID,
+			func(namespace, key string, value []byte) (Reservation, error) {
+				claim, err := decodeReservation(namespace, key, value)
+				if err != nil {
+					return Reservation{}, err
+				}
+				if err := validateClaimReferences(view, head, claim); err != nil {
+					return Reservation{}, err
+				}
+				return claim, validateClaimOwnership(view, head, claim)
+			})
+		return err
+	})
+	return page, err
 }

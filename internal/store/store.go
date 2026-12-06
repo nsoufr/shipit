@@ -115,11 +115,11 @@ func (s *Store) Get(namespace, key string) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	var result []byte
-	err := s.db.View(func(tx *bolt.Tx) error {
-		result = bytes.Clone(recordValue(tx.Bucket([]byte(recordBucket)), namespace, key))
+	err := s.ReadRecords(func(view RecordView) error {
+		result = view.get(namespace, key)
 		return nil
 	})
-	return result, safeError(err)
+	return result, err
 }
 
 func recordValue(records *bolt.Bucket, namespace, key string) []byte {

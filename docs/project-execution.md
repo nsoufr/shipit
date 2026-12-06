@@ -29,10 +29,8 @@ revision by one and commit the state and its actor-stamped audit event in
 the same transaction. The time is recorded in UTC and remains monotonic
 when the clock moves backward.
 
-Enabling records permission for future admissions. This implementation
-stage persists the permission only. Scheduling and launching work are
-implemented in later stages. Pausing blocks future admissions without
-canceling or completing any current run.
+Enabling permits future task reservations. Pausing blocks new reservations.
+Existing claims remain available for explicit release.
 
 If a mutation reports `uncertain_write`, read the current execution control
 before attempting another write. The original mutation may have committed
@@ -55,3 +53,47 @@ Replies use `project_id`, `state` and `revision`. An effective change
 supplies the requested actor and the next revision. A same-state reply
 keeps the requested revision and the last effective actor and timestamp,
 when present.
+
+## Internal execution reservations
+
+The owning daemon can bind its validated configuration snapshot to the
+local tracking store with `Local.Reservations`. The snapshot supplies the
+effective project limit and the global limit. Defaults allow 20 active
+task reservations per project with no global cap. A runtime using lower
+limits blocks further admissions at the new limits. Existing claims remain
+active until explicitly released. Callers use the owning daemon's policy
+snapshot for admission.
+
+`Reserve` takes a project, a task ID and the exact task revision. It
+requires an explicitly enabled project and a queued, non-stopped local
+task in that project. It commits a durable claim with an independent ID,
+the reserved task revision, revision 1 and a UTC timestamp. A task can
+have one active claim. Active claims occupy task slots across projects.
+Waiting or queued tasks that have no claim and released claims occupy no
+slots. Harness-agent capacity is tracked separately in later work.
+
+A reservation allocates capacity. Selection, dependencies, workflow
+authorization and process orchestration have their own checks. A claim
+never authorizes Build or records a process start. The reservation ledger
+works in the daemon's local store for every tracking backend.
+
+`Release` requires the exact project, claim ID, lifecycle revision and an
+actor. It commits revision 2 and release metadata and frees the slot.
+The caller can release while paused, over capacity, or after the task
+moves on. Repeating a release at revision 2 returns the stored result
+without consulting the clock or appending an event. Stale revisions
+conflict. Releasing an old claim cannot free a later claim. Release
+records capacity relinquishment. Task results, delivery and process
+liveness are separate concerns. Recovery will use the persisted claims,
+which have no automatic expiry.
+
+`ActiveForTask` resolves the active claim in project and task scope.
+`List` reads bounded project pages of current claims and released history,
+ordered by claim ID. Both work across reopen. The ledger validates
+the metadata it reads. New reservations and effective releases validate
+the active index and count before writing. Each effective mutation advances
+a checked generation and atomically commits its claim, active ownership,
+count and audit event. A global identity index keeps claim IDs unique
+across projects and released history. Admission also compares the original task and
+project control records in that transaction. Retry decisions belong to the
+caller.

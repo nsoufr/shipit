@@ -55,10 +55,14 @@ func (l *Local) GetProject(id project.ID) (Project, error) {
 }
 
 func (l *Local) readProject(id project.ID) (Project, []byte, error) {
+	return readProject(l.db, id)
+}
+
+func readProject(db recordGetter, id project.ID) (Project, []byte, error) {
 	if !id.Valid() {
 		return Project{}, nil, ErrInvalid
 	}
-	return read(l.db, projectNamespace, string(id), decodeProject)
+	return read(db, projectNamespace, string(id), decodeProject)
 }
 
 func (l *Local) UpdateProject(id project.ID, expectedRevision uint64, draft ProjectDraft) (Project, error) {
@@ -267,7 +271,11 @@ func decodeTask(namespace, key string, value []byte) (Task, error) {
 	return record.Task, nil
 }
 
-func read[T any](db *store.Store, namespace, key string, decode func(string, string, []byte) (T, error)) (T, []byte, error) {
+type recordGetter interface {
+	Get(namespace, key string) ([]byte, error)
+}
+
+func read[T any](db recordGetter, namespace, key string, decode func(string, string, []byte) (T, error)) (T, []byte, error) {
 	var zero T
 	value, err := db.Get(namespace, key)
 	if err != nil {

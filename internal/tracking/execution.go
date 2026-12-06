@@ -34,7 +34,7 @@ type ExecutionControl struct {
 
 // GetProjectExecution reads the project's control without recording a change.
 func (l *Local) GetProjectExecution(owner project.ID) (ExecutionControl, error) {
-	control, _, err := l.readProjectExecution(owner)
+	control, _, err := readProjectExecution(l.db, owner)
 	return control, err
 }
 
@@ -52,7 +52,7 @@ func (l *Local) setProjectExecution(owner project.ID, revision uint64, actor str
 	if !ValidInboxActor(actor) {
 		return ExecutionControl{}, ErrInvalid
 	}
-	control, conditions, err := l.readProjectExecution(owner)
+	control, conditions, err := readProjectExecution(l.db, owner)
 	if err != nil {
 		return ExecutionControl{}, err
 	}
@@ -90,12 +90,12 @@ func (l *Local) setProjectExecution(owner project.ID, revision uint64, actor str
 	return control, nil
 }
 
-func (l *Local) readProjectExecution(owner project.ID) (ExecutionControl, []store.Condition, error) {
-	_, projectRow, err := l.readProject(owner)
+func readProjectExecution(db recordGetter, owner project.ID) (ExecutionControl, []store.Condition, error) {
+	_, projectRow, err := readProject(db, owner)
 	if err != nil {
 		return ExecutionControl{}, nil, err
 	}
-	control, controlRow, err := read(l.db, executionNamespace, string(owner), decodeStoredExecution)
+	control, controlRow, err := read(db, executionNamespace, string(owner), decodeStoredExecution)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		control = ExecutionControl{ProjectID: owner, State: ExecutionPaused}

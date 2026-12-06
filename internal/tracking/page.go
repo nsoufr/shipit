@@ -50,7 +50,11 @@ func (l *Local) ListTasks(owner project.ID, request PageRequest) (Page[Task], er
 	return list(l.db, taskNamespace(owner), request, validID, decodeTask)
 }
 
-func list[T any](db *store.Store, namespace string, request PageRequest, validID func(string) bool,
+type recordScanner interface {
+	Scan(namespace, after string, limit int) ([]store.Record, error)
+}
+
+func list[T any](db recordScanner, namespace string, request PageRequest, validID func(string) bool,
 	decode func(string, string, []byte) (T, error)) (Page[T], error) {
 	after, limit, err := pageBounds(namespace, request, validID)
 	if err != nil {

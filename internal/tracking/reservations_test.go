@@ -450,7 +450,7 @@ func TestReservationClockAndStoreFailure(t *testing.T) {
 func TestReservationRejectsObservedCorruption(t *testing.T) {
 	for _, scenario := range []string{
 		"malformed head", "missing head", "missing count", "null count", "mismatching count",
-		"count parity", "foreign index", "bad index key", "bad index value", "dangling index",
+		"count parity", "undercounted index", "foreign index", "bad index key", "bad index value", "dangling index",
 		"missing index", "foreign claim", "bad reserved time", "bad release time", "invalid revision",
 		"unexpected release metadata", "missing task", "task revision regression", "bad task",
 		"missing project", "clock head before reservation", "unexpected claim field",
@@ -490,6 +490,8 @@ func TestReservationRejectsObservedCorruption(t *testing.T) {
 				headChange.Value = []byte(strings.Replace(string(head), `"active":1`, `"active":null`, 1))
 			case "mismatching count":
 				headChange.Value = []byte(strings.NewReplacer(`"active":1`, `"active":3`, `"generation":1`, `"generation":3`).Replace(string(head)))
+			case "undercounted index":
+				headChange.Value = []byte(strings.NewReplacer(`"active":1`, `"active":0`, `"generation":1`, `"generation":2`).Replace(string(head)))
 			case "count parity":
 				headChange.Value = []byte(strings.Replace(string(head), `"generation":1`, `"generation":2`, 1))
 			case "foreign index":
@@ -508,7 +510,10 @@ func TestReservationRejectsObservedCorruption(t *testing.T) {
 			case "bad reserved time":
 				claimChange.Value = []byte(strings.Replace(string(raw), ".000000006Z", ".0000000061Z", 1))
 			case "bad release time":
-				claimChange.Value = []byte(strings.Replace(string(raw), `"revision":1,`, `"revision":2,"released_at":"2026-01-02T03:04:05+00:00","released_by":"test",`, 1))
+				claimChange.Value = []byte(strings.NewReplacer(
+					`"kind":"reserved"`, `"kind":"released"`,
+					`"revision":1,`, `"revision":2,"released_at":"2026-01-02T03:04:05+00:00","released_by":"test",`,
+				).Replace(string(raw)))
 			case "invalid revision":
 				claimChange.Value = []byte(strings.Replace(string(raw), `"revision":1`, `"revision":3`, 1))
 			case "unexpected release metadata":
@@ -610,4 +615,110 @@ func TestReservationAcceptsLegacyQueuedTask(t *testing.T) {
 	require(t, db.Write([]store.Change{{Namespace: taskNamespace(owner), Key: string(task.ID), Value: payload}}, []store.NewEvent{{Namespace: "fixture"}}))
 	claim := takeReservation(t, backend.Reservations(reservationSettings(t, "")), task)
 	assertEqual(t, claim.TaskRevision, task.Revision)
+}
+
+func TestReservationReleaseAfterTaskStateChanges(t *testing.T) {
+	backend, db := backendFixture(t)
+	owner := projectID(1)
+	enableReservations(t, backend, owner)
+	initial := createTask(t, backend, owner)
+	ledger := backend.Reservations(reservationSettings(t, ""))
+	claim := takeReservation(t, ledger, initial)
+	advanced := shape(t, backend, initial)
+	stopped, _, err := backend.RecordHumanDecision(owner, advanced.ID, advanced.Revision, DecisionInput{Action: Stop, Actor: "test operator"})
+	require(t, err)
+	_, err = backend.PauseProjectExecution(owner, 1, "test operator")
+	require(t, err)
+	got, err := ledger.ActiveForTask(owner, initial.ID)
+	require(t, err)
+	assertEqual(t, got, claim)
+	released, err := ledger.Release(owner, claim.ID, claim.Revision, "test operator")
+	require(t, err)
+	assertEqual(t, released.TaskRevision, initial.Revision)
+	unchanged, err := backend.GetTask(owner, initial.ID)
+	require(t, err)
+	assertEqual(t, unchanged, stopped)
+	assertEqual(t, len(reservationEvents(t, db)), 2)
+}
+
+func TestReservationCapacityScanSpansActivePages(t *testing.T) {
+	backend, _ := backendFixture(t)
+	owner, second, third := projectID(1), projectID(2), projectID(3)
+	for _, id := range []project.ID{owner, second, third} {
+		enableReservations(t, backend, id)
+	}
+	limit := MaxPageSize + 2
+	ledger := backend.Reservations(reservationSettings(t, fmt.Sprintf(`{"version":1,"project_concurrency":%d,"global_concurrency":%d}`, limit, limit+1)))
+	for range limit {
+		takeReservation(t, ledger, createTask(t, backend, owner))
+	}
+	_, err := ledger.Reserve(owner, createTask(t, backend, owner).ID, 1)
+	assertError(t, err, ErrReservationCapacity)
+	takeReservation(t, ledger, createTask(t, backend, second))
+	_, err = ledger.Reserve(third, createTask(t, backend, third).ID, 1)
+	assertError(t, err, ErrReservationCapacity)
+}
+
+func TestReservationMissingHeadAfterFinalRelease(t *testing.T) {
+	backend, db := backendFixture(t)
+	owner, other := projectID(1), projectID(2)
+	enableReservations(t, backend, owner)
+	enableReservations(t, backend, other)
+	ledger := backend.Reservations(reservationSettings(t, ""))
+	claim := takeReservation(t, ledger, createTask(t, backend, owner))
+	_, err := ledger.Release(owner, claim.ID, claim.Revision, "operator")
+	require(t, err)
+
+	require(t, db.Write([]store.Change{{Namespace: fixtureHead, Key: "global", Delete: true}}, []store.NewEvent{{Namespace: "fixture"}}))
+	task := createTask(t, backend, other)
+	before := inboxEvents(t, db)
+	_, err = ledger.Reserve(other, task.ID, task.Revision)
+	assertError(t, err, store.ErrCorrupt)
+	_, err = ledger.List(owner, PageRequest{})
+	assertError(t, err, store.ErrCorrupt)
+	_, err = ledger.ActiveForTask(owner, claim.TaskID)
+	assertError(t, err, store.ErrCorrupt)
+	_, err = ledger.Release(owner, claim.ID, 2, "operator")
+	assertError(t, err, store.ErrCorrupt)
+	assertEqual(t, inboxEvents(t, db), before)
+}
+
+func TestReservationInspectionAndReleaseRejectCorruptRows(t *testing.T) {
+	for _, scenario := range []string{"invalid index", "time beyond head", "invalid claim", "orphaned claim", "wrong global identity owner"} {
+		t.Run(scenario, func(t *testing.T) {
+			backend, db := backendFixture(t)
+			owner := projectID(1)
+			enableReservations(t, backend, owner)
+			ledger := backend.Reservations(reservationSettings(t, ""))
+			claim := takeReservation(t, ledger, createTask(t, backend, owner))
+			claimChange := store.Change{Namespace: fixtureClaims + string(owner), Key: string(claim.ID)}
+			headChange := store.Change{Namespace: fixtureHead, Key: "global"}
+			indexChange := store.Change{Namespace: fixtureActive, Key: string(owner) + "/" + string(claim.TaskID)}
+			var changes []store.Change
+			switch scenario {
+			case "invalid index":
+				indexChange.Value = []byte("malformed")
+				changes = []store.Change{indexChange}
+			case "time beyond head":
+				headChange.Value = []byte(`{"generation":1,"active":1,"updated_at":"2026-01-02T03:04:05.000000005Z"}`)
+				changes = []store.Change{headChange}
+			case "invalid claim":
+				claimChange.Value = []byte("malformed")
+				changes = []store.Change{claimChange}
+			case "wrong global identity owner":
+				changes = []store.Change{{Namespace: "execution.reservations.identities", Key: string(claim.ID), Value: []byte(projectID(2))}}
+			case "orphaned claim":
+				headChange.Value = []byte(`{"generation":2,"active":0,"updated_at":"2026-01-02T03:04:05.000000006Z"}`)
+				indexChange.Delete = true
+				changes = []store.Change{headChange, indexChange}
+			}
+			require(t, db.Write(changes, []store.NewEvent{{Namespace: "fixture"}}))
+			before := inboxEvents(t, db)
+			_, err := ledger.List(owner, PageRequest{})
+			assertError(t, err, store.ErrCorrupt)
+			_, err = ledger.Release(owner, claim.ID, claim.Revision, "operator")
+			assertError(t, err, store.ErrCorrupt)
+			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
 }
