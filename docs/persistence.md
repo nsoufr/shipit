@@ -1,6 +1,6 @@
 # Local persistence
 
-The future daemon owns the live bbolt database through `internal/store.Open`.
+The [daemon](daemon.md) owns the live bbolt database through `internal/store.Open`.
 Pass a path inside an existing user-owned data directory. The directory must
 prevent group and world writes. Database files, backups, and lock files are
 created with mode `0600`. Shipit rejects symbolic links and multiple hard links

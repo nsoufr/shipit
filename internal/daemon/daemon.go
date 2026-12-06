@@ -1,0 +1,106 @@
+// Package daemon owns the local store and exposes Shipit's Unix socket API.
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/contribyard/shipit/internal/store"
+)
+
+const (
+	dbName     = "shipit.db"
+	maxClients = 16
+	ioTimeout  = 2 * time.Second
+)
+
+// Config separates persistent data from the runtime socket and ownership lock.
+// Both directory paths must be absolute and clean.
+type Config struct {
+	DataDir    string
+	RuntimeDir string
+}
+
+// Run owns the store until ctx is canceled or the listener fails. Cancellation
+// closes the listener and interrupts active connections before releasing ownership.
+func Run(ctx context.Context, cfg Config) error {
+	return run(ctx, cfg, net.ListenUnix)
+}
+
+func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*net.UnixListener, error)) (err error) {
+	if ctx.Err() != nil {
+		return nil
+	}
+	path, err := socketPath(cfg.RuntimeDir)
+	if err != nil {
+		return err
+	}
+	if !validPath(cfg.DataDir) {
+		return ErrUnsafePath
+	}
+	if err := ownedDirectory(cfg.RuntimeDir, true, true); err != nil {
+		return fmt.Errorf("daemon runtime directory: %w", err)
+	}
+	lock, err := lockRuntime(cfg.RuntimeDir)
+	if err != nil {
+		return fmt.Errorf("daemon runtime lock: %w", err)
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+
+	if err := ownedDirectory(cfg.DataDir, true, false); err != nil {
+		return fmt.Errorf("daemon data directory: %w", err)
+	}
+	db, err := store.Open(cfg.DataDir + "/" + dbName)
+	if err != nil {
+		return fmt.Errorf("open daemon store: %w", err)
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+
+	if err := reclaimSocket(ctx, path); err != nil {
+		return fmt.Errorf("prepare daemon socket: %w", err)
+	}
+	listener, err := listen("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return fmt.Errorf("listen on daemon socket: %w", err)
+	}
+	cleanup, err := activateSocket(path, listener)
+	defer func() { err = errors.Join(err, cleanup()) }()
+	if err != nil {
+		return fmt.Errorf("activate daemon socket: %w", err)
+	}
+	return serve(ctx, listener)
+}
+
+func serve(ctx context.Context, listener *net.UnixListener) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var requests sync.WaitGroup
+	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	defer func() {
+		cancel()
+		stop()
+		requests.Wait()
+	}()
+	slots := make(chan struct{}, maxClients)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case slots <- struct{}{}:
+		}
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("accept daemon connection: %w", err)
+		}
+		requests.Go(func() {
+			defer func() { <-slots }()
+			handle(ctx, conn)
+		})
+	}
+}
