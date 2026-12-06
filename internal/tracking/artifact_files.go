@@ -107,7 +107,7 @@ func (a *Artifacts) writeContent(record *artifactRecord, body io.Reader) error {
 	dirFD := int(dir.Fd())
 	fd, err := unix.Openat(dirFD, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
 	if err != nil {
-		return err
+		return errors.Join(ErrArtifactContent, err)
 	}
 	file := os.NewFile(uintptr(fd), name)
 	digest := sha256.New()

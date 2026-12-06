@@ -15,6 +15,8 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
+const emptyArtifactSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
 type ArtifactID string
 
 // Valid reports whether id has the local artifact ID format.
@@ -250,7 +252,7 @@ func decodeHead(_ string, key string, value []byte) (uint64, error) {
 func (v ArtifactVersion) Valid() bool {
 	return v.ProjectID.Valid() && v.TaskID.Valid() && v.ID.Valid() &&
 		v.Version != 0 && validText(v.Title, "") && v.Provenance.Valid() && !v.RecordedAt.IsZero() &&
-		v.Size >= 0 && project.ID(v.SHA256).Valid()
+		v.Size >= 0 && project.ID(v.SHA256).Valid() && (v.Size != 0 || v.SHA256 == emptyArtifactSHA256)
 }
 
 func decodeVersion(namespace, key string, value []byte) (artifactRecord, error) {

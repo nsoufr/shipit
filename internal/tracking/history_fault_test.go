@@ -168,6 +168,7 @@ func TestHistoryRejectsCorruptMetadata(t *testing.T) {
 		func(row map[string]any) { row["sha256"] = "invalid" },
 		func(row map[string]any) { delete(row, "size") },
 		func(row map[string]any) { row["size"] = -1 },
+		func(row map[string]any) { row["size"] = 0 },
 		func(row map[string]any) { row["version"] = 2 },
 		func(row map[string]any) { row["provenance"] = nil },
 		func(row map[string]any) { row["BLOB_ID"] = row["blob_id"] },

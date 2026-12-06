@@ -140,6 +140,36 @@ func TestArtifactVersionPageDuringConcurrentAppend(t *testing.T) {
 	assertError(t, err, store.ErrClosed)
 }
 
+func TestArtifactBlobAllocationFailureKeepsHistory(t *testing.T) {
+	_, artifacts, db, task, data := historyFixture(t)
+	draft := ArtifactDraft{Title: "Artifact"}
+	first, err := artifacts.CreateArtifact(task.ProjectID, task.ID, draft, strings.NewReader("original"))
+	require(t, err)
+
+	dir := filepath.Join(data, "artifacts")
+	require(t, os.Chmod(dir, 0500))
+	const content = "new version"
+	body := strings.NewReader(content)
+	failed, err := artifacts.AppendArtifact(task.ProjectID, task.ID, first.ID, draft, body)
+	require(t, os.Chmod(dir, 0700))
+	assertError(t, err, fs.ErrPermission)
+	assertEqual(t, body.Len(), len(content))
+	assertEqual(t, failed, ArtifactVersion{})
+	page, listErr := artifacts.ListArtifactVersions(task.ProjectID, task.ID, first.ID, PageRequest{})
+	require(t, listErr)
+	assertEqual(t, page, Page[ArtifactVersion]{Items: []ArtifactVersion{first}})
+	assertEqual(t, string(readArtifact(t, artifacts, first)), "original")
+	events, eventsErr := db.Events(0, 8)
+	require(t, eventsErr)
+	assertEqual(t, len(events), 3)
+
+	second, appendErr := artifacts.AppendArtifact(task.ProjectID, task.ID, first.ID, draft, body)
+	require(t, appendErr)
+	assertEqual(t, second.Version, first.Version+1)
+	assertEqual(t, string(readArtifact(t, artifacts, second)), content)
+	assertError(t, err, ErrArtifactContent)
+}
+
 func TestArtifactFailedWriteKeepsReplacementAtBlobName(t *testing.T) {
 	_, artifacts, db, task, data := historyFixture(t)
 	dir := filepath.Join(data, "artifacts")

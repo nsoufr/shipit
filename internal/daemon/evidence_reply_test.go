@@ -208,6 +208,69 @@ func TestEvidencePageScopeWithoutItems(t *testing.T) {
 	}
 }
 
+func TestArtifactMetadataSizeAndDigest(t *testing.T) {
+	base := tracking.ArtifactVersion{
+		ID: tracking.ArtifactID(strings.Repeat("2", 32)), ProjectID: projectOne,
+		TaskID: tracking.TaskID(strings.Repeat("1", 32)), Version: 1, Title: "Fixture",
+		Provenance: tracking.Provenance{Source: tracking.SourceUnknown},
+		RecordedAt: time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC),
+	}
+	const content = "other contents"
+	for _, tc := range []struct {
+		name    string
+		size    int64
+		content string
+		wantErr error
+	}{
+		{name: "empty"},
+		{name: "nonempty", size: int64(len(content)), content: content},
+		{name: "empty with nonempty digest", content: content, wantErr: ErrProtocol},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := base
+			record.Size = tc.size
+			record.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(tc.content)))
+			t.Run(artifactGetVersion, func(t *testing.T) {
+				c, once := evidenceResultPeer(t, artifactGetVersion, record)
+				got, err := c.GetArtifactVersion(t.Context(), record.ProjectID, record.TaskID, record.ID, record.Version)
+				once()
+				want := record
+				if tc.wantErr != nil {
+					want = tracking.ArtifactVersion{}
+				}
+				if !errors.Is(err, tc.wantErr) || got != want {
+					t.Fatalf("get returned %+v, %v; want %+v, %v", got, err, want, tc.wantErr)
+				}
+			})
+			for _, method := range []string{artifactList, artifactListVersions} {
+				t.Run(method, func(t *testing.T) {
+					reply := tracking.Page[tracking.ArtifactVersion]{Items: []tracking.ArtifactVersion{record}}
+					c, once := evidenceResultPeer(t, method, reply)
+					var got tracking.Page[tracking.ArtifactVersion]
+					var err error
+					if method == artifactListVersions {
+						got, err = c.ListArtifactVersions(t.Context(), record.ProjectID, record.TaskID, record.ID, tracking.PageRequest{})
+					} else {
+						got, err = c.ListArtifacts(t.Context(), record.ProjectID, record.TaskID, tracking.PageRequest{})
+					}
+					once()
+					if tc.wantErr != nil {
+						wantError(t, err, tc.wantErr)
+						if got.Items != nil || got.NextCursor != "" {
+							t.Fatalf("rejected reply returned a page: %+v", got)
+						}
+						return
+					}
+					check(t, err)
+					if len(got.Items) != 1 || got.Items[0] != record || got.NextCursor != "" {
+						t.Fatalf("page = %+v, want %+v", got, reply)
+					}
+				})
+			}
+		})
+	}
+}
+
 func evidenceResultPeer(t *testing.T, method string, result any) (Client, func()) {
 	t.Helper()
 	frame, err := json.Marshal(map[string]any{"version": 1, "result": result})
