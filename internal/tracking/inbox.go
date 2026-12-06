@@ -14,6 +14,8 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
+const maxInboxArtifactRefs = 16
+
 // InboxID is a stable 128-bit identifier within a project.
 type InboxID string
 
@@ -103,6 +105,10 @@ type InboxFilter struct {
 
 // CreateInboxEntry records immutable context with a new project-scoped ID.
 func (l *Local) CreateInboxEntry(owner project.ID, draft InboxDraft) (InboxEntry, error) {
+	if len(draft.Artifacts) > maxInboxArtifactRefs {
+		return InboxEntry{}, ErrInvalid
+	}
+	draft.Artifacts = append([]InboxArtifactRef(nil), draft.Artifacts...)
 	draft.Provenance = draft.Provenance.Normalized()
 	if !draft.valid() {
 		return InboxEntry{}, ErrInvalid
@@ -119,7 +125,6 @@ func (l *Local) CreateInboxEntry(owner project.ID, draft InboxDraft) (InboxEntry
 		ID: InboxID(newID()), ProjectID: owner, InboxDraft: draft,
 		Revision: 1, CreatedAt: at, UpdatedAt: at,
 	}
-	entry.Artifacts = append([]InboxArtifactRef(nil), draft.Artifacts...)
 	conditions = append(conditions, store.Condition{Namespace: inboxNamespace(owner), Key: string(entry.ID)})
 	return l.commitInbox(entry, conditions, "inbox.created")
 }
@@ -341,7 +346,7 @@ func (draft InboxDraft) valid() bool {
 		!validInboxText(draft.ActionHint, 1024, false) || !draft.Provenance.Valid() ||
 		len(draft.Provenance.Reference) > 1024 || len(draft.Provenance.Author) > 256 ||
 		(draft.TaskID == "" && len(draft.Artifacts) != 0) ||
-		(draft.TaskID != "" && !draft.TaskID.Valid()) || len(draft.Artifacts) > 16 {
+		(draft.TaskID != "" && !draft.TaskID.Valid()) || len(draft.Artifacts) > maxInboxArtifactRefs {
 		return false
 	}
 	for i, ref := range draft.Artifacts {

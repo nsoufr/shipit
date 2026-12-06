@@ -613,3 +613,21 @@ func TestInboxDetectsMissingAndCorruptReferenceMetadata(t *testing.T) {
 	require(t, err)
 	assertEqual(t, got, entry)
 }
+
+func TestInboxPreservesArtifactReferenceSnapshotAcrossClock(t *testing.T) {
+	local, db, artifacts, owner, task := workflowFixture(t)
+	plan := planArtifact(t, artifacts, task)
+	ref := InboxArtifactRef{ID: plan.ArtifactID, Version: 1}
+	draft := newInboxDraft()
+	draft.TaskID = task.ID
+	draft.Artifacts = []InboxArtifactRef{ref}
+	clock := func() time.Time {
+		draft.Artifacts[0] = InboxArtifactRef{ID: ArtifactID(taskID(71)), Version: 1}
+		return fixtureTime
+	}
+	entry := createInbox(t, NewLocal(db, clock), owner, draft)
+	assertEqual(t, entry.Artifacts, []InboxArtifactRef{ref})
+	got, err := local.GetInboxEntry(owner, entry.ID)
+	require(t, err)
+	assertEqual(t, got, entry)
+}
