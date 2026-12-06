@@ -1116,6 +1116,14 @@ func TestReservationPageCountsResolvedSuccessorsOnce(t *testing.T) {
 			require(t, err)
 			assertEqual(t, whole, Page[Reservation]{Items: claims})
 			if tc.shared {
+				changed := replaceReservationFixtureHeadTime(t, db, fixtureTime.Add(time.Nanosecond))
+				before := inboxEvents(t, db)
+				t.Run("complete page with shared successor", func(t *testing.T) {
+					page, err := ledger.List(owner, PageRequest{Limit: 2})
+					assertError(t, err, store.ErrCorrupt)
+					assertEqual(t, page, Page[Reservation]{})
+					assertReservationFixtureUnchanged(t, db, changed, before)
+				})
 				return
 			}
 
@@ -1218,6 +1226,220 @@ func TestReservationPageRejectsIncompatibleReleasedClaims(t *testing.T) {
 			require(t, err)
 			assertEqual(t, got, active)
 			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
+}
+
+func TestReservationAdmissionChecksFirstEnable(t *testing.T) {
+	for _, scenario := range []string{"before first enable", "at first enable", "after re-enable", "older claim in another project"} {
+		t.Run(scenario, func(t *testing.T) {
+			_, db := backendFixture(t)
+			at := fixtureTime
+			clockCalls := 0
+			backend := NewLocal(db, func() time.Time {
+				clockCalls++
+				return at
+			})
+			owner, other := projectID(1), projectID(2)
+			createProject(t, backend, owner)
+			enableReservations(t, backend, other)
+			first, second, next := createTask(t, backend, owner), createTask(t, backend, owner), createTask(t, backend, owner)
+			ledger := backend.Reservations(reservationSettings(t, ""))
+			if scenario == "older claim in another project" {
+				takeReservation(t, ledger, createTask(t, backend, other))
+			}
+			at = at.Add(time.Hour)
+			enabled, err := backend.EnableProjectExecution(owner, 0, "operator")
+			require(t, err)
+			firstClaim := takeReservation(t, ledger, first)
+			assertEqual(t, firstClaim.ReservedAt, enabled.UpdatedAt)
+			at = at.Add(time.Hour)
+			// A later active claim still establishes the head time after the edit.
+			takeReservation(t, ledger, second)
+			if scenario == "before first enable" {
+				replaceReservationFixtureField(t, db, firstClaim, "reserved_at", enabled.UpdatedAt.Add(-time.Nanosecond))
+			}
+			if scenario == "after re-enable" {
+				at = at.Add(time.Hour)
+				paused, err := backend.PauseProjectExecution(owner, enabled.Revision, "operator")
+				require(t, err)
+				at = at.Add(time.Hour)
+				_, err = backend.EnableProjectExecution(owner, paused.Revision, "operator")
+				require(t, err)
+			}
+
+			head, err := db.Get(fixtureHead, "global")
+			require(t, err)
+			before := inboxEvents(t, db)
+			clockCalls = 0
+			got, err := ledger.Reserve(owner, next.ID, next.Revision)
+			if scenario == "before first enable" {
+				assertError(t, err, store.ErrCorrupt)
+				assertEqual(t, got, Reservation{})
+				_, err = ledger.ActiveForTask(owner, next.ID)
+				assertError(t, err, ErrNotFound)
+				assertEqual(t, clockCalls, 0)
+				assertReservationFixtureUnchanged(t, db, head, before)
+				return
+			}
+			require(t, err)
+			assertEqual(t, got.TaskID, next.ID)
+			assertEqual(t, got.ReservedAt, at)
+			assertEqual(t, clockCalls, 1)
+			assertEqual(t, len(inboxEvents(t, db)), len(before)+1)
+		})
+	}
+}
+
+func replaceReservationFixtureHeadTime(t *testing.T, db *store.Store, at time.Time) []byte {
+	t.Helper()
+	raw, err := db.Get(fixtureHead, "global")
+	require(t, err)
+	var fields map[string]json.RawMessage
+	require(t, json.Unmarshal(raw, &fields))
+	fields["updated_at"], err = json.Marshal(at)
+	require(t, err)
+	changed, err := json.Marshal(fields)
+	require(t, err)
+	require(t, db.Write([]store.Change{{Namespace: fixtureHead, Key: "global", Value: changed}}, []store.NewEvent{{Namespace: "fixture"}}))
+	return changed
+}
+
+func assertReservationFixtureUnchanged(t *testing.T, db *store.Store, head []byte, events []store.Event) {
+	t.Helper()
+	raw, err := db.Get(fixtureHead, "global")
+	require(t, err)
+	assertEqual(t, raw, head)
+	assertEqual(t, inboxEvents(t, db), events)
+}
+
+func TestReservationOperationsCheckCompleteHeadTime(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		terminal bool
+	}{
+		{name: "active lookup"}, {name: "active page"}, {name: "admission"}, {name: "release"},
+		{name: "terminal page", terminal: true}, {name: "terminal replay", terminal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, db := backendFixture(t)
+			at := fixtureTime
+			clockCalls := 0
+			backend := NewLocal(db, func() time.Time {
+				clockCalls++
+				return at
+			})
+			owner := projectID(1)
+			enableReservations(t, backend, owner)
+			task, next := createTask(t, backend, owner), createTask(t, backend, owner)
+			ledger := backend.Reservations(reservationSettings(t, ""))
+			claim := takeReservation(t, ledger, task)
+			if tc.terminal {
+				at = at.Add(time.Hour)
+				var err error
+				claim, err = ledger.Release(owner, claim.ID, claim.Revision, "operator")
+				require(t, err)
+			}
+
+			at = at.Add(time.Hour)
+			// A later task edit is valid and provides no reservation mutation time.
+			_, err := backend.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Edited after the last claim mutation"})
+			require(t, err)
+			page, err := ledger.List(owner, PageRequest{})
+			require(t, err)
+			assertEqual(t, page.Items, []Reservation{claim})
+
+			head := replaceReservationFixtureHeadTime(t, db, at)
+			before := inboxEvents(t, db)
+			clockCalls = 0
+			var got Reservation
+			page = Page[Reservation]{}
+			switch tc.name {
+			case "active lookup":
+				got, err = ledger.ActiveForTask(owner, task.ID)
+			case "active page", "terminal page":
+				page, err = ledger.List(owner, PageRequest{})
+			case "admission":
+				got, err = ledger.Reserve(owner, next.ID, next.Revision)
+			case "release", "terminal replay":
+				got, err = ledger.Release(owner, claim.ID, claim.Revision, "operator")
+			}
+			assertError(t, err, store.ErrCorrupt)
+			assertEqual(t, got, Reservation{})
+			assertEqual(t, page, Page[Reservation]{})
+			assertEqual(t, clockCalls, 0)
+			assertReservationFixtureUnchanged(t, db, head, before)
+		})
+	}
+}
+
+func TestReservationTerminalReadObservesOffPageSuccessorTime(t *testing.T) {
+	for _, unseenRelease := range []bool{false, true} {
+		t.Run(fmt.Sprint("unseen release ", unseenRelease), func(t *testing.T) {
+			_, db := backendFixture(t)
+			at := fixtureTime
+			backend := NewLocal(db, func() time.Time { return at })
+			owner, other := projectID(1), projectID(2)
+			enableReservations(t, backend, owner)
+			enableReservations(t, backend, other)
+			task := createTask(t, backend, owner)
+			settings := reservationSettings(t, "")
+			ledger := backend.Reservations(settings)
+			first := takeReservation(t, ledger, task)
+			at = at.Add(time.Minute)
+			released, err := ledger.Release(owner, first.ID, first.Revision, "operator")
+			require(t, err)
+			at = at.Add(time.Minute)
+			successor := takeReservation(t, ledger, task)
+			request := PageRequest{Limit: 1}
+			if successor.ID < released.ID {
+				firstPage, err := ledger.List(owner, request)
+				require(t, err)
+				assertEqual(t, firstPage.Items, []Reservation{successor})
+				if firstPage.NextCursor == "" {
+					t.Fatal("missing cursor to the terminal row")
+				}
+				request.Cursor = firstPage.NextCursor
+			}
+			if unseenRelease {
+				at = at.Add(time.Minute)
+				hidden := takeReservation(t, ledger, createTask(t, backend, other))
+				at = at.Add(time.Minute)
+				_, err = ledger.Release(other, hidden.ID, hidden.Revision, "operator")
+				require(t, err)
+			}
+
+			reader := NewLocal(db, func() time.Time {
+				t.Fatal("terminal read consulted the clock")
+				return time.Time{}
+			}).Reservations(settings)
+			page, err := reader.List(owner, request)
+			require(t, err)
+			assertEqual(t, page.Items, []Reservation{released})
+			replayed, err := reader.Release(owner, released.ID, released.Revision, "repeat")
+			require(t, err)
+			assertEqual(t, replayed, released)
+			if unseenRelease {
+				return
+			}
+
+			head := replaceReservationFixtureHeadTime(t, db, successor.ReservedAt.Add(time.Nanosecond))
+			before := inboxEvents(t, db)
+			t.Run("bounded page", func(t *testing.T) {
+				page, err := reader.List(owner, request)
+				assertError(t, err, store.ErrCorrupt)
+				assertEqual(t, page, Page[Reservation]{})
+			})
+			t.Run("replay", func(t *testing.T) {
+				got, err := reader.Release(owner, released.ID, released.Revision, "repeat")
+				assertError(t, err, store.ErrCorrupt)
+				assertEqual(t, got, Reservation{})
+			})
+			// Lookup only sees the active row, so it still has incomplete history.
+			active, err := reader.ActiveForTask(owner, task.ID)
+			require(t, err)
+			assertEqual(t, active, successor)
+			assertReservationFixtureUnchanged(t, db, head, before)
 		})
 	}
 }
