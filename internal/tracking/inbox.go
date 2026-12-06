@@ -332,13 +332,34 @@ func inboxNamespace(owner project.ID) string {
 	return "inbox.entries." + string(owner)
 }
 
+var inboxDecodeOptions = jsonv2.JoinOptions(
+	jsonv2.RejectUnknownMembers(true),
+	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFunc(unmarshalInboxTime)),
+)
+
 func decodeInboxEntry(namespace, key string, value []byte) (InboxEntry, error) {
 	var entry InboxEntry
-	if jsonv2.Unmarshal(value, &entry, jsonv2.RejectUnknownMembers(true)) != nil ||
+	if jsonv2.Unmarshal(value, &entry, inboxDecodeOptions) != nil ||
 		string(entry.ID) != key || inboxNamespace(entry.ProjectID) != namespace || !entry.valid() {
 		return InboxEntry{}, store.ErrCorrupt
 	}
 	return entry, nil
+}
+
+func unmarshalInboxTime(value []byte, at *time.Time) error {
+	var text string
+	if err := jsonv2.Unmarshal(value, &text); err != nil {
+		return err
+	}
+	// Decode string escapes before checking the digits that time.Time would
+	// discard. Leave RFC 3339 syntax and timezone parsing to the usual decoder.
+	_, fraction, _ := strings.Cut(text, ".")
+	fractionEnd := strings.IndexAny(fraction, "Z+-")
+	const nanosecondDigits = 9
+	if fractionEnd > nanosecondDigits && strings.TrimRight(fraction[nanosecondDigits:fractionEnd], "0") != "" {
+		return store.ErrCorrupt
+	}
+	return jsonv2.Unmarshal(value, at)
 }
 
 func (draft InboxDraft) valid() bool {

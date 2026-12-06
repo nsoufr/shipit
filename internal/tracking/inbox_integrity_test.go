@@ -18,6 +18,9 @@ func TestInboxRequiresUnambiguousProjectIdentity(t *testing.T) {
 		{"canonical", `"id":OWNER`, true},
 		{"escaped canonical", `"\u0069d":OWNER`, true},
 		{"unrelated metadata", `"id":OWNER,"future_metadata":{"ID":FOREIGN}`, true},
+		{"missing", `"unrelated":OWNER`, false},
+		{"malformed member", `"id":OWNER,"bad\q":3`, false},
+		{"malformed value", `"id":OWNER,"bad":`, false},
 		{"foreign", `"id":FOREIGN`, false},
 		{"alias only", `"Id":OWNER`, false},
 		{"alias after foreign", `"id":FOREIGN,"ID":OWNER`, false},
@@ -51,6 +54,11 @@ func TestInboxRequiresUnambiguousProjectIdentity(t *testing.T) {
 			require(t, err)
 			beforeEvents, err := db.Events(0, 100)
 			require(t, err)
+			clockCalls := 0
+			local = NewLocal(db, func() time.Time {
+				clockCalls++
+				return fixtureTime
+			})
 
 			loaded, getErr := local.GetInboxEntry(owner, entry.ID)
 			page, listErr := local.ListInboxEntries(owner, InboxFilter{}, PageRequest{})
@@ -70,6 +78,7 @@ func TestInboxRequiresUnambiguousProjectIdentity(t *testing.T) {
 				events, err := db.Events(0, 100)
 				require(t, err)
 				assertEqual(t, len(events)-len(beforeEvents), 3)
+				assertEqual(t, clockCalls, 3)
 			} else {
 				for _, action := range []struct {
 					name string
@@ -79,10 +88,13 @@ func TestInboxRequiresUnambiguousProjectIdentity(t *testing.T) {
 				}
 				rows, err := db.Scan(inboxNamespace(owner), "", 10)
 				require(t, err)
+				assertEqual(t, len(rows), len(beforeRows))
 				assertEqual(t, rows, beforeRows)
 				events, err := db.Events(0, 100)
 				require(t, err)
+				assertEqual(t, len(events), len(beforeEvents))
 				assertEqual(t, events, beforeEvents)
+				assertEqual(t, clockCalls, 0)
 			}
 			sameProject, err := db.Get(projectNamespace, string(owner))
 			require(t, err)
@@ -182,6 +194,10 @@ func TestInboxStoredTimesMustBeLossless(t *testing.T) {
 					require(t, err)
 					assertEqual(t, unchanged, damaged)
 					assertEqual(t, clockCalls, 0)
+					afterQueries, err := db.Events(0, 100)
+					require(t, err)
+					assertEqual(t, len(afterQueries), len(before))
+					assertEqual(t, afterQueries, before)
 
 					var updated InboxEntry
 					if entry.Read == nil {
@@ -204,6 +220,9 @@ func TestInboxStoredTimesMustBeLossless(t *testing.T) {
 						}
 						assertEqual(t, len(after)-len(before), 1)
 						assertEqual(t, clockCalls, 1)
+						persisted, err := local.GetInboxEntry(owner, entry.ID)
+						require(t, err)
+						assertEqual(t, persisted, updated)
 						return
 					}
 					t.Run("get", func(t *testing.T) { assertError(t, getErr, store.ErrCorrupt) })
@@ -212,6 +231,7 @@ func TestInboxStoredTimesMustBeLossless(t *testing.T) {
 						t.Run("replay", func(t *testing.T) { assertError(t, replayErr, store.ErrCorrupt) })
 					}
 					t.Run("write", func(t *testing.T) { assertError(t, err, store.ErrCorrupt) })
+					assertEqual(t, len(after), len(before))
 					assertEqual(t, after, before)
 					unchanged, err = db.Get(namespace, key)
 					require(t, err)

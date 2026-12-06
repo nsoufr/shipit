@@ -2,9 +2,10 @@
 
 The inbox uses the existing daemon-owned store. Its storage API lives on
 `tracking.Local` and is independent of the configured tracking backend.
-A project must have a local project record. A task association uses the
-stable Shipit task ID in that project’s local metadata. Entries for a whole
-project can omit the task. Reads use local metadata and work offline.
+A project must have a local project record with a single canonical `id`
+matching its storage key. A task association uses the stable Shipit task ID
+in that project’s local metadata. Entries for a whole project can omit the
+task. Reads use local metadata and work offline.
 
 `CreateInboxEntry` assigns a random 128-bit ID and records its project,
 optional task, kind, message, provenance, action hint, and artifact
@@ -45,8 +46,10 @@ audit event in the same store transaction. The event identifies the scope,
 entry, action, timestamp, and revision. Times are recorded in UTC. A clock
 that moves backward keeps the last committed timestamp, with revisions
 preserving action order when timestamps are equal. Zero and unencodable
-times fail the write. The original message remains available after both
-updates.
+times fail the write. Stored creation, update, and receipt times must be
+exactly representable at nanosecond precision. Fractional digits beyond
+the ninth are allowed when they are all zero. The original message remains
+available after both updates.
 
 ## Listing
 

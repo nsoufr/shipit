@@ -1,6 +1,7 @@
 package tracking
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -205,10 +206,37 @@ func (t Task) Valid() bool {
 
 func decodeProject(_ string, key string, value []byte) (Project, error) {
 	var record Project
-	if json.Unmarshal(value, &record) != nil || string(record.ID) != key || !record.Valid() {
+	if !hasCanonicalProjectID(value) || json.Unmarshal(value, &record) != nil || string(record.ID) != key || !record.Valid() {
 		return Project{}, store.ErrCorrupt
 	}
 	return record, nil
+}
+
+func hasCanonicalProjectID(value []byte) bool {
+	// Inspect top-level names before the project decoder can fold them or
+	// overwrite a prior ID. Other project members retain their decoding rules.
+	decoder := jsontext.NewDecoder(bytes.NewReader(value), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	object, err := decoder.ReadToken()
+	if err != nil || object.Kind() != '{' {
+		return false
+	}
+	found := false
+	for decoder.PeekKind() == '"' {
+		member, err := decoder.ReadToken()
+		if err != nil {
+			return false
+		}
+		if name := member.String(); strings.EqualFold(name, "id") {
+			if name != "id" || found {
+				return false
+			}
+			found = true
+		}
+		if err := decoder.SkipValue(); err != nil {
+			return false
+		}
+	}
+	return found
 }
 
 func decodeTask(namespace, key string, value []byte) (Task, error) {
