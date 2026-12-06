@@ -25,7 +25,8 @@ whitespace when it parses a command-line assignment.
 value from 1 through 2147483647. The compiler runs once. Each repetition runs
 the entire selection in its own test process and fresh Docker PID namespace
 with `-test.count=1`. The runner logs each repetition and returns failure if
-any repetition fails. Interruption stops further repetitions. If Docker
+any repetition fails. Ordinary test failures allow the remaining requested
+runs to proceed. Interruption stops further repetitions. If Docker
 cannot confirm removal of the active container, the runner reports where it
 retained the staged binaries.
 

@@ -31,6 +31,7 @@ stage=$(mktemp -d .shipit-dev/cli-tests.XXXXXXXXXXXX)
 workspace_stage="/workspace/$stage"
 active_pid=
 active_container=
+retain_stage=
 
 wait_for_cleanup() {
     local pid=$1 elapsed
@@ -45,25 +46,33 @@ wait_for_cleanup() {
     wait "$pid"
 }
 
-cleanup() {
-    trap '' INT TERM
-    # An interrupted Compose client can leave the named container running.
-    if [[ -n "$active_container" ]]; then
-        if [[ -n "$active_pid" ]]; then
-            kill -TERM "$active_pid" 2>/dev/null || :
-            wait_for_cleanup "$active_pid" || :
-        fi
-        docker rm --force "$active_container" >&2 &
-        if ! wait_for_cleanup "$!"; then
-            local remaining="$stage/remaining-container"
-            docker ps --all --quiet --filter "name=^/$active_container$" > "$remaining" &
-            if ! wait_for_cleanup "$!" || [[ -s "$remaining" ]]; then
-                printf 'Could not confirm removal of %s. Staged files retained at %s.\n' "$active_container" "$stage" >&2
-                return
-            fi
+remove_active_container() {
+    if [[ -n "$active_pid" ]]; then
+        kill -TERM "$active_pid" 2>/dev/null || :
+        wait_for_cleanup "$active_pid" || :
+    fi
+    local removal_log="$stage/removal.log" remaining="$stage/remaining-container"
+    docker rm --force "$active_container" > "$removal_log" 2>&1 &
+    if ! wait_for_cleanup "$!"; then
+        docker ps --all --quiet --filter "name=^/$active_container$" > "$remaining" &
+        if ! wait_for_cleanup "$!" || [[ -s "$remaining" ]]; then
+            cat "$removal_log" >&2
+            printf 'Could not confirm removal of %s. Staged files retained at %s.\n' "$active_container" "$stage" >&2
+            retain_stage=1
         fi
     fi
-    rm -rf -- "$stage"
+    active_container=
+    [[ -z "$retain_stage" ]]
+}
+
+cleanup() {
+    trap '' INT TERM
+    if [[ -n "$active_container" ]]; then
+        remove_active_container || :
+    fi
+    if [[ -z "$retain_stage" ]]; then
+        rm -rf -- "$stage"
+    fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -78,6 +87,14 @@ run_stage() {
     active_pid=$!
     wait "$active_pid" || status=$?
     active_pid=
+    # A signaled client can leave its container running. Stop the sequence
+    # and let the exit trap remove the current container before the stage.
+    if (( status >= 128 )); then
+        exit "$status"
+    fi
+    if (( status != 0 )); then
+        remove_active_container || exit "$status"
+    fi
     active_container=
     return "$status"
 }

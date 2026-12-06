@@ -15,19 +15,37 @@ recursive-focused:
 	$(MAKE) --no-print-directory test-cli
 MAKE
 export PATH="$sandbox/bin:$PATH"
-export RUNNER_JOURNAL="$sandbox/journal"
+export RUNNER_JOURNAL="$sandbox/journal" RUNNER_ACTIVE="$sandbox/active-container"
 unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKELEVEL SHIPIT_DEVCONTAINER
-unset CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
+unset CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT RUNNER_INTERRUPT
 
 cat > bin/docker <<'DOCKER'
 #!/usr/bin/env bash
 set -euo pipefail
+case "$1" in
+    rm)
+        if [[ -s "$RUNNER_ACTIVE" && "$3" == "$(<"$RUNNER_ACTIVE")" ]]; then
+            : > "$RUNNER_ACTIVE"
+            printf 'removed interrupted execution\n' >> "$RUNNER_JOURNAL"
+            exit 0
+        fi
+        exit 1
+        ;;
+    ps) exit 0 ;;
+esac
 while [[ "$1" != build && "$1" != run ]]; do shift; done
 if [[ "$1" == build ]]; then
     printf 'build\n' >> "$RUNNER_JOURNAL"
     exit
 fi
-while [[ "$1" != checks ]]; do shift; done
+container=
+while [[ "$1" != checks ]]; do
+    if [[ "$1" == --name ]]; then
+        container=$2
+        shift
+    fi
+    shift
+done
 shift
 if [[ "$1" == make ]]; then
     printf 'checks %s\n' "${*:2}" >> "$RUNNER_JOURNAL"
@@ -46,6 +64,10 @@ case "$1" in
         printf 'run %s <%s> <%s>\n' "$3" "$4" "$5" >> "$RUNNER_JOURNAL"
         printf 'run\n' >> "$stage/runs"
         if [[ "$4" == "$RUNNER_FAIL_PATTERN" && $(wc -l < "$stage/runs") == 2 ]]; then
+            if [[ "${RUNNER_INTERRUPT:-}" == 1 ]]; then
+                printf '%s' "$container" > "$RUNNER_ACTIVE"
+                exit 130
+            fi
             printf 'intentional execution failure\n' >&2
             exit 37
         fi
@@ -61,6 +83,7 @@ check() {
     local label=$1 expected_status=$2 expected_journal=$3 actual_status=0 actual_journal
     shift 3
     : > "$RUNNER_JOURNAL"
+    : > "$RUNNER_ACTIVE"
     rm -f expanded
     "$@" > output 2>&1 || actual_status=$?
     actual_journal=$(cat -- "$RUNNER_JOURNAL")
@@ -72,8 +95,8 @@ check() {
     else
         printf 'PASS %s\n' "$label"
     fi
-    if compgen -G '.shipit-dev/cli-tests.*' > /dev/null || [[ -e expanded ]]; then
-        printf 'FAIL %s: staged binaries were left behind or Make evaluated an input\n' "$label"
+    if compgen -G '.shipit-dev/cli-tests.*' > /dev/null || [[ -e expanded || -s "$RUNNER_ACTIVE" ]]; then
+        printf 'FAIL %s: staged files or a container were left behind, or Make evaluated an input\n' "$label"
         failures=1
     fi
 }
@@ -95,6 +118,11 @@ expected=$(printf '%s\n' 'build' 'compile test-cli <>' \
     "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>")
 check 'three independent executions, one compile, middle failure retained' 2 "$expected" \
     make test-cli 'CLI_TEST_COUNT=0003' "CLI_TEST_RUN=$RUNNER_FAIL_PATTERN"
+
+expected=$(printf '%s\n' 'build' 'compile test-cli <>' \
+    "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>" 'removed interrupted execution')
+check 'interrupted client cleans its container and stops remaining runs' 2 "$expected" \
+    env RUNNER_INTERRUPT=1 make test-cli CLI_TEST_COUNT=3 "CLI_TEST_RUN=$RUNNER_FAIL_PATTERN"
 
 for count in '' 0 -1 1.5 1x '+2' '2+2' 2147483648 18446744073709551617 '$(shell touch expanded)'; do
     check "invalid count <$count> before Docker work" 2 '' make test-cli "CLI_TEST_COUNT=$count"
