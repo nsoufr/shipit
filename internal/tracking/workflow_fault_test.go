@@ -384,6 +384,124 @@ func TestWorkflowPlanConditionsRejectDamagedArtifact(t *testing.T) {
 	}
 }
 
+func TestWorkflowWithdrawalRejectsDamagedPinnedPlan(t *testing.T) {
+	for _, action := range []DecisionAction{Stop, ReturnToShaping} {
+		for _, damage := range []string{"missing version", "invalid version", "missing head", "regressed head"} {
+			t.Run(string(action)+"/"+damage, func(t *testing.T) {
+				local, db, artifacts, owner, task := workflowFixture(t)
+				task = shape(t, local, task)
+				plan := planArtifact(t, artifacts, task)
+				appendPlan := func() {
+					_, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "Next version"}, strings.NewReader("Updated plan"))
+					require(t, err)
+				}
+				if damage == "regressed head" {
+					appendPlan()
+					plan.Version++
+				}
+				task, release := decide(t, local, task, Release, plan)
+				appendPlan()
+				latest, err := artifacts.GetArtifactVersion(owner, task.ID, plan.ArtifactID, plan.Version+1)
+				require(t, err)
+				assertEqual(t, latest.Version, plan.Version+1)
+
+				change := store.Change{Namespace: artifactVersionNamespace(owner, task.ID, plan.ArtifactID), Key: versionKey(plan.Version)}
+				switch damage {
+				case "missing version":
+					change.Delete = true
+				case "invalid version":
+					change.Value = []byte("{}")
+				case "missing head":
+					change = store.Change{Namespace: historyNamespace("artifacts", owner, task.ID), Key: string(plan.ArtifactID), Delete: true}
+				case "regressed head":
+					change = store.Change{Namespace: historyNamespace("artifacts", owner, task.ID), Key: string(plan.ArtifactID), Value: []byte(versionKey(plan.Version - 1))}
+				}
+				require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
+				_, err = local.GetTaskDecision(owner, task.ID, release.Version)
+				assertError(t, err, store.ErrCorrupt)
+				before, err := db.Events(0, 100)
+				require(t, err)
+				next, decision, err := local.RecordHumanDecision(owner, task.ID, task.Revision, DecisionInput{Action: action, Actor: "reviewer", Plan: plan})
+				assertError(t, err, store.ErrCorrupt)
+				assertEqual(t, next, Task{})
+				assertEqual(t, decision, HumanDecision{})
+				assertWithdrawalUnpublished(t, local, db, task, before)
+			})
+		}
+	}
+}
+
+func TestWorkflowWithdrawalProtectsPinnedPlanAtCommit(t *testing.T) {
+	for _, edit := range []string{"remove version", "remove head", "append version"} {
+		t.Run(edit, func(t *testing.T) {
+			local, db, artifacts, owner, task := workflowFixture(t)
+			task = shape(t, local, task)
+			plan := planArtifact(t, artifacts, task)
+			task, _ = decide(t, local, task, Release, plan)
+			_, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "Next version"}, strings.NewReader("Updated plan"))
+			require(t, err)
+
+			started, resume := make(chan struct{}), make(chan struct{})
+			var release sync.Once
+			unblock := func() { release.Do(func() { close(resume) }) }
+			t.Cleanup(unblock)
+			waiting := NewLocal(db, func() time.Time {
+				close(started)
+				<-resume
+				return fixtureTime
+			})
+			result := make(chan error, 1)
+			go func() {
+				_, _, err := waiting.RecordHumanDecision(owner, task.ID, task.Revision, DecisionInput{Action: ReturnToShaping, Actor: "reviewer", Plan: plan})
+				result <- err
+			}()
+			select {
+			case <-started:
+			case err := <-result:
+				t.Fatalf("withdrawal returned before entering the commit window: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("withdrawal did not reach the commit window")
+			}
+			switch edit {
+			case "remove version":
+				change := store.Change{Namespace: artifactVersionNamespace(owner, task.ID, plan.ArtifactID), Key: versionKey(plan.Version), Delete: true}
+				require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
+			case "remove head":
+				change := store.Change{Namespace: historyNamespace("artifacts", owner, task.ID), Key: string(plan.ArtifactID), Delete: true}
+				require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
+			case "append version":
+				_, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "Concurrent append"}, strings.NewReader("Another plan version"))
+				require(t, err)
+			}
+			before, err := db.Events(0, 100)
+			require(t, err)
+			unblock()
+			assertError(t, <-result, ErrConflict)
+			assertWithdrawalUnpublished(t, local, db, task, before)
+			if edit == "append version" {
+				next, decision := decide(t, local, task, ReturnToShaping, plan)
+				assertEqual(t, next.Phase, PhaseShaping)
+				got, err := local.GetTaskDecision(owner, task.ID, decision.Version)
+				require(t, err)
+				assertEqual(t, got, decision)
+			}
+		})
+	}
+}
+
+func assertWithdrawalUnpublished(t *testing.T, local *Local, db *store.Store, task Task, before []store.Event) {
+	t.Helper()
+	got, err := local.GetTask(task.ProjectID, task.ID)
+	require(t, err)
+	assertEqual(t, got, task)
+	row, err := db.Get(decisionNamespace(task.ProjectID, task.ID), versionKey(task.DecisionVersion+1))
+	require(t, err)
+	assertEqual(t, row, []byte(nil))
+	after, err := db.Events(0, 100)
+	require(t, err)
+	assertEqual(t, after, before)
+}
+
 func TestWorkflowCommitFailureLeavesDecisionAndAuditUntouched(t *testing.T) {
 	local, db, _, owner, task := workflowFixture(t)
 	unserializable := NewLocal(db, func() time.Time { return time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) })

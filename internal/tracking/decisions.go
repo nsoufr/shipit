@@ -60,11 +60,13 @@ func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRev
 		return Task{}, HumanDecision{}, err
 	}
 	var conditions []store.Condition
-	if input.Action != ReturnToShaping && input.Action != Stop {
+	if input.Action == ReturnToShaping || input.Action == Stop {
+		conditions, err = l.pinnedPlanConditions(task, input.Plan)
+	} else {
 		conditions, err = l.planConditions(task, input.Plan)
-		if err != nil {
-			return Task{}, HumanDecision{}, err
-		}
+	}
+	if err != nil {
+		return Task{}, HumanDecision{}, err
 	}
 	next.DecisionVersion++
 	if input.Action == Release || input.Action == Repair {
@@ -79,6 +81,26 @@ func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRev
 		return Task{}, HumanDecision{}, err
 	}
 	return next, decision, nil
+}
+
+func (l *Local) pinnedPlanConditions(task Task, plan PlanVersion) ([]store.Condition, error) {
+	if plan == (PlanVersion{}) {
+		return nil, nil
+	}
+	rawHead, err := l.readCommittedPlanHead(task, plan)
+	if err != nil {
+		return nil, err
+	}
+	return l.planMetadataConditions(task, plan, rawHead)
+}
+
+func (l *Local) readCommittedPlanHead(task Task, plan PlanVersion) ([]byte, error) {
+	// An append can advance the head without changing the pinned version.
+	head, rawHead, err := l.readArtifactHead(task.ProjectID, task.ID, plan.ArtifactID)
+	if err == ErrNotFound || (err == nil && plan.Version > head) {
+		return nil, store.ErrCorrupt
+	}
+	return rawHead, err
 }
 
 func applyDecision(task Task, input DecisionInput) (Task, error) {
@@ -200,12 +222,7 @@ func (l *Local) decisionDecoder(task Task) func(string, string, []byte) (HumanDe
 		}
 
 		if plan := decision.Plan; plan != (PlanVersion{}) {
-			// An append can advance the head without changing the pinned version.
-			head, _, err := l.readArtifactHead(task.ProjectID, task.ID, plan.ArtifactID)
-			if err == ErrNotFound || (err == nil && plan.Version > head) {
-				return HumanDecision{}, store.ErrCorrupt
-			}
-			if err != nil {
+			if _, err := l.readCommittedPlanHead(task, plan); err != nil {
 				return HumanDecision{}, err
 			}
 			if _, _, err := l.readArtifactVersion(task.ProjectID, task.ID, plan.ArtifactID, plan.Version); err != nil {

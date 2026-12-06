@@ -67,9 +67,13 @@ caller presents verified artifact content for review. A repair requires
 the released plan to remain the artifact's current head. Return
 to shaping and stop record the previously selected plan version, even
 after its artifact head changes. They withdraw its execution authority
-without asking the user to approve a new plan. When a PR is linked, each
-human decision includes both its exact identity and current head. The
-decision records the reviewed task revision, its own sequence number,
+without asking the user to approve a new plan. That selected version must
+still be committed in the task's artifact history. Missing, damaged, or
+uncommitted plan references return `store.ErrCorrupt`. An append that races
+the withdrawal can return `ErrConflict`. If the task revision is still
+current, retry using the same selected plan version. When a PR is linked,
+each human decision includes both its exact identity and current head.
+The decision records the reviewed task revision, its own sequence number,
 its action and actor, its subjects, and the local recorded time in UTC.
 
 The task's Build decision version references the latest applicable release
