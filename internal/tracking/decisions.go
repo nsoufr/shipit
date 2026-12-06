@@ -141,7 +141,7 @@ func (l *Local) GetTaskDecision(owner project.ID, taskID TaskID, version uint64)
 }
 
 func (l *Local) readDecision(task Task, version uint64) (HumanDecision, error) {
-	decision, _, err := read(l.db, decisionNamespace(task.ProjectID, task.ID), versionKey(version), task.decodeDecision)
+	decision, _, err := read(l.db, decisionNamespace(task.ProjectID, task.ID), versionKey(version), l.decisionDecoder(task))
 	if err == ErrNotFound {
 		return HumanDecision{}, store.ErrCorrupt
 	}
@@ -153,7 +153,7 @@ func (l *Local) ListTaskDecisions(owner project.ID, taskID TaskID, page PageRequ
 	if err != nil {
 		return Page[HumanDecision]{}, err
 	}
-	return listCommittedVersions(l.db, decisionNamespace(owner, taskID), task.DecisionVersion, page, task.decodeDecision)
+	return listCommittedVersions(l.db, decisionNamespace(owner, taskID), task.DecisionVersion, page, l.decisionDecoder(task))
 }
 
 func (l *Local) checkBuildAuthorization(task Task) error {
@@ -183,17 +183,55 @@ func decisionNamespace(owner project.ID, task TaskID) string {
 	return historyNamespace("decisions", owner, task)
 }
 
-func (task Task) decodeDecision(namespace, key string, value []byte) (HumanDecision, error) {
-	var decision HumanDecision
-	if jsonv2.Unmarshal(value, &decision, jsonv2.RejectUnknownMembers(true)) != nil ||
-		!validID(string(decision.TaskID)) || !decision.ProjectID.Valid() ||
-		decisionNamespace(decision.ProjectID, decision.TaskID) != namespace ||
-		decision.Version == 0 || key != versionKey(decision.Version) || decision.ReviewedRevision < decision.Version ||
-		decision.ReviewedRevision >= task.Revision ||
-		!decision.Action.valid() || !validText(decision.Actor, "") || !decision.Plan.valid() || !decision.PR.valid() ||
-		((decision.Action == Release || decision.Action == Repair || decision.Action == ReturnToShaping) && decision.Plan == (PlanVersion{})) ||
-		(decision.Action == RetryQA && decision.PR == (PRRevision{})) || decision.RecordedAt.IsZero() {
-		return HumanDecision{}, store.ErrCorrupt
+func (l *Local) decisionDecoder(task Task) func(string, string, []byte) (HumanDecision, error) {
+	return func(namespace, key string, value []byte) (HumanDecision, error) {
+		var decision HumanDecision
+		if jsonv2.Unmarshal(value, &decision, jsonv2.RejectUnknownMembers(true)) != nil ||
+			!validID(string(decision.TaskID)) || !decision.ProjectID.Valid() ||
+			decisionNamespace(decision.ProjectID, decision.TaskID) != namespace ||
+			decision.Version == 0 || key != versionKey(decision.Version) || decision.ReviewedRevision < decision.Version ||
+			decision.ReviewedRevision >= task.Revision ||
+			!decision.Action.valid() || !validText(decision.Actor, "") || !decision.Plan.valid() || !decision.PR.valid() ||
+			decision.RecordedAt.IsZero() {
+			return HumanDecision{}, store.ErrCorrupt
+		}
+		if !task.validDecisionSubjects(decision) {
+			return HumanDecision{}, store.ErrCorrupt
+		}
+
+		if plan := decision.Plan; plan != (PlanVersion{}) {
+			// An append can advance the head without changing the pinned version.
+			head, _, err := l.readArtifactHead(task.ProjectID, task.ID, plan.ArtifactID)
+			if err == ErrNotFound || (err == nil && plan.Version > head) {
+				return HumanDecision{}, store.ErrCorrupt
+			}
+			if err != nil {
+				return HumanDecision{}, err
+			}
+			if _, _, err := l.readArtifactVersion(task.ProjectID, task.ID, plan.ArtifactID, plan.Version); err != nil {
+				return HumanDecision{}, err
+			}
+		}
+		return decision, nil
 	}
-	return decision, nil
+}
+
+func (task Task) validDecisionSubjects(decision HumanDecision) bool {
+	// A linked PR's identity is permanent. Its head can change, and
+	// decisions recorded before linking can have an empty PR subject.
+	if decision.PR.Identity != "" && decision.PR.Identity != task.PR.Identity {
+		return false
+	}
+	hasPlan := decision.Plan != (PlanVersion{})
+	switch {
+	case task.Stopped && decision.Version == task.DecisionVersion:
+		return decision.Action == Stop && decision.Plan == task.Plan && decision.PR == task.PR
+	case decision.Action == Stop:
+		return false
+	case decision.Action == RetryQA:
+		return decision.PR != (PRRevision{}) && hasPlan != task.ExternalReview
+	default:
+		// Release, Repair, and ReturnToShaping require an internal plan.
+		return !task.ExternalReview && hasPlan
+	}
 }

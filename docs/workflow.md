@@ -97,5 +97,10 @@ audit stream intact.
 `GetTaskDecision` reads one exact decision version. `ListTaskDecisions`
 pages from oldest to newest, using the same page limits as task history.
 Pass back the task-scoped cursor to continue. Reads seek within the
-committed decision sequence and reject gaps or malformed rows on the
-requested page.
+committed decision sequence and reject gaps or corrupt rows on the
+requested page. A recorded plan must identify a committed version owned by
+the task. A recorded PR must match the task's permanent PR identity.
+Earlier decisions can retain obsolete plan versions and PR heads, including
+an empty PR subject before linking. A QA retry requires a PR and carries a
+plan only for internal tasks. The final row of a stopped task must be a
+Stop with its exact plan and PR. Stop can appear only in that position.

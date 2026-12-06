@@ -230,7 +230,7 @@ func (l *Local) planConditions(task Task, plan PlanVersion) ([]store.Condition, 
 		return nil, nil
 	}
 	namespace, id := historyNamespace("artifacts", task.ProjectID, task.ID), string(plan.ArtifactID)
-	head, rawHead, err := read(l.db, namespace, id, decodeHead)
+	head, rawHead, err := l.readArtifactHead(task.ProjectID, task.ID, plan.ArtifactID)
 	if err != nil {
 		return nil, err
 	}
@@ -239,10 +239,7 @@ func (l *Local) planConditions(task Task, plan PlanVersion) ([]store.Condition, 
 	}
 	versionNamespace := artifactVersionNamespace(task.ProjectID, task.ID, plan.ArtifactID)
 	key := versionKey(plan.Version)
-	_, rawVersion, err := read(l.db, versionNamespace, key, decodeVersion)
-	if err == ErrNotFound {
-		return nil, store.ErrCorrupt
-	}
+	_, rawVersion, err := l.readArtifactVersion(task.ProjectID, task.ID, plan.ArtifactID, plan.Version)
 	if err != nil {
 		return nil, err
 	}

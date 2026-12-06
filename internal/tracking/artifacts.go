@@ -126,7 +126,8 @@ func (a *Artifacts) getVersion(owner project.ID, task TaskID, id ArtifactID, rev
 	if revision > head {
 		return artifactRecord{}, ErrNotFound
 	}
-	return a.readVersion(owner, task, id, revision)
+	record, _, err := a.local.readArtifactVersion(owner, task, id, revision)
+	return record, err
 }
 
 // ListArtifacts lists the latest committed version of each artifact by ID.
@@ -141,7 +142,7 @@ func (a *Artifacts) ListArtifacts(owner project.ID, task TaskID, request PageReq
 			if err != nil {
 				return ArtifactVersion{}, err
 			}
-			record, err := a.readVersion(owner, task, id, head)
+			record, _, err := a.local.readArtifactVersion(owner, task, id, head)
 			return record.ArtifactVersion, err
 		})
 }
@@ -169,7 +170,7 @@ func (a *Artifacts) readHead(owner project.ID, task TaskID, id ArtifactID) (uint
 	if _, err := a.local.GetTask(owner, task); err != nil {
 		return 0, err
 	}
-	head, _, err := read(a.local.db, historyNamespace("artifacts", owner, task), string(id), decodeHead)
+	head, _, err := a.local.readArtifactHead(owner, task, id)
 	return head, err
 }
 
@@ -178,16 +179,20 @@ func (a *Artifacts) latestVersion(owner project.ID, task TaskID, id ArtifactID) 
 	if err != nil {
 		return ArtifactVersion{}, err
 	}
-	record, err := a.readVersion(owner, task, id, head)
+	record, _, err := a.local.readArtifactVersion(owner, task, id, head)
 	return record.ArtifactVersion, err
 }
 
-func (a *Artifacts) readVersion(owner project.ID, task TaskID, id ArtifactID, revision uint64) (artifactRecord, error) {
-	record, _, err := read(a.local.db, artifactVersionNamespace(owner, task, id), versionKey(revision), decodeVersion)
+func (l *Local) readArtifactHead(owner project.ID, task TaskID, id ArtifactID) (uint64, []byte, error) {
+	return read(l.db, historyNamespace("artifacts", owner, task), string(id), decodeHead)
+}
+
+func (l *Local) readArtifactVersion(owner project.ID, task TaskID, id ArtifactID, revision uint64) (artifactRecord, []byte, error) {
+	record, raw, err := read(l.db, artifactVersionNamespace(owner, task, id), versionKey(revision), decodeVersion)
 	if errors.Is(err, ErrNotFound) {
-		return artifactRecord{}, store.ErrCorrupt
+		return artifactRecord{}, nil, store.ErrCorrupt
 	}
-	return record, err
+	return record, raw, err
 }
 
 func (a *Artifacts) commitVersion(record artifactRecord, previous uint64, kind string) (ArtifactVersion, error) {
