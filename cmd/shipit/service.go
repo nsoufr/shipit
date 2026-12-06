@@ -86,7 +86,7 @@ var serviceProblems = map[service.Failure]problem{
 	service.ErrConflict:           {"service_conflict", "The user service file or manager definition conflicts with the managed Shipit unit.", 6},
 	service.ErrManagerUnavailable: {"service_manager_unavailable", "Unable to reach the systemd user manager. Check systemctl and the user session.", 3},
 	service.ErrManagerTimeout:     {"service_manager_timeout", "The user manager did not respond within the time limit.", 3},
-	service.ErrManagerOutput:      {"service_manager_output", "The user manager returned unexpected or oversized service properties.", 1},
+	service.ErrManagerOutput:      {"service_manager_output", "The user manager returned unexpected or oversized output.", 1},
 	service.ErrManagerCommand:     {"service_manager_command", "The user manager rejected or failed the command.", 1},
 	service.ErrNotInstalled:       {"service_not_installed", "The Shipit user service is not installed.", 5},
 	service.ErrUnregistered:       {"service_unregistered", "The Shipit unit is on disk but the user manager does not have its current definition.", 1},

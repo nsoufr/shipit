@@ -171,6 +171,8 @@ func (m manager) lifecycle(ctx context.Context, result Result, before unitState)
 	switch {
 	case err != nil:
 		return result, err
+	case errors.Is(changeErr, ErrManagerOutput):
+		return result, changeErr
 	case changeErr != nil:
 		return result, ErrManagerCommand
 	case result.Status != want:

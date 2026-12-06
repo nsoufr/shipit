@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 const (
 	queryTimeout = 3 * time.Second
 	jobTimeout   = 20 * time.Second
+	drainTimeout = 250 * time.Millisecond
 	outputLimit  = 32 << 10
 	// Linux PID_MAX_LIMIT is an exclusive allocation limit. Use its largest
 	// possible value since an existing PID can outlive a sysctl reduction.
@@ -57,49 +60,105 @@ type limitedOutput struct {
 }
 
 func (b *limitedOutput) Write(p []byte) (int, error) {
-	if len(p) > outputLimit-b.buffer.Len() {
-		b.overflow = true
-		return 0, ErrManagerOutput
-	}
-	return b.buffer.Write(p)
+	// Drain excess output without retaining it or sending SIGPIPE to systemctl.
+	keep := min(len(p), outputLimit-b.buffer.Len())
+	b.overflow = b.overflow || keep < len(p)
+	b.buffer.Write(p[:keep])
+	return len(p), nil
 }
 
-func (m manager) run(ctx context.Context, timeout time.Duration, op managerCommand) (out string, dispatched bool, err error) {
+type managerRun struct {
+	stdout     string
+	dispatched bool
+	exited     bool
+	err        error
+}
+
+type managerStream struct {
+	reader, writer *os.File
+	output         limitedOutput
+	done           chan error
+}
+
+func runManager(ctx context.Context, timeout time.Duration, op managerCommand, openPipe func() (*os.File, *os.File, error)) managerRun {
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return managerRun{err: err}
 	}
 	call, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := systemctl(call, op)
 	if !filepath.IsAbs(cmd.Path) {
-		return "", false, ErrManagerUnavailable
+		return managerRun{err: ErrManagerUnavailable}
 	}
-	var stdout, stderr limitedOutput
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = 250 * time.Millisecond
+	// Collect the streams independently. Cmd.Wait can hide a pipe drain
+	// deadline behind a nonzero subprocess exit.
+	var streams [2]managerStream
+	for i := range streams {
+		reader, writer, err := openPipe()
+		if err != nil {
+			return managerRun{err: managerError(ctx, call, errors.Join(ErrManagerUnavailable, err))}
+		}
+		defer reader.Close()
+		defer writer.Close()
+		streams[i] = managerStream{reader: reader, writer: writer, done: make(chan error, 1)}
+	}
+	cmd.Stdout, cmd.Stderr = streams[0].writer, streams[1].writer
 	if err := cmd.Start(); err != nil {
-		return "", false, managerError(ctx, call, errors.Join(ErrManagerUnavailable, err))
+		return managerRun{err: managerError(ctx, call, errors.Join(ErrManagerUnavailable, err))}
 	}
-	err = cmd.Wait()
-	if stdout.overflow || stderr.overflow {
-		// Signal termination determines whether a dispatched operation is uncertain.
-		if commandTerminated(err) {
-			err = errors.Join(ErrManagerOutput, err)
-		} else {
-			err = ErrManagerOutput
+	for i := range streams {
+		stream := &streams[i]
+		_ = stream.writer.Close()
+		go func() {
+			_, err := io.Copy(&stream.output, stream.reader)
+			stream.done <- err
+		}()
+	}
+	waitErr := cmd.Wait()
+	outputErr := waitManagerStreams(call, &streams)
+	return managerRun{
+		stdout:     streams[0].output.buffer.String(),
+		dispatched: true,
+		exited:     cmd.ProcessState != nil && cmd.ProcessState.Exited(),
+		err:        managerError(ctx, call, errors.Join(outputErr, waitErr)),
+	}
+}
+
+func waitManagerStreams(call context.Context, streams *[2]managerStream) error {
+	drain, cancel := context.WithTimeout(call, drainTimeout)
+	defer cancel()
+	stop := context.AfterFunc(drain, func() {
+		for i := range streams {
+			_ = streams[i].reader.Close()
+		}
+	})
+	defer stop()
+	var err error
+	for i := range streams {
+		stream := &streams[i]
+		readErr := <-stream.done
+		if errors.Is(readErr, os.ErrClosed) {
+			// Only the drain handler can close a reader while it is in use.
+			err = errors.Join(err, ErrManagerTimeout)
+			readErr = nil
+		}
+		if readErr != nil || stream.output.overflow {
+			err = errors.Join(err, ErrManagerOutput, readErr)
 		}
 	}
-	return stdout.buffer.String(), true, managerError(ctx, call, err)
+	return err
 }
 
 func managerError(parent, call context.Context, err error) error {
 	switch {
 	case parent.Err() != nil:
 		return parent.Err()
-	case call.Err() != nil, errors.Is(err, exec.ErrWaitDelay):
-		return ErrManagerTimeout
+	case call.Err() != nil:
+		return errors.Join(ErrManagerTimeout, err)
 	case commandTerminated(err):
 		return errors.Join(ErrManagerCommand, err)
+	case errors.Is(err, ErrManagerTimeout):
+		return errors.Join(ErrManagerTimeout, err)
 	default:
 		return err
 	}
@@ -110,39 +169,46 @@ func commandTerminated(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() < 0
 }
 
-func (m manager) change(ctx context.Context, op managerCommand) (bool, error) {
-	_, dispatched, err := m.run(ctx, jobTimeout, op)
+func commandRejected(err error) bool {
 	var exit *exec.ExitError
-	if err != nil && dispatched && (!errors.As(err, &exit) || exit.ExitCode() < 0) {
-		return true, errors.Join(ErrUncertain, err)
+	var failure Failure
+	return !errors.As(err, &failure) && errors.As(err, &exit) && exit.ExitCode() > 0
+}
+
+func (m manager) change(ctx context.Context, op managerCommand) (bool, error) {
+	result := runManager(ctx, jobTimeout, op, os.Pipe)
+	if !result.dispatched {
+		return false, result.err
 	}
-	return dispatched, err
+	if !result.exited {
+		return true, errors.Join(ErrUncertain, result.err)
+	}
+	return true, afterChange(result.err)
 }
 
 const stateFields = "Id,LoadState,ActiveState,SubState,FragmentPath,DropInPaths,NeedDaemonReload,Type,NotifyAccess,MainPID,Job"
 
 func (m manager) observe(ctx context.Context) (unitState, error) {
-	out, _, err := m.run(ctx, queryTimeout, showUnit)
-	var exit *exec.ExitError
+	result := runManager(ctx, queryTimeout, showUnit, os.Pipe)
 	switch {
-	case err == nil:
-		return parseState(out)
-	case errors.As(err, &exit) && exit.ExitCode() > 0:
+	case result.err == nil:
+		return parseState(result.stdout)
+	case commandRejected(result.err):
 		// Probe the manager without interpreting localized stderr or treating
 		// an arbitrary systemctl exit code as a missing unit.
-		version, _, probeErr := m.run(ctx, queryTimeout, showManager)
+		probe := runManager(ctx, queryTimeout, showManager, os.Pipe)
 		switch {
-		case errors.As(probeErr, &exit) && exit.ExitCode() > 0:
+		case commandRejected(probe.err):
 			return unitState{}, ErrManagerUnavailable
-		case probeErr != nil:
-			return unitState{}, probeErr
-		case !validManagerVersion(version):
+		case probe.err != nil:
+			return unitState{}, probe.err
+		case !validManagerVersion(probe.stdout):
 			return unitState{}, ErrManagerOutput
 		default:
 			return unitState{}, ErrManagerCommand
 		}
 	default:
-		return unitState{}, err
+		return unitState{}, result.err
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,27 +169,37 @@ func TestManagerSubprocessBounds(t *testing.T) {
 		assertError(t, err, ErrManagerUnavailable)
 	})
 	t.Run("canceled before dispatch", func(t *testing.T) {
-		testSystemctl(t, "exit 98")
+		invoked := filepath.Join(t.TempDir(), "manager-invoked")
+		t.Setenv("SHIPIT_TEST_MANAGER_MARKER", invoked)
+		testSystemctl(t, "printf 'manager invoked' > \"$SHIPIT_TEST_MANAGER_MARKER\"\nexit 98")
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, launched, err := m.run(ctx, time.Second, showUnit)
-		if launched {
+		result := runManager(ctx, time.Second, showUnit, os.Pipe)
+		if result.dispatched {
 			t.Fatal("launched systemctl after cancellation")
 		}
+		assertError(t, result.err, context.Canceled)
+		dispatched, err := m.change(ctx, startUnit)
+		if dispatched || errors.Is(err, ErrUncertain) {
+			t.Fatalf("canceled mutation reported a dispatch: dispatch=%v, error=%v", dispatched, err)
+		}
 		assertError(t, err, context.Canceled)
-		_, launched, err = m.run(t.Context(), 0, showUnit)
-		if launched {
+		result = runManager(t.Context(), 0, showUnit, os.Pipe)
+		if result.dispatched {
 			t.Fatal("launched systemctl after its deadline")
 		}
-		assertError(t, err, ErrManagerTimeout)
+		assertError(t, result.err, ErrManagerTimeout)
+		if _, err := os.Stat(invoked); !os.IsNotExist(err) {
+			t.Fatalf("manager invocation marker should be absent: %v", err)
+		}
 	})
 	t.Run("blocking manager", func(t *testing.T) {
 		testSystemctl(t, "while :; do :; done")
-		_, launched, err := m.run(t.Context(), 80*time.Millisecond, showUnit)
-		if !launched {
+		result := runManager(t.Context(), 80*time.Millisecond, showUnit, os.Pipe)
+		if !result.dispatched || result.exited {
 			t.Fatal("expected the substituted systemctl to launch")
 		}
-		assertError(t, err, ErrManagerTimeout)
+		assertError(t, result.err, ErrManagerTimeout)
 	})
 	t.Run("oversized stdout and stderr", func(t *testing.T) {
 		for _, redirect := range []string{"", " >&2"} {
@@ -209,22 +220,22 @@ func TestManagerSubprocessBounds(t *testing.T) {
 		for _, redirect := range []string{"", " >&2"} {
 			t.Run(fmt.Sprintf("redirect %q", redirect), func(t *testing.T) {
 				testSystemctl(t, "/usr/bin/head -c 32769 /dev/zero"+redirect+"\nkill -TERM $$")
-				out, dispatched, err := m.run(t.Context(), time.Second, showUnit)
-				if !dispatched || len(out) > outputLimit || !commandTerminated(err) {
-					t.Fatalf("dispatch=%v, output bytes=%d, error=%v", dispatched, len(out), err)
+				result := runManager(t.Context(), time.Second, showUnit, os.Pipe)
+				if !result.dispatched || result.exited || len(result.stdout) > outputLimit || !commandTerminated(result.err) {
+					t.Fatalf("dispatch=%v, normal exit=%v, output bytes=%d, error=%v", result.dispatched, result.exited, len(result.stdout), result.err)
 				}
-				assertError(t, err, ErrManagerOutput)
-				assertError(t, err, ErrManagerCommand)
+				assertError(t, result.err, ErrManagerOutput)
+				assertError(t, result.err, ErrManagerCommand)
 			})
 		}
 	})
 	t.Run("manager’s copied handles cannot keep caller waiting", func(t *testing.T) {
 		testSystemctl(t, "/bin/sleep 1 &\nexit 0")
-		_, launched, err := m.run(t.Context(), 3*time.Second, showUnit)
-		if !launched {
+		result := runManager(t.Context(), 3*time.Second, showUnit, os.Pipe)
+		if !result.dispatched || !result.exited {
 			t.Fatal("expected the substituted systemctl to launch")
 		}
-		assertError(t, err, ErrManagerTimeout)
+		assertError(t, result.err, ErrManagerTimeout)
 	})
 	t.Run("manager terminated", func(t *testing.T) {
 		testSystemctl(t, "kill -KILL $$")
@@ -236,6 +247,34 @@ func TestManagerSubprocessBounds(t *testing.T) {
 		}
 		assertError(t, err, ErrUncertain)
 	})
+}
+
+func TestManagerPipeAllocationFailure(t *testing.T) {
+	testSystemctl(t, "exit 98")
+	reader, writer, err := os.Pipe()
+	must(t, err)
+	t.Cleanup(func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	})
+	want := errors.New("cannot allocate second pipe")
+	opened := false
+	result := runManager(t.Context(), time.Second, showUnit, func() (*os.File, *os.File, error) {
+		if opened {
+			return nil, nil, want
+		}
+		opened = true
+		return reader, writer, nil
+	})
+	if result.dispatched {
+		t.Fatal("launched systemctl before both output pipes were ready")
+	}
+	assertError(t, result.err, ErrManagerUnavailable)
+	assertError(t, result.err, want)
+	for _, file := range []*os.File{reader, writer} {
+		_, err := file.Stat()
+		assertError(t, err, os.ErrClosed)
+	}
 }
 
 func TestManagerVersionProbe(t *testing.T) {
@@ -256,6 +295,58 @@ func TestManagerVersionProbe(t *testing.T) {
 			_, err := (manager{}).observe(t.Context())
 			assertError(t, err, tc.want)
 		})
+	}
+}
+
+func TestManagerDrainAndOversizedOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name, outputRedirect, sleepRedirect, exit string
+	}{
+		{"normal exit", " >&2", " 2>/dev/null", "0"},
+		{"ordinary rejection", "", " >/dev/null", "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testSystemctl(t, "/usr/bin/head -c 65536 /dev/zero"+tc.outputRedirect+
+				"\n/bin/sleep 1"+tc.sleepRedirect+" &\nexit "+tc.exit)
+			m := manager{}
+			result := runManager(t.Context(), time.Second, showUnit, os.Pipe)
+			if !result.dispatched || !result.exited {
+				t.Fatal("expected the synthetic manager to launch and exit normally")
+			}
+			assertError(t, result.err, ErrManagerTimeout)
+			assertError(t, result.err, ErrManagerOutput)
+			var exit *exec.ExitError
+			if tc.exit == "2" && (!errors.As(result.err, &exit) || exit.ExitCode() != 2) {
+				t.Fatalf("lost the normal process exit: %v", result.err)
+			}
+			_, err := m.observe(t.Context())
+			var failure Failure
+			if !errors.As(err, &failure) || failure != ErrManagerTimeout {
+				t.Fatalf("interrupted preflight observation reported %v", err)
+			}
+			dispatched, err := m.change(t.Context(), startUnit)
+			if !dispatched {
+				t.Fatal("expected dispatch before the pipe deadline")
+			}
+			assertError(t, err, ErrUncertain)
+			assertError(t, err, ErrManagerTimeout)
+		})
+	}
+}
+
+func TestManagerDoesNotInterruptOversizedWriter(t *testing.T) {
+	for _, redirect := range []string{"", " >&2"} {
+		// With a closed pipe this writer receives SIGPIPE before it exits normally.
+		testSystemctl(t, "exec /usr/bin/head -c 1048576 /dev/zero"+redirect)
+		result := runManager(t.Context(), time.Second, startUnit, os.Pipe)
+		if !result.dispatched || !result.exited || commandTerminated(result.err) {
+			t.Fatalf("ordinary oversized output interrupted the writer: dispatch=%v, normal exit=%v, error=%v", result.dispatched, result.exited, result.err)
+		}
+		dispatched, err := (manager{}).change(t.Context(), startUnit)
+		if !dispatched || errors.Is(err, ErrUncertain) {
+			t.Fatalf("ordinary oversized output interrupted the mutation: dispatch=%v, error=%v", dispatched, err)
+		}
+		assertError(t, err, ErrManagerOutput)
 	}
 }
 

@@ -49,7 +49,11 @@ func syntheticSystemctl(endpoint string) int {
 		// The CLI may close its bounded output pipe before this fixture signals.
 		signal.Ignore(syscall.SIGPIPE)
 	}
-	_, copyErr := io.Copy(os.Stdout, resp.Body)
+	stream := os.Stdout
+	if resp.Header.Get("X-Manager-Stderr") == "yes" {
+		stream = os.Stderr
+	}
+	_, copyErr := io.Copy(stream, resp.Body)
 	if terminate {
 		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 			return 125
@@ -783,6 +787,64 @@ func TestServiceTerminatedSystemctl(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestServiceOversizedMutationOutput(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	for _, tc := range []struct {
+		action, mutation, jobExit, status, unitFile string
+		stderr                                      bool
+		calls                                       []string
+	}{
+		{"start", "start", "0", "running", "present", false, []string{"show", "start", "show"}},
+		{"stop", "stop", "2", "stopped", "present", true, []string{"show", "stop", "show"}},
+		{"install", "daemon-reload", "2", "", "published", true, []string{"show", "daemon-reload"}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			m := newManagerFixture(t)
+			if tc.action != "install" {
+				assertServiceResult(t, m.call(t, "install"), "install", "installed")
+			}
+			m.mu.Lock()
+			m.seen = nil
+			m.mu.Unlock()
+			changed := false
+			const diagnostic = "oversized-mutation-fixture"
+			m.onCommand(func(w http.ResponseWriter, args []string) bool {
+				if args[0] == tc.mutation {
+					changed = true
+					w.Header().Set("X-Exit-Code", tc.jobExit)
+					if tc.stderr {
+						w.Header().Set("X-Manager-Stderr", "yes")
+					}
+					fmt.Fprint(w, strings.Repeat(diagnostic, 2048))
+					return true
+				}
+				props := m.properties()
+				if tc.action == "start" && changed || tc.action == "stop" && !changed {
+					props = strings.NewReplacer("ActiveState=inactive", "ActiveState=active", "SubState=dead", "SubState=running", "MainPID=0", "MainPID=411").Replace(props)
+				}
+				fmt.Fprint(w, props)
+				return true
+			})
+			got := m.call(t, tc.action)
+			jsonError(t, got, 1, "service_manager_output")
+			serviceDetail(t, got, tc.status, tc.unitFile)
+			if strings.Contains(got.out+got.errOut, diagnostic) {
+				t.Fatalf("raw manager diagnostics leaked: %#v", got)
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if !slices.Equal(m.seen, tc.calls) {
+				t.Fatalf("manager calls %v, want %v", m.seen, tc.calls)
+			}
+			if _, err := os.Stat(m.unitPath()); err != nil {
+				t.Fatalf("missing published unit: %v", err)
+			}
+		})
 	}
 }
 

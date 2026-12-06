@@ -90,8 +90,9 @@ and the [Linux PID limit](https://github.com/torvalds/linux/blob/v6.12/include/l
 
 Manager start and stop timeouts are 15 seconds. Shipit allows
 20 seconds for a job or reload, three seconds per property query and one
-second for the readiness datagram. Each systemctl stream has a 32 KiB
-output limit.
+second for the readiness datagram. Shipit retains up to 32 KiB per
+systemctl stream and discards excess output. After systemctl exits, the
+streams have up to 250 milliseconds to close within the command budget.
 
 ## Failure results
 
@@ -101,8 +102,8 @@ output limit.
 | `service_path`, `service_executable`, `service_unit_file` | 1 | A path, executable or filesystem operation is unusable. |
 | `service_conflict` | 6 | A local file or manager definition conflicts with the Shipit unit. |
 | `service_manager_unavailable` | 3 | systemctl or its systemd user session is unavailable. |
-| `service_manager_timeout` | 3 | A manager observation exceeded its time budget. |
-| `service_manager_output`, `service_manager_command` | 1 | The manager returned invalid or oversized properties or failed the command. |
+| `service_manager_timeout` | 3 | A manager observation or its output streams exceeded their time budget. |
+| `service_manager_output`, `service_manager_command` | 1 | The manager returned invalid or oversized output or failed the command. |
 | `service_not_installed` | 5 | The managed file and manager definition are absent. |
 | `service_unregistered` | 1 | The file is present and its manager definition is absent or stale. |
 | `service_pending` | 1 | A queued job or state transition is in progress. |
@@ -114,8 +115,12 @@ output limit.
 The manager session check uses a separate structured version query after
 a failed unit query. A systemctl subprocess terminated by a signal during
 preflight reports `service_manager_command`. A signal that terminates the
-mutation or confirmation subprocess reports `service_uncertain`. These
-signal results also apply when subprocess output exceeds the stream limit.
+mutation or confirmation subprocess reports `service_uncertain`. An output
+stream that remains open past its deadline reports `service_manager_timeout`
+during preflight or `service_uncertain` after dispatch. These interruption
+results also apply when output exceeds the stream limit. Oversized output
+from a normally completed command reports `service_manager_output`. Shipit
+still checks unit state after a normally completed start or stop job.
 Raw systemctl output stays out of CLI diagnostics.
 The unit's startup and shutdown errors can be inspected in
 `journalctl --user -u shipit.service`. An interruption after dispatch
