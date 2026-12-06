@@ -21,8 +21,8 @@ Native validation runner: the user selected an existing Mac via SSH for Task 44.
 | 11 | accepted | macOS launchd user-service lifecycle |
 | 12 | accepted | Actionable inbox, read vs resolved semantics (atomic units below) |
 | 13 | accepted | Task claims, eligibility, priority and concurrency limits (atomic units below) |
-| 14 | implementing | Interrupted scheduler/run recovery without duplicate launches |
-| 15 | pending | Owned worktrees and isolated resource leases |
+| 14 | accepted | Interrupted scheduler/run recovery without duplicate launches |
+| 15 | implementing | Owned worktrees and isolated resource leases |
 | 16 | pending | Harness process/event/result/continuation contracts |
 | 17 | pending | Codex harness adapter |
 | 18 | pending | Claude Code harness adapter |
@@ -439,7 +439,7 @@ Split durable run identity and a one-time launch-intent barrier from restart rec
 | Unit | State | Outcome |
 |---|---|---|
 | 14a | accepted | Durable run identities bound to exact claims and a fenced one-time launch intent |
-| 14b | implementing | Restart reconciliation, interrupted-run inbox and conservative claim recovery |
+| 14b | accepted | Restart reconciliation, interrupted-run inbox and conservative claim recovery |
 
 ### Task 14a
 
@@ -488,3 +488,25 @@ Persist each recovery disposition, applicable claim/index/count changes, inbox c
 Before production edits, present a concise API/transaction/startup integration proposal to the coordinator. Reuse the accepted claim/run/inbox validation and publication mechanics through small private refactors where needed, rather than copying weaker versions. No continuous scheduler, actual harness/process liveness probe, resource lease, new workflow retry policy, user-facing CLI or remote operation belongs in this unit; those retain their later plan tasks.
 
 Use TDD for clean startup, unbound/prepared/intended claims, repeat recovery and inbox resolution, reopen and partial-pass recovery, precise stale-claim/intent races, corruption, clock/storage failures and startup readiness/error handling. Add an independent real-store daemon recovery smoke, retaining the 20 existing smoke targets and the synthetic harness/SCM foundation. Follow the updated single-review-cycle protocol: exact 100% production coverage including real main, gosec/race/full candidate validation, one Astra review and at most one separate Sol correction round. Reuse frozen full-gate evidence on unchanged code; include the foundation smoke with focused validation steps.
+
+- Sol candidate `204d116df3cd8457fad23cdcbf841a05911b4c90` implements startup recovery with atomic per-claim receipts, exact release for validated no-launch attempts, and retained claims plus deduplicated inbox entries for uncertain intended runs. Behavioral RED failed as expected; focused tests and the frozen full host gate passed: 5,296/5,296 statements, 3,918 blocks, 57 production sources, 588 actual CLI main entries and all 21 smokes, with inherited G304 only. Four platform inventories and both Darwin cross-builds passed. The single Astra review is running in review-14b and will reuse this exact-SHA full-gate evidence. Evidence: task-14b `artifacts/validation/14b/build/report.md` and `candidate/audit.log`.
+
+- Single Astra review FINDINGS at `204d116`: bound recovery omitted the current later human-decision subject, allowing a missing Stop record or its deletion during publication; receipt validation also accepted an interrupted inbox entry with a dangling artifact that ordinary inbox reads rejected. Both reproduced with real bbolt under race; intact historical Stop and resolved-inbox controls passed. Frozen gate evidence was independently audited and reused. The sole Sol correction round is running, with unchanged reviewer probes as regression verification and no second Astra review. Evidence: review-14b `artifacts/validation/14b/review1/report.md`.
+
+- Sole Sol correction candidate `3a82bc0c416e0a4757a11366fcb1de693e11e083` validates current decision subjects for every recovery disposition and enforces the immutable empty recovery-inbox artifact list. All unchanged reviewer cases and their intact controls passed after reproducing five failing cases in RED; committed tests also cover an injected existing artifact and preserve receipt, claim, audit and inbox action state. The single frozen full candidate gate is running. No second Astra review will be requested.
+
+- Task 14b and Task 14 accepted at `3a82bc0c416e0a4757a11366fcb1de693e11e083` after one Astra review and one separate Sol correction round. The unchanged original probes and committed regressions passed; the corrected frozen host gate passed 5,295/5,295 statements, 3,917 blocks, 57 production sources, 588 actual main entries, all 21 smokes and inherited G304 only. Four platform inventories and both Darwin builds passed. The coordinator inspected the exact-SHA evidence and correction diff, then fast-forward integrated without a duplicate gate or second Astra review. Evidence: task-14b `artifacts/validation/14b/fix1/report.md` and `candidate/audit.log`.
+
+## Task 15
+
+Acceptance: Provide daemon-owned primitives for an exact run's isolated workspace and exclusive resource leases, within PRODUCT.md. Persist ownership and lifecycle in the local store for every tracking backend. Use small explicit interfaces and run/project identities already accepted; acquiring a resource is not workflow or launch authorization.
+
+Create a real linked Git worktree at a pinned commit in user-scoped Shipit data, with deterministic owned paths and repository identity verified against the registered project. Preserve the original checkout, index and user branches. Use argv subprocesses and isolated Git environment; reject malformed inputs and path/ownership collisions. No shell, remote fetch/push, real harness invocation or repository configuration writes.
+
+Associate run-scoped resource namespaces/directories with the workspace and support exclusive claims for explicitly shared resources that cannot be isolated. Do not claim that a logical lease reserves an OS port or provisions an external database/queue. Store the exact owner and use atomic ownership checks so conflicting runs cannot acquire the same shared resource and stale release cannot affect a successor. Preserve durable audit events and scoped owned reads.
+
+Journal filesystem/Git work against durable ownership so interruption or uncertain command completion can be reconciled for the same run without silently adopting or deleting unrelated paths. Repeated operations must be idempotent or return an explicit conflict. Cleanup only verified owned resources; preserve dirty worktrees and ambiguous ownership with an actionable error. No lease TTL, process-death inference, automatic force cleanup or release of uncertain running attempts. Task16 supplies process lifecycle integration; startup receipts/inbox alone are not proof a process stopped.
+
+Before production edits, propose the minimal API, states, resource ownership rules and filesystem/database reconciliation to the coordinator. Keep this a single coherent task rather than building a general resource provisioning framework. No new CLI, scheduler loop or actual harness adapter.
+
+Use TDD with real temporary Git repositories/worktrees and bbolt. Cover exact owner/project boundaries, concurrent conflicts, repeats/reopen, interrupted create/remove, dirty/unowned paths, cancellation/errors and shared-resource successor safety. Add a focused workspace/resource smoke and retain existing21 and synthetic harness/SCM foundation. Full host Docker/Make candidate gate, exact100 production coverage, race/vet/format/build/gosec. ONE Astra review and at most ONE separate Sol correction round; reuse unchanged SHA full-gate evidence.
