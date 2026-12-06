@@ -21,7 +21,7 @@ Native validation runner: the user selected an existing Mac via SSH for Task 44.
 | 11 | accepted | macOS launchd user-service lifecycle |
 | 12 | accepted | Actionable inbox, read vs resolved semantics (atomic units below) |
 | 13 | accepted | Task claims, eligibility, priority and concurrency limits (atomic units below) |
-| 14 | pending | Interrupted scheduler/run recovery without duplicate launches |
+| 14 | implementing | Interrupted scheduler/run recovery without duplicate launches |
 | 15 | pending | Owned worktrees and isolated resource leases |
 | 16 | pending | Harness process/event/result/continuation contracts |
 | 17 | pending | Codex harness adapter |
@@ -431,3 +431,24 @@ Use TDD for priority/time/ID ties, more than one full task page, empty and pause
 - Final fix 1 `5e70bbbe` passed both frozen builder and coordinator full gates and independent raw-profile/inventory audits: 4,906/4,906 statements, 3,645 blocks, 54 production sources, 588 actual CLI main entries and all 19 smokes, with inherited G304 only. The synchronous cancellation test passed ten times under race; removing cancellation precedence through an ignored mutation overlay caused the exact assertion to fail. All unchanged review probes and focused reservation/admission controls passed on the production-identical `f36fd0e`; its platform/CLI evidence retains that exact attribution. Coordinator evidence: audit-13c2-fix1 `artifacts/validation/13c2/coordinator-fix1b/audit.log`. Sol final report received; fresh Astra review 2 is running on the exact corrected SHA.
 
 - Astra review 2 PASS at `5e70bbbe5b2f12e5463bc40ff89c166f5e7b661f`: all three original corrupt-state cases and all prior controls passed twice under race. Six fresh two-page cases passed, including nonmonotone claim times, corruption with an eligible winner at capacity, valid capacity rejection, successful publication and an unobserved later release in the same project. The deterministic cancellation test passed four fresh race repetitions. Reviewer and coordinator full gates and independent audits passed 4,906/4,906 statements, 3,645 blocks, 54 sources, 588 actual main entries and all 19 smokes, with inherited G304 only. Both Darwin architectures cross-built; native validation remains Task 44. Evidence: review-13c2-fix1 `artifacts/validation/13c2/review2/report.md`; audit-13c2-fix1 `artifacts/validation/13c2/coordinator-fix1b/audit.log`. The exact reviewed SHA was fast-forward integrated. Task 13 is accepted.
+
+## Task 14
+
+Split durable run identity and a one-time launch-intent barrier from restart reconciliation. Actual harness processes remain Task 16; owned worktrees and resource leases remain Task 15. A reservation is a slot claim, and a recorded launch intent is not proof that a process started or completed.
+
+| Unit | State | Outcome |
+|---|---|---|
+| 14a | implementing | Durable run identities bound to exact claims and a fenced one-time launch intent |
+| 14b | pending | Restart reconciliation, interrupted-run inbox and conservative claim recovery |
+
+### Task 14a
+
+Acceptance: add small local-domain durable run records associated with one exact reservation claim and task subject. Keep run identity distinct from claim identity, OS PID and native session identity. Enforce at most one run binding per claim with atomic record/index/event writes and compare-and-swap. Define documented creation/replay and state-transition semantics so retries cannot manufacture a second run or a second launch grant for the same attempt. Return owned values and provide strict project-scoped reads and bounded deterministic pagination. Preserve immutable identity and subject information, lossless UTC timestamps, monotonic mutation times and meaningful audit history. Reject invalid inputs, damaged directly observed references and stale concurrent operations without partial writes or a silent retry.
+
+A caller-held claim or eligibility snapshot does not grant launch authority. Before recording the one-time launch intent, revalidate the current exact active claim, task, enabled project and applicable authority/dependency evidence in one coherent read view, then fence those observations in its atomic publication. Allow only the run's own validated claim when checking eligibility; an arbitrary exemption for other claims is not acceptable. Preserve accepted capacity accounting: binding and authorizing an existing claim must not allocate a second slot. Pause or selected task/evidence changes invalidate a stale launch attempt. No new task-generation schema or claim TTL is required.
+
+Persist launch intent before any eventual external invocation. Concurrent calls, replay, an uncertain write response or restart must never produce a new permission to launch the same attempt. State must distinguish an attempt that has not requested launch from one whose launch may have occurred. Missing acknowledgement and loss of the daemon are not proof that a process never started or has stopped. Prepare the minimal persisted lifecycle needed for Task 14b recovery without pretending to know process liveness. Recovery must not fabricate a successful outcome, QA finding, human Stop decision or delivery. An inbox resolution alone cannot authorize execution.
+
+Before editing production code, present the proposed minimal API, lifecycle and claim-binding invariants to the coordinator, including the handoff to Task 14b for unbound claims, uncertain processes and repeated reconciliation. This is an internal design review within the approved contract. Do not add new product retry policy, broad scheduler abstractions or workflow transitions just to represent a daemon interruption. Existing Backlog/Shaping workflow limits and explicit human decisions must remain intact; clarify a material ambiguity with the coordinator before implementation.
+
+This unit records and fences intent only: no actual process launch, automatic daemon loop, worktree/resource acquisition, user-facing CLI, native session protocol, remote write or fabricated deployment proof. Use TDD for exact subject binding, concurrent/repeated launch exclusion, stale project/task/authority/proof conditions, reopen and crash boundaries, uncertain outcomes, read-only replays, strict scope/corruption, atomic storage failure and clock behavior. Add an independent real-store run-intent smoke and preserve all 19 prior smokes, including the synthetic harness/SCM foundation. Frozen full host Docker/Make RED and GREEN, exact 100% production statement coverage including real main, race/vet/format/build/gosec, independent raw-profile/source/platform evidence and fresh Astra review remain mandatory. Task 14b will be concretized after this primitive is accepted.
