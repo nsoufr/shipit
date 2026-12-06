@@ -241,3 +241,37 @@ func TestExecutionRunReadsLegitimateLaterWorkflow(t *testing.T) {
 	assertEqual(t, bindFixtureRun(t, readOnly, buildClaim), buildRun)
 	assertEqual(t, inboxEvents(t, db), before)
 }
+
+func TestExecutionRunRejectsDecisionCountBeyondRevisionBudget(t *testing.T) {
+	local, db, artifacts, owner, initial := workflowFixture(t)
+	enableEligibilityProject(t, local, owner)
+	claim := takeReservation(t, local.Reservations(reservationSettings(t, "")), initial)
+	run := bindFixtureRun(t, local, claim)
+	current := shape(t, local, initial)
+	plan := planArtifact(t, artifacts, current)
+	current, _ = decide(t, local, current, Release, plan)
+	current = advance(t, local, current, StartBuild, current.PR)
+	current = advance(t, local, current, ReportBuildFailure, PRRevision{Identity: "repo#10", Revision: "head-1"})
+	current, _ = decide(t, local, current, Repair, plan)
+	assertEqual(t, current.DecisionVersion, run.DecisionVersion+2)
+	readOnly := runReadOnly(t, db)
+	assertEqual(t, bindFixtureRun(t, readOnly, claim), run)
+
+	// The forged Backlog subject could be reached by ordinary edits, but
+	// the current task's two later decisions cannot fit into one revision.
+	claim.TaskRevision, run.TaskRevision = current.Revision-1, current.Revision-1
+	claimRaw, err := json.Marshal(reservationRecord{Kind: "reserved", Reservation: claim})
+	require(t, err)
+	runRaw, err := json.Marshal(runRecord{Kind: run.State, Run: run})
+	require(t, err)
+	require(t, db.Write([]store.Change{
+		{Namespace: fixtureClaims + string(owner), Key: string(claim.ID), Value: claimRaw},
+		{Namespace: fixtureRunAudit + "." + string(owner), Key: string(run.ID), Value: runRaw},
+	}, []store.NewEvent{{Namespace: "fixture"}}))
+	before := inboxEvents(t, db)
+	got, err := readOnly.GetRun(owner, run.ID)
+	assertError(t, err, store.ErrCorrupt)
+	assertEqual(t, got, Run{})
+	expectRunIntentError(t, readOnly, owner, run.ID, 1, nil, store.ErrCorrupt)
+	assertEqual(t, inboxEvents(t, db), before)
+}
