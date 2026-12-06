@@ -145,12 +145,21 @@ func workflowOrigin(external bool) int {
 	return internalOrigin
 }
 
+// An external review can start on the observed head because its original
+// head is unconstrained by either the task or the active reservation.
+func workflowOriginTask(external bool, pr PRRevision) Task {
+	if external {
+		return Task{Phase: PhaseQA, Status: StatusQueued, ExternalReview: true, PR: pr}
+	}
+	return Task{Phase: PhaseBacklog, Status: StatusQueued}
+}
+
 var history = newWorkflowHistory()
 
 func newWorkflowHistory() workflowHistory {
 	anchored := []workflowState{
-		internalOrigin: stateOf(Task{Phase: PhaseBacklog, Status: StatusQueued}),
-		externalOrigin: stateOf(Task{Phase: PhaseQA, Status: StatusQueued, ExternalReview: true, PR: historyPR}),
+		internalOrigin: stateOf(workflowOriginTask(false, PRRevision{})),
+		externalOrigin: stateOf(workflowOriginTask(true, historyPR)),
 	}
 	indices := map[workflowState]int{anchored[internalOrigin]: internalOrigin, anchored[externalOrigin]: externalOrigin}
 	var result workflowHistory
@@ -221,11 +230,19 @@ func workflowCostsAfter(from []uint64, edges [][]uint64) []uint64 {
 
 // reachesFromOriginWithoutDecisions checks a validated current task against
 // the shortest paths that never require a human decision.
-func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task) bool {
-	steps, reachable := graph.withoutDecisions[workflowOrigin(task.ExternalReview)][stateOf(task)]
+func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, reservedRevision uint64) bool {
+	target := stateOf(task)
+	needsEdit := task.Description != task.OriginalReport
+	if reservedRevision != 0 {
+		start := workflowOriginTask(task.ExternalReview, task.PR)
+		return workflowReachesThroughReservation(start, task.PR, reservedRevision-1, task.Revision-reservedRevision, needsEdit, func(reached Task) bool {
+			return stateOf(reached) == target
+		})
+	}
+	steps, reachable := graph.withoutDecisions[workflowOrigin(task.ExternalReview)][target]
 	// Creation starts at revision one. A changed description needs an edit.
 	minimumRevision := steps + 1
-	if task.Description != task.OriginalReport {
+	if needsEdit {
 		minimumRevision++
 	}
 	return reachable && task.Revision >= minimumRevision

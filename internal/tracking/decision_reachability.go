@@ -5,13 +5,27 @@ func (d HumanDecision) input() DecisionInput {
 }
 
 func (d HumanDecision) reachableFromCreation(external, needsEdit bool, accepts func(workflowState) bool) bool {
-	return history.reaches(external, d.ReviewedRevision, d.Version-1, needsEdit, func(source workflowState) bool {
-		if source.linked != (d.PR != (PRRevision{})) {
+	return d.reachableFromCreationWithReservation(external, needsEdit, 0, accepts)
+}
+
+func (d HumanDecision) reachableFromCreationWithReservation(external, needsEdit bool, reservedRevision uint64, accepts func(workflowState) bool) bool {
+	canDecide := func(source workflowState) bool {
+		if source.linked != (d.PR != (PRRevision{})) ||
+			reservedRevision == d.ReviewedRevision && source.status != StatusQueued {
 			return false
 		}
 		result, ok := source.decide(d.Action, d.Plan != (PlanVersion{}))
 		return ok && (accepts == nil || accepts(result))
-	})
+	}
+	// A first decision fixes the whole preceding interval as decision-free.
+	// Earlier positions remain unknown when other decisions preceded this one.
+	if d.Version == 1 && reservedRevision != 0 && reservedRevision < d.ReviewedRevision {
+		start := workflowOriginTask(external, d.PR)
+		return workflowReachesThroughReservation(start, d.PR, reservedRevision-1, d.ReviewedRevision-reservedRevision, needsEdit, func(source Task) bool {
+			return canDecide(stateOf(source))
+		})
+	}
+	return history.reaches(external, d.ReviewedRevision, d.Version-1, needsEdit, canDecide)
 }
 
 // ReachesFirstResult checks the origin and resulting position of a validated
@@ -31,14 +45,25 @@ func (d HumanDecision) ReachesResult(task Task) bool {
 // reachesCurrentTask validates the latest decision against its materialized
 // task. Both rows and the reviewed revision have already been validated.
 func (d HumanDecision) reachesCurrentTask(task Task) bool {
-	remaining := task.Revision - d.ReviewedRevision - 1
+	return d.reachesCurrentTaskWithReservation(task, Reservation{})
+}
+
+func (d HumanDecision) reachesCurrentTaskWithReservation(task Task, claim Reservation) bool {
+	resultRevision := d.ReviewedRevision + 1
+	remaining := task.Revision - resultRevision
+	// The decision is a lower time bound for reservations on its result or
+	// later revisions. Task writes do not consult reservation timestamps.
 	if d.RecordedAt.Before(task.CreatedAt) || d.RecordedAt.After(task.UpdatedAt) ||
-		remaining == 0 && !d.RecordedAt.Equal(task.UpdatedAt) {
+		remaining == 0 && !d.RecordedAt.Equal(task.UpdatedAt) ||
+		claim.TaskRevision >= resultRevision && claim.ReservedAt.Before(d.RecordedAt) {
 		return false
 	}
-
-	canReach := func(editBefore bool, budget uint64) bool {
-		return d.reachableFromCreation(task.ExternalReview, editBefore, func(result workflowState) bool {
+	matches := func(reached Task) bool {
+		return reached.Phase == task.Phase && reached.Status == task.Status &&
+			reached.BuildDecisionVersion == task.BuildDecisionVersion
+	}
+	canReach := func(editBefore, editAfter bool) bool {
+		return d.reachableFromCreationWithReservation(task.ExternalReview, editBefore, claim.TaskRevision, func(result workflowState) bool {
 			start := result.task()
 			start.PR, start.Stopped = d.PR, d.Action == Stop
 			if result.planned {
@@ -47,17 +72,24 @@ func (d HumanDecision) reachesCurrentTask(task Task) bool {
 			if result.authorized {
 				start.BuildDecisionVersion = d.Version
 			}
-			return start.Plan == task.Plan && workflowReachesWithoutDecision(start, task.PR, budget, func(reached Task) bool {
-				return reached.Phase == task.Phase && reached.Status == task.Status &&
-					reached.BuildDecisionVersion == task.BuildDecisionVersion
-			})
+			if start.Plan != task.Plan {
+				return false
+			}
+			if claim.TaskRevision >= resultRevision {
+				return workflowReachesThroughReservation(start, task.PR, claim.TaskRevision-resultRevision, task.Revision-claim.TaskRevision, editAfter, matches)
+			}
+			budget := remaining
+			if editAfter {
+				budget--
+			}
+			return workflowReachesWithoutDecision(start, task.PR, budget, matches)
 		})
 	}
 
 	// A changed description requires an edit somewhere in the history.
 	// It can account for an extra revision on either side of the decision.
 	needsEdit := task.Description != task.OriginalReport
-	return canReach(needsEdit, remaining) || needsEdit && remaining > 0 && canReach(false, remaining-1)
+	return canReach(needsEdit, false) || needsEdit && remaining > 0 && canReach(false, true)
 }
 
 // ReachableAfter reports whether the reviewed revision of a validated decision
@@ -78,6 +110,27 @@ func (d HumanDecision) ReachableAfter(previous HumanDecision) bool {
 }
 
 func workflowReachesWithoutDecision(start Task, targetPR PRRevision, budget uint64, accepts func(Task) bool) bool {
+	return visitWorkflowWithoutDecisions(start, targetPR, budget, func(task Task, _ uint64) bool {
+		return task.PR == targetPR && accepts(task)
+	})
+}
+
+// The claim must name a queued state compatible with both ends of the path.
+// Edits can fill unused revisions without affecting the workflow position.
+func workflowReachesThroughReservation(start Task, targetPR PRRevision, before, after uint64, needsEdit bool, accepts func(Task) bool) bool {
+	return visitWorkflowWithoutDecisions(start, targetPR, before, func(task Task, steps uint64) bool {
+		if task.Stopped || task.Status != StatusQueued {
+			return false
+		}
+		var editCost uint64
+		if needsEdit && steps == before {
+			editCost = 1
+		}
+		return editCost <= after && workflowReachesWithoutDecision(task, targetPR, after-editCost, accepts)
+	})
+}
+
+func visitWorkflowWithoutDecisions(start Task, targetPR PRRevision, budget uint64, visit func(Task, uint64) bool) bool {
 	if start.PR.Identity != "" && start.PR.Identity != targetPR.Identity {
 		return false
 	}
@@ -107,7 +160,7 @@ func workflowReachesWithoutDecision(start Task, targetPR PRRevision, budget uint
 	for i := 0; i < len(queue); i++ {
 		current := queue[i]
 		task := current.task
-		if task.PR == targetPR && accepts(task) {
+		if visit(task, current.steps) {
 			return true
 		}
 		if task.Stopped || current.steps == budget {

@@ -100,16 +100,16 @@ func (e *ExecutionEligibility) inspect(view store.RecordView, owner project.ID, 
 			store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph}),
 	}
 
-	reserved, err := readEligibilityReservation(&observed, control, id)
+	claim, err := readEligibilityReservation(&observed, control, id)
 	if err != nil {
 		return EligibilitySnapshot{}, err
 	}
-	planCurrent, err := readEligibilitySubjects(&observed, task)
+	planCurrent, err := readEligibilitySubjects(&observed, task, claim)
 	if err != nil {
 		return EligibilitySnapshot{}, err
 	}
 
-	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, reserved, planCurrent)}
+	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim.ID != "", planCurrent)}
 	if result.Eligible() {
 		for _, prerequisite := range graph.Dependencies[id] {
 			ready, err := e.dependencyReady(&observed, owner, prerequisite)
@@ -157,30 +157,31 @@ func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, r
 	}
 }
 
-func readEligibilityReservation(db recordGetter, control ExecutionControl, id TaskID) (bool, error) {
+func readEligibilityReservation(db recordGetter, control ExecutionControl, id TaskID) (Reservation, error) {
 	claim, err := readActiveReservation(db, control.ProjectID, id)
 	if errors.Is(err, ErrNotFound) {
-		return false, nil
+		return Reservation{}, nil
 	}
 	if err != nil {
-		return false, err
+		return Reservation{}, err
 	}
 	if control.Revision == 0 || control.Revision == 1 && claim.ReservedAt.Before(control.UpdatedAt) {
-		return false, store.ErrCorrupt
+		return Reservation{}, store.ErrCorrupt
 	}
-	return true, nil
+	return claim, nil
 }
 
-func readEligibilitySubjects(db recordGetter, task Task) (bool, error) {
+func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (bool, error) {
 	if task.DecisionVersion != 0 {
 		decision, err := readDecision(db, task, task.DecisionVersion)
 		if err != nil {
 			return false, err
 		}
-		if !decision.reachesCurrentTask(task) {
+		if claim.ID == "" && !decision.reachesCurrentTask(task) ||
+			claim.ID != "" && !decision.reachesCurrentTaskWithReservation(task, claim) {
 			return false, store.ErrCorrupt
 		}
-	} else if !history.reachesFromOriginWithoutDecisions(task) {
+	} else if !history.reachesFromOriginWithoutDecisions(task, claim.TaskRevision) {
 		return false, store.ErrCorrupt
 	}
 	if task.Plan == (PlanVersion{}) {
