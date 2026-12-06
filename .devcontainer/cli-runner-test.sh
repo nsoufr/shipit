@@ -5,7 +5,7 @@ set -euo pipefail
 # The fake records actual argv and stores state in the runner's real staging dir.
 sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
-mkdir "$sandbox/.devcontainer" "$sandbox/bin"
+mkdir "$sandbox/.devcontainer" "$sandbox/bin" "$sandbox/padded-wc"
 cp Makefile "$sandbox/"
 cp .devcontainer/{cli-tests,prepare}.sh .devcontainer/compose.yaml.in "$sandbox/.devcontainer/"
 cd "$sandbox"
@@ -16,8 +16,23 @@ recursive-focused:
 MAKE
 export PATH="$sandbox/bin:$PATH"
 export RUNNER_JOURNAL="$sandbox/journal" RUNNER_ACTIVE="$sandbox/active-container"
+RUNNER_HOST_WC=$(command -v wc)
+export RUNNER_HOST_WC
 unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKELEVEL SHIPIT_DEVCONTAINER
 unset CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT RUNNER_INTERRUPT
+
+# Apple wc pads its stdin line count, even without a filename.
+cat > padded-wc/wc <<'WC'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# == 1 && $1 == -l ]]; then
+    count=$("$RUNNER_HOST_WC" -l)
+    printf ' %7d\n' "$count"
+else
+    exec "$RUNNER_HOST_WC" "$@"
+fi
+WC
+chmod +x padded-wc/wc
 
 cat > bin/docker <<'DOCKER'
 #!/usr/bin/env bash
@@ -114,15 +129,20 @@ expected=$(printf 'build\ncompile test-cli <%s>\nrun test-cli <%s> <1>' "$overla
 check 'recursive Make command-line literals' 0 "$expected" \
     make recursive-focused "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay"
 
-expected=$(printf '%s\n' 'build' 'compile test-cli <>' \
-    "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>")
-check 'three independent executions, one compile, middle failure retained' 2 "$expected" \
-    make test-cli 'CLI_TEST_COUNT=0003' "CLI_TEST_RUN=$RUNNER_FAIL_PATTERN"
+check_repetitions() {
+    local suffix=$1 expected
+    expected=$(printf '%s\n' 'build' 'compile test-cli <>' \
+        "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>")
+    check "three independent executions, one compile, middle failure retained$suffix" 2 "$expected" \
+        make test-cli 'CLI_TEST_COUNT=0003' "CLI_TEST_RUN=$RUNNER_FAIL_PATTERN"
 
-expected=$(printf '%s\n' 'build' 'compile test-cli <>' \
-    "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>" 'removed interrupted execution')
-check 'interrupted client cleans its container and stops remaining runs' 2 "$expected" \
-    env RUNNER_INTERRUPT=1 make test-cli CLI_TEST_COUNT=3 "CLI_TEST_RUN=$RUNNER_FAIL_PATTERN"
+    expected=$(printf '%s\n' 'build' 'compile test-cli <>' \
+        "run test-cli <$RUNNER_FAIL_PATTERN> <1>" "run test-cli <$RUNNER_FAIL_PATTERN> <1>" 'removed interrupted execution')
+    check "interrupted client cleans its container and stops remaining runs$suffix" 2 "$expected" \
+        env RUNNER_INTERRUPT=1 make test-cli CLI_TEST_COUNT=3 "CLI_TEST_RUN=$RUNNER_FAIL_PATTERN"
+}
+check_repetitions ''
+PATH="$sandbox/padded-wc:$PATH" check_repetitions ' (Apple wc format)'
 
 for count in '' 0 -1 1.5 1x '+2' '2+2' 2147483648 18446744073709551617 '$(shell touch expanded)'; do
     check "invalid count <$count> before Docker work" 2 '' make test-cli "CLI_TEST_COUNT=$count"
