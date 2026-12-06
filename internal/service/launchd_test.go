@@ -138,7 +138,10 @@ func TestLaunchdObservationRejectsInconsistentOutput(t *testing.T) {
 		{"mixed exit and signal", strings.Replace(ready, " = 0;", " = 271;", 1), ErrManagerOutput},
 		{"unterminated wait status", strings.Replace(ready, " = 0;", " = 0", 1), ErrManagerOutput},
 		{"noncanonical wait status", strings.Replace(ready, " = 0;", " = 00;", 1), ErrManagerOutput},
-		{"invalid timeout", strings.Replace(ready, " = 30;", " = 2147483648;", 1), ErrManagerOutput},
+		{"negative timeout", strings.Replace(ready, " = 30;", " = -1;", 1), ErrManagerOutput},
+		{"overflowing timeout", strings.Replace(ready, " = 30;", " = 4294967296;", 1), ErrManagerOutput},
+		{"noncanonical timeout", strings.Replace(ready, " = 30;", " = 030;", 1), ErrManagerOutput},
+		{"unterminated timeout", strings.Replace(ready, " = 30;", " = 30", 1), ErrManagerOutput},
 		{"invalid boolean", header + key("OnDemand", "1") + tail, ErrManagerOutput},
 		{"foreign activation", header + key("OnDemand", "false") + tail, ErrConflict},
 		{"unexpected key", header + key("EnvironmentVariables", `"secret"`) + tail, ErrManagerOutput},
@@ -159,6 +162,14 @@ func TestLaunchdObservationRejectsInconsistentOutput(t *testing.T) {
 	}
 	_, err = parseLaunchdJob(ready, launchAgent{})
 	assertError(t, err, ErrConflict)
+	for _, timeout := range []string{"0", "2147483647", "2147483648", "4294967295"} {
+		t.Run("TimeOut="+timeout, func(t *testing.T) {
+			job, err := parseLaunchdJob(strings.Replace(ready, key("TimeOut", "30"), key("TimeOut", timeout), 1), agent)
+			if err != nil || !job.registered || job.pid != 12345 {
+				t.Fatalf("valid unsigned timeout %s: %+v, %v", timeout, job, err)
+			}
+		})
+	}
 	for _, status := range []string{"0", "256", "65280", "1", "15", "31", "139"} {
 		for _, pid := range []int{0, 12345} {
 			raw := header
@@ -168,9 +179,15 @@ func TestLaunchdObservationRejectsInconsistentOutput(t *testing.T) {
 			raw = strings.Replace(raw, key("LastExitStatus", "0"), key("LastExitStatus", status), 1)
 			raw = strings.Replace(raw, key("TimeOut", "30"), key("TimeOut", "300"), 1)
 			job, err = parseLaunchdJob(raw+tail, agent)
-			want := launchdJob{registered: true, pid: pid, failed: pid == 0 && status != "0"}
-			if err != nil || job != want {
-				t.Fatalf("PID %d raw wait status %s: %+v, %v, want %+v", pid, status, job, err, want)
+			if err != nil || !job.registered || job.pid != pid {
+				t.Fatalf("PID %d raw wait status %s: %+v, %v", pid, status, job, err)
+			}
+			if pid == 0 {
+				state, err := job.inactiveStatus()
+				if status == "0" && (state != "stopped" || err != nil) ||
+					status != "0" && (state != "failed" || !errors.Is(err, ErrFailed)) {
+					t.Fatalf("raw wait status %s: state %q, error %v", status, state, err)
+				}
 			}
 		}
 	}
@@ -246,8 +263,50 @@ func TestLaunchdReadinessWaitDeadline(t *testing.T) {
 	}
 }
 
+func TestLaunchdStartWaitsForUnchangedExitHistory(t *testing.T) {
+	_, _, agent := launchdDefinition(t)
+	for _, lastExit := range []int{0, 256} {
+		t.Run(fmt.Sprint(lastExit), func(t *testing.T) {
+			raw := launchdTestJob(agent, 0, lastExit)
+			before, err := parseLaunchdJob(raw, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queries := 0
+			m := launchdManager{launchctl: func(ctx context.Context) *exec.Cmd {
+				queries++
+				return exec.CommandContext(ctx, "/bin/sh", "-c", "printf '%s' \"$1\"", "launchctl", raw)
+			}}
+			const limit = 4 * launchdPollInterval
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			started := time.Now()
+			result, err := m.wait(ctx, Result{Action: "start"}, before, agent, true, limit)
+			if result.Status != "pending" || !errors.Is(err, ErrUncertain) || !errors.Is(err, ErrPending) ||
+				queries < 2 || time.Since(started) < limit || ctx.Err() != nil {
+				t.Fatalf("unchanged dormant job: %+v, %v, %d observations after %v", result, err, queries, time.Since(started))
+			}
+		})
+	}
+}
+
+func launchdTestJob(agent launchAgent, pid, lastExit int) string {
+	var job strings.Builder
+	fmt.Fprintf(&job, "{\n\t\"Label\" = %q;\n\t\"LimitLoadToSessionType\" = \"Aqua\";\n", launchdLabel)
+	fmt.Fprintf(&job, "\t\"Program\" = %q;\n\t\"LastExitStatus\" = %d;\n", agent.arguments[0], lastExit)
+	if pid != 0 {
+		fmt.Fprintf(&job, "\t\"PID\" = %d;\n", pid)
+	}
+	job.WriteString("\t\"ProgramArguments\" = (\n")
+	for _, arg := range agent.arguments {
+		fmt.Fprintf(&job, "\t\t%q;\n", arg)
+	}
+	job.WriteString("\t);\n};\n")
+	return job.String()
+}
+
 func TestLaunchdStartWaitsForPrivateSocket(t *testing.T) {
-	for _, name := range []string{"activation", "persistent socket mode", "unsafe runtime directory"} {
+	for _, name := range []string{"activation", "persistent socket mode", "persistent mode after dispatch", "unsafe runtime directory"} {
 		t.Run(name, func(t *testing.T) {
 			dir, err := os.MkdirTemp("/tmp", "shipit-activation-")
 			if err != nil {
@@ -280,14 +339,7 @@ func TestLaunchdStartWaitsForPrivateSocket(t *testing.T) {
 			}
 
 			const pid = 833
-			var job strings.Builder
-			fmt.Fprintf(&job, "{\n\t\"Label\" = %q;\n\t\"LimitLoadToSessionType\" = \"Aqua\";\n", launchdLabel)
-			fmt.Fprintf(&job, "\t\"Program\" = %q;\n\t\"PID\" = %d;\n\t\"LastExitStatus\" = 0;\n", agent.arguments[0], pid)
-			job.WriteString("\t\"ProgramArguments\" = (\n")
-			for _, arg := range agent.arguments {
-				fmt.Fprintf(&job, "\t\t%q;\n", arg)
-			}
-			job.WriteString("\t);\n};\n")
+			job := launchdTestJob(agent, pid, 0)
 
 			queries := 0
 			proofDone := make(chan error, 1)
@@ -318,7 +370,7 @@ func TestLaunchdStartWaitsForPrivateSocket(t *testing.T) {
 						proofDone <- err
 					}()
 				}
-				return exec.CommandContext(ctx, "/bin/sh", "-c", "printf '%s' \"$1\"", "launchctl", job.String())
+				return exec.CommandContext(ctx, "/bin/sh", "-c", "printf '%s' \"$1\"", "launchctl", job)
 			}}
 			live := launchdJob{registered: true, pid: pid}
 			if name == "activation" {
@@ -330,10 +382,15 @@ func TestLaunchdStartWaitsForPrivateSocket(t *testing.T) {
 				}
 			}
 			limit := time.Second
-			if name == "persistent socket mode" {
+			dispatched := name == "persistent mode after dispatch"
+			if name == "persistent socket mode" || dispatched {
 				limit = 3*launchdPollInterval + launchdPollInterval/2
 			}
-			got, err := manager.wait(t.Context(), Result{Action: "start"}, live, agent, false, limit)
+			before := live
+			if dispatched {
+				before = launchdJob{registered: true}
+			}
+			got, err := manager.wait(t.Context(), Result{Action: "start"}, before, agent, dispatched, limit)
 			switch name {
 			case "activation":
 				if err != nil || got.Status != "running" || queries != 2 {
@@ -342,8 +399,14 @@ func TestLaunchdStartWaitsForPrivateSocket(t *testing.T) {
 				if err := <-proofDone; err != nil {
 					t.Fatal(err)
 				}
-			case "persistent socket mode":
-				assertError(t, err, ErrConflict)
+			case "persistent socket mode", "persistent mode after dispatch":
+				if got.Status != "pending" || !errors.Is(err, ErrPending) || errors.Is(err, ErrConflict) ||
+					errors.Is(err, ErrUncertain) != dispatched {
+					t.Errorf("mode never confirmed private: %+v, %v", got, err)
+				}
+				if info, err := os.Lstat(socket); err != nil || info.Mode().Perm() != 0755 {
+					t.Fatalf("fixture socket mode changed: %v, %v", info, err)
+				}
 				if queries == 0 {
 					t.Fatal("start ended before polling for socket activation")
 				}

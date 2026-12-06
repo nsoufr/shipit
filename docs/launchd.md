@@ -49,9 +49,14 @@ socket alone cannot establish readiness.
 During startup, an owned socket in the private runtime directory may
 briefly retain its initial mode. `status` reports pending at that point.
 `start` polls for activation and connects only when the socket has mode
-`0600`. An incorrect mode that persists through the readiness wait is a
-conflict. If a clean exit follows an observed live managed PID, `start`
-reports `stopped` with `service_unexpected_state`.
+`0600`. If readiness is still unconfirmed at the deadline, `start` reports
+pending readiness and an uncertain result when it sent a kickstart.
+After an accepted kickstart, an unchanged previous failed exit without a
+PID can precede a delayed launch. Start waits within the readiness budget
+until it can confirm startup, observe a new failure status, or see a live
+PID followed by an exit. A clean exit after a live PID yields `stopped`
+with `service_unexpected_state`. A failed exit after a live PID yields
+`failed` with `service_failed`.
 
 `stop` asks launchd to send SIGTERM to the owned job and waits for it to
 leave the running state. Shipit checks any reachable socket identity before
@@ -80,8 +85,9 @@ query requires a complete valid `launchctl list` table before Shipit
 reports absence. This table has tab-delimited fields and unique literal job
 labels. Its status field contains an exit code, a negated signal number, or a
 legacy placeholder (`-` or `???`). The single-job response carries a Darwin
-wait status. An earlier exit is history while a PID is present. A running
-PID is checked against the daemon socket. The adapter does not parse
+wait status and may include a `TimeOut` field encoded as an unsigned
+32-bit decimal integer. An earlier exit is history while a PID is present.
+A running PID is checked against the daemon socket. The adapter does not parse
 `print`, `print-disabled` or localized diagnostics.
 
 The process reports its own PID and a deterministic identity derived
@@ -114,5 +120,6 @@ Task 44.
 [macOS launchctl(1)](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=macOS+26.7&query=launchctl&sektion=1) ·
 [macOS launchd.plist(5)](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=macOS+26.7&query=launchd.plist&sektion=5) ·
 [Apple legacy launchctl formatter](https://github.com/apple-oss-distributions/launchd/blob/main/support/launchctl.c#L2731-L2776) ·
+[Apple legacy TimeOut validation](https://github.com/apple-oss-distributions/launchd/blob/main/src/core.c#L2654-L2663) ·
 [XNU wait status](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/wait.h#L109-L149) ·
 [XNU signal numbers](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/signal.h#L75-L132)

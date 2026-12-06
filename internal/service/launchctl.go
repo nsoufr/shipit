@@ -126,13 +126,13 @@ func absentFromLaunchd(out string) error {
 }
 
 type launchdJob struct {
-	registered bool
-	pid        int
-	failed     bool
+	registered     bool
+	pid            int
+	lastExitStatus int64
 }
 
 func (j launchdJob) inactiveStatus() (string, error) {
-	if j.failed {
+	if j.lastExitStatus != 0 {
 		return "failed", ErrFailed
 	}
 	return "stopped", nil
@@ -151,6 +151,7 @@ func parseLaunchdJob(out string, agent launchAgent) (launchdJob, error) {
 	}
 	values := make(map[string]string)
 	var args []string
+	var lastExitStatus int64
 	inArgs := false
 	for line := range strings.SplitSeq(out, "\n") {
 		line = strings.TrimSpace(line)
@@ -188,12 +189,15 @@ func parseLaunchdJob(out string, agent launchAgent) (launchdJob, error) {
 			}
 		case `"LastExitStatus"`:
 			status, end := strings.CutSuffix(val, ";")
-			if !end || !validLaunchdWaitStatus(status) {
+			var valid bool
+			lastExitStatus, valid = parseLaunchdWaitStatus(status)
+			if !end || !valid {
 				return launchdJob{}, ErrManagerOutput
 			}
 		case `"TimeOut"`:
 			timeout, end := strings.CutSuffix(val, ";")
-			if _, valid := parseLaunchdNumber(timeout); !end || !valid {
+			n, err := strconv.ParseUint(timeout, 10, 32)
+			if !end || err != nil || strconv.FormatUint(n, 10) != timeout {
 				return launchdJob{}, ErrManagerOutput
 			}
 		case `"EnableTransactions"`, `"OnDemand"`:
@@ -212,7 +216,7 @@ func parseLaunchdJob(out string, agent launchAgent) (launchdJob, error) {
 		return launchdJob{}, ErrConflict
 	}
 	pid, _ := strconv.Atoi(strings.TrimSuffix(values[`"PID"`], ";"))
-	return launchdJob{registered: true, pid: pid, failed: pid == 0 && values[`"LastExitStatus"`] != "0;"}, nil
+	return launchdJob{registered: true, pid: pid, lastExitStatus: lastExitStatus}, nil
 }
 
 func legacyArgument(line string) (string, bool) {
@@ -243,17 +247,17 @@ func validLaunchdListStatus(value string) bool {
 	return ok && n > -macSignalLimit && n <= 255
 }
 
-func validLaunchdWaitStatus(value string) bool {
+func parseLaunchdWaitStatus(value string) (int64, bool) {
 	// XNU wait4 returns the low 16 bits. The second byte is the exit code
 	// for a normal exit. A signal exit has no exit code, with the signal
 	// in the low seven bits and the core dump flag in bit seven.
 	n, ok := parseLaunchdNumber(value)
 	if !ok || n < 0 || n > 0xffff {
-		return false
+		return 0, false
 	}
 	if n&0xff == 0 {
-		return true
+		return n, true
 	}
 	signal := n & 0x7f
-	return n>>8 == 0 && signal > 0 && signal < macSignalLimit
+	return n, n>>8 == 0 && signal > 0 && signal < macSignalLimit
 }

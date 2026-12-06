@@ -188,6 +188,9 @@ func (m launchdManager) lifecycle(ctx context.Context, result Result, before lau
 	if !dispatched || errors.Is(changeErr, ErrUncertain) {
 		return result, changeErr
 	}
+	if changeErr == nil {
+		return m.wait(ctx, result, before, agent, true, launchdReadinessTimeout)
+	}
 	after, err := m.observe(ctx, agent)
 	if err != nil {
 		return result, afterChange(err)
@@ -195,15 +198,12 @@ func (m launchdManager) lifecycle(ctx context.Context, result Result, before lau
 	if err := launchdRegistration(&result, after); err != nil {
 		return result, errors.Join(changeErr, err)
 	}
-	if changeErr != nil {
-		result, _, err = m.status(ctx, result, after, agent)
-		confirmationErr := afterChange(err)
-		if errors.Is(confirmationErr, ErrUncertain) {
-			return result, confirmationErr
-		}
-		return result, errors.Join(changeErr, confirmationErr)
+	result, _, err = m.status(ctx, result, after, agent)
+	confirmationErr := afterChange(err)
+	if errors.Is(confirmationErr, ErrUncertain) {
+		return result, confirmationErr
 	}
-	return m.wait(ctx, result, after, agent, true, launchdReadinessTimeout)
+	return result, errors.Join(changeErr, confirmationErr)
 }
 
 // status also returns the latest manager observation, which can invalidate a
@@ -253,17 +253,40 @@ func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob,
 	ticker := time.NewTicker(launchdPollInterval)
 	defer ticker.Stop()
 	seenLive := false
+	previousExit := job.lastExitStatus
+	observe := dispatched
 
 	for {
-		var err error
+		if wait.Err() != nil {
+			return launchdWaitInterrupted(ctx, result, dispatched)
+		}
+		if observe {
+			var err error
+			job, err = m.observe(wait, agent)
+			if wait.Err() != nil {
+				return launchdWaitInterrupted(ctx, result, dispatched)
+			}
+			if err != nil {
+				result.Status = ""
+				if dispatched {
+					err = afterChange(err)
+				}
+				return result, err
+			}
+			if err := launchdRegistration(&result, job); err != nil {
+				return result, err
+			}
+		}
+
 		if result.Action == "stop" {
 			if job.pid == 0 {
+				var err error
 				result.Status, err = job.inactiveStatus()
 				return result, err
 			}
-			result.Status = "pending"
 		} else {
 			seenLive = seenLive || job.pid != 0
+			var err error
 			var latest launchdJob
 			result, latest, err = m.status(wait, result, job, agent)
 			if wait.Err() != nil {
@@ -277,38 +300,23 @@ func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob,
 				if seenLive {
 					return result, ErrUnexpectedState
 				}
+				previousExit = latest.lastExitStatus
+			case errors.Is(err, ErrFailed) && dispatched && !seenLive && latest.lastExitStatus == previousExit:
+				// Repeated exit history alone cannot date a failure to this start.
 			default:
 				if dispatched {
 					err = afterChange(err)
 				}
 				return result, err
 			}
-			result.Status = "pending"
 		}
+		result.Status = "pending"
 		select {
 		case <-wait.Done():
+			return launchdWaitInterrupted(ctx, result, dispatched)
 		case <-ticker.C:
 		}
-		if wait.Err() != nil {
-			if ctx.Err() == nil && errors.Is(err, daemon.ErrSocketMode) {
-				return result, ErrConflict
-			}
-			return launchdWaitInterrupted(ctx, result, dispatched)
-		}
-		job, err = m.observe(wait, agent)
-		if wait.Err() != nil {
-			return launchdWaitInterrupted(ctx, result, dispatched)
-		}
-		if err != nil {
-			result.Status = ""
-			if dispatched {
-				err = afterChange(err)
-			}
-			return result, err
-		}
-		if err := launchdRegistration(&result, job); err != nil {
-			return result, err
-		}
+		observe = true
 	}
 }
 

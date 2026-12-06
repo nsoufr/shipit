@@ -1088,6 +1088,88 @@ func TestLaunchdCLIRejectsImpossibleWaitStatusBeforeStart(t *testing.T) {
 	}
 }
 
+func TestLaunchdCLIValidatesObservedTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{
+		{"-1", false}, {"4294967296", false}, {"0", true}, {"4294967295", true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if !slices.Equal(args, []string{"list", macLabel}) {
+					return false
+				}
+				raw := strings.Replace(m.jobOutput(), "{\n", "{\n\t\"TimeOut\" = "+tc.value+";\n", 1)
+				fmt.Fprint(w, raw)
+				return true
+			})
+			if tc.valid {
+				launchdResult(t, m.call(t.Context(), "status"), "status", "stopped", "present")
+			} else {
+				launchdError(t, m.call(t.Context(), "start"), 1, "service_manager_output", "", "present")
+			}
+			if m.count("kickstart") != 0 {
+				t.Fatalf("TimeOut %s authorized a kickstart", tc.value)
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIStartTerminalFailureEvidence(t *testing.T) {
+	type observation struct{ pid, lastExit int }
+	for _, tc := range []struct {
+		name     string
+		before   int
+		after    []observation
+		reject   bool
+		wantCode string
+	}{
+		{"new failure", 0, []observation{{0, 256}}, false, "service_failed"},
+		{"changed raw failure", 256, []observation{{0, 512}}, false, "service_failed"},
+		{"same failure after live PID", 256, []observation{{833, 256}, {0, 256}}, false, "service_failed"},
+		{"failure after history clears", 256, []observation{{0, 0}, {0, 256}}, false, "service_failed"},
+		{"rejected kickstart", 256, []observation{{0, 256}}, true, "service_manager_command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			requested, observed := false, 0
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if args[0] == "kickstart" {
+					requested = true
+					if tc.reject {
+						exitLaunchctl(w, 5)
+					}
+					return true
+				}
+				if !slices.Equal(args, []string{"list", macLabel}) {
+					return false
+				}
+				if !requested {
+					fmt.Fprint(w, legacyLaunchctlJob(m.args, 0, tc.before))
+					return true
+				}
+				if observed >= len(tc.after) {
+					t.Error("manager queried after the terminal observation")
+					fmt.Fprintln(w, "unexpected query after terminal observation")
+					return true
+				}
+				next := tc.after[observed]
+				observed++
+				fmt.Fprint(w, legacyLaunchctlJob(m.args, next.pid, next.lastExit))
+				return true
+			})
+			launchdError(t, m.call(t.Context(), "start"), 1, tc.wantCode, "failed", "present")
+			if m.count("kickstart") != 1 || m.count("kill") != 0 || observed != len(tc.after) {
+				t.Fatalf("expected one kickstart and %d post-dispatch observations, got %d observations and %q", len(tc.after), observed, m.commands)
+			}
+		})
+	}
+}
+
 func TestLaunchdCLIWaitsForStopConfirmation(t *testing.T) {
 	m := newLaunchctlFixture(t)
 	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
@@ -1118,15 +1200,19 @@ func TestLaunchdCLIWaitsForStopConfirmation(t *testing.T) {
 }
 
 func TestLaunchdCLIReportsInterruptedConfirmation(t *testing.T) {
-	for _, failedCommand := range []bool{false, true} {
-		name := "wait for a pending service"
-		if failedCommand {
-			name = "reconcile a rejected request"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		failedCommand bool
+		lastExit      int
+	}{
+		{"wait for a pending service", false, 0},
+		{"wait with previous failed exit", false, 256},
+		{"reconcile a rejected request", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			m := newLaunchctlFixture(t)
 			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
-			if failedCommand {
+			if tc.failedCommand {
 				launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
 			}
 			confirmation := make(chan struct{})
@@ -1135,7 +1221,7 @@ func TestLaunchdCLIReportsInterruptedConfirmation(t *testing.T) {
 			m.respond(func(w http.ResponseWriter, req *http.Request, args []string) bool {
 				if args[0] == "kickstart" {
 					changed = true
-					if failedCommand {
+					if tc.failedCommand {
 						exitLaunchctl(w, 5)
 					}
 					return true
@@ -1143,7 +1229,7 @@ func TestLaunchdCLIReportsInterruptedConfirmation(t *testing.T) {
 				if !slices.Equal(args, []string{"list", macLabel}) {
 					return false
 				}
-				if !changed && failedCommand {
+				if !changed && tc.failedCommand {
 					fmt.Fprint(w, legacyLaunchctlJob(m.args, 0, 0))
 					return true
 				}
@@ -1158,15 +1244,22 @@ func TestLaunchdCLIReportsInterruptedConfirmation(t *testing.T) {
 						return true
 					}
 				}
+				if tc.lastExit != 0 {
+					fmt.Fprint(w, legacyLaunchctlJob(m.args, 0, tc.lastExit))
+					return true
+				}
 				return false
 			})
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
+			kickstarts := m.count("kickstart")
 			done := make(chan cliResult, 1)
 			go func() { done <- m.call(ctx, "start") }()
 			select {
 			case <-confirmation:
 				cancel()
+			case got := <-done:
+				t.Fatalf("start ended before the interruption: %+v", got)
 			case <-time.After(2 * time.Second):
 				t.Fatal("never reached confirmation query")
 			}
@@ -1175,6 +1268,9 @@ func TestLaunchdCLIReportsInterruptedConfirmation(t *testing.T) {
 				launchdError(t, got, 7, "service_uncertain", "", "present")
 			case <-time.After(2 * time.Second):
 				t.Fatal("interrupted confirmation did not return")
+			}
+			if m.count("kickstart") != kickstarts+1 || m.count("kill") != 0 {
+				t.Fatal("interrupted confirmation retried or signaled the job")
 			}
 		})
 	}
@@ -1198,7 +1294,27 @@ func TestLaunchdCLIFailedDaemonKeepsRegistration(t *testing.T) {
 	if err := os.Remove(config); err != nil {
 		t.Fatal(err)
 	}
+	requested, pending := false, 0
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if args[0] == "kickstart" {
+			requested = true
+			return true
+		}
+		if requested && slices.Equal(args, []string{"list", macLabel}) {
+			pending++
+			if pending == 2 {
+				if err := m.start(); err != nil {
+					t.Errorf("start repaired daemon: %v", err)
+				}
+			}
+		}
+		return false
+	})
 	launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+	m.respond(nil)
+	if pending < 3 {
+		t.Fatalf("startup missed delayed process and confirmation: %d observations", pending)
+	}
 	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
 	if m.count("bootstrap") != 1 || m.count("kickstart") != 2 {
 		t.Fatalf("startup recovery changed registration or retried: %q", m.commands)
