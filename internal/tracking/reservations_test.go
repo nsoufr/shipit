@@ -722,3 +722,90 @@ func TestReservationInspectionAndReleaseRejectCorruptRows(t *testing.T) {
 		})
 	}
 }
+
+func setReservationFixtureTaskTime(t *testing.T, db *store.Store, task Task, member, stampJSON string) []byte {
+	t.Helper()
+	namespace, key := taskNamespace(task.ProjectID), string(task.ID)
+	before, err := db.Get(namespace, key)
+	require(t, err)
+	var members map[string]json.RawMessage
+	require(t, json.Unmarshal(before, &members))
+	members[member] = json.RawMessage(stampJSON)
+	after, err := json.Marshal(members)
+	require(t, err)
+	require(t, db.Write([]store.Change{{Namespace: namespace, Key: key, Value: after}}, []store.NewEvent{{Namespace: "fixture"}}))
+	return after
+}
+
+func TestReservationRequiresLosslessTaskTimes(t *testing.T) {
+	for _, member := range []string{"created_at", "updated_at"} {
+		for _, tc := range []struct {
+			name      string
+			stampJSON string
+			corrupt   bool
+		}{
+			{"exact", `"2026-01-02T03:04:05.000000006Z"`, false},
+			{"trailing zero", `"2026-01-02T03:04:05.000000006000Z"`, false},
+			{"same time with offset", `"2026-01-02T04:04:05.000000006+01:00"`, false},
+			{"discarded digit", `"2026-01-02T03:04:05.0000000061Z"`, true},
+			{"escaped discarded digit", `"2026-01-02T04:04:05.000000006\u0031+01:00"`, true},
+		} {
+			t.Run(member+"/"+tc.name, func(t *testing.T) {
+				backend, db := backendFixture(t)
+				owner := projectID(1)
+				enableReservations(t, backend, owner)
+				task := createTask(t, backend, owner)
+				taskBytes := setReservationFixtureTaskTime(t, db, task, member, tc.stampJSON)
+				before := inboxEvents(t, db)
+
+				ledger := backend.Reservations(reservationSettings(t, ""))
+				claim, err := ledger.Reserve(owner, task.ID, task.Revision)
+				if tc.corrupt {
+					assertError(t, err, store.ErrCorrupt)
+					assertEqual(t, claim, Reservation{})
+					assertEqual(t, inboxEvents(t, db), before)
+					page, err := ledger.List(owner, PageRequest{})
+					require(t, err)
+					assertEqual(t, len(page.Items), 0)
+				} else {
+					require(t, err)
+					assertEqual(t, claim.ReservedAt, fixtureTime)
+					assertEqual(t, reservationEvents(t, db), []stampedReservation{{"reserved", claim}})
+				}
+				unchanged, err := db.Get(taskNamespace(owner), string(task.ID))
+				require(t, err)
+				assertEqual(t, unchanged, taskBytes)
+			})
+		}
+	}
+}
+
+func TestReservationRejectsLossyTimeInObservedTaskReference(t *testing.T) {
+	backend, db := backendFixture(t)
+	first, second := projectID(1), projectID(2)
+	enableReservations(t, backend, first)
+	enableReservations(t, backend, second)
+	task, other := createTask(t, backend, first), createTask(t, backend, second)
+	ledger := backend.Reservations(reservationSettings(t, ""))
+	claim := takeReservation(t, ledger, task)
+	put := setReservationFixtureTaskTime(t, db, task, "created_at", `"2026-01-02T03:04:05.0000000061Z"`)
+	before := inboxEvents(t, db)
+	rawClaim, err := db.Get(fixtureClaims+string(first), string(claim.ID))
+	require(t, err)
+
+	_, err = ledger.ActiveForTask(first, task.ID)
+	assertError(t, err, store.ErrCorrupt)
+	_, err = ledger.List(first, PageRequest{})
+	assertError(t, err, store.ErrCorrupt)
+	_, err = ledger.Release(first, claim.ID, claim.Revision, "operator")
+	assertError(t, err, store.ErrCorrupt)
+	_, err = ledger.Reserve(second, other.ID, other.Revision)
+	assertError(t, err, store.ErrCorrupt)
+	unchanged, err := db.Get(taskNamespace(first), string(task.ID))
+	require(t, err)
+	assertEqual(t, unchanged, put)
+	claimAfter, err := db.Get(fixtureClaims+string(first), string(claim.ID))
+	require(t, err)
+	assertEqual(t, claimAfter, rawClaim)
+	assertEqual(t, inboxEvents(t, db), before)
+}
