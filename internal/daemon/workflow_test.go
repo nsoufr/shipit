@@ -427,3 +427,36 @@ func TestWorkflowWireRejectsMalformedRequests(t *testing.T) {
 		t.Fatalf("malformed request changed graph: %#v", graph)
 	}
 }
+
+func TestWorkflowRejectsImpossibleTaskResults(t *testing.T) {
+	t.Run("external task after build ready", func(t *testing.T) {
+		task := baseWorkflowTask()
+		task.ExternalReview, task.Plan = true, tracking.PlanVersion{}
+		workflowReply(t, workflowStep, task, false, true, func(c Client) (tracking.Task, error) {
+			return c.TransitionTask(t.Context(), projectOne, workflowTaskID, 8, tracking.ReportBuildReady, tracking.PlanVersion{}, workflowPR)
+		})
+	})
+	t.Run("linked PR after initial shaping queue", func(t *testing.T) {
+		task := baseWorkflowTask()
+		task.Phase, task.Status = tracking.PhaseShaping, tracking.StatusQueued
+		task.DecisionVersion, task.Plan = 0, tracking.PlanVersion{}
+		workflowReply(t, workflowStep, task, false, true, func(c Client) (tracking.Task, error) {
+			return c.TransitionTask(t.Context(), projectOne, workflowTaskID, 8, tracking.QueueShaping, tracking.PlanVersion{}, workflowPR)
+		})
+	})
+	t.Run("decision history after initial shaping queue", func(t *testing.T) {
+		task := baseWorkflowTask()
+		task.Phase, task.Status = tracking.PhaseShaping, tracking.StatusQueued
+		task.Plan, task.PR = tracking.PlanVersion{}, tracking.PRRevision{}
+		workflowReply(t, workflowStep, task, false, true, func(c Client) (tracking.Task, error) {
+			return c.TransitionTask(t.Context(), projectOne, workflowTaskID, 8, tracking.QueueShaping, task.Plan, task.PR)
+		})
+	})
+	t.Run("unchanged head at exhausted revision", func(t *testing.T) {
+		task := baseWorkflowTask()
+		task.Revision = math.MaxUint64
+		workflowReply(t, prObserve, task, false, true, func(c Client) (tracking.Task, error) {
+			return c.UpdatePRRevision(t.Context(), projectOne, workflowTaskID, math.MaxUint64, workflowPR)
+		})
+	})
+}

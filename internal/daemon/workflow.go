@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"math"
 	"slices"
 
 	"github.com/contribyard/shipit/internal/project"
@@ -113,8 +114,20 @@ func (c Client) TransitionTask(ctx context.Context, owner project.ID, task track
 		return tracking.Task{}, tracking.ErrInvalid
 	}
 	valid := func(t tracking.Task) bool {
-		return scope.matches(t) && updatedRevision(revision, t.Revision) && t.Phase == phase && t.Status == status &&
-			t.Plan == plan && t.PR == pr && (step != tracking.StartBuild || t.BuildDecisionVersion != 0)
+		if !scope.matches(t) || !updatedRevision(revision, t.Revision) || t.Phase != phase || t.Status != status ||
+			t.Plan != plan || t.PR != pr {
+			return false
+		}
+		switch step {
+		case tracking.QueueShaping:
+			return t.PR == (tracking.PRRevision{}) && t.DecisionVersion == 0
+		case tracking.StartBuild:
+			return t.BuildDecisionVersion != 0
+		case tracking.ReportBuildReady:
+			return !t.ExternalReview
+		default:
+			return true
+		}
 	}
 	params := workflowStepParams{taskRevisionParams{scope, revision}, step, plan, pr}
 	return callTracking(ctx, c, workflowStep, params, valid, true)
@@ -127,7 +140,7 @@ func (c Client) UpdatePRRevision(ctx context.Context, owner project.ID, task tra
 		return tracking.Task{}, tracking.ErrInvalid
 	}
 	valid := func(t tracking.Task) bool {
-		if !scope.matches(t) || t.Stopped || t.PR != pr {
+		if !scope.matches(t) || t.Stopped || t.PR != pr || revision == math.MaxUint64 {
 			return false
 		}
 		return t.Revision == revision || (updatedRevision(revision, t.Revision) && t.BuildDecisionVersion == 0 &&
