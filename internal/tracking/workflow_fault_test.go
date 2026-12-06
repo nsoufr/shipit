@@ -3,6 +3,7 @@ package tracking
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -303,6 +304,62 @@ func TestWorkflowDecisionHistoryBoundsAndDamagedRows(t *testing.T) {
 	storeDecision(1, raw)
 	_, err = local.TransitionTask(owner, task.ID, task.Revision, StartBuild, PRRevision{})
 	assertError(t, err, store.ErrCorrupt)
+}
+
+func TestWorkflowDecisionHistoryRejectsImpossibleSubjects(t *testing.T) {
+	for _, name := range []string{"current reviewed revision", "future reviewed revision", "withdrawal without plan"} {
+		t.Run(name, func(t *testing.T) {
+			local, db, artifacts, owner, task := workflowFixture(t)
+			task = shape(t, local, task)
+			plan := planArtifact(t, artifacts, task)
+			task, release := decide(t, local, task, Release, plan)
+			decision := release
+			request := PageRequest{Limit: 1}
+			switch name {
+			case "current reviewed revision":
+				decision.ReviewedRevision = task.Revision
+			case "future reviewed revision":
+				decision.ReviewedRevision = task.Revision + 100
+			case "withdrawal without plan":
+				task, decision = decide(t, local, task, ReturnToShaping, plan)
+				first, err := local.ListTaskDecisions(owner, task.ID, request)
+				require(t, err)
+				assertEqual(t, first.Items, []HumanDecision{release})
+				request.Cursor = first.NextCursor
+				decision.Plan = PlanVersion{}
+			}
+			namespace, key := decisionNamespace(owner, task.ID), versionKey(decision.Version)
+			raw, err := json.Marshal(decision)
+			require(t, err)
+			require(t, db.Write([]store.Change{{Namespace: namespace, Key: key, Value: raw}}, []store.NewEvent{{Namespace: "fixture"}}))
+			before, err := db.Events(0, 100)
+			require(t, err)
+
+			if got, err := local.GetTaskDecision(owner, task.ID, decision.Version); !errors.Is(err, store.ErrCorrupt) || got != (HumanDecision{}) {
+				t.Errorf("exact history returned %+v, %v; want no decision and %v", got, err, store.ErrCorrupt)
+			}
+			if page, err := local.ListTaskDecisions(owner, task.ID, request); !errors.Is(err, store.ErrCorrupt) || len(page.Items) != 0 || page.NextCursor != "" {
+				t.Errorf("paged history returned %+v, %v; want no page and %v", page, err, store.ErrCorrupt)
+			}
+			if task.Phase == PhaseBuild {
+				_, err := local.TransitionTask(owner, task.ID, task.Revision, StartBuild, task.PR)
+				assertError(t, err, store.ErrCorrupt)
+			} else {
+				got, err := local.GetTaskDecision(owner, task.ID, release.Version)
+				require(t, err)
+				assertEqual(t, got, release)
+			}
+			got, err := local.GetTask(owner, task.ID)
+			require(t, err)
+			assertEqual(t, got, task)
+			stored, err := db.Get(namespace, key)
+			require(t, err)
+			assertEqual(t, stored, raw)
+			after, err := db.Events(0, 100)
+			require(t, err)
+			assertEqual(t, after, before)
+		})
+	}
 }
 
 func TestWorkflowPlanConditionsRejectDamagedArtifact(t *testing.T) {

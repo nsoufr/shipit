@@ -141,7 +141,7 @@ func (l *Local) GetTaskDecision(owner project.ID, taskID TaskID, version uint64)
 }
 
 func (l *Local) readDecision(task Task, version uint64) (HumanDecision, error) {
-	decision, _, err := read(l.db, decisionNamespace(task.ProjectID, task.ID), versionKey(version), decodeDecision)
+	decision, _, err := read(l.db, decisionNamespace(task.ProjectID, task.ID), versionKey(version), task.decodeDecision)
 	if err == ErrNotFound {
 		return HumanDecision{}, store.ErrCorrupt
 	}
@@ -153,7 +153,7 @@ func (l *Local) ListTaskDecisions(owner project.ID, taskID TaskID, page PageRequ
 	if err != nil {
 		return Page[HumanDecision]{}, err
 	}
-	return listCommittedVersions(l.db, decisionNamespace(owner, taskID), task.DecisionVersion, page, decodeDecision)
+	return listCommittedVersions(l.db, decisionNamespace(owner, taskID), task.DecisionVersion, page, task.decodeDecision)
 }
 
 func (l *Local) checkBuildAuthorization(task Task) error {
@@ -164,8 +164,7 @@ func (l *Local) checkBuildAuthorization(task Task) error {
 	if err != nil {
 		return err
 	}
-	if (decision.Action != Release && decision.Action != Repair) || decision.Plan != task.Plan || decision.PR != task.PR ||
-		decision.ReviewedRevision >= task.Revision {
+	if (decision.Action != Release && decision.Action != Repair) || decision.Plan != task.Plan || decision.PR != task.PR {
 		return store.ErrCorrupt
 	}
 	return nil
@@ -184,14 +183,15 @@ func decisionNamespace(owner project.ID, task TaskID) string {
 	return historyNamespace("decisions", owner, task)
 }
 
-func decodeDecision(namespace, key string, value []byte) (HumanDecision, error) {
+func (task Task) decodeDecision(namespace, key string, value []byte) (HumanDecision, error) {
 	var decision HumanDecision
 	if jsonv2.Unmarshal(value, &decision, jsonv2.RejectUnknownMembers(true)) != nil ||
 		!validID(string(decision.TaskID)) || !decision.ProjectID.Valid() ||
 		decisionNamespace(decision.ProjectID, decision.TaskID) != namespace ||
 		decision.Version == 0 || key != versionKey(decision.Version) || decision.ReviewedRevision < decision.Version ||
+		decision.ReviewedRevision >= task.Revision ||
 		!decision.Action.valid() || !validText(decision.Actor, "") || !decision.Plan.valid() || !decision.PR.valid() ||
-		((decision.Action == Release || decision.Action == Repair) && decision.Plan == (PlanVersion{})) ||
+		((decision.Action == Release || decision.Action == Repair || decision.Action == ReturnToShaping) && decision.Plan == (PlanVersion{})) ||
 		(decision.Action == RetryQA && decision.PR == (PRRevision{})) || decision.RecordedAt.IsZero() {
 		return HumanDecision{}, store.ErrCorrupt
 	}
