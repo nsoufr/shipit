@@ -51,20 +51,21 @@ briefly retain its initial mode. `status` reports pending at that point.
 `start` polls for activation and connects only when the socket has mode
 `0600`. If readiness is still unconfirmed at the deadline, `start` reports
 pending readiness and an uncertain result when it sent a kickstart.
-After an accepted kickstart, an unchanged previous failed exit without a
+After an accepted kickstart, an unchanged previous exit status without a
 PID can precede a delayed launch. Start waits within the readiness budget
-until it can confirm startup, observe a new failure status, or see a live
-PID followed by an exit. A clean exit after a live PID yields `stopped`
-with `service_unexpected_state`. A failed exit after a live PID yields
-`failed` with `service_failed`.
+until it can confirm startup, observe a changed last exit status, or see
+a live PID followed by an exit. Either form of exit evidence yields
+`stopped` with `service_unexpected_state` for a clean exit or `failed`
+with `service_failed` for a failed exit.
 
 `stop` asks launchd to send SIGTERM to the owned job and waits for it to
 leave the running state. Shipit checks any reachable socket identity before
 sending the signal. If the owned socket is still awaiting its private
-mode, stop reports pending without signaling. If a fresh observation
-already shows an exited job, stop reports that exit without signaling.
-A changed live PID during socket identity confirmation leaves stop
-pending. The stop preserves the plist and registration. A stopped agent
+mode, stop reports pending without signaling. An unavailable socket
+prompts a fresh manager observation. Stop reports an observed exit
+without signaling and can signal the original job if its PID remains
+live. A changed live PID during confirmation leaves stop pending. The
+stop preserves the plist and registration. A stopped agent
 can be started again. The daemon handles SIGTERM by closing its socket
 and database. A failed exit remains a failure. Service lifecycle leaves
 project execution and backlog unchanged.
@@ -72,8 +73,10 @@ project execution and backlog unchanged.
 `status` reports a missing installation, a published but unregistered
 definition, a registered dormant agent, pending readiness, a confirmed
 running daemon, or an observed failure. A fresh manager observation of an
-exited job supersedes its earlier socket proof. Conflicting registrations
-and unsupported or unreachable managers are errors.
+exited job supersedes its earlier socket proof. A changed live PID leaves
+status pending while start can poll for fresh identity and confirmation.
+Conflicting registrations and unsupported or unreachable managers are
+errors.
 
 ## Observation and bounds
 

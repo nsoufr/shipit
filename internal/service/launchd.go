@@ -215,19 +215,19 @@ func (m launchdManager) status(ctx context.Context, result Result, job launchdJo
 		return result, job, err
 	}
 
-	proof, err := (daemon.Client{RuntimeDir: agent.runtimeDir}).ServiceIdentity(ctx)
+	proof, proofErr := (daemon.Client{RuntimeDir: agent.runtimeDir}).ServiceIdentity(ctx)
+	unavailable := errors.Is(proofErr, daemon.ErrUnavailable)
 	switch {
 	case ctx.Err() != nil:
 		return result, job, ctx.Err()
-	case errors.Is(err, daemon.ErrUnavailable):
+	case errors.Is(proofErr, daemon.ErrSocketMode):
 		result.Status = "pending"
-		return result, job, ErrPending
-	case errors.Is(err, daemon.ErrSocketMode):
-		result.Status = "pending"
-		return result, job, errors.Join(ErrPending, err)
-	case err != nil || proof.PID != job.pid || proof.ID != agent.identity:
+		return result, job, errors.Join(ErrPending, proofErr)
+	case !unavailable && (proofErr != nil || proof.ID != agent.identity):
 		return result, job, ErrConflict
 	}
+	// A daemon can exit or be replaced while checking its socket. Refresh the
+	// owned job observation even when the socket no longer answers.
 	confirm, err := m.observe(ctx, agent)
 	if err != nil {
 		return result, job, err
@@ -239,9 +239,12 @@ func (m launchdManager) status(ctx context.Context, result Result, job launchdJo
 		result.Status, err = confirm.inactiveStatus()
 		return result, confirm, err
 	}
-	if confirm.pid != job.pid {
+	if confirm.pid != job.pid || unavailable {
 		result.Status = "pending"
 		return result, confirm, ErrPending
+	}
+	if proof.PID != confirm.pid {
+		return result, confirm, ErrConflict
 	}
 	result.Status = "running"
 	return result, confirm, nil
@@ -253,7 +256,7 @@ func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob,
 	ticker := time.NewTicker(launchdPollInterval)
 	defer ticker.Stop()
 	seenLive := false
-	previousExit := job.lastExitStatus
+	priorExit := job.lastExitStatus
 	observe := dispatched
 
 	for {
@@ -295,13 +298,11 @@ func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob,
 			switch {
 			case errors.Is(err, ErrPending):
 			case err == nil && latest.pid == 0:
-				// A dormant snapshot can precede startup. Once a process
-				// appeared, a clean exit is terminal for this start.
-				if seenLive {
+				// A new exit is terminal even if no live PID was sampled.
+				if seenLive || latest.lastExitStatus != priorExit {
 					return result, ErrUnexpectedState
 				}
-				previousExit = latest.lastExitStatus
-			case errors.Is(err, ErrFailed) && dispatched && !seenLive && latest.lastExitStatus == previousExit:
+			case errors.Is(err, ErrFailed) && dispatched && !seenLive && latest.lastExitStatus == priorExit:
 				// Repeated exit history alone cannot date a failure to this start.
 			default:
 				if dispatched {

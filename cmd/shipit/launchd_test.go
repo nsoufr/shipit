@@ -632,10 +632,19 @@ func TestLaunchdCLIRejectsUnrelatedDaemonAndStaleProof(t *testing.T) {
 		if !slices.Equal(args, []string{"list", macLabel}) {
 			return false
 		}
-		fmt.Fprint(w, legacyLaunchctlJob(m.args, 4242, 0))
+		pid := 4242
+		if m.job.cmd.Process.Pid == pid {
+			pid++
+		}
+		fmt.Fprint(w, legacyLaunchctlJob(m.args, pid, 0))
 		return true
 	})
-	launchdError(t, m.call(t.Context(), "status"), 6, "service_conflict", "conflicting", "present")
+	for _, action := range []string{"status", "start", "stop"} {
+		launchdError(t, m.call(t.Context(), action), 6, "service_conflict", "conflicting", "present")
+	}
+	if m.count("kickstart") != 1 || m.count("kill") != 0 {
+		t.Fatal("a stable PID mismatch authorized a mutation")
+	}
 	m.respond(nil)
 	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
 }
@@ -1025,6 +1034,124 @@ func TestLaunchdCLIReportsFreshObservation(t *testing.T) {
 	}
 }
 
+// Capture the first running-job snapshot, then allow other lifecycle commands
+// to change the job before the original caller can begin its socket check.
+func launchdCallWithStaleSnapshot(t *testing.T, m *launchctlFixture, action string, change func()) cliResult {
+	t.Helper()
+	captured, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	held := false
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if args[0] == "kill" && m.job == nil {
+			exitLaunchctl(w, int(syscall.ESRCH))
+			return true
+		}
+		if held || !slices.Equal(args, []string{"list", macLabel}) {
+			return false
+		}
+		held = true
+		snapshot := m.jobOutput()
+		m.mu.Unlock()
+		close(captured)
+		<-resume
+		m.mu.Lock()
+		fmt.Fprint(w, snapshot)
+		return true
+	})
+	result := make(chan cliResult, 1)
+	go func() { result <- m.call(t.Context(), action) }()
+	select {
+	case <-captured:
+	case <-time.After(3 * time.Second):
+		t.Fatal("could not capture the first manager observation")
+	}
+	change()
+	release()
+	got := <-result
+	m.respond(nil)
+	return got
+}
+
+func TestLaunchdCLIReconcilesRestartBeforeSocketProof(t *testing.T) {
+	for _, action := range []string{"start", "status", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+			client := daemon.Client{RuntimeDir: m.f.run}
+			before, err := client.ServiceIdentity(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := launchdCallWithStaleSnapshot(t, m, action, func() {
+				launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+				launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+				after, err := client.ServiceIdentity(t.Context())
+				if err != nil || before.ID != after.ID || before.PID == after.PID {
+					t.Fatalf("same registration did not restart: %+v -> %+v, %v", before, after, err)
+				}
+			})
+			switch {
+			case action == "stop", action == "status" && got.code != 0:
+				launchdError(t, got, 1, "service_pending", "pending", "present")
+			default:
+				launchdResult(t, got, action, "running", "present")
+			}
+			launchdResult(t, m.call(t.Context(), "status"), "status", "running", "present")
+			if m.count("bootstrap") != 1 || m.count("kickstart") != 2 || m.count("kill") != 1 {
+				t.Fatal("the original request mutated the replacement job")
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIStopReconcilesUnavailableSocket(t *testing.T) {
+	for _, name := range []string{"clean concurrent stop", "concurrent failure"} {
+		t.Run(name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+			clean := name == "clean concurrent stop"
+			got := launchdCallWithStaleSnapshot(t, m, "stop", func() {
+				if clean {
+					launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+					launchdResult(t, m.call(t.Context(), "status"), "status", "stopped", "present")
+				} else {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					if err := m.job.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case err := <-m.job.done:
+						if err == nil {
+							t.Error("killed daemon exited successfully")
+						}
+						m.job = nil
+						m.lastExit = int(syscall.SIGKILL)
+					case <-time.After(3 * time.Second):
+						t.Fatal("killed daemon did not exit")
+					}
+				}
+				if _, err := (daemon.Client{RuntimeDir: m.f.run}).ServiceIdentity(t.Context()); !errors.Is(err, daemon.ErrUnavailable) {
+					t.Fatalf("socket is not unavailable after exit: %v", err)
+				}
+			})
+			wantSignals := 0
+			if clean {
+				launchdResult(t, got, "stop", "stopped", "present")
+				wantSignals = 1
+			} else {
+				launchdError(t, got, 1, "service_failed", "failed", "present")
+			}
+			if got := m.count("kill"); got != wantSignals {
+				t.Fatalf("got %d signal requests, want %d", got, wantSignals)
+			}
+		})
+	}
+}
+
 func TestLaunchdCLIStartWithDelayedOrUnreadyPID(t *testing.T) {
 	for _, name := range []string{"initially dormant", "clean exit before socket proof"} {
 		t.Run(name, func(t *testing.T) {
@@ -1119,20 +1246,21 @@ func TestLaunchdCLIValidatesObservedTimeout(t *testing.T) {
 	}
 }
 
-func TestLaunchdCLIStartTerminalFailureEvidence(t *testing.T) {
+func TestLaunchdCLIStartTerminalEvidence(t *testing.T) {
 	type observation struct{ pid, lastExit int }
 	for _, tc := range []struct {
-		name     string
-		before   int
-		after    []observation
-		reject   bool
-		wantCode string
+		name      string
+		before    int
+		after     []observation
+		reject    bool
+		wantCode  string
+		wantState string
 	}{
-		{"new failure", 0, []observation{{0, 256}}, false, "service_failed"},
-		{"changed raw failure", 256, []observation{{0, 512}}, false, "service_failed"},
-		{"same failure after live PID", 256, []observation{{833, 256}, {0, 256}}, false, "service_failed"},
-		{"failure after history clears", 256, []observation{{0, 0}, {0, 256}}, false, "service_failed"},
-		{"rejected kickstart", 256, []observation{{0, 256}}, true, "service_manager_command"},
+		{"new failure", 0, []observation{{0, 256}}, false, "service_failed", "failed"},
+		{"changed raw failure", 256, []observation{{0, 512}}, false, "service_failed", "failed"},
+		{"same failure after live PID", 256, []observation{{833, 256}, {0, 256}}, false, "service_failed", "failed"},
+		{"clean exit after previous failure", 256, []observation{{0, 0}}, false, "service_unexpected_state", "stopped"},
+		{"rejected kickstart", 256, []observation{{0, 256}}, true, "service_manager_command", "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newLaunchctlFixture(t)
@@ -1163,7 +1291,7 @@ func TestLaunchdCLIStartTerminalFailureEvidence(t *testing.T) {
 				fmt.Fprint(w, legacyLaunchctlJob(m.args, next.pid, next.lastExit))
 				return true
 			})
-			launchdError(t, m.call(t.Context(), "start"), 1, tc.wantCode, "failed", "present")
+			launchdError(t, m.call(t.Context(), "start"), 1, tc.wantCode, tc.wantState, "present")
 			if m.count("kickstart") != 1 || m.count("kill") != 0 || observed != len(tc.after) {
 				t.Fatalf("expected one kickstart and %d post-dispatch observations, got %d observations and %q", len(tc.after), observed, m.commands)
 			}
