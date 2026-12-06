@@ -1,0 +1,258 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"strconv"
+
+	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+type trackingAction string
+
+const (
+	projectCreate trackingAction = "project create"
+	projectGet    trackingAction = "project get"
+	projectUpdate trackingAction = "project update"
+	projectList   trackingAction = "project list"
+	taskCreate    trackingAction = "task create"
+	taskGet       trackingAction = "task get"
+	taskUpdate    trackingAction = "task update"
+	taskList      trackingAction = "task list"
+)
+
+const scopeHelp = "[--project-id ID | --repo DIR]"
+
+var trackingUsage = map[trackingAction]string{
+	projectCreate: scopeHelp + " --name NAME [--description TEXT]",
+	projectGet:    scopeHelp,
+	projectUpdate: scopeHelp + " --revision N [--name NAME] [--description TEXT]",
+	projectList:   "[--limit N] [--cursor CURSOR]",
+	taskCreate:    scopeHelp + " --title TITLE [--original-report TEXT] [--priority N] [--label LABEL ...]",
+	taskGet:       scopeHelp + " --task-id ID",
+	taskUpdate:    scopeHelp + " --task-id ID --revision N [--title TITLE] [--description TEXT] [--priority N] [--label LABEL ... | --clear-labels]",
+	taskList:      scopeHelp + " [--limit N] [--cursor CURSOR]",
+}
+
+type trackingOptions struct {
+	projectID   string
+	repo        string
+	taskID      string
+	name        string
+	title       string
+	description string
+	report      string
+	priority    string
+	labels      []string
+	clearLabels bool
+	revision    string
+	limit       string
+	page        tracking.PageRequest
+}
+
+func trackingCommand(ctx context.Context, global globalOptions, group string, args []string) (any, error) {
+	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		return helpText("Usage: shipit [global options] " + group + " <create|get|update|list>\n" +
+			"Run shipit " + group + " <action> --help for arguments.\n"), nil
+	}
+	action := trackingAction(group + " " + args[0])
+	syntax, found := trackingUsage[action]
+	if !found {
+		return nil, argumentError
+	}
+	var opts trackingOptions
+	f := opts.flags(action)
+	err := f.Parse(args[1:])
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return helpText(fmt.Sprintf("Usage: shipit [global options] %s %s\n", action, syntax)), nil
+	case err != nil || f.NArg() != 0:
+		return nil, argumentError
+	}
+
+	priority, revision, err := opts.validate(action, f)
+	if err != nil {
+		return nil, err
+	}
+	cfg, settings, err := global.settings()
+	if err != nil {
+		return nil, err
+	}
+	client := daemon.Client{RuntimeDir: settings.RuntimeDir}
+	if action == projectList {
+		return client.ListProjects(ctx, opts.page)
+	}
+	owner, err := opts.project(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if projectSettings, _ := cfg.Project(owner); projectSettings.Backend != config.Local {
+		return nil, backendError
+	}
+	return opts.call(ctx, client, action, owner, f, priority, revision)
+}
+
+func (opts *trackingOptions) flags(action trackingAction) flags {
+	f := newFlags()
+	if action != projectList {
+		f.text("project-id", &opts.projectID)
+		f.text("repo", &opts.repo)
+	}
+	switch action {
+	case projectCreate, projectUpdate:
+		f.text("name", &opts.name)
+	case taskCreate, taskUpdate:
+		f.text("title", &opts.title)
+		f.text("priority", &opts.priority)
+		f.Func("label", "", func(value string) error {
+			opts.labels = append(opts.labels, value)
+			return nil
+		})
+	}
+	switch action {
+	case projectCreate, projectUpdate, taskUpdate:
+		f.text("description", &opts.description)
+	}
+	switch action {
+	case projectUpdate, taskUpdate:
+		f.text("revision", &opts.revision)
+	}
+	switch action {
+	case taskGet, taskUpdate:
+		f.text("task-id", &opts.taskID)
+	}
+	switch action {
+	case taskCreate:
+		f.text("original-report", &opts.report)
+	case taskUpdate:
+		f.boolean("clear-labels", &opts.clearLabels)
+	case projectList, taskList:
+		f.text("limit", &opts.limit)
+		f.text("cursor", &opts.page.Cursor)
+	}
+	return f
+}
+
+func (opts *trackingOptions) validate(action trackingAction, f flags) (tracking.Priority, uint64, error) {
+	if f.seen["project-id"] && f.seen["repo"] ||
+		f.emptyValue("project-id", opts.projectID) || f.emptyValue("repo", opts.repo) ||
+		f.seen["clear-labels"] && len(opts.labels) != 0 ||
+		action == projectCreate && !f.seen["name"] || action == taskCreate && !f.seen["title"] ||
+		(action == taskGet || action == taskUpdate) && opts.taskID == "" {
+		return 0, 0, argumentError
+	}
+	var revision uint64
+	switch action {
+	case projectUpdate, taskUpdate:
+		var err error
+		revision, err = strconv.ParseUint(opts.revision, 10, 64)
+		if err != nil || revision == 0 {
+			return 0, 0, argumentError
+		}
+	}
+	switch action {
+	case projectUpdate:
+		if !f.seen["name"] && !f.seen["description"] {
+			return 0, 0, argumentError
+		}
+	case taskUpdate:
+		if !f.seen["title"] && !f.seen["description"] && !f.seen["priority"] && len(opts.labels) == 0 && !opts.clearLabels {
+			return 0, 0, argumentError
+		}
+	}
+
+	if f.seen["limit"] {
+		n, err := strconv.Atoi(opts.limit)
+		if err != nil || n < 1 || n > tracking.MaxPageSize {
+			return 0, 0, tracking.ErrInvalid
+		}
+		opts.page.Limit = n
+	}
+	var priority tracking.Priority
+	if f.seen["priority"] {
+		n, err := strconv.ParseUint(opts.priority, 10, 8)
+		if err != nil || n < uint64(tracking.P1) || n > uint64(tracking.P4) {
+			return 0, 0, tracking.ErrInvalid
+		}
+		priority = tracking.Priority(n)
+	}
+	return priority, revision, nil
+}
+
+func (opts trackingOptions) project(ctx context.Context) (project.ID, error) {
+	if opts.projectID != "" {
+		id := project.ID(opts.projectID)
+		if !id.Valid() {
+			return "", tracking.ErrInvalid
+		}
+		return id, nil
+	}
+	identity, err := project.Discover(ctx, opts.repo)
+	return identity.ID, err
+}
+
+func (opts trackingOptions) call(ctx context.Context, client daemon.Client, action trackingAction, owner project.ID,
+	f flags, priority tracking.Priority, revision uint64) (any, error) {
+	id := tracking.TaskID(opts.taskID)
+	switch action {
+	case projectCreate:
+		return client.CreateProject(ctx, owner, tracking.ProjectDraft{Name: opts.name, Description: opts.description})
+	case projectGet:
+		return client.GetProject(ctx, owner)
+	case projectUpdate:
+		current, err := client.GetProject(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		if current.Revision != revision {
+			return nil, tracking.ErrConflict
+		}
+		draft := tracking.ProjectDraft{
+			Name:        patchText(f.seen["name"], opts.name, current.Name),
+			Description: patchText(f.seen["description"], opts.description, current.Description),
+		}
+		return client.UpdateProject(ctx, owner, revision, draft)
+	case taskCreate:
+		return client.CreateTask(ctx, owner, tracking.NewTask{
+			Title: opts.title, OriginalReport: opts.report, Priority: priority, Labels: opts.labels,
+		})
+	case taskGet:
+		return client.GetTask(ctx, owner, id)
+	case taskUpdate:
+		current, err := client.GetTask(ctx, owner, id)
+		if err != nil {
+			return nil, err
+		}
+		if current.Revision != revision {
+			return nil, tracking.ErrConflict
+		}
+		if !f.seen["priority"] {
+			priority = current.Priority
+		}
+		labels := opts.labels
+		if len(labels) == 0 && !opts.clearLabels {
+			labels = current.Labels
+		}
+		draft := tracking.TaskDraft{
+			Title:       patchText(f.seen["title"], opts.title, current.Title),
+			Description: patchText(f.seen["description"], opts.description, current.Description),
+			Priority:    priority,
+			Labels:      labels,
+		}
+		return client.UpdateTask(ctx, owner, id, revision, draft)
+	default: // taskList is the only remaining registered action.
+		return client.ListTasks(ctx, owner, opts.page)
+	}
+}
+
+func patchText(present bool, updated, current string) string {
+	if present {
+		return updated
+	}
+	return current
+}

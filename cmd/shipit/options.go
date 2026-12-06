@@ -1,0 +1,109 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/daemon"
+)
+
+const rootHelp = `Usage: shipit [global options] <command>
+
+Commands
+  daemon       Run the local daemon in the foreground
+  health       Check daemon readiness
+  project      Create, get, update or list local projects
+  task         Create, get, update or list local tasks
+  help         Show this help
+  version      Print the Shipit version
+
+Global options (before the command)
+  --json               Write structured results and errors
+  --config-dir DIR     Override the Shipit configuration directory
+  --data-dir DIR       Override the Shipit data directory
+  --runtime-dir DIR    Override the absolute daemon runtime directory
+
+Run shipit <command> --help for command help.
+`
+
+type flags struct {
+	*flag.FlagSet
+	seen map[string]bool
+}
+
+func newFlags() flags {
+	f := flag.NewFlagSet("shipit", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	return flags{FlagSet: f, seen: make(map[string]bool)}
+}
+
+func (f flags) once(name string, set func(string) error) func(string) error {
+	return func(value string) error {
+		if f.seen[name] {
+			return argumentError
+		}
+		f.seen[name] = true
+		return set(value)
+	}
+}
+
+func (f flags) text(name string, target *string) {
+	f.Func(name, "", f.once(name, func(value string) error {
+		*target = value
+		return nil
+	}))
+}
+
+func (f flags) boolean(name string, target *bool) {
+	f.BoolFunc(name, "", f.once(name, func(value string) error {
+		var err error
+		*target, err = strconv.ParseBool(value)
+		return err
+	}))
+}
+
+func (f flags) emptyValue(name, value string) bool {
+	return f.seen[name] && value == ""
+}
+
+func (opts globalOptions) settings() (config.Config, daemon.Config, error) {
+	paths, err := config.ResolvePaths(opts.configDir, opts.dataDir)
+	if err != nil {
+		return config.Config{}, daemon.Config{}, err
+	}
+	runtime, err := runtimeDirectory(opts.runtimeDir, "/tmp")
+	if err != nil {
+		return config.Config{}, daemon.Config{}, err
+	}
+	cfg, err := config.Load(paths.ConfigFile)
+	return cfg, daemon.Config{DataDir: paths.DataDir, RuntimeDir: runtime}, err
+}
+
+func runtimeDirectory(explicit, systemTemp string) (string, error) {
+	runtime := explicit
+	if runtime == "" {
+		runtime = os.Getenv("SHIPIT_RUNTIME_DIR")
+	}
+	if runtime == "" {
+		if xdg := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(xdg) {
+			return strings.TrimSuffix(xdg, "/") + "/shipit", nil
+		}
+		// macOS exposes /tmp through a symlink. The daemon checks the
+		// canonical path and creates the per-user child with mode 0700.
+		tmp, err := filepath.EvalSymlinks(systemTemp)
+		if err != nil {
+			return "", errors.Join(daemon.ErrUnsafePath, err)
+		}
+		return filepath.Join(tmp, "shipit-"+strconv.Itoa(os.Geteuid())), nil
+	}
+	if !filepath.IsAbs(runtime) {
+		return "", daemon.ErrUnsafePath
+	}
+	return runtime, nil
+}

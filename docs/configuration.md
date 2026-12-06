@@ -1,5 +1,7 @@
 # Shipit configuration
 
+The [command-line documentation](cli.md) lists the directory flags and runtime path precedence.
+
 Shipit resolves the configuration directory and data directory independently.
 
 | Priority | Configuration directory | Data directory |

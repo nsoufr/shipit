@@ -3,7 +3,7 @@
 VALIDATION_DIR ?= artifacts/validation/local
 export VALIDATION_DIR
 
-checks := build test test-race coverage smoke smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api security lint validate clean
+checks := build test test-race coverage smoke smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli security lint validate clean
 .PHONY: dev shell $(checks)
 
 ifeq ($(SHIPIT_DEVCONTAINER),1)
@@ -28,7 +28,7 @@ coverage:
 	bash scripts/coverage.sh
 
 smoke:
-	$(MAKE) --no-print-directory -k smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api
+	$(MAKE) --no-print-directory -k smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli
 
 smoke-foundation:
 	mkdir -p "$$VALIDATION_DIR"
@@ -61,6 +61,10 @@ smoke-daemon:
 smoke-tracking-api:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./internal/daemonsmoke -run "^TestDaemonTrackingSmoke$$" | tee "$$VALIDATION_DIR/smoke-tracking-api.txt"'
+
+smoke-cli:
+	mkdir -p "$$VALIDATION_DIR"
+	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestCoreCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-cli.txt"'
 
 security:
 	mkdir -p "$$VALIDATION_DIR"

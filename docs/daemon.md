@@ -1,5 +1,7 @@
 # Local daemon
 
+To start or query the daemon from the terminal, see the [command-line documentation](cli.md).
+
 `daemon.Run(ctx, Config{DataDir: ..., RuntimeDir: ...})` owns the existing
 bbolt store at `DataDir/shipit.db`. Callers supply both directories explicitly.
 Use the resolved Shipit data directory for persistent state and a short

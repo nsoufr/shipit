@@ -1,27 +1,106 @@
 package main
 
 import (
-	"fmt"
+	"context"
+	"errors"
+	"flag"
+	"io"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/contribyard/shipit/internal/daemon"
 )
 
 func main() {
-	const usage = "Usage: shipit [help | version]\n"
-	if len(os.Args) == 1 {
-		fmt.Print(usage)
-		return
-	}
-	if len(os.Args) == 2 {
-		switch os.Args[1] {
-		case "help", "-h", "--help":
-			fmt.Print(usage)
-			return
-		case "version", "--version":
-			fmt.Println("shipit 0.1.0-dev")
-			return
+	os.Exit(runWithSignals())
+}
+
+func runWithSignals() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+}
+
+type globalOptions struct {
+	json       bool
+	version    bool
+	configDir  string
+	dataDir    string
+	runtimeDir string
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var opts globalOptions
+	value, err := command(ctx, &opts, args)
+	if err == nil {
+		if err = writeResult(stdout, value, opts.json); err == nil {
+			return 0
 		}
+		err = outputError
 	}
-	fmt.Fprintln(os.Stderr, "shipit: expected help or version")
-	fmt.Fprint(os.Stderr, usage)
-	os.Exit(2)
+	problem := diagnose(err)
+	writeProblem(stderr, problem, opts.json)
+	return problem.exit
+}
+
+func command(ctx context.Context, opts *globalOptions, args []string) (any, error) {
+	root := newFlags()
+	root.boolean("json", &opts.json)
+	root.boolean("version", &opts.version)
+	root.text("config-dir", &opts.configDir)
+	root.text("data-dir", &opts.dataDir)
+	root.text("runtime-dir", &opts.runtimeDir)
+	err := root.Parse(args)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return helpText(rootHelp), nil
+	case err != nil:
+		return nil, argumentError
+	case root.emptyValue("config-dir", opts.configDir), root.emptyValue("data-dir", opts.dataDir),
+		root.emptyValue("runtime-dir", opts.runtimeDir):
+		return nil, argumentError
+	case opts.version && root.NArg() == 0:
+		return versionInfo{Version: version}, nil
+	case opts.version:
+		return nil, argumentError
+	case root.NArg() == 0:
+		return helpText(rootHelp), nil
+	}
+
+	commandName, rest := root.Arg(0), root.Args()[1:]
+	switch commandName {
+	case "help", "version":
+		if len(rest) != 0 {
+			return nil, argumentError
+		}
+		if commandName == "version" {
+			return versionInfo{Version: version}, nil
+		}
+		return helpText(rootHelp), nil
+	case "daemon", "health":
+		return daemonCommand(ctx, *opts, commandName, rest)
+	case "project", "task":
+		return trackingCommand(ctx, *opts, commandName, rest)
+	default:
+		return nil, argumentError
+	}
+}
+
+func daemonCommand(ctx context.Context, opts globalOptions, name string, args []string) (any, error) {
+	help := "Usage: shipit [global options] " + name + "\n"
+	if err := newFlags().Parse(args); errors.Is(err, flag.ErrHelp) {
+		return helpText(help), nil
+	} else if len(args) != 0 {
+		return nil, argumentError
+	}
+	_, settings, err := opts.settings()
+	if err != nil {
+		return nil, err
+	}
+	if name == "health" {
+		return (daemon.Client{RuntimeDir: settings.RuntimeDir}).Health(ctx)
+	}
+	err = daemon.Run(ctx, settings)
+	return daemonStatus{Status: "stopped"}, err
 }
