@@ -221,17 +221,30 @@ func validDecisionPage(scope taskScope, limit int, cursor string, page tracking.
 		return false
 	}
 	for i, item := range items {
-		if !scope.matchesDecision(item) ||
-			item.Action == tracking.Stop && (i != len(items)-1 || page.NextCursor != "") {
+		if !scope.matchesDecision(item) {
 			return false
 		}
-		if i > 0 {
-			previous := items[i-1]
-			if !updatedRevision(previous.Version, item.Version) || item.ReviewedRevision <= previous.ReviewedRevision ||
-				item.RecordedAt.Before(previous.RecordedAt) || previous.PR.Identity != "" && item.PR.Identity != previous.PR.Identity {
-				return false
-			}
+		// A stop or a decision that used the last task revision ends the history.
+		if (item.Action == tracking.Stop || item.ReviewedRevision == math.MaxUint64-1) && (i != len(items)-1 || page.NextCursor != "") {
+			return false
+		}
+		if i > 0 && !validDecisionSuccessor(items[i-1], item) {
+			return false
 		}
 	}
 	return true
+}
+
+func validDecisionSuccessor(previous, next tracking.HumanDecision) bool {
+	if !updatedRevision(previous.Version, next.Version) || next.ReviewedRevision <= previous.ReviewedRevision ||
+		next.RecordedAt.Before(previous.RecordedAt) || previous.PR.Identity != "" && next.PR.Identity != previous.PR.Identity {
+		return false
+	}
+	if previous.Action == tracking.ReturnToShaping {
+		// Shaping has no selected plan and cannot link a new PR.
+		return next.PR.Identity == previous.PR.Identity &&
+			(next.Action == tracking.Release || next.Action == tracking.Stop && next.Plan == (tracking.PlanVersion{}))
+	}
+	// Only a return to shaping can clear the selection and allow another release.
+	return next.Action != tracking.Release && next.Plan == previous.Plan
 }

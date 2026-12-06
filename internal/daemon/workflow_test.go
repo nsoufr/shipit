@@ -200,17 +200,19 @@ func TestWorkflowTaskResultContract(t *testing.T) {
 	}
 }
 
-func reviewDecision() tracking.HumanDecision {
+func releaseDecision() tracking.HumanDecision {
 	return tracking.HumanDecision{
-		ProjectID: projectOne, TaskID: workflowTaskID, Version: 1, ReviewedRevision: 8,
-		Action: tracking.Repair, Actor: "User", Plan: workflowPlan, PR: workflowPR, RecordedAt: workflowTime,
+		ProjectID: projectOne, TaskID: workflowTaskID, Version: 1, ReviewedRevision: 4,
+		Action: tracking.Release, Actor: "User", Plan: workflowPlan, RecordedAt: workflowTime,
 	}
 }
 
 func TestDecisionReceiptContract(t *testing.T) {
-	decision := reviewDecision()
+	decision := releaseDecision()
+	decision.Action, decision.Version, decision.ReviewedRevision, decision.PR = tracking.Repair, 2, 8, workflowPR
 	task := baseWorkflowTask()
-	task.Phase, task.Status, task.BuildDecisionVersion = tracking.PhaseBuild, tracking.StatusQueued, 1
+	task.Phase, task.Status = tracking.PhaseBuild, tracking.StatusQueued
+	task.DecisionVersion, task.BuildDecisionVersion = decision.Version, decision.Version
 	record := func(c Client) (DecisionReceipt, error) {
 		return c.RecordHumanDecision(t.Context(), projectOne, workflowTaskID, 8, tracking.DecisionInput{
 			Action: tracking.Repair, Actor: "User", Plan: workflowPlan, PR: workflowPR,
@@ -218,8 +220,13 @@ func TestDecisionReceiptContract(t *testing.T) {
 	}
 	valid := DecisionReceipt{Task: task, Decision: decision}
 	workflowReply(t, decisionRecord, valid, true, true, record)
+	t.Run("repair without prior release", func(t *testing.T) {
+		first := valid
+		first.Task.DecisionVersion, first.Task.BuildDecisionVersion, first.Decision.Version = 1, 1, 1
+		workflowReply(t, decisionRecord, first, false, true, record)
+	})
 	for _, patch := range []map[string]any{
-		{"task_id": otherTaskID}, {"project_id": projectTwo}, {"version": 2}, {"reviewed_revision": 7},
+		{"task_id": otherTaskID}, {"project_id": projectTwo}, {"version": 3}, {"reviewed_revision": 7},
 		{"action": tracking.Release}, {"actor": "Other"}, {"actor": nil}, {"recorded_at": nil},
 		{"recorded_at": workflowTime.Add(time.Second)}, {"plan": nil}, {"pr": nil},
 		{"plan": map[string]any{"artifact_id": workflowPlan.ArtifactID, "version": 3}},
@@ -233,7 +240,7 @@ func TestDecisionReceiptContract(t *testing.T) {
 	}
 	for _, patch := range []map[string]any{
 		{"id": otherTaskID}, {"project_id": projectTwo}, {"revision": 8}, {"revision": 10}, {"status": "running"},
-		{"build_decision_version": 0}, {"decision_version": 2, "build_decision_version": 2},
+		{"build_decision_version": 0}, {"decision_version": 3, "build_decision_version": 3},
 		{"pr": map[string]any{"identity": workflowPR.Identity, "revision": "different"}},
 		{"plan": map[string]any{"artifact_id": workflowPlan.ArtifactID, "version": 3}},
 	} {
@@ -262,13 +269,13 @@ func TestDecisionReceiptContract(t *testing.T) {
 }
 
 func TestDecisionHistoryResultContract(t *testing.T) {
-	base := reviewDecision()
+	base := releaseDecision()
 	exact := func(c Client) (tracking.HumanDecision, error) {
 		return c.GetTaskDecision(t.Context(), projectOne, workflowTaskID, 1)
 	}
 	workflowReply(t, decisionGet, base, true, false, exact)
 	for _, patch := range []map[string]any{
-		{"version": 2}, {"version": 0}, {"reviewed_revision": 0}, {"reviewed_revision": uint64(math.MaxUint64)},
+		{"version": 3}, {"version": 0}, {"reviewed_revision": 0}, {"reviewed_revision": uint64(math.MaxUint64)},
 		{"task_id": parentTaskID}, {"project_id": projectTwo}, {"action": "automated"},
 		{"actor": ""}, {"recorded_at": time.Time{}}, {"plan": map[string]any{"artifact_id": "bad", "version": 2}},
 	} {
@@ -281,12 +288,25 @@ func TestDecisionHistoryResultContract(t *testing.T) {
 		delete(obj, absent)
 		workflowReply(t, decisionGet, obj, false, false, exact)
 	}
-	missingPR := base
-	missingPR.Action, missingPR.PR = tracking.RetryQA, tracking.PRRevision{}
+	externalRetry := base
+	externalRetry.Action, externalRetry.Plan, externalRetry.PR = tracking.RetryQA, tracking.PlanVersion{}, workflowPR
+	workflowReply(t, decisionGet, externalRetry, true, false, exact)
+	missingPR := externalRetry
+	missingPR.PR = tracking.PRRevision{}
 	workflowReply(t, decisionGet, missingPR, false, false, exact)
 	stop := base
 	stop.Action, stop.Plan, stop.PR = tracking.Stop, tracking.PlanVersion{}, tracking.PRRevision{}
 	workflowReply(t, decisionGet, stop, true, false, exact)
+	for _, action := range []tracking.DecisionAction{tracking.Repair, tracking.ReturnToShaping, tracking.RetryQA, tracking.Stop, tracking.Release} {
+		t.Run("invalid first "+string(action), func(t *testing.T) {
+			first := base
+			first.Action = action
+			if action == tracking.RetryQA || action == tracking.Release {
+				first.PR = workflowPR
+			}
+			workflowReply(t, decisionGet, first, false, false, exact)
+		})
+	}
 
 	page := func(cursor string, limit int) func(Client) (tracking.Page[tracking.HumanDecision], error) {
 		return func(c Client) (tracking.Page[tracking.HumanDecision], error) {
@@ -294,7 +314,17 @@ func TestDecisionHistoryResultContract(t *testing.T) {
 		}
 	}
 	second := base
-	second.Version, second.ReviewedRevision = 2, 9
+	second.Version, second.ReviewedRevision, second.Action, second.PR = 2, 7, tracking.Repair, workflowPR
+	exactSecond := func(c Client) (tracking.HumanDecision, error) {
+		return c.GetTaskDecision(t.Context(), projectOne, workflowTaskID, 2)
+	}
+	workflowReply(t, decisionGet, second, true, false, exactSecond)
+	workflowReply(t, decisionGet, base, false, false, exactSecond)
+	t.Run("second decision cannot release again", func(t *testing.T) {
+		secondRelease := second
+		secondRelease.Action = tracking.Release
+		workflowReply(t, decisionGet, secondRelease, false, false, exactSecond)
+	})
 	records := []tracking.HumanDecision{base, second}
 	workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: records, NextCursor: "opaque☃"}, true, false, page("", 2))
 	workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: records[1:]}, true, false, page("opaque☃", 1))
@@ -323,14 +353,89 @@ func TestDecisionHistoryResultContract(t *testing.T) {
 		workflowReply(t, decisionList, tc.body, false, false, page(tc.cursor, tc.limit))
 	}
 	for _, patch := range []map[string]any{
-		{"version": 3}, {"reviewed_revision": 8}, {"recorded_at": workflowTime.Add(-time.Second)},
+		{"version": 3}, {"reviewed_revision": 4}, {"recorded_at": workflowTime.Add(-time.Second)},
 		{"project_id": projectTwo}, {"task_id": parentTaskID},
-		{"pr": map[string]any{"identity": "elsewhere", "revision": "head"}},
 	} {
 		obj := workflowObject(t, second)
 		maps.Copy(obj, patch)
 		workflowReply(t, decisionList, map[string]any{"items": []any{base, obj}, "next_cursor": ""}, false, false, page("", 2))
 	}
+	t.Run("repair without prior release", func(t *testing.T) {
+		first := second
+		first.Version = 1
+		workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{first}}, false, false, page("", 1))
+	})
+	t.Run("continuation at revision limit", func(t *testing.T) {
+		last := base
+		last.ReviewedRevision = math.MaxUint64 - 1
+		result := tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{last}, NextCursor: "opaque☃"}
+		workflowReply(t, decisionList, result, false, false, page("", 1))
+		result.NextCursor = ""
+		workflowReply(t, decisionList, result, true, false, page("", 1))
+		result.Items[0].ReviewedRevision--
+		result.NextCursor = "opaque☃"
+		workflowReply(t, decisionList, result, true, false, page("", 1))
+	})
+}
+
+func TestDecisionHistoryPreservesSelectedPlan(t *testing.T) {
+	release := releaseDecision()
+	repair := release
+	repair.Action, repair.Version, repair.ReviewedRevision, repair.PR = tracking.Repair, 2, 7, workflowPR
+	nextPlan := release.Plan
+	nextPlan.Version++
+	assertPage := func(t *testing.T, valid bool, cursor string, items ...tracking.HumanDecision) {
+		t.Helper()
+		call := func(c Client) (tracking.Page[tracking.HumanDecision], error) {
+			return c.ListTaskDecisions(t.Context(), projectOne, workflowTaskID, tracking.PageRequest{Cursor: cursor, Limit: len(items)})
+		}
+		workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: items}, valid, false, call)
+	}
+	for _, action := range []tracking.DecisionAction{tracking.Repair, tracking.RetryQA, tracking.ReturnToShaping, tracking.Stop} {
+		t.Run("changed plan on "+string(action), func(t *testing.T) {
+			next := repair
+			next.Action, next.ReviewedRevision = action, 9
+			assertPage(t, true, "", release, next)
+			next.Plan = nextPlan
+			assertPage(t, false, "", release, next)
+		})
+	}
+	withdrawal := repair
+	withdrawal.Action, withdrawal.Version, withdrawal.ReviewedRevision = tracking.ReturnToShaping, 3, 8
+	reselection := withdrawal
+	reselection.Action, reselection.Version, reselection.ReviewedRevision = tracking.Release, 4, 12
+	reselection.Plan, reselection.PR.Revision = nextPlan, "new-head"
+	assertPage(t, true, "", release, repair, withdrawal, reselection)
+	skipped := reselection
+	skipped.Version = withdrawal.Version
+	t.Run("release without withdrawal", func(t *testing.T) {
+		assertPage(t, false, "opaque☃", repair, skipped)
+	})
+	t.Run("repair after withdrawal", func(t *testing.T) {
+		bad := reselection
+		bad.Action, bad.Plan = tracking.Repair, withdrawal.Plan
+		assertPage(t, false, "opaque☃", withdrawal, bad)
+	})
+	t.Run("stop after withdrawal", func(t *testing.T) {
+		stop := reselection
+		stop.Action = tracking.Stop
+		assertPage(t, false, "opaque☃", withdrawal, stop)
+		stop.Plan = tracking.PlanVersion{}
+		assertPage(t, true, "opaque☃", withdrawal, stop)
+	})
+	t.Run("PR identity change", func(t *testing.T) {
+		bad := withdrawal
+		bad.PR.Identity = "elsewhere"
+		assertPage(t, false, "opaque☃", repair, bad)
+	})
+	t.Run("new PR during shaping", func(t *testing.T) {
+		noPR := withdrawal
+		noPR.PR = tracking.PRRevision{}
+		assertPage(t, false, "opaque☃", noPR, reselection)
+		next := reselection
+		next.PR = tracking.PRRevision{}
+		assertPage(t, true, "opaque☃", noPR, next)
+	})
 }
 
 func TestWorkflowRejectsInvalidTypedInputs(t *testing.T) {

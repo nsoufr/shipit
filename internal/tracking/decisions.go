@@ -211,7 +211,7 @@ func decisionNamespace(owner project.ID, task TaskID) string {
 	return historyNamespace("decisions", owner, task)
 }
 
-// Valid reports whether the decision has valid record fields and subjects.
+// Valid reports whether the fields and subjects can describe a decision at its sequence version.
 // Checks requiring the owning task or persisted artifact history are separate.
 func (d HumanDecision) Valid() bool {
 	if !d.ProjectID.Valid() || !d.TaskID.Valid() || d.Version == 0 ||
@@ -219,13 +219,17 @@ func (d HumanDecision) Valid() bool {
 		!d.Action.valid() || !validText(d.Actor, "") || !d.Plan.Valid() || !d.PR.Valid() || d.RecordedAt.IsZero() {
 		return false
 	}
+	hasPlan := d.Plan != (PlanVersion{})
 	switch d.Action {
+	case Release:
+		// The first release precedes PR linkage. A later release requires a withdrawal.
+		return hasPlan && d.Version != 2 && (d.Version > 1 || d.PR == (PRRevision{}))
 	case Stop:
-		return true
+		return !hasPlan || d.Version > 1
 	case RetryQA:
-		return d.PR != (PRRevision{})
-	default:
-		return d.Plan != (PlanVersion{})
+		return d.PR != (PRRevision{}) && (!hasPlan || d.Version > 1)
+	default: // Repair and ReturnToShaping need a plan selected by an earlier release.
+		return hasPlan && d.Version > 1
 	}
 }
 

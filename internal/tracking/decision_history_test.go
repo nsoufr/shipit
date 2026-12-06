@@ -137,19 +137,22 @@ func TestHistoryChecksTerminalStop(t *testing.T) {
 	local, db, artifacts, _, task := workflowFixture(t)
 	task = shape(t, local, task)
 	plan := planArtifact(t, artifacts, task)
-	task, first := decide(t, local, task, Release, plan)
-	prematureStop := first
+	task, _ = decide(t, local, task, Release, plan)
+	task = advance(t, local, task, StartBuild, PRRevision{})
+	task = advance(t, local, task, ReportBuildFailure, PRRevision{})
+	task, repair := decide(t, local, task, Repair, plan)
+	prematureStop := repair
 	prematureStop.Action = Stop
 	t.Run("active task", func(t *testing.T) {
 		replaceDecisionRow(t, db, prematureStop)
 		rejectDamagedDecision(t, local, db, task, prematureStop, true)
-		replaceDecisionRow(t, db, first)
+		replaceDecisionRow(t, db, repair)
 	})
 	task, last := decide(t, local, task, Stop, plan)
 	t.Run("nonfinal stop", func(t *testing.T) {
 		replaceDecisionRow(t, db, prematureStop)
 		rejectDamagedDecision(t, local, db, task, prematureStop, false)
-		replaceDecisionRow(t, db, first)
+		replaceDecisionRow(t, db, repair)
 	})
 	t.Run("missing final stop", func(t *testing.T) {
 		damaged := last
@@ -157,6 +160,17 @@ func TestHistoryChecksTerminalStop(t *testing.T) {
 		replaceDecisionRow(t, db, damaged)
 		rejectDamagedDecision(t, local, db, task, damaged, false)
 	})
+}
+
+func TestHistoryRejectsFirstDecisionAsBuildRepair(t *testing.T) {
+	local, db, artifacts, _, task := workflowFixture(t)
+	task = shape(t, local, task)
+	plan := planArtifact(t, artifacts, task)
+	task, release := decide(t, local, task, Release, plan)
+	forged := release
+	forged.Action = Repair
+	replaceDecisionRow(t, db, forged)
+	rejectDamagedDecision(t, local, db, task, forged, true)
 }
 
 func TestHistoryRejectsDamagedPlanVersionMetadata(t *testing.T) {
