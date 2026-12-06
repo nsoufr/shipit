@@ -126,6 +126,13 @@ func (l *Local) RecordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		if run.State == RunLaunchIntended {
 			return nil
 		}
+		resources, err := readRunResources(&observed, owner, id)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err == nil && resources.State != ResourcesReady {
+			return ErrConflict
+		}
 		if binding.claim.Revision != 1 || binding.task.Revision != run.TaskRevision {
 			return ErrConflict
 		}

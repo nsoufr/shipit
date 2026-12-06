@@ -48,10 +48,7 @@ func Discover(ctx context.Context, path string) (Identity, error) {
 	cmd.Dir = dir
 	// Discovery follows the supplied directory. It does not inherit an ambient
 	// Git repository, injected Git config, or trace output destinations.
-	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "LC_ALL=")
-	})
-	cmd.Env = append(cmd.Env, "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = GitEnvironment(cmd.Environ())
 	output, err := cmd.Output()
 	if err != nil {
 		return Identity{}, discoveryError(ctx, err)
@@ -69,8 +66,27 @@ func Discover(ctx context.Context, path string) (Identity, error) {
 	if err != nil {
 		return Identity{}, fmt.Errorf("invalid Git common directory: %w", err)
 	}
-	digest := sha256.Sum256([]byte(common))
-	return Identity{ID: ID(hex.EncodeToString(digest[:])), CommonDir: common}, nil
+	return Identity{ID: commonDirID(common), CommonDir: common}, nil
+}
+
+// GitEnvironment strips inherited Git overrides and global/system Git config.
+func GitEnvironment(environ []string) []string {
+	environ = slices.DeleteFunc(environ, func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "LC_ALL=")
+	})
+	return append(environ, "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+}
+
+func commonDirID(path string) ID {
+	digest := sha256.Sum256([]byte(path))
+	return ID(hex.EncodeToString(digest[:]))
+}
+
+// VerifyCommonDir checks a previously discovered identity before reopening its
+// Git common directory directly. A changed canonical path is a mismatch.
+func (identity Identity) VerifyCommonDir() bool {
+	path, err := canonicalDirectory(identity.CommonDir)
+	return err == nil && path == identity.CommonDir && identity.ID == commonDirID(path)
 }
 
 func discoveryError(ctx context.Context, err error) error {
