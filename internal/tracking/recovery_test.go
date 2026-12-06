@@ -371,6 +371,99 @@ func TestExecutionRecoveryReceiptIntegrity(t *testing.T) {
 	}
 }
 
+func TestExecutionRecoveryFencesCurrentDecisionForBoundRuns(t *testing.T) {
+	for _, state := range []RunState{RunPrepared, RunLaunchIntended} {
+		for _, race := range []bool{false, true} {
+			name := string(state) + "/missing"
+			if race {
+				name = string(state) + "/removed during publication"
+			}
+			t.Run(name, func(t *testing.T) {
+				local, db, ledger, task, claim := runFixture(t)
+				owner := task.ProjectID
+				var run Run
+				if state == RunPrepared {
+					run = bindFixtureRun(t, local, claim)
+				} else {
+					run = intendFixtureRun(t, local, claim)
+				}
+				stopped, decision := decide(t, local, task, Stop, PlanVersion{})
+				var before []store.Event
+				removeDecision := func() {
+					recoveryFixtureWrite(t, db, store.Change{Namespace: decisionNamespace(owner, task.ID),
+						Key: versionKey(decision.Version), Delete: true})
+					before = inboxEvents(t, db)
+				}
+				attempt, want := local, store.ErrCorrupt
+				if race {
+					attempt = NewLocal(db, func() time.Time { removeDecision(); return fixtureTime })
+					want = ErrConflict
+				} else {
+					removeDecision()
+				}
+
+				assertError(t, attempt.RecoverInterruptedExecutions(t.Context()), want)
+				assertEqual(t, inboxEvents(t, db), before)
+				_, err := local.GetRecoveryReceipt(owner, claim.ID)
+				assertError(t, err, ErrNotFound)
+				_, err = local.GetInboxEntry(owner, InboxID(claim.ID))
+				assertError(t, err, ErrNotFound)
+				active, err := ledger.ActiveForTask(owner, task.ID)
+				require(t, err)
+				assertEqual(t, active, claim)
+				current, err := local.GetTask(owner, task.ID)
+				require(t, err)
+				assertEqual(t, current, stopped)
+				preserved, err := local.GetRun(owner, run.ID)
+				require(t, err)
+				assertEqual(t, preserved, run)
+			})
+		}
+	}
+}
+
+func TestExecutionRecoveryRejectsInjectedInboxArtifact(t *testing.T) {
+	local, db, ledger, task, claim := runFixture(t)
+	owner := task.ProjectID
+	artifacts, err := OpenArtifacts(local, t.TempDir())
+	require(t, err)
+	artifact := planArtifact(t, artifacts, task)
+	intendFixtureRun(t, local, claim)
+	require(t, local.RecoverInterruptedExecutions(t.Context()))
+	receipt := recoveryReceipt(t, local, claim)
+	read, err := local.AcknowledgeInboxEntry(owner, receipt.InboxID, 1, "operator")
+	require(t, err)
+	resolved, err := local.ResolveInboxEntry(owner, receipt.InboxID, read.Revision, InboxResolutionInput{
+		Actor: "operator", Disposition: InboxAcknowledged,
+	})
+	require(t, err)
+	attempt := runReadOnly(t, db)
+	require(t, attempt.RecoverInterruptedExecutions(t.Context()))
+	assertEqual(t, recoveryReceipt(t, attempt, claim), receipt)
+
+	// Even a valid task artifact cannot be added to the immutable recovery context.
+	resolved.Artifacts = []InboxArtifactRef{{ID: artifact.ArtifactID, Version: artifact.Version}}
+	value, err := json.Marshal(resolved)
+	require(t, err)
+	recoveryFixtureWrite(t, db, store.Change{Namespace: inboxNamespace(owner), Key: string(receipt.InboxID), Value: value})
+	before := inboxEvents(t, db)
+	receiptBytes, err := db.Get(recoveryNamespace, string(claim.ID))
+	require(t, err)
+	_, err = attempt.GetRecoveryReceipt(owner, claim.ID)
+	assertError(t, err, store.ErrCorrupt)
+	assertError(t, attempt.RecoverInterruptedExecutions(t.Context()), store.ErrCorrupt)
+	active, err := ledger.ActiveForTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, active, claim)
+	current, err := local.GetInboxEntry(owner, receipt.InboxID)
+	require(t, err)
+	assertEqual(t, current, resolved)
+	stored, err := db.Get(recoveryNamespace, string(claim.ID))
+	require(t, err)
+	assertEqual(t, stored, receiptBytes)
+	assertEqual(t, inboxEvents(t, db), before)
+}
+
 func TestExecutionRecoveryFailureDoesNotPublishPartialDisposition(t *testing.T) {
 	t.Run("empty and canceled", func(t *testing.T) {
 		_, db := backendFixture(t)

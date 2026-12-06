@@ -124,10 +124,10 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		if binding.active.ID != id || claim.TaskID != task {
 			return store.ErrCorrupt
 		}
-		if run.ID == "" {
-			if _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
-				return inboxReferenceError(err)
-			}
+		// A bound run pins historical subjects. Fence the current task's
+		// decision and plan as part of the same recovery observation.
+		if _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
+			return inboxReferenceError(err)
 		}
 		stored, _, err = read(&observed, recoveryNamespace, string(id), decodeRecoveryReceipt)
 		if !errors.Is(err, ErrNotFound) {
@@ -273,7 +273,7 @@ func validateRecoveryReceipt(db recordGetter, receipt RecoveryReceipt, claim Res
 	entry, _, err := read(db, inboxNamespace(receipt.ProjectID), string(receipt.InboxID), decodeInboxEntry)
 	if err != nil || entry.Kind != InboxInterruptedRun || entry.TaskID != receipt.TaskID ||
 		entry.Provenance.Reference != string(receipt.RunID) || entry.ActionHint == "" ||
-		!entry.CreatedAt.Equal(receipt.ObservedAt) {
+		!entry.CreatedAt.Equal(receipt.ObservedAt) || len(entry.Artifacts) != 0 {
 		return store.ErrCorrupt
 	}
 	return nil
