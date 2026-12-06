@@ -50,10 +50,11 @@ func (r *Reservations) Reserve(owner project.ID, id TaskID, revision uint64) (Re
 		return Reservation{}, ErrInvalid
 	}
 	settings, _ := r.settings.Project(owner)
-	global := r.settings.GlobalLimit()
-	if settings.Concurrency <= 0 || global < 0 {
+	configuredProjectLimit, global := settings.Concurrency, r.settings.GlobalLimit()
+	if global < 0 || configuredProjectLimit <= 0 {
 		return Reservation{}, ErrInvalid
 	}
+	projectLimit := uint64(configuredProjectLimit)
 
 	var head reservationHead
 	var priorHead []byte
@@ -83,7 +84,7 @@ func (r *Reservations) Reserve(owner project.ID, id TaskID, revision uint64) (Re
 		if usage.task != "" || head.Generation == math.MaxUint64 {
 			return ErrConflict
 		}
-		if usage.project >= uint64(settings.Concurrency) || (global > 0 && head.Active >= uint64(global)) {
+		if usage.project >= projectLimit || (global > 0 && head.Active >= uint64(global)) {
 			return ErrReservationCapacity
 		}
 		conditions = append(checked, store.Condition{Namespace: taskNS, Key: string(id), Expected: rawTask})
