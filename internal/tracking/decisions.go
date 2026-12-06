@@ -93,7 +93,7 @@ func (l *Local) pinnedPlanConditions(task Task, plan PlanVersion) ([]store.Condi
 	if err != nil {
 		return nil, err
 	}
-	return l.planMetadataConditions(task, plan, rawHead)
+	return l.artifactVersionConditions(task.ProjectID, task.ID, plan.ArtifactID, plan.Version, rawHead)
 }
 
 func (l *Local) readCommittedPlanHead(task Task, plan PlanVersion) ([]byte, error) {

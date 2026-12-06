@@ -269,21 +269,7 @@ func (l *Local) planConditions(task Task, plan PlanVersion) ([]store.Condition, 
 	if head != plan.Version {
 		return nil, ErrConflict
 	}
-	return l.planMetadataConditions(task, plan, rawHead)
-}
-
-func (l *Local) planMetadataConditions(task Task, plan PlanVersion, rawHead []byte) ([]store.Condition, error) {
-	namespace, id := historyNamespace("artifacts", task.ProjectID, task.ID), string(plan.ArtifactID)
-	versionNamespace := artifactVersionNamespace(task.ProjectID, task.ID, plan.ArtifactID)
-	key := versionKey(plan.Version)
-	_, rawVersion, err := l.readArtifactVersion(task.ProjectID, task.ID, plan.ArtifactID, plan.Version)
-	if err != nil {
-		return nil, err
-	}
-	return []store.Condition{
-		{Namespace: namespace, Key: id, Expected: rawHead},
-		{Namespace: versionNamespace, Key: key, Expected: rawVersion},
-	}, nil
+	return l.artifactVersionConditions(task.ProjectID, task.ID, plan.ArtifactID, plan.Version, rawHead)
 }
 
 // Valid reports whether the plan is absent or identifies an exact version.

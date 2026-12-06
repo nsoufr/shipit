@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -215,6 +216,12 @@ func TestInboxScopesAndReferences(t *testing.T) {
 	got, err := local.GetInboxEntry(owner, entry.ID)
 	require(t, err)
 	assertEqual(t, got, entry)
+	original, err := artifacts.getVersion(owner, task.ID, plan.ArtifactID, 1)
+	require(t, err)
+	require(t, os.Remove(filepath.Join(artifacts.dataDir, artifactsDirectory, original.blobName())))
+	got, err = local.GetInboxEntry(owner, entry.ID)
+	require(t, err)
+	assertEqual(t, got, entry)
 }
 
 func TestInboxValidationAndClocks(t *testing.T) {
@@ -267,9 +274,13 @@ func TestInboxValidationAndClocks(t *testing.T) {
 	draft := newInboxDraft()
 	draft.Provenance = Provenance{}
 	draft.Message = strings.Repeat("x", 8192)
+	draft.Artifacts = []InboxArtifactRef{}
 	entry := createInbox(t, local, owner, draft)
 	assertEqual(t, entry.Provenance.Source, SourceUnknown)
-	_, err := local.AcknowledgeInboxEntry(owner, entry.ID, 0, "reader")
+	decoded, err := local.GetInboxEntry(owner, entry.ID)
+	require(t, err)
+	assertEqual(t, decoded, entry)
+	_, err = local.AcknowledgeInboxEntry(owner, entry.ID, 0, "reader")
 	assertError(t, err, ErrInvalid)
 	for _, actor := range []string{" ", "\xff", strings.Repeat("x", 257)} {
 		_, err := local.AcknowledgeInboxEntry(owner, entry.ID, 1, actor)
@@ -314,19 +325,17 @@ func TestInboxConcurrentCASAndFailedWrites(t *testing.T) {
 		_, err := concurrent.ResolveInboxEntry(owner, entry.ID, 1, InboxResolutionInput{Actor: "resolver", Disposition: InboxDismissed})
 		results <- err
 	})
-	select {
-	case <-start:
-	case err := <-results:
-		close(release)
-		wait.Wait()
-		t.Fatalf("an operation returned before reaching the clock: %v", err)
-	}
-	select {
-	case <-start:
-	case err := <-results:
-		close(release)
-		wait.Wait()
-		t.Fatalf("an operation returned before reaching the clock: %v", err)
+	for range 2 {
+		select {
+		case <-start:
+		case err := <-results:
+			close(release)
+			wait.Wait()
+			t.Fatalf("an operation returned before reaching the clock: %v", err)
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("concurrent operation did not reach the clock")
+		}
 	}
 	close(release)
 	wait.Wait()
@@ -368,6 +377,59 @@ func TestInboxConcurrentCASAndFailedWrites(t *testing.T) {
 	require(t, err)
 	assertEqual(t, page.Items, []InboxEntry{saved})
 	assertEqual(t, inboxEvents(t, db), before)
+}
+
+func TestInboxWritesCompareProjectTaskAndArtifactMetadata(t *testing.T) {
+	local, db, artifacts, owner, task := workflowFixture(t)
+	plan := planArtifact(t, artifacts, task)
+	draft := newInboxDraft()
+	draft.TaskID = task.ID
+	draft.Artifacts = []InboxArtifactRef{{ID: plan.ArtifactID, Version: 1}}
+	before := inboxEvents(t, db)
+	changedDuringCreate := NewLocal(db, func() time.Time {
+		_, err := local.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Concurrent task update"})
+		require(t, err)
+		return fixtureTime
+	})
+	_, err := changedDuringCreate.CreateInboxEntry(owner, draft)
+	assertError(t, err, ErrConflict)
+	page, err := local.ListInboxEntries(owner, InboxFilter{}, PageRequest{})
+	require(t, err)
+	assertEqual(t, page.Items, []InboxEntry{})
+	assertEqual(t, len(inboxEvents(t, db)), len(before)+1)
+
+	entry := createInbox(t, local, owner, draft)
+	before = inboxEvents(t, db)
+	changedDuringResolution := NewLocal(db, func() time.Time {
+		_, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "Concurrent evidence"}, strings.NewReader("v2"))
+		require(t, err)
+		return fixtureTime
+	})
+	resolution := InboxResolutionInput{Actor: "resolver", Disposition: InboxDismissed}
+	_, err = changedDuringResolution.ResolveInboxEntry(owner, entry.ID, 1, resolution)
+	assertError(t, err, ErrConflict)
+	got, err := local.GetInboxEntry(owner, entry.ID)
+	require(t, err)
+	assertEqual(t, got, entry)
+	assertEqual(t, len(inboxEvents(t, db)), len(before)+1)
+
+	project, err := local.GetProject(owner)
+	require(t, err)
+	changedDuringAcknowledgement := NewLocal(db, func() time.Time {
+		_, err := local.UpdateProject(owner, project.Revision, ProjectDraft{Name: "Concurrent project update"})
+		require(t, err)
+		return fixtureTime
+	})
+	_, err = changedDuringAcknowledgement.AcknowledgeInboxEntry(owner, entry.ID, 1, "reader")
+	assertError(t, err, ErrConflict)
+	assertEqual(t, len(inboxEvents(t, db)), len(before)+2)
+	got, err = local.GetInboxEntry(owner, entry.ID)
+	require(t, err)
+	assertEqual(t, got, entry)
+	resolved, err := local.ResolveInboxEntry(owner, entry.ID, 1, resolution)
+	require(t, err)
+	assertEqual(t, resolved.Artifacts, entry.Artifacts)
+	assertEqual(t, resolved.Resolution.InboxResolutionInput, resolution)
 }
 
 func TestInboxPaginationScansBoundedRowsAndBindsCursors(t *testing.T) {

@@ -1,13 +1,23 @@
 package tracking
 
 import (
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
 )
 
+// InboxID is a stable 128-bit identifier within a project.
 type InboxID string
 
+// Valid reports whether id has the inbox ID format.
 func (id InboxID) Valid() bool { return validID(string(id)) }
 
 type InboxKind string
@@ -23,11 +33,13 @@ const (
 	InboxNotification       InboxKind = "notification"
 )
 
+// InboxArtifactRef identifies an exact artifact version of the associated task.
 type InboxArtifactRef struct {
 	ID      ArtifactID `json:"id"`
 	Version uint64     `json:"version"`
 }
 
+// InboxDraft contains immutable display context and references.
 type InboxDraft struct {
 	Kind       InboxKind          `json:"kind"`
 	Message    string             `json:"message"`
@@ -73,6 +85,7 @@ type InboxEntry struct {
 	Resolution *InboxResolution `json:"resolution,omitempty"`
 }
 
+// InboxEvent identifies a committed inbox mutation in the store audit log.
 type InboxEvent struct {
 	Kind      string     `json:"kind"`
 	ProjectID project.ID `json:"project_id"`
@@ -82,27 +95,317 @@ type InboxEvent struct {
 	At        time.Time  `json:"at"`
 }
 
+// InboxFilter selects a current view. Enabled criteria are combined with AND.
 type InboxFilter struct {
 	Unread     bool `json:"unread"`
 	Unresolved bool `json:"unresolved"`
 }
 
+// CreateInboxEntry records immutable context with a new project-scoped ID.
 func (l *Local) CreateInboxEntry(owner project.ID, draft InboxDraft) (InboxEntry, error) {
-	return InboxEntry{}, ErrInvalid
+	draft.Provenance = draft.Provenance.Normalized()
+	if !draft.valid() {
+		return InboxEntry{}, ErrInvalid
+	}
+	conditions, err := l.inboxSubjectConditions(owner, draft)
+	if err != nil {
+		return InboxEntry{}, err
+	}
+	at := l.now().UTC()
+	if !validInboxTime(at) {
+		return InboxEntry{}, ErrInvalid
+	}
+	entry := InboxEntry{
+		ID: InboxID(newID()), ProjectID: owner, InboxDraft: draft,
+		Revision: 1, CreatedAt: at, UpdatedAt: at,
+	}
+	entry.Artifacts = append([]InboxArtifactRef(nil), draft.Artifacts...)
+	conditions = append(conditions, store.Condition{Namespace: inboxNamespace(owner), Key: string(entry.ID)})
+	return l.commitInbox(entry, conditions, "inbox.created")
 }
 
+// GetInboxEntry fetches a current entry without acknowledging it.
 func (l *Local) GetInboxEntry(owner project.ID, id InboxID) (InboxEntry, error) {
-	return InboxEntry{}, ErrInvalid
+	entry, _, err := l.readInboxEntry(owner, id)
+	return entry, err
 }
 
+// ListInboxEntries filters current state in ascending ID order. A page
+// examines at most MaxPageSize+1 rows. A continuation may follow a short or
+// empty page. Keep paging until NextCursor is empty. Limits may change
+// between pages, but the project and filter must match.
 func (l *Local) ListInboxEntries(owner project.ID, filter InboxFilter, request PageRequest) (Page[InboxEntry], error) {
-	return Page[InboxEntry]{}, ErrInvalid
+	if !owner.Valid() {
+		return Page[InboxEntry]{}, ErrInvalid
+	}
+	namespace := inboxNamespace(owner)
+	scope := namespace + "." + strconv.FormatBool(filter.Unread) + "." + strconv.FormatBool(filter.Unresolved)
+	after, limit, err := pageBounds(scope, request, validID)
+	if err != nil {
+		return Page[InboxEntry]{}, err
+	}
+	scanLimit := MaxPageSize + 1
+	if filter == (InboxFilter{}) {
+		scanLimit = limit + 1
+	}
+	rows, err := l.db.Scan(namespace, after, scanLimit)
+	if err != nil {
+		return Page[InboxEntry]{}, err
+	}
+	if _, err := l.GetProject(owner); err != nil {
+		if len(rows) != 0 {
+			err = inboxReferenceError(err)
+		}
+		return Page[InboxEntry]{}, err
+	}
+	page := Page[InboxEntry]{Items: make([]InboxEntry, 0, limit)}
+	for i, row := range rows {
+		entry, err := decodeInboxEntry(namespace, row.Key, row.Value)
+		if err != nil {
+			return Page[InboxEntry]{}, err
+		}
+		if _, err := l.inboxTaskConditions(owner, entry.InboxDraft); err != nil {
+			return Page[InboxEntry]{}, inboxReferenceError(err)
+		}
+		matches := (!filter.Unread || entry.Read == nil) && (!filter.Unresolved || entry.Resolution == nil)
+		if i == MaxPageSize || matches && len(page.Items) == limit {
+			page.NextCursor = scope + ":" + rows[i-1].Key
+			break
+		}
+		if matches {
+			page.Items = append(page.Items, entry)
+		}
+	}
+	return page, nil
 }
 
+// AcknowledgeInboxEntry records the first read at the expected revision.
+// Repeating it at the current revision preserves the original reader and time.
 func (l *Local) AcknowledgeInboxEntry(owner project.ID, id InboxID, expectedRevision uint64, actor string) (InboxEntry, error) {
-	return InboxEntry{}, ErrInvalid
+	if !validInboxText(actor, 256, true) {
+		return InboxEntry{}, ErrInvalid
+	}
+	return l.updateInbox(owner, id, expectedRevision, actor, nil)
 }
 
+// ResolveInboxEntry records one disposition at the expected revision. Repeating
+// the same input at the current revision is a no-op. A different disposition
+// input conflicts, and inbox resolution leaves task authorization independent.
 func (l *Local) ResolveInboxEntry(owner project.ID, id InboxID, expectedRevision uint64, resolution InboxResolutionInput) (InboxEntry, error) {
-	return InboxEntry{}, ErrInvalid
+	if !resolution.valid() {
+		return InboxEntry{}, ErrInvalid
+	}
+	return l.updateInbox(owner, id, expectedRevision, resolution.Actor, &resolution)
+}
+
+func (l *Local) updateInbox(owner project.ID, id InboxID, expectedRevision uint64, actor string, resolution *InboxResolutionInput) (InboxEntry, error) {
+	if expectedRevision == 0 {
+		return InboxEntry{}, ErrInvalid
+	}
+	entry, conditions, err := l.readInboxEntry(owner, id)
+	if err != nil {
+		return InboxEntry{}, err
+	}
+	if entry.Revision != expectedRevision {
+		return InboxEntry{}, ErrConflict
+	}
+	switch {
+	case resolution == nil && entry.Read != nil:
+		return entry, nil
+	case resolution != nil && entry.Resolution != nil:
+		if entry.Resolution.InboxResolutionInput != *resolution {
+			return InboxEntry{}, ErrConflict
+		}
+		return entry, nil
+	}
+
+	at := l.now().UTC()
+	if !validInboxTime(at) {
+		return InboxEntry{}, ErrInvalid
+	}
+	if at.Before(entry.UpdatedAt) {
+		at = entry.UpdatedAt
+	}
+	entry.UpdatedAt = at
+	entry.Revision++
+	kind := "inbox.read"
+	if resolution == nil {
+		entry.Read = &InboxRead{Actor: actor, At: at, Revision: entry.Revision}
+	} else {
+		entry.Resolution = &InboxResolution{InboxResolutionInput: *resolution, At: at, Revision: entry.Revision}
+		kind = "inbox.resolved"
+	}
+	return l.commitInbox(entry, conditions, kind)
+}
+
+func (l *Local) readInboxEntry(owner project.ID, id InboxID) (InboxEntry, []store.Condition, error) {
+	if !owner.Valid() || !id.Valid() {
+		return InboxEntry{}, nil, ErrInvalid
+	}
+	namespace, key := inboxNamespace(owner), string(id)
+	entry, raw, err := read(l.db, namespace, key, decodeInboxEntry)
+	if err != nil {
+		return InboxEntry{}, nil, err
+	}
+	conditions, err := l.inboxSubjectConditions(owner, entry.InboxDraft)
+	if err != nil {
+		return InboxEntry{}, nil, inboxReferenceError(err)
+	}
+	return entry, append(conditions, store.Condition{Namespace: namespace, Key: key, Expected: raw}), nil
+}
+
+func (l *Local) inboxSubjectConditions(owner project.ID, draft InboxDraft) ([]store.Condition, error) {
+	_, rawProject, err := l.readProject(owner)
+	if err != nil {
+		return nil, err
+	}
+	conditions, err := l.inboxTaskConditions(owner, draft)
+	if err != nil {
+		return nil, err
+	}
+	return append(conditions, store.Condition{Namespace: projectNamespace, Key: string(owner), Expected: rawProject}), nil
+}
+
+func (l *Local) inboxTaskConditions(owner project.ID, draft InboxDraft) ([]store.Condition, error) {
+	if draft.TaskID == "" {
+		return nil, nil
+	}
+	task := draft.TaskID
+	_, rawTask, err := l.readTask(owner, task)
+	if err != nil {
+		return nil, err
+	}
+	conditions := []store.Condition{{Namespace: taskNamespace(owner), Key: string(task), Expected: rawTask}}
+	for _, ref := range draft.Artifacts {
+		head, rawHead, err := l.readArtifactHead(owner, task, ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		if ref.Version > head {
+			return nil, ErrNotFound
+		}
+		artifact, err := l.artifactVersionConditions(owner, task, ref.ID, ref.Version, rawHead)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, artifact...)
+	}
+	return conditions, nil
+}
+
+func inboxReferenceError(err error) error {
+	if errors.Is(err, ErrNotFound) {
+		return store.ErrCorrupt
+	}
+	return err
+}
+
+func (l *Local) commitInbox(entry InboxEntry, conditions []store.Condition, kind string) (InboxEntry, error) {
+	event := InboxEvent{
+		Kind: kind, ProjectID: entry.ProjectID, EntryID: entry.ID, TaskID: entry.TaskID,
+		Revision: entry.Revision, At: entry.UpdatedAt,
+	}
+	value, valueErr := json.Marshal(entry)
+	data, eventErr := json.Marshal(event)
+	if valueErr != nil || eventErr != nil {
+		return InboxEntry{}, ErrInvalid
+	}
+	err := l.db.WriteIf(conditions,
+		[]store.Change{{Namespace: inboxNamespace(entry.ProjectID), Key: string(entry.ID), Value: value}},
+		[]store.NewEvent{{Namespace: "inbox", Data: data}},
+	)
+	if errors.Is(err, store.ErrConflict) {
+		return InboxEntry{}, ErrConflict
+	}
+	if err != nil {
+		return InboxEntry{}, err
+	}
+	return entry, nil
+}
+
+func inboxNamespace(owner project.ID) string {
+	return "inbox.entries." + string(owner)
+}
+
+func decodeInboxEntry(namespace, key string, value []byte) (InboxEntry, error) {
+	var entry InboxEntry
+	if jsonv2.Unmarshal(value, &entry, jsonv2.RejectUnknownMembers(true)) != nil ||
+		string(entry.ID) != key || inboxNamespace(entry.ProjectID) != namespace || !entry.valid() {
+		return InboxEntry{}, store.ErrCorrupt
+	}
+	return entry, nil
+}
+
+func (draft InboxDraft) valid() bool {
+	if !draft.Kind.valid() || !validInboxText(draft.Message, 8192, true) ||
+		!validInboxText(draft.ActionHint, 1024, false) || !draft.Provenance.Valid() ||
+		len(draft.Provenance.Reference) > 1024 || len(draft.Provenance.Author) > 256 ||
+		(draft.TaskID == "" && len(draft.Artifacts) != 0) ||
+		(draft.TaskID != "" && !draft.TaskID.Valid()) || len(draft.Artifacts) > 16 {
+		return false
+	}
+	for i, ref := range draft.Artifacts {
+		if !ref.ID.Valid() || ref.Version == 0 || slices.Contains(draft.Artifacts[:i], ref) {
+			return false
+		}
+	}
+	return true
+}
+
+func (kind InboxKind) valid() bool {
+	switch kind {
+	case InboxDecision, InboxShapingHandoff, InboxFindings, InboxInterruptedRun, InboxIntegrationFailure,
+		InboxMissedTAD, InboxDefect, InboxNotification:
+		return true
+	default:
+		return false
+	}
+}
+
+func (resolution InboxResolutionInput) valid() bool {
+	return validInboxText(resolution.Actor, 256, true) &&
+		(resolution.Disposition == InboxAcknowledged || resolution.Disposition == InboxDismissed) &&
+		validInboxText(resolution.Note, 2048, false)
+}
+
+func validInboxText(value string, limit int, required bool) bool {
+	return len(value) <= limit && utf8.ValidString(value) && (!required || strings.TrimSpace(value) != "")
+}
+
+func validInboxTime(at time.Time) bool {
+	return at.Location() == time.UTC && !at.IsZero() && at.Year() >= 1
+}
+
+func (entry InboxEntry) valid() bool {
+	if !entry.ID.Valid() || !entry.ProjectID.Valid() || !entry.InboxDraft.valid() ||
+		!validInboxTime(entry.CreatedAt) || !validInboxTime(entry.UpdatedAt) {
+		return false
+	}
+	// Each action occupies one of the two slots after creation. A duplicate
+	// or skipped revision leaves a required timestamp missing.
+	times := [4]time.Time{1: entry.CreatedAt}
+	revision := uint64(1)
+	if read := entry.Read; read != nil {
+		if read.Revision < 2 || read.Revision > 3 || !validInboxText(read.Actor, 256, true) {
+			return false
+		}
+		times[read.Revision] = read.At
+		revision++
+	}
+	if resolution := entry.Resolution; resolution != nil {
+		if resolution.Revision < 2 || resolution.Revision > 3 || !resolution.InboxResolutionInput.valid() {
+			return false
+		}
+		times[resolution.Revision] = resolution.At
+		revision++
+	}
+	if entry.Revision != revision {
+		return false
+	}
+	for version := uint64(2); version <= revision; version++ {
+		if !validInboxTime(times[version]) || times[version].Before(times[version-1]) {
+			return false
+		}
+	}
+	return entry.UpdatedAt.Equal(times[revision])
 }

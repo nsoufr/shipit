@@ -200,6 +200,20 @@ func (l *Local) readArtifactVersion(owner project.ID, task TaskID, id ArtifactID
 	return record, raw, err
 }
 
+func (l *Local) artifactVersionConditions(owner project.ID, task TaskID, id ArtifactID, version uint64, rawHead []byte) ([]store.Condition, error) {
+	namespace := historyNamespace("artifacts", owner, task)
+	versionNamespace := artifactVersionNamespace(owner, task, id)
+	key := versionKey(version)
+	_, rawVersion, err := l.readArtifactVersion(owner, task, id, version)
+	if err != nil {
+		return nil, err
+	}
+	return []store.Condition{
+		{Namespace: namespace, Key: string(id), Expected: rawHead},
+		{Namespace: versionNamespace, Key: key, Expected: rawVersion},
+	}, nil
+}
+
 func (a *Artifacts) commitVersion(record artifactRecord, previous uint64, kind string) (ArtifactVersion, error) {
 	value, err := json.Marshal(record)
 	if err != nil {

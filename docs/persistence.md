@@ -39,6 +39,9 @@ incompatible, and structurally corrupt files cause an error and remain in
 place. The file must contain every page required by the latest transaction.
 The file can include additional preallocated space.
 
+The [local inbox](inbox.md) uses namespaced records and atomic audit batches
+in the same database.
+
 ## Snapshots and restore
 
 `Backup` writes one bbolt read transaction to a private staging file. Writes
