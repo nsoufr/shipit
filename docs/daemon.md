@@ -50,6 +50,9 @@ checks the path, cleanup leaves it in place.
 
 ## Health protocol
 
+Startup finishes [execution recovery](project-execution.md#startup-recovery)
+before opening the listening socket or notifying a service manager.
+
 The Linux systemd unit uses a separate startup notification from the
 daemon process. See the [systemd readiness contract](systemd.md#readiness).
 The macOS launchd adapter uses a separate version 1

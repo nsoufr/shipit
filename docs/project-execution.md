@@ -84,8 +84,7 @@ moves on. Repeating a release at revision 2 returns the stored result
 without consulting the clock or appending an event. Stale revisions
 conflict. Releasing an old claim cannot free a later claim. Release
 records capacity relinquishment. Task results, delivery and process
-liveness are separate concerns. Recovery will use the persisted claims,
-which have no automatic expiry.
+liveness are separate concerns. Claims have no automatic expiry.
 
 `ActiveForTask` resolves the active claim in project and task scope.
 `List` reads bounded project pages of current claims and released history,
@@ -97,3 +96,27 @@ count and audit event. A global identity index keeps claim IDs unique
 across projects and released history. Admission also compares the original task and
 project control records in that transaction. Retry decisions belong to the
 caller.
+
+## Startup recovery
+
+The daemon reconciles outstanding claims from local metadata before opening
+its listening socket. It validates the active ledger in bounded pages and
+checks each claim's canonical run record and claim lookup. A completed
+disposition and its audit events commit together. An error stops startup
+and preserves dispositions already committed for the next attempt.
+
+A claim with no run or a prepared run receives a recovery receipt recording
+that launch was never authorized. The same transaction releases its exact
+claim, leaving workflow state and human decisions intact. Normal future
+admission can reserve a new claim for eligible work.
+
+An intended run receives a receipt recording uncertain process status and
+one actionable interrupted-run inbox entry for its claim, run and task.
+The claim keeps its slot pending trusted process reconciliation. Reading
+or resolving the entry preserves both the receipt and the claim. Subsequent
+startups reuse the entry, including its read and resolution state.
+
+The internal `Local.GetRecoveryReceipt` reads one claim's receipt in its
+project. Its UTC observation time records when startup evaluated the claim.
+Reservation release timestamps keep their existing ledger ordering. The
+process stop time remains unknown.

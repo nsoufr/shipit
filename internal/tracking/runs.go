@@ -68,16 +68,8 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		observed.view = view
 		var err error
-		run, err = readBoundRun(&observed, owner, id)
-		if !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		primary, err := observed.Get(runNamespace(owner), string(runID))
-		if err != nil || primary != nil {
-			return store.ErrCorrupt
-		}
-		binding, err = observeRunClaim(&observed, owner, id)
-		if err != nil {
+		run, binding, err = readRunForBinding(&observed, owner, id)
+		if err != nil || run.ID != "" {
 			return err
 		}
 		if binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision {
@@ -191,7 +183,7 @@ func (l *Local) RunForClaim(owner project.ID, id ClaimID) (Run, error) {
 	var run Run
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		var err error
-		run, err = readBoundRun(view, owner, id)
+		run, _, err = readBoundRun(view, owner, id)
 		return err
 	})
 	return run, err

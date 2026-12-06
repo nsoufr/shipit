@@ -72,16 +72,30 @@ func decodeRunBinding(_, _ string, data []byte) (RunID, error) {
 	return id, nil
 }
 
-func readBoundRun(db recordGetter, owner project.ID, claim ClaimID) (Run, error) {
+func readBoundRun(db recordGetter, owner project.ID, claim ClaimID) (Run, runClaimObservation, error) {
 	id, _, err := read(db, runBindingNamespace(owner), string(claim), decodeRunBinding)
 	if err != nil {
-		return Run{}, err
+		return Run{}, runClaimObservation{}, err
 	}
-	run, _, err := readRun(db, owner, id)
+	run, binding, err := readRun(db, owner, id)
 	if errors.Is(err, ErrNotFound) || err == nil && run.ClaimID != claim {
-		return Run{}, store.ErrCorrupt
+		return Run{}, runClaimObservation{}, store.ErrCorrupt
 	}
-	return run, err
+	return run, binding, err
+}
+
+// A missing lookup proves absence only if the canonical primary is absent too.
+func readRunForBinding(db recordGetter, owner project.ID, claim ClaimID) (Run, runClaimObservation, error) {
+	run, binding, err := readBoundRun(db, owner, claim)
+	if !errors.Is(err, ErrNotFound) {
+		return run, binding, err
+	}
+	primary, err := db.Get(runNamespace(owner), string(runIDForClaim(claim)))
+	if err != nil || primary != nil {
+		return Run{}, runClaimObservation{}, store.ErrCorrupt
+	}
+	binding, err = observeRunClaim(db, owner, claim)
+	return Run{}, binding, err
 }
 
 func readRun(db recordGetter, owner project.ID, id RunID) (Run, runClaimObservation, error) {

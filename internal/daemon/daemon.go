@@ -26,7 +26,7 @@ type Config struct {
 	RuntimeDir string
 	// ServiceID identifies a launchd definition for the local readiness proof.
 	ServiceID string
-	// OnReady is called after the database and protected socket are ready.
+	// OnReady is called after execution recovery and protected socket setup.
 	OnReady func(context.Context) error
 }
 
@@ -72,6 +72,14 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 
+	local := tracking.NewLocal(db, nil)
+	if err := local.RecoverInterruptedExecutions(ctx); err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return nil
+		}
+		return fmt.Errorf("reconcile daemon execution claims: %w", err)
+	}
+
 	if err := reclaimSocket(ctx, path); err != nil {
 		return fmt.Errorf("prepare daemon socket: %w", err)
 	}
@@ -84,7 +92,6 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if err != nil {
 		return fmt.Errorf("activate daemon socket: %w", err)
 	}
-	local := tracking.NewLocal(db, nil)
 	if cfg.OnReady != nil {
 		if ctx.Err() != nil {
 			return nil

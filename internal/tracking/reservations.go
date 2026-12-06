@@ -204,11 +204,16 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 	if err != nil {
 		return Reservation{}, err
 	}
+	head, claim = releaseReservation(head, claim, at, actor)
+	return r.publish(head, priorHead, claim, priorClaim, nil)
+}
+
+func releaseReservation(head reservationHead, claim Reservation, at time.Time, actor string) (reservationHead, Reservation) {
 	head.Active--
 	head.Generation++
 	head.UpdatedAt = at
 	claim.Revision, claim.ReleasedAt, claim.ReleasedBy = 2, at, actor
-	return r.publish(head, priorHead, claim, priorClaim, nil)
+	return head, claim
 }
 
 func (l *Local) executionMutationTime(previous ...time.Time) (time.Time, error) {
@@ -225,33 +230,16 @@ func (l *Local) executionMutationTime(previous ...time.Time) (time.Time, error) 
 }
 
 func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Reservation, priorClaim []byte, conditions []store.Condition) (Reservation, error) {
-	claimNS := reservationNamespace(claim.ProjectID)
-	activeKey := reservationActiveKey(claim.ProjectID, claim.TaskID)
-	activeRow := store.Change{Namespace: reservationActiveNamespace, Key: activeKey, Value: []byte(claim.ID)}
-	identityRow := store.Change{Namespace: reservationIdentityNamespace, Key: string(claim.ID), Value: []byte(claim.ProjectID)}
-	kind := "reserved"
+	changes, event, err := reservationWrite(head, claim, priorHead == nil)
+	if err != nil {
+		return Reservation{}, err
+	}
 	var priorActive, priorFormat, priorIdentity []byte
 	if claim.Revision == 2 {
-		kind = "released"
-		priorActive, activeRow.Value, activeRow.Delete = activeRow.Value, nil, true
-		priorIdentity = identityRow.Value
+		priorActive = []byte(claim.ID)
+		priorIdentity = []byte(claim.ProjectID)
 	}
-	data, dataErr := json.Marshal(reservationRecord{Kind: kind, Reservation: claim})
-	headData, headErr := json.Marshal(head)
-	if dataErr != nil || headErr != nil {
-		return Reservation{}, ErrInvalid
-	}
-	changes := []store.Change{
-		{Namespace: reservationHeadNamespace, Key: reservationHeadKey, Value: headData},
-		{Namespace: claimNS, Key: string(claim.ID), Value: data},
-		activeRow,
-	}
-	if claim.Revision == 1 {
-		changes = append(changes, identityRow)
-	}
-	if priorHead == nil {
-		changes = append(changes, store.Change{Namespace: reservationHeadNamespace, Key: reservationFormatKey, Value: []byte(reservationFormat)})
-	} else {
+	if priorHead != nil {
 		priorFormat = []byte(reservationFormat)
 	}
 	// Every membership change advances this retained head. The original
@@ -259,11 +247,11 @@ func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Res
 	conditions = append(conditions,
 		store.Condition{Namespace: reservationHeadNamespace, Key: reservationHeadKey, Expected: priorHead},
 		store.Condition{Namespace: reservationHeadNamespace, Key: reservationFormatKey, Expected: priorFormat},
-		store.Condition{Namespace: claimNS, Key: string(claim.ID), Expected: priorClaim},
-		store.Condition{Namespace: identityRow.Namespace, Key: identityRow.Key, Expected: priorIdentity},
-		store.Condition{Namespace: reservationActiveNamespace, Key: activeKey, Expected: priorActive},
+		store.Condition{Namespace: reservationNamespace(claim.ProjectID), Key: string(claim.ID), Expected: priorClaim},
+		store.Condition{Namespace: reservationIdentityNamespace, Key: string(claim.ID), Expected: priorIdentity},
+		store.Condition{Namespace: reservationActiveNamespace, Key: reservationActiveKey(claim.ProjectID, claim.TaskID), Expected: priorActive},
 	)
-	err := r.local.db.WriteIf(conditions, changes, []store.NewEvent{{Namespace: reservationAuditNamespace, Data: data}})
+	err = r.local.db.WriteIf(conditions, changes, []store.NewEvent{event})
 	if errors.Is(err, store.ErrConflict) {
 		return Reservation{}, ErrConflict
 	}
@@ -271,6 +259,34 @@ func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Res
 		return Reservation{}, err
 	}
 	return claim, nil
+}
+
+func reservationWrite(head reservationHead, claim Reservation, initialize bool) ([]store.Change, store.NewEvent, error) {
+	claimNS := reservationNamespace(claim.ProjectID)
+	activeKey := reservationActiveKey(claim.ProjectID, claim.TaskID)
+	activeRow := store.Change{Namespace: reservationActiveNamespace, Key: activeKey, Value: []byte(claim.ID)}
+	kind := "reserved"
+	if claim.Revision == 2 {
+		kind = "released"
+		activeRow.Value, activeRow.Delete = nil, true
+	}
+	data, dataErr := json.Marshal(reservationRecord{Kind: kind, Reservation: claim})
+	headData, headErr := json.Marshal(head)
+	if dataErr != nil || headErr != nil {
+		return nil, store.NewEvent{}, ErrInvalid
+	}
+	changes := []store.Change{
+		{Namespace: reservationHeadNamespace, Key: reservationHeadKey, Value: headData},
+		{Namespace: claimNS, Key: string(claim.ID), Value: data},
+		activeRow,
+	}
+	if claim.Revision == 1 {
+		changes = append(changes, store.Change{Namespace: reservationIdentityNamespace, Key: string(claim.ID), Value: []byte(claim.ProjectID)})
+	}
+	if initialize {
+		changes = append(changes, store.Change{Namespace: reservationHeadNamespace, Key: reservationFormatKey, Value: []byte(reservationFormat)})
+	}
+	return changes, store.NewEvent{Namespace: reservationAuditNamespace, Data: data}, nil
 }
 
 // ActiveForTask finds the current reservation in the task's project scope.

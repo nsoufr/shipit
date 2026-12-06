@@ -68,6 +68,11 @@ func reservationActiveKey(owner project.ID, task TaskID) string {
 	return string(owner) + "/" + string(task)
 }
 
+func parseReservationActiveKey(key string) (project.ID, TaskID) {
+	owner, task, _ := strings.Cut(key, "/")
+	return project.ID(owner), TaskID(task)
+}
+
 func readReservationHead(view recordGetter) (reservationHead, []byte, error) {
 	head, raw, err := read(view, reservationHeadNamespace, reservationHeadKey, decodeReservationHead)
 	format, formatErr := view.Get(reservationHeadNamespace, reservationFormatKey)
@@ -266,8 +271,7 @@ func readReservationUsage(view store.RecordView, head reservationHead, owner pro
 			return reservationUsage{}, store.ErrCorrupt
 		}
 		for _, row := range rows {
-			prefix, suffix, _ := strings.Cut(row.Key, "/")
-			rowOwner, rowTask := project.ID(prefix), TaskID(suffix)
+			rowOwner, rowTask := parseReservationActiveKey(row.Key)
 			if !rowOwner.Valid() || !rowTask.Valid() {
 				return reservationUsage{}, store.ErrCorrupt
 			}

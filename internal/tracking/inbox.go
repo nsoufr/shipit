@@ -321,19 +321,11 @@ func inboxReferenceError(err error) error {
 }
 
 func (l *Local) commitInbox(entry InboxEntry, conditions []store.Condition, kind string) (InboxEntry, error) {
-	event := InboxEvent{
-		Kind: kind, ProjectID: entry.ProjectID, EntryID: entry.ID, TaskID: entry.TaskID,
-		Revision: entry.Revision, At: entry.UpdatedAt,
+	change, event, err := inboxWrite(entry, kind)
+	if err != nil {
+		return InboxEntry{}, err
 	}
-	value, valueErr := json.Marshal(entry)
-	data, eventErr := json.Marshal(event)
-	if valueErr != nil || eventErr != nil {
-		return InboxEntry{}, ErrInvalid
-	}
-	err := l.db.WriteIf(conditions,
-		[]store.Change{{Namespace: inboxNamespace(entry.ProjectID), Key: string(entry.ID), Value: value}},
-		[]store.NewEvent{{Namespace: "inbox", Data: data}},
-	)
+	err = l.db.WriteIf(conditions, []store.Change{change}, []store.NewEvent{event})
 	if errors.Is(err, store.ErrConflict) {
 		return InboxEntry{}, ErrConflict
 	}
@@ -341,6 +333,20 @@ func (l *Local) commitInbox(entry InboxEntry, conditions []store.Condition, kind
 		return InboxEntry{}, err
 	}
 	return entry, nil
+}
+
+func inboxWrite(entry InboxEntry, kind string) (store.Change, store.NewEvent, error) {
+	event := InboxEvent{
+		Kind: kind, ProjectID: entry.ProjectID, EntryID: entry.ID, TaskID: entry.TaskID,
+		Revision: entry.Revision, At: entry.UpdatedAt,
+	}
+	value, valueErr := json.Marshal(entry)
+	data, eventErr := json.Marshal(event)
+	if valueErr != nil || eventErr != nil {
+		return store.Change{}, store.NewEvent{}, ErrInvalid
+	}
+	return store.Change{Namespace: inboxNamespace(entry.ProjectID), Key: string(entry.ID), Value: value},
+		store.NewEvent{Namespace: "inbox", Data: data}, nil
 }
 
 func inboxNamespace(owner project.ID) string {
