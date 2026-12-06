@@ -78,7 +78,7 @@ case "$1" in
         [[ -f "$stage/binary" ]]
         printf 'run %s <%s> <%s>\n' "$3" "$4" "$5" >> "$RUNNER_JOURNAL"
         printf 'run\n' >> "$stage/runs"
-        if [[ "$4" == "$RUNNER_FAIL_PATTERN" && $(wc -l < "$stage/runs") == 2 ]]; then
+        if [[ "$4" == "$RUNNER_FAIL_PATTERN" && $(wc -l < "$stage/runs") -eq 2 ]]; then
             if [[ "${RUNNER_INTERRUPT:-}" == 1 ]]; then
                 printf '%s' "$container" > "$RUNNER_ACTIVE"
                 exit 130
