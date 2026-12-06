@@ -20,7 +20,7 @@ Native validation runner: the user selected an existing Mac via SSH for Task 44.
 | 10 | accepted | Linux user-service lifecycle |
 | 11 | accepted | macOS launchd user-service lifecycle |
 | 12 | accepted | Actionable inbox, read vs resolved semantics (atomic units below) |
-| 13 | implementing | Task claims, eligibility, priority and concurrency limits (atomic units below) |
+| 13 | accepted | Task claims, eligibility, priority and concurrency limits (atomic units below) |
 | 14 | pending | Interrupted scheduler/run recovery without duplicate launches |
 | 15 | pending | Owned worktrees and isolated resource leases |
 | 16 | pending | Harness process/event/result/continuation contracts |
@@ -312,7 +312,7 @@ Split explicit project execution control from durable capacity reservations and 
 |---|---|---|
 | 13a | accepted | Persisted project enable/pause control with typed daemon API and human/JSON CLI |
 | 13b | accepted | Durable execution claims and atomic task/project/global capacity accounting |
-| 13c | implementing | Eligibility, dependency and release checks, deterministic priority selection and admission wiring |
+| 13c | accepted | Eligibility, dependency and release checks, deterministic priority selection and admission wiring |
 
 ### Task 13a
 
@@ -371,7 +371,7 @@ Split read-only eligibility from selection and atomic admission so each can be i
 | Unit | State | Outcome |
 |---|---|---|
 | 13c1 | accepted | Coherent read-only eligibility and a trusted dependency-readiness proof boundary |
-| 13c2 | implementing | Deterministic priority selection and atomic admission using the validated snapshot |
+| 13c2 | accepted | Deterministic priority selection and atomic admission using the validated snapshot |
 
 #### Task 13c1
 
@@ -414,3 +414,20 @@ Fence the owned selected-task, project/control, relationship, decision, artifact
 Represent an empty or paused/no-eligible selection distinctly from invalid input/settings, missing project, observed corruption, capacity exhaustion and compare-and-swap conflict. No successful selection means no clock, reservation, persistent change or event. A resulting reservation remains a slot claim; it does not start a process, transition the task, grant irrevocable workflow approval or imply that any run occurred. No daemon loop, automatic retry or harness/resource-lease work in this unit.
 
 Use TDD for priority/time/ID ties, more than one full task page, empty and paused projects, missing/corrupt subjects, valid and invalid Build/internal-QA/external-QA positions, parent/child and dependency eligibility, positive proof with absent revocation, project/global contention, duplicate selection, exact selected evidence changes and reservation membership ABA. For write interleavings, use hooks after the read callback, such as the injected clock, rather than waiting on a writer inside a bbolt read transaction. Add one independent admission smoke with real bbolt, update the CLI runner's smoke expectation and preserve all 18 existing smokes plus the synthetic harness/SCM foundation. Frozen full host Docker/Make RED and GREEN, exact 100% production statement coverage including the actual CLI main, race/vet/format/build/gosec, raw-profile/source/platform audits and fresh Astra review remain mandatory.
+
+
+- Sol tests-only `cad4b4f25f937e6f9e68efdb5b47df8d0d0cd00c` completed frozen full RED with exit 2 for the missing selection/admission operation. The independent audit reconciled the 4,849-statement baseline, 3,605 blocks, 53 sources and 588 real main entries; all 18 inherited smokes passed while the new admission smoke failed as expected.
+
+- Sol candidate `cbce960eefd6629bef1016f8960bac901e1ee9f0` adds `Reservations.SelectAndReserve`, bounded per-project selection and atomic publication through the shared reservation admission code. It preserves per-candidate condition ownership and the accepted public inspector ordering. All 65 focused tracking/eligibility/reservation/admission tests passed twice under race, both named CLI suites passed twice in regular and race modes, and four platform inventories agree on 54 sources. Both Darwin builds passed. Builder and coordinator full GREEN gates and independent audits passed 4,899/4,899 statements, 3,643 blocks, 54 production sources, 588 actual CLI main entries and all 19 smokes, with inherited G304 only. Fresh Astra review is running. Evidence: task-13c2 `artifacts/validation/13c2/build/` and `artifacts/validation/13c2/coordinator/`.
+
+- Astra review 1 FINDINGS at `cbce960eefd6629bef1016f8960bac901e1ee9f0`: when no task is eligible, the scan loses the combined count/time evidence of active claims it already inspected. Three real-bbolt cases reproduced twice under race, including claims across 101 waiting tasks whose eligibility reason is not_queued. Selection returned ordinary no-work rather than store.ErrCorrupt. Intact and genuinely unobserved later activity, exact two-page ordering, selected fences and discarded-proof controls passed. Reviewer and coordinator full gates/audits passed all 4,899 statements, 54 sources, 19 smokes and both Darwin builds; the independent defect remains blocking. Evidence: review-13c2 `artifacts/validation/13c2/review1/report.md`. A fresh Sol correction is limited to jointly validating already-observed claims without reading additional history or changing eligibility policy.
+
+- Sol fix 1 tests-only `ecf79bf34554b5ed87ebd5e5c1acb1822a87306a` completed frozen full RED with the three expected observed-ledger failures in regular, race and coverage runs; all 19 smokes passed. Independent raw profiles reconciled the 4,899-statement baseline. Candidate `f36fd0e92f372945d09ff445eae712e1d8721a01` retains actual claim/head observations privately and checks their combined count and last mutation using the existing rules. Builder and coordinator frozen GREEN gates are running in separate checkouts.
+
+- Candidate `f36fd0e` passed the builder full GREEN at 4,906/4,906 statements, but the independent coordinator gate exited 2: the existing artifact-export cancellation return at `internal/daemon/evidence_client.go:198` was not covered (4,905/4,906). All runtime tests, 19 smokes and security passed. The failed gate is retained under audit-13c2-fix1 `artifacts/validation/13c2/coordinator-fix1/`; the Sol agent is investigating a deterministic behavioral test before another candidate. No acceptance from the passing builder run alone.
+
+- The missing artifact-export statement depended only on a real CLI signal arriving during body copy; signaling after the peer writes bytes does not guarantee that client stage. Test-only candidate `5e70bbbe5b2f12e5463bc40ff89c166f5e7b661f` adds a destination callback that cancels synchronously during body delivery and returns a distinct writer error. It asserts exact cancellation precedence and zero success metadata, retaining the original CLI test and unchanged production source. Both full frozen GREEN gates restarted in fresh evidence folders.
+
+- Final fix 1 `5e70bbbe` passed both frozen builder and coordinator full gates and independent raw-profile/inventory audits: 4,906/4,906 statements, 3,645 blocks, 54 production sources, 588 actual CLI main entries and all 19 smokes, with inherited G304 only. The synchronous cancellation test passed ten times under race; removing cancellation precedence through an ignored mutation overlay caused the exact assertion to fail. All unchanged review probes and focused reservation/admission controls passed on the production-identical `f36fd0e`; its platform/CLI evidence retains that exact attribution. Coordinator evidence: audit-13c2-fix1 `artifacts/validation/13c2/coordinator-fix1b/audit.log`. Sol final report received; fresh Astra review 2 is running on the exact corrected SHA.
+
+- Astra review 2 PASS at `5e70bbbe5b2f12e5463bc40ff89c166f5e7b661f`: all three original corrupt-state cases and all prior controls passed twice under race. Six fresh two-page cases passed, including nonmonotone claim times, corruption with an eligible winner at capacity, valid capacity rejection, successful publication and an unobserved later release in the same project. The deterministic cancellation test passed four fresh race repetitions. Reviewer and coordinator full gates and independent audits passed 4,906/4,906 statements, 3,645 blocks, 54 sources, 588 actual main entries and all 19 smokes, with inherited G304 only. Both Darwin architectures cross-built; native validation remains Task 44. Evidence: review-13c2-fix1 `artifacts/validation/13c2/review2/report.md`; audit-13c2-fix1 `artifacts/validation/13c2/coordinator-fix1b/audit.log`. The exact reviewed SHA was fast-forward integrated. Task 13 is accepted.
