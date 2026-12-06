@@ -39,14 +39,17 @@ data and runtime paths as separate `ExecStart` words. The `:` prefix
 disables environment substitution. Double percent signs protect literal
 percent signs, and systemd's quoted C escapes preserve spaces, quotes,
 backslashes and control characters in arguments. Paths must be valid UTF-8
-and contain no NUL. Systemd imposes additional restrictions on the
-executable word. Install rejects executable paths with quotes,
-backslashes, ASCII control or glob characters before writing a unit.
+and contain no NUL. Byte escapes preserve supplementary-plane Unicode
+noncharacters that systemd rejects in its `\U` form. Systemd imposes
+additional restrictions on the executable word. Install rejects executable
+paths with quotes, backslashes, ASCII control or glob characters before
+writing a unit.
 The configuration directory is resolved with the CLI's existing precedence
 and component ordering. The installation captures paths and reads no
 configuration contents or credentials. See
 [systemd.service command lines](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Command%20lines),
 [systemd.syntax quoting](https://www.freedesktop.org/software/systemd/man/latest/systemd.syntax.html),
+the [systemd 262 escape decoder](https://github.com/systemd/systemd/blob/v262/src/basic/escape.c),
 and the [systemd 262 command parser](https://github.com/systemd/systemd/blob/v262/src/core/load-fragment.c).
 
 After publication, installation asks the manager to reload and verifies
@@ -75,8 +78,15 @@ Systemd's start and stop jobs use their normal blocking behavior with
 unit again after each job. A successful start observes `active/running`
 with a main PID and no queued job. The existing active state can also
 satisfy a start request. A successful stop observes `inactive/dead` with
-no main PID or queued job. Observed transitions and queued jobs report
-`pending`. Manager start and stop timeouts are 15 seconds. Shipit allows
+no main PID or queued job. Shipit checks that the activation state and substate
+agree for the notify service. `failed/failed` is recoverable when it has no
+main PID or queued job. Main PIDs must be below Linux's maximum allocation
+limit of 4,194,304. Observed transitions and queued jobs report `pending`.
+See the [systemd 252 service states](https://github.com/systemd/systemd/blob/v252/src/core/service.c#L44),
+the [systemd 262 service states](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L75),
+and the [Linux PID limit](https://github.com/torvalds/linux/blob/v6.12/include/linux/threads.h#L30).
+
+Manager start and stop timeouts are 15 seconds. Shipit allows
 20 seconds for a job or reload, three seconds per property query and one
 second for the readiness datagram. Each systemctl stream has a 32 KiB
 output limit.
@@ -100,7 +110,10 @@ output limit.
 | `canceled` | 130 | The caller interrupted an operation before dispatch. |
 
 The manager session check uses a separate structured version query after
-a failed unit query. Raw systemctl output stays out of CLI diagnostics.
+a failed unit query. A systemctl subprocess terminated by a signal during
+preflight reports `service_manager_command`. A signal that terminates the
+mutation or confirmation subprocess reports `service_uncertain`.
+Raw systemctl output stays out of CLI diagnostics.
 The unit's startup and shutdown errors can be inspected in
 `journalctl --user -u shipit.service`. An interruption after dispatch
 may leave the job in progress or completed. Shipit sends a lifecycle

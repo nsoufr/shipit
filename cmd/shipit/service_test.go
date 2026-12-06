@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,13 @@ func syntheticSystemctl(endpoint string) int {
 		return 125
 	}
 	defer resp.Body.Close()
+	if resp.Header.Get("X-Terminate-Process") == "yes" {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			return 125
+		}
+		time.Sleep(time.Second)
+		return 125
+	}
 	if _, err := io.Copy(os.Stdout, resp.Body); err != nil {
 		return 125
 	}
@@ -517,13 +525,15 @@ func TestServicePublicationAndObservationFailures(t *testing.T) {
 		{"queued job", "Job=", "Job=23", "service_pending", "pending", 1},
 		{"activating", "ActiveState=inactive\nSubState=dead", "ActiveState=activating\nSubState=start", "service_pending", "pending", 1},
 		{"false running observation", "ActiveState=inactive\nSubState=dead", "ActiveState=active\nSubState=running", "service_manager_output", "", 1},
+		{"impossible main PID", "MainPID=0", "MainPID=4194304", "service_manager_output", "", 1},
+		{"contradictory failed observation", "ActiveState=inactive\nSubState=dead", "ActiveState=failed\nSubState=running", "service_manager_output", "", 1},
 		{"wrong unit id", "Id=shipit.service", "Id=foreign.service", "service_manager_output", "", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m.onCommand(func(w http.ResponseWriter, args []string) bool {
 				if args[0] != "show" {
 					t.Errorf("unexpected manager mutation: %v", args)
-					return false
+					return true
 				}
 				fmt.Fprint(w, strings.Replace(m.properties(), tc.from, tc.to, 1))
 				return true
@@ -644,6 +654,77 @@ func TestServiceInterruptedMutation(t *testing.T) {
 			}
 			if _, err := os.Stat(m.unitPath()); err != nil {
 				t.Fatalf("interrupted command removed the unit: %v", err)
+			}
+		})
+	}
+}
+
+func TestServiceTerminatedSystemctl(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	for _, tc := range []struct {
+		name, action, mutation, terminated, unitFile, code string
+		exit                                               int
+		wantCalls                                          []string
+	}{
+		{"preflight", "start", "start", "preflight", "present", "service_manager_command", 1, []string{"show"}},
+		{"mutation", "start", "start", "start", "present", "service_uncertain", 7, []string{"show", "start"}},
+		{"start confirmation", "start", "start", "confirmation", "present", "service_uncertain", 7, []string{"show", "start", "show"}},
+		{"stop confirmation", "stop", "stop", "confirmation", "present", "service_uncertain", 7, []string{"show", "stop", "show"}},
+		{"reload confirmation", "install", "daemon-reload", "confirmation", "published", "service_uncertain", 7, []string{"show", "daemon-reload", "show"}},
+		{"preflight version probe", "start", "start", "preflight version", "present", "service_manager_command", 1, []string{"show", "show"}},
+		{"confirmation version probe", "start", "start", "confirmation version", "present", "service_uncertain", 7, []string{"show", "start", "show", "show"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newManagerFixture(t)
+			if tc.action != "install" {
+				assertServiceResult(t, m.call(t, "install"), "install", "installed")
+			}
+			m.mu.Lock()
+			m.seen = nil
+			m.mu.Unlock()
+			dispatched := false
+			m.onCommand(func(w http.ResponseWriter, args []string) bool {
+				if args[0] == tc.mutation {
+					dispatched = true
+					if tc.terminated == tc.mutation {
+						w.Header().Set("X-Terminate-Process", "yes")
+					}
+					return true
+				}
+				phase := "preflight"
+				if dispatched {
+					phase = "confirmation"
+				}
+				switch tc.terminated {
+				case phase:
+					w.Header().Set("X-Terminate-Process", "yes")
+				case phase + " version":
+					if len(args) == 2 && args[1] == "--property=Version" {
+						w.Header().Set("X-Terminate-Process", "yes")
+					} else {
+						w.Header().Set("X-Exit-Code", "1")
+					}
+				default:
+					props := m.properties()
+					if tc.action == "stop" {
+						props = strings.NewReplacer("ActiveState=inactive", "ActiveState=active", "SubState=dead", "SubState=running", "MainPID=0", "MainPID=411").Replace(props)
+					}
+					fmt.Fprint(w, props)
+				}
+				return true
+			})
+			got := m.call(t, tc.action)
+			jsonError(t, got, tc.exit, tc.code)
+			serviceDetail(t, got, "", tc.unitFile)
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if !slices.Equal(m.seen, tc.wantCalls) {
+				t.Fatalf("manager calls %v, want %v", m.seen, tc.wantCalls)
+			}
+			if _, err := os.Stat(m.unitPath()); err != nil {
+				t.Fatalf("missing published unit: %v", err)
 			}
 		})
 	}

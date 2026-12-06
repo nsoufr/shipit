@@ -41,17 +41,38 @@ func renderUnit(paths DaemonPaths) ([]byte, error) {
 	if strings.ContainsAny(paths.Executable, "'\"\\*?[") || strings.ContainsFunc(paths.Executable, asciiControl) {
 		return nil, ErrExecutable
 	}
-	word := func(s string) string { return strconv.Quote(strings.ReplaceAll(s, "%", "%%")) }
 	body := []byte("[Unit]\nDescription=Shipit daemon\n\n" +
 		"[Service]\nType=notify\nNotifyAccess=main\nTimeoutStartSec=15s\nTimeoutStopSec=15s\n" +
-		"ExecStart=" + word(":"+paths.Executable) + " --config-dir " + word(paths.ConfigDir) +
-		" --data-dir " + word(paths.DataDir) + " --runtime-dir " + word(paths.RuntimeDir) + " daemon --systemd-notify\n\n" +
+		"ExecStart=" + unitWord(":"+paths.Executable) + " --config-dir " + unitWord(paths.ConfigDir) +
+		" --data-dir " + unitWord(paths.DataDir) + " --runtime-dir " + unitWord(paths.RuntimeDir) + " daemon --systemd-notify\n\n" +
 		"[Install]\nWantedBy=default.target\n")
 	content := append(managedHeader(body), body...)
 	if len(content) > maxUnit {
 		return nil, ErrPath
 	}
 	return content, nil
+}
+
+func unitWord(value string) string {
+	value = strings.ReplaceAll(value, "%", "%%")
+	var word strings.Builder
+	word.WriteByte('"')
+	start := 0
+	for offset, r := range value {
+		if r <= 0xffff || r&0xfffe != 0xfffe {
+			continue
+		}
+		// systemd rejects supplementary noncharacters in \U escapes. Its
+		// \x escapes preserve each original UTF-8 byte.
+		quoted := strconv.Quote(value[start:offset])
+		word.WriteString(quoted[1 : len(quoted)-1])
+		start = offset + utf8.UTFMax
+		for _, b := range []byte(value[offset:start]) {
+			fmt.Fprintf(&word, `\x%02x`, b)
+		}
+	}
+	word.WriteString(strconv.Quote(value[start:])[1:])
+	return word.String()
 }
 
 func asciiControl(r rune) bool { return r < ' ' || r == 127 }

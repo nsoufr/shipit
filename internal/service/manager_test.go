@@ -32,15 +32,18 @@ func TestManagerProperties(t *testing.T) {
 		{"activating", "start", "152", "", "pending", ErrPending},
 		{"deactivating", "stop-sigterm", "152", "", "pending", ErrPending},
 		{"maintenance", "cleaning", "0", "", "pending", ErrPending},
-		{"refreshing", "running", "152", "", "pending", ErrPending},
+		{"refreshing", "refresh-extensions", "152", "", "pending", ErrPending},
 		{"reloading", "reload", "152", "", "pending", ErrPending},
+		{"active", "running-revalidating", "152", "", "pending", ErrPending},
+		{"inactive", "dead-before-auto-restart", "0", "", "pending", ErrPending},
+		{"failed", "failed-before-auto-restart", "0", "", "pending", ErrPending},
 		{"failed", "failed", "0", "", "failed", ErrFailed},
 	} {
-		out := strings.NewReplacer("ActiveState=inactive", "ActiveState="+tc.active,
-			"SubState=dead", "SubState="+tc.sub, "MainPID=0", "MainPID="+tc.pid, "Job=", "Job="+tc.job).Replace(stoppedProperties)
-		state, err := parseState(out)
-		must(t, err)
-		status, err := state.status()
+		state, err := parseState(managerProperties(tc.active, tc.sub, tc.pid, tc.job))
+		var status string
+		if err == nil {
+			status, err = state.status()
+		}
 		if status != tc.status || !errors.Is(err, tc.want) {
 			t.Errorf("%s/%s pid=%s job=%s: %q %v, want %q %v", tc.active, tc.sub, tc.pid, tc.job, status, err, tc.status, tc.want)
 		}
@@ -63,6 +66,67 @@ func TestManagerProperties(t *testing.T) {
 		_, err := parseState(out)
 		assertError(t, err, ErrManagerOutput)
 	}
+}
+
+func TestNotifyActivityConsistency(t *testing.T) {
+	groups := []struct {
+		active string
+		subs   []string
+		pid    string
+	}{
+		{"active", []string{"running", "running-revalidating"}, "421"},
+		{"active", []string{"exited"}, "0"},
+		{"inactive", []string{"dead", "dead-before-auto-restart", "dead-resources-pinned"}, "0"},
+		{"failed", []string{"failed", "failed-before-auto-restart"}, "0"},
+		{"activating", []string{"condition", "start-pre", "start", "start-post", "auto-restart", "auto-restart-queued"}, "0"},
+		{"deactivating", []string{"stop", "stop-watchdog", "stop-sigterm", "stop-sigkill", "stop-post", "final-watchdog", "final-sigterm", "final-sigkill"}, "421"},
+		{"reloading", []string{"reload", "reload-signal", "reload-notify", "reload-post"}, "421"},
+		{"refreshing", []string{"refresh-extensions", "refresh-credentials", "mounting"}, "421"},
+		{"maintenance", []string{"cleaning"}, "0"},
+	}
+	for _, group := range groups {
+		for _, sub := range group.subs {
+			for _, pair := range groups {
+				_, err := parseState(managerProperties(pair.active, sub, group.pid, "19"))
+				if wantMismatch := pair.active != group.active; wantMismatch != errors.Is(err, ErrManagerOutput) {
+					t.Errorf("%s/%s: invalid=%v, got %v", pair.active, sub, wantMismatch, err)
+				}
+			}
+		}
+	}
+	for _, tc := range []struct{ active, sub, pid string }{
+		{"active", "running", "0"},
+		{"active", "running", "4194304"},
+		{"active", "running", "4294967295"},
+		{"active", "exited", "421"},
+		{"activating", "auto-restart", "421"},
+		{"inactive", "dead", "421"},
+		{"inactive", "dead-before-auto-restart", "421"},
+		{"inactive", "dead-resources-pinned", "421"},
+		{"failed", "failed", "421"},
+		{"failed", "failed-before-auto-restart", "421"},
+		{"failed", "unknown", "0"},
+		{"maintenance", "cleaning", "421"},
+	} {
+		for _, job := range []string{"", "19"} {
+			_, err := parseState(managerProperties(tc.active, tc.sub, tc.pid, job))
+			if !errors.Is(err, ErrManagerOutput) {
+				t.Errorf("%s/%s pid=%s job=%s: want manager output error, got %v", tc.active, tc.sub, tc.pid, job, err)
+			}
+		}
+	}
+	for _, pid := range []string{"1", "4194303"} {
+		state, err := parseState(managerProperties("active", "running", pid, ""))
+		must(t, err)
+		if status, err := state.status(); status != "running" || err != nil {
+			t.Errorf("valid PID %s: got %q, %v", pid, status, err)
+		}
+	}
+}
+
+func managerProperties(active, sub, pid, job string) string {
+	return strings.NewReplacer("ActiveState=inactive", "ActiveState="+active, "SubState=dead", "SubState="+sub,
+		"MainPID=0", "MainPID="+pid, "Job=", "Job="+job).Replace(stoppedProperties)
 }
 
 func testSystemctl(t *testing.T, script string) {
@@ -144,6 +208,7 @@ func TestManagerVersionProbe(t *testing.T) {
 		want        error
 	}{
 		{"missing session", "exit 1", ErrManagerUnavailable},
+		{"interrupted probe", "kill -TERM $$", ErrManagerCommand},
 		{"manager rejects query", "printf 'Version=252 (test)\\n'", ErrManagerCommand},
 		{"malformed output", "printf 'Version=252\\nUnexpected=payload\\n'", ErrManagerOutput},
 		{"oversized output", "/usr/bin/head -c 32769 /dev/zero", ErrManagerOutput},

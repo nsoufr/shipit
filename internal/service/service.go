@@ -185,7 +185,7 @@ func recoverableState(err error) bool {
 }
 
 func afterChange(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrManagerTimeout) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrManagerTimeout) || commandTerminated(err) {
 		return errors.Join(ErrUncertain, err)
 	}
 	return err

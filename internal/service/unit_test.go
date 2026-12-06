@@ -72,6 +72,26 @@ func TestRenderUnitPathRestrictions(t *testing.T) {
 	}
 }
 
+func TestRenderSupplementaryNoncharacters(t *testing.T) {
+	paths := fixedPaths("/test")
+	paths.Executable += " \U0001fffe $%"
+	paths.ConfigDir += "\U0001ffff\U0010fffe\U0010ffff\n"
+	paths.DataDir += "\ufdd0\ufdef\ufffe\uffff\U0001fffd"
+	paths.RuntimeDir += `\U0001fffe` + "\U0001fffe\"%n"
+	unit, err := renderUnit(paths)
+	must(t, err)
+	want := `ExecStart=":/test/shipit \xf0\x9f\xbf\xbe $%%" --config-dir "/test/config\xf0\x9f\xbf\xbf\xf4\x8f\xbf\xbe\xf4\x8f\xbf\xbf\n" --data-dir "/test/data\ufdd0\ufdef\ufffe\uffff\U0001fffd" --runtime-dir "/test/runtime\\U0001fffe\xf0\x9f\xbf\xbe\"%%n" daemon --systemd-notify`
+	for line := range strings.SplitSeq(string(unit), "\n") {
+		if strings.HasPrefix(line, "ExecStart=") {
+			if line != want {
+				t.Fatalf("ExecStart = %s, want %s", line, want)
+			}
+			return
+		}
+	}
+	t.Fatal("missing ExecStart")
+}
+
 func TestPublishUnitExclusive(t *testing.T) {
 	root := canonicalTestDir(t)
 	dir := filepath.Join(root, "systemd", "user")

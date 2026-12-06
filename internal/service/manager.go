@@ -16,6 +16,9 @@ const (
 	queryTimeout = 3 * time.Second
 	jobTimeout   = 20 * time.Second
 	outputLimit  = 32 << 10
+	// Linux PID_MAX_LIMIT is an exclusive allocation limit. Use its largest
+	// possible value since an existing PID can outlive a sysctl reduction.
+	linuxPIDLimit = 4 * 1024 * 1024
 )
 
 type manager struct {
@@ -90,9 +93,16 @@ func managerError(parent, call context.Context, err error) error {
 		return parent.Err()
 	case call.Err() != nil, errors.Is(err, exec.ErrWaitDelay):
 		return ErrManagerTimeout
+	case commandTerminated(err):
+		return errors.Join(ErrManagerCommand, err)
 	default:
 		return err
 	}
+}
+
+func commandTerminated(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() < 0
 }
 
 func (m manager) change(ctx context.Context, op managerCommand) (bool, error) {
@@ -126,8 +136,6 @@ func (m manager) observe(ctx context.Context) (unitState, error) {
 		default:
 			return unitState{}, ErrManagerCommand
 		}
-	case errors.As(err, &exit):
-		return unitState{}, ErrManagerCommand
 	default:
 		return unitState{}, err
 	}
@@ -173,7 +181,7 @@ func parseState(out string) (unitState, error) {
 	if values["Job"] != "" {
 		job, jobErr = strconv.ParseUint(values["Job"], 10, 32)
 	}
-	if values["Id"] != unitName || stale != "yes" && stale != "no" || pidErr != nil || jobErr != nil ||
+	if values["Id"] != unitName || stale != "yes" && stale != "no" || pidErr != nil || pid >= linuxPIDLimit || jobErr != nil ||
 		values["SubState"] == "" || strings.ContainsFunc(values["SubState"], asciiControl) {
 		return unitState{}, ErrManagerOutput
 	}
@@ -192,7 +200,41 @@ func parseState(out string) (unitState, error) {
 	default:
 		return unitState{}, ErrManagerOutput
 	}
+	if state.kind == "notify" && !state.validNotifyActivity() {
+		return unitState{}, ErrManagerOutput
+	}
 	return state, nil
+}
+
+// systemd's service state translation tables define these pairs for
+// Type=notify. The manager drops its main PID reference in terminal states.
+func (s unitState) validNotifyActivity() bool {
+	switch s.sub {
+	case "running":
+		return s.active == "active" && s.pid != 0
+	case "running-revalidating":
+		return s.active == "active"
+	case "exited":
+		return s.active == "active" && s.pid == 0
+	case "dead", "dead-before-auto-restart", "dead-resources-pinned":
+		return s.active == "inactive" && s.pid == 0
+	case "failed", "failed-before-auto-restart":
+		return s.active == "failed" && s.pid == 0
+	case "condition", "start-pre", "auto-restart", "auto-restart-queued":
+		return s.active == "activating" && s.pid == 0
+	case "start", "start-post":
+		return s.active == "activating"
+	case "stop", "stop-watchdog", "stop-sigterm", "stop-sigkill", "stop-post", "final-watchdog", "final-sigterm", "final-sigkill":
+		return s.active == "deactivating"
+	case "reload", "reload-signal", "reload-notify", "reload-post":
+		return s.active == "reloading"
+	case "refresh-extensions", "refresh-credentials", "mounting":
+		return s.active == "refreshing"
+	case "cleaning":
+		return s.active == "maintenance" && s.pid == 0
+	default:
+		return false
+	}
 }
 
 func (s unitState) absent() bool {
@@ -209,13 +251,13 @@ func (s unitState) status() (string, error) {
 	switch {
 	case s.job != 0:
 		return "pending", ErrPending
-	case s.active == "failed":
+	case s.sub == "failed":
 		return "failed", ErrFailed
-	case s.active == "active" && s.sub == "running" && s.pid != 0:
+	case s.sub == "running":
 		return "running", nil
-	case s.active == "inactive" && s.sub == "dead" && s.pid == 0:
+	case s.sub == "dead":
 		return "stopped", nil
-	case s.active == "active", s.active == "inactive":
+	case s.sub == "exited", s.sub == "dead-resources-pinned":
 		return "", ErrManagerOutput
 	default:
 		return "pending", ErrPending
