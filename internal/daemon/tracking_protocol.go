@@ -78,6 +78,18 @@ var remoteErrors = map[errorCode]error{
 	codeInternal:           ErrServer,
 }
 
+func localMetadataErrorAllowed(code errorCode, mutates bool) bool {
+	switch code {
+	case codeInvalidRequest, codeRequestTooLarge, codeResponseTooLarge, codeUnsupportedVersion, codeUnknownMethod,
+		codeInvalidInput, codeNotFound, codeCorruptStore, codeInternal:
+		return true
+	case codeConflict:
+		return mutates
+	default:
+		return false
+	}
+}
+
 type projectScope struct {
 	ProjectID project.ID `json:"project_id"`
 }
@@ -152,7 +164,7 @@ func trackingPrefix(prefix []byte) bool {
 				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
 				return true
 			default:
-				return isInboxMethod(method.String())
+				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String())
 			}
 		}
 		if _, err := decoder.ReadValue(); err != nil {
@@ -224,6 +236,9 @@ func writeTrackingReply(w io.Writer, reply response, limit int) error {
 func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (any, errorCode) {
 	if isInboxMethod(req.Method) {
 		return dispatchInbox(ctx, local, req)
+	}
+	if isProjectExecutionMethod(req.Method) {
+		return dispatchProjectExecution(ctx, local, req)
 	}
 	switch req.Method {
 	case projectCreate:
@@ -344,6 +359,7 @@ var recordResultDecoders = json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodeEvidenceProvenance),
 	json.UnmarshalFunc(decodeHumanDecision),
 	json.UnmarshalFunc(decodeInboxEntryResult),
+	json.UnmarshalFunc(decodeExecutionControlResult),
 	json.UnmarshalFunc(decodeDecisionReceipt),
 	json.UnmarshalFunc(decodeRelationshipChange),
 	json.UnmarshalFunc(decodeRelationshipSnapshot),

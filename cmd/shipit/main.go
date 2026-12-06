@@ -109,6 +109,9 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		}
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "project":
+		if len(rest) != 0 && rest[0] == "execution" {
+			return executionCommand(ctx, *opts, rest[1:])
+		}
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "inbox":
 		return inboxCommand(ctx, *opts, rest)

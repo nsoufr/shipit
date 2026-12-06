@@ -64,18 +64,6 @@ func isInboxMethod(method string) bool {
 	}
 }
 
-func inboxErrorAllowed(code errorCode, mutates bool) bool {
-	switch code {
-	case codeInvalidRequest, codeRequestTooLarge, codeResponseTooLarge, codeUnsupportedVersion, codeUnknownMethod,
-		codeInvalidInput, codeNotFound, codeCorruptStore, codeInternal:
-		return true
-	case codeConflict:
-		return mutates
-	default:
-		return false
-	}
-}
-
 func dispatchInbox(ctx context.Context, local *tracking.Local, req request) (any, errorCode) {
 	if !inboxObject(req.Params) {
 		return nil, codeInvalidRequest

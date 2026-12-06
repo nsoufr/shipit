@@ -62,6 +62,8 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 		if group == "task" {
 			help += "Run shipit task comment --help or shipit task artifact --help for evidence commands.\n" +
 				"Run shipit task relationship, workflow, or decision with --help for those commands.\n"
+		} else {
+			help += "Run shipit project execution --help for execution control.\n"
 		}
 		return helpText(help), nil
 	}

@@ -19,7 +19,7 @@ Commands
   daemon       Run the local daemon in the foreground
   health       Check daemon readiness
   service      Install, start, stop or inspect the user service
-  project      Create, get, update or list local projects
+  project      Manage local projects and execution control
   task         Manage local tasks, evidence and workflow
   inbox        Create, view, read or resolve local inbox entries
   help         Show this help

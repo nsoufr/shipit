@@ -174,6 +174,8 @@ func humanResult(value any) string {
 		return formatProject(result)
 	case tracking.Task:
 		return formatTask(result)
+	case tracking.ExecutionControl:
+		return formatExecutionControl(result)
 	case tracking.InboxEntry:
 		return formatInboxEntry(result)
 	case tracking.Page[tracking.InboxEntry]:
@@ -206,6 +208,14 @@ func humanResult(value any) string {
 	default: // The foreground daemon returns only after shutdown.
 		return "Daemon stopped\n"
 	}
+}
+
+func formatExecutionControl(control tracking.ExecutionControl) string {
+	text := fmt.Sprintf("Project %s execution is %s (revision %d)\n", control.ProjectID, control.State, control.Revision)
+	if control.Revision == 0 {
+		return text
+	}
+	return text + fmt.Sprintf("  Changed by %q at %s\n", control.Actor, control.UpdatedAt.Format(time.RFC3339Nano))
 }
 
 func formatInboxEntry(entry tracking.InboxEntry) string {

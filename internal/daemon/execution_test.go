@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"strings"
@@ -186,4 +188,14 @@ func TestProjectExecutionTypedErrors(t *testing.T) {
 	wantError(t, err, tracking.ErrInvalid)
 	_, err = c.PauseProjectExecution(t.Context(), projectOne, 0, "")
 	wantError(t, err, tracking.ErrInvalid)
+}
+
+func TestProjectExecutionCanceledDispatchDoesNotTouchStorage(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	params := jsontext.Value(fmt.Sprintf(`{"project_id":%q,"revision":0,"actor":"One"}`, projectOne))
+	result, code := dispatchTracking(ctx, nil, request{Method: executionEnableMethod, Params: params})
+	if result != nil || code != codeInternal {
+		t.Fatalf("canceled dispatch returned %+v, %q", result, code)
+	}
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/contribyard/shipit/internal/store"
-	bolt "go.etcd.io/bbolt"
 )
 
 func executionEvents(t *testing.T, db *store.Store) []ExecutionControl {
@@ -155,7 +154,7 @@ func closeIfOpen(ch chan struct{}) {
 	}
 }
 
-func TestProjectExecutionAuditFailureRollsBack(t *testing.T) {
+func TestProjectExecutionStoreFailureLeavesControlAndAuditIntact(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "execution.db")
 	db := openFixture(t, path)
 	local := NewLocal(db, func() time.Time { return fixtureTime })
@@ -163,18 +162,16 @@ func TestProjectExecutionAuditFailureRollsBack(t *testing.T) {
 	createProject(t, local, owner)
 	enabled, err := local.EnableProjectExecution(owner, 0, "fixture")
 	require(t, err)
-	require(t, db.Close())
-	raw, err := bolt.Open(path, 0600, nil)
-	require(t, err)
-	require(t, raw.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte("events")).SetSequence(^uint64(0))
-	}))
-	require(t, raw.Close())
+	// Lose the store after the project and control reads, before commit.
+	local = NewLocal(db, func() time.Time {
+		require(t, db.Close())
+		return fixtureTime
+	})
+	failed, err := local.PauseProjectExecution(owner, 1, "fixture")
+	assertError(t, err, store.ErrClosed)
+	assertEqual(t, failed, ExecutionControl{})
 	db = openFixture(t, path)
 	local = NewLocal(db, func() time.Time { return fixtureTime })
-	failed, err := local.PauseProjectExecution(owner, 1, "fixture")
-	assertError(t, err, store.ErrInvalid)
-	assertEqual(t, failed, ExecutionControl{})
 	got, err := local.GetProjectExecution(owner)
 	require(t, err)
 	assertEqual(t, got, enabled)

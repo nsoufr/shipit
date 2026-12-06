@@ -148,6 +148,13 @@ func TestExecutionControlCLIArgumentsWithoutDaemon(t *testing.T) {
 	jsonError(t, f.call(t, "--json", "project", "execution", "get", "--project-id", owner), 3, "unavailable")
 	jsonError(t, f.call(t, "--json", "project", "execution", "get", "--project-id", "invalid"), 4, "invalid_input")
 	jsonError(t, f.call(t, "--json", "project", "execution", "pause", "--project-id", owner, "--revision", "0", "--actor", " "), 4, "invalid_input")
+	if err := os.Mkdir(f.config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.config, "config.json"), []byte(`{"version":1,"backend":"invalid"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	jsonError(t, f.call(t, "--json", "project", "execution", "get", "--project-id", owner), 1, "configuration_error")
 }
 
 func TestExecutionControlCLITransport(t *testing.T) {
