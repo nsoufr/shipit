@@ -19,8 +19,8 @@ Native validation runner: the user selected an existing Mac via SSH for Task 44.
 | 09 | accepted | Human/JSON task and project CLI commands (atomic units below) |
 | 10 | accepted | Linux user-service lifecycle |
 | 11 | accepted | macOS launchd user-service lifecycle |
-| 12 | implementing | Actionable inbox, read vs resolved semantics (atomic units below) |
-| 13 | pending | Task claims, eligibility, priority and concurrency limits |
+| 12 | accepted | Actionable inbox, read vs resolved semantics (atomic units below) |
+| 13 | implementing | Task claims, eligibility, priority and concurrency limits (atomic units below) |
 | 14 | pending | Interrupted scheduler/run recovery without duplicate launches |
 | 15 | pending | Owned worktrees and isolated resource leases |
 | 16 | pending | Harness process/event/result/continuation contracts |
@@ -268,7 +268,7 @@ Split persistence semantics from transport and CLI wiring so each unit can be im
 | ID | State | Atomic outcome |
 |---|---|---|
 | 12a | accepted | Durable local inbox records, independent read acknowledgement and resolution |
-| 12b | implementing | Typed inbox transport and explicit human/JSON CLI commands |
+| 12b | accepted | Typed inbox transport and explicit human/JSON CLI commands |
 
 ### Task 12a
 
@@ -295,3 +295,37 @@ Acceptance: expose all five accepted local inbox operations through typed daemon
 Provide explicit project/repository scope following the current CLI conventions. Creation accepts kind, immutable message, provenance, optional task, action hint and exact artifact-version references. Get/list remain read-only; list supports unread/unresolved filters and bounded cursor pagination. Read requires an entry identity, expected revision and actor. Resolve additionally requires an explicit acknowledged/dismissed disposition and optional note. Resolution does not imply read acknowledgement, task transition, execution, approval or fulfillment of a suggested action. Preserve existing stable human/JSON output and exit-code conventions, terminal escaping, cancellation and output-failure behavior. Help and malformed argument handling must work without a running daemon. Document syntax, pagination, no-op behavior and uncertain-write recovery.
 
 Use TDD to exercise typed protocol, malformed and mismatched replies, real instrumented CLI subprocesses, independent read/resolution persistence across daemon reopen, concurrency/stale revisions, no-op history, filters/cursors, project isolation, pinned evidence and unchanged workflow authorization. Add an independent inbox CLI smoke while preserving all 14 previous targets and the real bbolt/synthetic harness/synthetic SCM foundation. Every formal validation uses the full host Docker/Make gate, exact 100% coverage of all production Go including main, race, vet, formatting and gosec. Preserve full RED and frozen exact GREEN evidence. No scheduler, harness execution, native sessions, TUI, reports, Todoist transport or automatic workflow action in this unit.
+
+- Sol candidate `6779cd2e3bdd673062c0de5262d222d9990c1759`: typed daemon operations and human/JSON `inbox create|get|list|read|resolve`, with local metadata for every backend, shared record invariants, request-bound replies, independent receipts, scoped pagination and uncertain-write handling. The list-only 8 MiB reply allowance covers the measured maximal 8,009,975-byte page; other frame limits remain unchanged. Full RED `b6ec2d1f` reproduced new operation failures while all 14 inherited smokes passed. Frozen GREEN passed 4,226/4,226 statements in 3,146 blocks across 47 production files, all 15 smokes, race/vet/build/format/gosec with inherited G304 only. Raw-profile and source inventories reconciled; both Darwin cross-builds and additional output/cancellation/frame-boundary probes passed. Evidence: task-12b `artifacts/validation/12b/build/report.md`. Fresh Astra review requested.
+
+- Astra review 1 FINDINGS at `6779cd2`: the client accepts an underfilled filtered continuation whose ID interval cannot contain the required 100 examined rows. The first-page all-zero boundary and supplied exclusive cursors reproduce through both typed client and real CLI; valid initial/exclusive boundaries and full small pages pass. Full reviewer and coordinator gates still passed 4,226/4,226 statements, all 15 smokes and security checks. Separate real-bbolt and uncertain-create/reopen controls, exact frame boundaries and both Darwin cross-builds passed. Evidence: review-12c `artifacts/validation/12b/review1/review.md`; task-12b `artifacts/validation/12b/coordinator/validate.log`. A separate Sol correction is required before another Astra review.
+
+- Sol fix 1 `1d952e9418c4c85d3fe761627856bf79a2a44da1`: validates the finite ID interval of underfilled filtered continuations with exact arithmetic, including inclusive initial scans, exclusive supplied cursors, rollover and maximum-ID boundaries. The unchanged typed and real CLI reproductions now reject impossible pages; real-bbolt, frame and uncertain-create controls pass. Tests-only RED `ef080c9` failed the intended regressions with all 15 smokes passing. Frozen GREEN passed 4,233/4,233 statements in 3,150 blocks across 47 files, all 15 smokes, race/vet/gosec and both Darwin cross-builds. Raw profiles and inventories reconcile. An initial audit's quiet-recipe log assumption was corrected with both attempts retained. Evidence: task-12b `artifacts/validation/12b/fix1/report.md`. Fresh Astra review 2 requested.
+
+- Astra review 2 PASS at `1d952e9418c4c85d3fe761627856bf79a2a44da1`: all unchanged reproductions and adjacent controls passed; an independent byte-wise oracle agreed on 25,971 pagination cases including every byte-carry boundary. Full reviewer and coordinator gates passed 4,233/4,233 statements across 47 production sources, all 15 smokes and gosec with inherited G304 only. Fresh raw-profile reconstruction and source inventories agreed, and both Darwin architectures cross-built. Native execution remains Task 44. Evidence: review-12d `artifacts/validation/12b/review2/review.md`; task-12b `artifacts/validation/12b/coordinator-fix1/validate.log`. The exact reviewed SHA was fast-forward integrated before Task 13.
+
+## Task 13
+
+Split explicit project execution control from durable capacity reservations and eligible-task selection. No subtask launches a harness process; process execution belongs to Task 16.
+
+| ID | State | Atomic outcome |
+|---|---|---|
+| 13a | implementing | Persisted project enable/pause control with typed daemon API and human/JSON CLI |
+| 13b | pending | Durable execution claims and atomic task/project/global capacity accounting |
+| 13c | pending | Eligibility, dependency and release checks, deterministic priority selection and admission wiring |
+
+### Task 13a
+
+Acceptance: add local, project-scoped execution control under the existing sole database owner, independent of tracking vendor configuration. A registered project with no execution-control record is paused by default. Querying that default is read-only. Enabling requires an explicit operation; project creation, daemon startup and future init must not enable execution implicitly. Do not add this local control to the vendor tracking interface.
+
+Expose typed get/enable/pause operations and a coherent `shipit project execution get|enable|pause` command group using the existing project/repository scope conventions and human/JSON output. Mutations require an expected revision and an explicit actor audit label. The implicit default has revision zero and no fabricated timestamp or actor. The first effective change creates revision one; subsequent changes increment once. A request for the current state at the current revision is a no-op that preserves the last effective actor/time and emits no event, including a pause of the implicit default. Check the expected revision before deciding a no-op. Bound and validate actor text consistently with inbox actors. Use UTC timestamps, preserve monotonic recorded time under a backward clock, and reject invalid or lossy stored times and revision overflow.
+
+Persist each effective control change and its audit event atomically. Reject absent projects, wrong scope, conflicting concurrent writes and malformed stored records without rewriting damaged data. Use small explicit interfaces and shared validation where appropriate. Control must remain usable with an offline vendor configuration. A pause prevents future admissions; it does not represent cancellation or completion of a run. This unit records the control only: no task phase/status/approval changes, claim creation, scheduling, process launch, native session, TUI or remote write.
+
+Apply strict request and reply schemas and request-bound validation, preserving same-revision no-op and next-revision mutation semantics. Keep malformed or lost mutation results uncertain and make one attempt. Help and argument errors work without a daemon; require an explicit nonnegative revision, including zero for the initial state. Retain terminal escaping, stable exit codes and output/cancellation handling. Document the default, CAS, no-op, pause and recovery semantics and the fact that enabling alone does not yet launch work in this implementation stage.
+
+Use TDD for default read-only behavior, enable/pause/replay/stale revisions, independent project scope, real-store reopen, contention, atomic audit history, malformed records and replies, clock faults, offline backend use, real CLI output and unchanged task authority. Add an independent execution-control smoke while preserving all 15 existing targets and the foundation's real bbolt/synthetic harness/synthetic SCM fixture. Every formal validation uses the full host Docker/Make gate with exact 100% coverage of all production Go including main, race, format, vet and gosec. Preserve full RED, frozen exact GREEN, raw profiles, platform inventories and review evidence.
+
+### Tasks 13b and 13c
+
+Make acceptance concrete against the accepted execution-control API before implementation. Claims must be durable, uniquely identified and transactionally bounded, with one active execution per task, project defaults of 20 and optional global limits from configuration. Waiting states consume no execution slot. Keep task concurrency distinct from nested harness capacity and reserve recovery behavior for Task 14. Selection must honor explicit enablement, stop/wait/failure state, dependency readiness and exact human release, and order eligible work by priority then creation time with deterministic ties. Unknown delivery or authorization evidence must never become eligibility. Wire the existing local metadata without launching processes or fabricating delivery/approval records.
