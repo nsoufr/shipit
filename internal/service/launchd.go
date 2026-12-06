@@ -166,19 +166,15 @@ func (m launchdManager) lifecycle(ctx context.Context, result Result, before lau
 	var command []string
 	switch result.Action {
 	case "status":
-		return m.status(ctx, result, before, agent)
+		result, _, err := m.status(ctx, result, before, agent)
+		return result, err
 	case "start":
 		if before.pid == 0 {
 			command = []string{"kickstart", target}
 		}
 	case "stop":
-		if before.pid == 0 {
-			var err error
-			result.Status, err = before.inactiveStatus()
-			return result, err
-		}
-		observed, err := m.status(ctx, result, before, agent)
-		if err != nil && !errors.Is(err, ErrPending) {
+		observed, latest, err := m.status(ctx, result, before, agent)
+		if latest.pid == 0 || latest.pid != before.pid || err != nil && !errors.Is(err, ErrPending) {
 			return observed, err
 		}
 		command = []string{"kill", "SIGTERM", target}
@@ -199,7 +195,7 @@ func (m launchdManager) lifecycle(ctx context.Context, result Result, before lau
 		return result, errors.Join(changeErr, err)
 	}
 	if changeErr != nil {
-		result, err = m.status(ctx, result, after, agent)
+		result, _, err = m.status(ctx, result, after, agent)
 		confirmationErr := afterChange(err)
 		if errors.Is(confirmationErr, ErrUncertain) {
 			return result, confirmationErr
@@ -209,36 +205,42 @@ func (m launchdManager) lifecycle(ctx context.Context, result Result, before lau
 	return m.wait(ctx, result, after, agent, true, launchdReadinessTimeout)
 }
 
-func (m launchdManager) status(ctx context.Context, result Result, job launchdJob, agent launchAgent) (Result, error) {
+// status also returns the latest manager observation, which can invalidate a
+// socket proof and prevent a stop from signaling a changed or exited process.
+func (m launchdManager) status(ctx context.Context, result Result, job launchdJob, agent launchAgent) (Result, launchdJob, error) {
 	if job.pid == 0 {
 		var err error
 		result.Status, err = job.inactiveStatus()
-		return result, err
+		return result, job, err
 	}
 
 	proof, err := (daemon.Client{RuntimeDir: agent.runtimeDir}).ServiceIdentity(ctx)
 	switch {
 	case ctx.Err() != nil:
-		return result, ctx.Err()
+		return result, job, ctx.Err()
 	case errors.Is(err, daemon.ErrUnavailable):
 		result.Status = "pending"
-		return result, ErrPending
+		return result, job, ErrPending
 	case err != nil || proof.PID != job.pid || proof.ID != agent.identity:
-		return result, ErrConflict
+		return result, job, ErrConflict
 	}
 	confirm, err := m.observe(ctx, agent)
 	if err != nil {
-		return result, err
+		return result, job, err
 	}
 	if err := launchdRegistration(&result, confirm); err != nil {
-		return result, err
+		return result, confirm, err
+	}
+	if confirm.pid == 0 {
+		result.Status, err = confirm.inactiveStatus()
+		return result, confirm, err
 	}
 	if confirm.pid != job.pid {
 		result.Status = "pending"
-		return result, ErrPending
+		return result, confirm, ErrPending
 	}
 	result.Status = "running"
-	return result, nil
+	return result, confirm, nil
 }
 
 func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob, agent launchAgent, dispatched bool, limit time.Duration) (Result, error) {
@@ -256,7 +258,7 @@ func (m launchdManager) wait(ctx context.Context, result Result, job launchdJob,
 			}
 			result.Status = "pending"
 		} else {
-			result, err = m.status(wait, result, job, agent)
+			result, _, err = m.status(wait, result, job, agent)
 			if wait.Err() != nil {
 				return launchdWaitInterrupted(ctx, result, dispatched)
 			}

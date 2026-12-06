@@ -578,6 +578,9 @@ func TestLaunchdCLIReportsUnavailableAndMalformedState(t *testing.T) {
 		{"jobs query rejected", "list all", "", "service_manager_unavailable", "unavailable", 3, 1},
 		{"target query oversized", "list", strings.Repeat("x", 32<<10+1), "service_manager_output", "", 1, 0},
 		{"malformed jobs", "list all", "unexpected output\n", "service_manager_output", "", 1, 0},
+		{"empty label", "list all", macListing + "-\t0 com.example.job\t\n", "service_manager_output", "", 1, 0},
+		{"duplicate unrelated label", "list all", macListing + "123\t-\tcom.example.unrelated\n", "service_manager_output", "", 1, 0},
+		{"impossible unrelated exit", "list all", macListing + "-\t256\tcom.example.history\n", "service_manager_output", "", 1, 0},
 		{"manager changed during lookup", "list all", macListing + "-\t0\t" + macLabel + "\n", "service_manager_command", "", 1, 0},
 		{"output overflow", "manageruid", strings.Repeat("x", 32<<10+1), "service_manager_output", "", 1, 0},
 	} {
@@ -719,6 +722,7 @@ func TestLaunchdCLIBoundedListingFallback(t *testing.T) {
 	m := newLaunchctlFixture(t)
 	var large strings.Builder
 	large.WriteString(macListing)
+	large.WriteString("-\t255\tcom.example.Daily Archive\n-\t-31\tcom.example.history\n")
 	for i := 0; i < 1200; i++ {
 		fmt.Fprintf(&large, "-\t0\tcom.example.unrelated.application.%d\n", i)
 	}
@@ -855,7 +859,11 @@ func TestLaunchdCLIReobservesAfterLiveIdentity(t *testing.T) {
 		reply        func(http.ResponseWriter)
 	}{
 		{"service_pending", "pending", func(w http.ResponseWriter) {
-			fmt.Fprint(w, legacyLaunchctlJob(m.args, 0, 0))
+			replacementPID := 2
+			if m.job.cmd.Process.Pid == replacementPID {
+				replacementPID++
+			}
+			fmt.Fprint(w, legacyLaunchctlJob(m.args, replacementPID, 0))
 		}},
 		{"service_manager_output", "", func(w http.ResponseWriter) {
 			fmt.Fprintln(w, "unexpected legacy job format")
@@ -877,6 +885,103 @@ func TestLaunchdCLIReobservesAfterLiveIdentity(t *testing.T) {
 	}
 	m.respond(nil)
 	launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+}
+
+func TestLaunchdCLIReportsFreshObservation(t *testing.T) {
+	for _, tc := range []struct {
+		action, name, code, status string
+		signal                     syscall.Signal
+		lastExit                   int
+	}{
+		{"stop", "clean shutdown", "", "stopped", syscall.SIGTERM, 0},
+		{"stop", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9},
+		{"stop", "changed PID", "service_pending", "pending", 0, 0},
+		{"status", "clean shutdown", "", "stopped", syscall.SIGTERM, 0},
+		{"status", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9},
+		{"start", "failed exit", "service_failed", "failed", syscall.SIGKILL, 9},
+	} {
+		t.Run(tc.action+"/"+tc.name, func(t *testing.T) {
+			m := newLaunchctlFixture(t)
+			launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+			launchdResult(t, m.call(t.Context(), "start"), "start", "running", "present")
+			observations := 0
+			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+				if args[0] == "kill" {
+					exitLaunchctl(w, 3)
+					return true
+				}
+				if !slices.Equal(args, []string{"list", macLabel}) {
+					return false
+				}
+				observations++
+				if tc.action == "start" && observations > 2 {
+					fmt.Fprintln(w, "manager observation unavailable after confirmed exit")
+					return true
+				}
+				if observations != 2 {
+					return false
+				}
+				if tc.signal == 0 {
+					replacement := 2
+					if m.job.cmd.Process.Pid == replacement {
+						replacement++
+					}
+					fmt.Fprint(w, legacyLaunchctlJob(m.args, replacement, 0))
+					return true
+				}
+				// The real daemon exits after the socket proof, while the
+				// second manager subprocess is serving the observation.
+				if err := m.job.cmd.Process.Signal(tc.signal); err != nil {
+					t.Errorf("concurrent daemon shutdown: %v", err)
+					return false
+				}
+				select {
+				case err := <-m.job.done:
+					m.job = nil
+					m.lastExit = tc.lastExit
+					if (err != nil) != (tc.lastExit != 0) {
+						t.Errorf("concurrent daemon exit: %v", err)
+					}
+				case <-time.After(4 * time.Second):
+					t.Error("concurrent daemon exit did not complete")
+				}
+				return false
+			})
+			got := m.call(t.Context(), tc.action)
+			if calls := m.count("kill"); calls != 0 {
+				t.Errorf("fresh observation still signaled job %d times: %+v", calls, got)
+			}
+			if calls := m.count("kickstart"); calls != 1 {
+				t.Errorf("fresh observation restarted the job: %d requests including setup", calls)
+			}
+			if tc.code == "" {
+				launchdResult(t, got, tc.action, tc.status, "present")
+			} else {
+				launchdError(t, got, 1, tc.code, tc.status, "present")
+			}
+			m.respond(nil)
+			if tc.signal == 0 {
+				launchdResult(t, m.call(t.Context(), "status"), "status", "running", "present")
+				launchdResult(t, m.call(t.Context(), "stop"), "stop", "stopped", "present")
+			}
+		})
+	}
+}
+
+func TestLaunchdCLIRejectsImpossibleWaitStatusBeforeStart(t *testing.T) {
+	m := newLaunchctlFixture(t)
+	launchdResult(t, m.call(t.Context(), "install"), "install", "installed", "published")
+	m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
+		if !slices.Equal(args, []string{"list", macLabel}) {
+			return false
+		}
+		fmt.Fprint(w, legacyLaunchctlJob(m.args, 0, 65536))
+		return true
+	})
+	launchdError(t, m.call(t.Context(), "start"), 1, "service_manager_output", "", "present")
+	if m.count("kickstart") != 0 {
+		t.Fatal("impossible wait status authorized kickstart")
+	}
 }
 
 func TestLaunchdCLIWaitsForStopConfirmation(t *testing.T) {

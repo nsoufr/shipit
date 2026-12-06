@@ -14,6 +14,7 @@ import (
 const (
 	// The limit is exclusive in XNU's BSD PID allocator.
 	macPIDLimit         = 99999
+	macSignalLimit      = 32 // __DARWIN_NSIG includes signal zero.
 	launchdListingLimit = 256 << 10
 )
 
@@ -97,31 +98,28 @@ func (m launchdManager) change(ctx context.Context, args ...string) (bool, error
 }
 
 func absentFromLaunchd(out string) error {
-	if !utf8.ValidString(out) {
+	// The legacy writer emits exactly three tab-delimited columns. Label
+	// bytes, including ordinary spaces, are part of the job's identity.
+	lines, ok := strings.CutPrefix(out, "PID\tStatus\tLabel\n")
+	if !ok || !utf8.ValidString(lines) {
 		return ErrManagerOutput
 	}
-	header, lines, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
-	if !slices.Equal(strings.Fields(header), []string{"PID", "Status", "Label"}) {
-		return ErrManagerOutput
-	}
-	found := false
-	for line := range strings.SplitSeq(lines, "\n") {
-		if lines == "" {
-			break
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[0] != "-" && !validLaunchdPID(fields[0]) ||
-			fields[1] != "-" && !validLaunchdNumber(fields[1]) || strings.ContainsFunc(fields[2], asciiControl) {
+	labels := make(map[string]struct{})
+	for lines != "" {
+		line, rest, complete := strings.Cut(lines, "\n")
+		pid, columns, _ := strings.Cut(line, "\t")
+		status, label, ok := strings.Cut(columns, "\t")
+		if !complete || !ok || label == "" || strings.ContainsFunc(label, asciiControl) ||
+			pid != "-" && !validLaunchdPID(pid) || !validLaunchdListStatus(status) {
 			return ErrManagerOutput
 		}
-		if fields[2] == launchdLabel {
-			if found {
-				return ErrManagerOutput
-			}
-			found = true
+		if _, duplicate := labels[label]; duplicate {
+			return ErrManagerOutput
 		}
+		labels[label] = struct{}{}
+		lines = rest
 	}
-	if found {
+	if _, found := labels[launchdLabel]; found {
 		return ErrManagerCommand
 	}
 	return nil
@@ -188,8 +186,14 @@ func parseLaunchdJob(out string, agent launchAgent) (launchdJob, error) {
 			if !strings.HasSuffix(val, ";") || !validLaunchdPID(strings.TrimSuffix(val, ";")) {
 				return launchdJob{}, ErrManagerOutput
 			}
-		case `"LastExitStatus"`, `"TimeOut"`:
-			if !strings.HasSuffix(val, ";") || !validLaunchdNumber(strings.TrimSuffix(val, ";")) {
+		case `"LastExitStatus"`:
+			status, end := strings.CutSuffix(val, ";")
+			if !end || !validLaunchdWaitStatus(status) {
+				return launchdJob{}, ErrManagerOutput
+			}
+		case `"TimeOut"`:
+			timeout, end := strings.CutSuffix(val, ";")
+			if _, valid := parseLaunchdNumber(timeout); !end || !valid {
 				return launchdJob{}, ErrManagerOutput
 			}
 		case `"EnableTransactions"`, `"OnDemand"`:
@@ -224,7 +228,32 @@ func validLaunchdPID(value string) bool {
 	return err == nil && pid > 1 && pid < macPIDLimit && strconv.Itoa(pid) == value
 }
 
-func validLaunchdNumber(value string) bool {
+func parseLaunchdNumber(value string) (int64, bool) {
 	n, err := strconv.ParseInt(value, 10, 32)
-	return err == nil && strconv.FormatInt(n, 10) == value
+	return n, err == nil && strconv.FormatInt(n, 10) == value
+}
+
+func validLaunchdListStatus(value string) bool {
+	// Apple's legacy formatter uses "-" for missing status and "???" when
+	// the raw status does not decode to an exit or terminating signal.
+	if value == "-" || value == "???" {
+		return true
+	}
+	n, ok := parseLaunchdNumber(value)
+	return ok && n > -macSignalLimit && n <= 255
+}
+
+func validLaunchdWaitStatus(value string) bool {
+	// XNU wait4 returns the low 16 bits. The second byte is the exit code
+	// for a normal exit. A signal exit has no exit code, with the signal
+	// in the low seven bits and the core dump flag in bit seven.
+	n, ok := parseLaunchdNumber(value)
+	if !ok || n < 0 || n > 0xffff {
+		return false
+	}
+	if n&0xff == 0 {
+		return true
+	}
+	signal := n & 0x7f
+	return n>>8 == 0 && signal > 0 && signal < macSignalLimit
 }

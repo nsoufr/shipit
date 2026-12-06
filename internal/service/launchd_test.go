@@ -127,6 +127,15 @@ func TestLaunchdObservationRejectsInconsistentOutput(t *testing.T) {
 		{"invalid PID", header + key("PID", "1") + tail, ErrManagerOutput},
 		{"oversized PID", header + key("PID", "99999") + tail, ErrManagerOutput},
 		{"invalid wait status", strings.Replace(ready, " = 0;", " = text;", 1), ErrManagerOutput},
+		{"negative wait status", strings.Replace(ready, " = 0;", " = -1;", 1), ErrManagerOutput},
+		{"upper bits in wait status", strings.Replace(ready, " = 0;", " = 65536;", 1), ErrManagerOutput},
+		{"out of range signal", strings.Replace(ready, " = 0;", " = 32;", 1), ErrManagerOutput},
+		{"stop or continue event", strings.Replace(ready, " = 0;", " = 4991;", 1), ErrManagerOutput},
+		{"core bit without signal", strings.Replace(ready, " = 0;", " = 128;", 1), ErrManagerOutput},
+		{"mixed exit and signal", strings.Replace(ready, " = 0;", " = 271;", 1), ErrManagerOutput},
+		{"unterminated wait status", strings.Replace(ready, " = 0;", " = 0", 1), ErrManagerOutput},
+		{"noncanonical wait status", strings.Replace(ready, " = 0;", " = 00;", 1), ErrManagerOutput},
+		{"invalid timeout", strings.Replace(ready, " = 30;", " = 2147483648;", 1), ErrManagerOutput},
 		{"invalid boolean", header + key("OnDemand", "1") + tail, ErrManagerOutput},
 		{"foreign activation", header + key("OnDemand", "false") + tail, ErrConflict},
 		{"unexpected key", header + key("EnvironmentVariables", `"secret"`) + tail, ErrManagerOutput},
@@ -147,9 +156,20 @@ func TestLaunchdObservationRejectsInconsistentOutput(t *testing.T) {
 	}
 	_, err = parseLaunchdJob(ready, launchAgent{})
 	assertError(t, err, ErrConflict)
-	job, err = parseLaunchdJob(strings.Replace(header+tail, " = 0;", " = 256;", 1), agent)
-	if err != nil || !job.registered || !job.failed || job.pid != 0 {
-		t.Fatalf("failed job not established: %+v, %v", job, err)
+	for _, status := range []string{"0", "256", "65280", "1", "15", "31", "139"} {
+		for _, pid := range []int{0, 12345} {
+			raw := header
+			if pid != 0 {
+				raw += key("PID", "12345")
+			}
+			raw = strings.Replace(raw, key("LastExitStatus", "0"), key("LastExitStatus", status), 1)
+			raw = strings.Replace(raw, key("TimeOut", "30"), key("TimeOut", "300"), 1)
+			job, err = parseLaunchdJob(raw+tail, agent)
+			want := launchdJob{registered: true, pid: pid, failed: pid == 0 && status != "0"}
+			if err != nil || job != want {
+				t.Fatalf("PID %d raw wait status %s: %+v, %v, want %+v", pid, status, job, err, want)
+			}
+		}
 	}
 }
 
@@ -162,15 +182,32 @@ func TestLaunchdAbsenceRequiresCompleteListing(t *testing.T) {
 	}{
 		{header, nil},
 		{header + "984\t-\tcom.example.other\n", nil},
+		{header + "-\t-\tcom.example.dormant\n", nil},
+		{header + "-\t???\tcom.example.unknown\n", nil},
+		{header + "-\t255\tcom.example.Daily Archive\n-\t-31\tcom.example.history\n", nil},
+		{header + "-\t0\t" + launchdLabel + " \n-\t0\t " + launchdLabel + "\n", nil},
+		{header + "-\t0\tприложение\u00a0\n-\t0\tприложение\n", nil},
 		{header + "1\t0\tcom.example.other\n", ErrManagerOutput},
 		{header + "bad row\n", ErrManagerOutput},
 		{header + "\xff", ErrManagerOutput},
 		{header + owned, ErrManagerCommand},
 		{header + owned + owned, ErrManagerOutput},
+		{header + owned + "123\t-\tother\n-\t0\tother\n", ErrManagerOutput},
 		{header + "-\tinvalid\tcom.example.other\n", ErrManagerOutput},
+		{"PID Status Label\n", ErrManagerOutput},
+		{header + "- 0 com.example.other\n", ErrManagerOutput},
+		{header + "-\t0 other\t\n", ErrManagerOutput},
+		{header + "-\t0\t\n", ErrManagerOutput},
+		{header + "-\t0\textra\tcolumn\n", ErrManagerOutput},
+		{header + "-\t0\tcom.example.other\r\n", ErrManagerOutput},
+		{header + "-\t0\tcom.example.other", ErrManagerOutput},
+		{header + "\n", ErrManagerOutput},
+		{header + "-\t256\tcom.example.other\n", ErrManagerOutput},
+		{header + "-\t-32\tcom.example.other\n", ErrManagerOutput},
+		{header + "-\t-0\tcom.example.other\n", ErrManagerOutput},
 	} {
 		if err := absentFromLaunchd(tc.listing); !errors.Is(err, tc.want) {
-			t.Fatalf("listing %q: %v, want %v", tc.listing, err, tc.want)
+			t.Errorf("listing %q: %v, want %v", tc.listing, err, tc.want)
 		}
 	}
 }

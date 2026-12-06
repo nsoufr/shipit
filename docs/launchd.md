@@ -48,15 +48,18 @@ socket alone cannot establish readiness.
 
 `stop` asks launchd to send SIGTERM to the owned job and waits for it to
 leave the running state. Shipit checks any reachable socket identity before
-sending the signal. The stop preserves the plist and registration. A
-stopped agent can be started again. The daemon handles SIGTERM by closing
-its socket and database. A failed exit remains a failure. Service lifecycle
-leaves project execution and backlog unchanged.
+sending the signal. If a fresh observation already shows an exited job,
+stop reports that exit without signaling. A changed live PID during socket
+identity confirmation leaves stop pending. The stop preserves the plist
+and registration. A stopped agent can be started again. The daemon handles
+SIGTERM by closing its socket and database. A failed exit remains a failure.
+Service lifecycle leaves project execution and backlog unchanged.
 
 `status` reports a missing installation, a published but unregistered
 definition, a registered dormant agent, pending readiness, a confirmed
-running daemon, or an observed failure. Conflicting registrations and
-unsupported or unreachable managers are errors.
+running daemon, or an observed failure. A fresh manager observation of an
+exited job supersedes its earlier socket proof. Conflicting registrations
+and unsupported or unreachable managers are errors.
 
 ## Observation and bounds
 
@@ -65,9 +68,12 @@ single-job format. It checks the label, Aqua restriction, executable and
 complete argument vector against the owned plist. It validates the job
 fields it accepts and fails closed if the form changes. A rejected targeted
 query requires a complete valid `launchctl list` table before Shipit
-reports absence. Job exit status is observed through the legacy listing
-contract. A running PID is checked against the daemon socket. The adapter
-does not parse `print`, `print-disabled` or localized diagnostics.
+reports absence. This table has tab-delimited fields and unique literal job
+labels. Its status field contains an exit code, a negated signal number, or a
+legacy placeholder (`-` or `???`). The single-job response carries a Darwin
+wait status. An earlier exit is history while a PID is present. A running
+PID is checked against the daemon socket. The adapter does not parse
+`print`, `print-disabled` or localized diagnostics.
 
 The process reports its own PID and a deterministic identity derived
 from the saved arguments and plist path. The identity is public. The
@@ -96,4 +102,7 @@ Task 44.
 [Apple Terminal User Guide](https://support.apple.com/guide/terminal/script-management-with-launchd-apdc6c1077b-5d5d-4d35-9c19-60f2397b2369/2.15/mac) ·
 [Apple Developer Guide to Launch Agents](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) ·
 [macOS launchctl(1)](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=macOS+26.7&query=launchctl&sektion=1) ·
-[macOS launchd.plist(5)](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=macOS+26.7&query=launchd.plist&sektion=5)
+[macOS launchd.plist(5)](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=macOS+26.7&query=launchd.plist&sektion=5) ·
+[Apple legacy launchctl formatter](https://github.com/apple-oss-distributions/launchd/blob/main/support/launchctl.c#L2731-L2776) ·
+[XNU wait status](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/wait.h#L109-L149) ·
+[XNU signal numbers](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/signal.h#L75-L132)
