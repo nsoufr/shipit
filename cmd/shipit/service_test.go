@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -43,14 +44,20 @@ func syntheticSystemctl(endpoint string) int {
 		return 125
 	}
 	defer resp.Body.Close()
-	if resp.Header.Get("X-Terminate-Process") == "yes" {
+	terminate := resp.Header.Get("X-Terminate-Process") == "yes"
+	if terminate {
+		// The CLI may close its bounded output pipe before this fixture signals.
+		signal.Ignore(syscall.SIGPIPE)
+	}
+	_, copyErr := io.Copy(os.Stdout, resp.Body)
+	if terminate {
 		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 			return 125
 		}
 		time.Sleep(time.Second)
 		return 125
 	}
-	if _, err := io.Copy(os.Stdout, resp.Body); err != nil {
+	if copyErr != nil {
 		return 125
 	}
 	code, err := strconv.Atoi(resp.Header.Get("X-Exit-Code"))
@@ -659,6 +666,41 @@ func TestServiceInterruptedMutation(t *testing.T) {
 	}
 }
 
+func TestServiceRejectsPIDOneBeforeDispatch(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	m := newManagerFixture(t)
+	assertServiceResult(t, m.call(t, "install"), "install", "installed")
+	m.mu.Lock()
+	m.seen = nil
+	m.mu.Unlock()
+	m.onCommand(func(w http.ResponseWriter, args []string) bool {
+		if args[0] != "show" {
+			t.Errorf("unexpected manager mutation: %v", args)
+			return true
+		}
+		fmt.Fprint(w, strings.NewReplacer(
+			"ActiveState=inactive", "ActiveState=active",
+			"SubState=dead", "SubState=running",
+			"MainPID=0", "MainPID=1",
+		).Replace(m.properties()))
+		return true
+	})
+	for _, action := range []string{"status", "start", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			got := m.call(t, action)
+			jsonError(t, got, 1, "service_manager_output")
+			serviceDetail(t, got, "", "present")
+		})
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !slices.Equal(m.seen, []string{"show", "show", "show"}) {
+		t.Fatalf("expected one preflight query per action, got %v", m.seen)
+	}
+}
+
 func TestServiceTerminatedSystemctl(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		return
@@ -675,58 +717,72 @@ func TestServiceTerminatedSystemctl(t *testing.T) {
 		{"reload confirmation", "install", "daemon-reload", "confirmation", "published", "service_uncertain", 7, []string{"show", "daemon-reload", "show"}},
 		{"preflight version probe", "start", "start", "preflight version", "present", "service_manager_command", 1, []string{"show", "show"}},
 		{"confirmation version probe", "start", "start", "confirmation version", "present", "service_uncertain", 7, []string{"show", "start", "show", "show"}},
+		{"stop confirmation version probe", "stop", "stop", "confirmation version", "present", "service_uncertain", 7, []string{"show", "stop", "show", "show"}},
+		{"reload confirmation version probe", "install", "daemon-reload", "confirmation version", "published", "service_uncertain", 7, []string{"show", "daemon-reload", "show", "show"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newManagerFixture(t)
-			if tc.action != "install" {
-				assertServiceResult(t, m.call(t, "install"), "install", "installed")
-			}
-			m.mu.Lock()
-			m.seen = nil
-			m.mu.Unlock()
-			dispatched := false
-			m.onCommand(func(w http.ResponseWriter, args []string) bool {
-				if args[0] == tc.mutation {
-					dispatched = true
-					if tc.terminated == tc.mutation {
-						w.Header().Set("X-Terminate-Process", "yes")
+		for _, output := range []string{"no output", "oversized output"} {
+			t.Run(tc.name+"/"+output, func(t *testing.T) {
+				m := newManagerFixture(t)
+				if tc.action != "install" {
+					assertServiceResult(t, m.call(t, "install"), "install", "installed")
+				}
+				m.mu.Lock()
+				m.seen = nil
+				m.mu.Unlock()
+				dispatched := false
+				const diagnostic = "synthetic-manager-output"
+				terminate := func(w http.ResponseWriter) {
+					w.Header().Set("X-Terminate-Process", "yes")
+					if output == "oversized output" {
+						fmt.Fprint(w, strings.Repeat(diagnostic, 2048))
+					}
+				}
+				m.onCommand(func(w http.ResponseWriter, args []string) bool {
+					if args[0] == tc.mutation {
+						dispatched = true
+						if tc.terminated == tc.mutation {
+							terminate(w)
+						}
+						return true
+					}
+					phase := "preflight"
+					if dispatched {
+						phase = "confirmation"
+					}
+					switch tc.terminated {
+					case phase:
+						terminate(w)
+					case phase + " version":
+						if len(args) == 2 && args[1] == "--property=Version" {
+							terminate(w)
+						} else {
+							w.Header().Set("X-Exit-Code", "1")
+						}
+					default:
+						props := m.properties()
+						if tc.action == "stop" {
+							props = strings.NewReplacer("ActiveState=inactive", "ActiveState=active", "SubState=dead", "SubState=running", "MainPID=0", "MainPID=411").Replace(props)
+						}
+						fmt.Fprint(w, props)
 					}
 					return true
+				})
+				got := m.call(t, tc.action)
+				jsonError(t, got, tc.exit, tc.code)
+				serviceDetail(t, got, "", tc.unitFile)
+				if strings.Contains(got.out+got.errOut, diagnostic) {
+					t.Fatalf("raw manager diagnostics leaked: %#v", got)
 				}
-				phase := "preflight"
-				if dispatched {
-					phase = "confirmation"
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if !slices.Equal(m.seen, tc.wantCalls) {
+					t.Fatalf("manager calls %v, want %v", m.seen, tc.wantCalls)
 				}
-				switch tc.terminated {
-				case phase:
-					w.Header().Set("X-Terminate-Process", "yes")
-				case phase + " version":
-					if len(args) == 2 && args[1] == "--property=Version" {
-						w.Header().Set("X-Terminate-Process", "yes")
-					} else {
-						w.Header().Set("X-Exit-Code", "1")
-					}
-				default:
-					props := m.properties()
-					if tc.action == "stop" {
-						props = strings.NewReplacer("ActiveState=inactive", "ActiveState=active", "SubState=dead", "SubState=running", "MainPID=0", "MainPID=411").Replace(props)
-					}
-					fmt.Fprint(w, props)
+				if _, err := os.Stat(m.unitPath()); err != nil {
+					t.Fatalf("missing published unit: %v", err)
 				}
-				return true
 			})
-			got := m.call(t, tc.action)
-			jsonError(t, got, tc.exit, tc.code)
-			serviceDetail(t, got, "", tc.unitFile)
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			if !slices.Equal(m.seen, tc.wantCalls) {
-				t.Fatalf("manager calls %v, want %v", m.seen, tc.wantCalls)
-			}
-			if _, err := os.Stat(m.unitPath()); err != nil {
-				t.Fatalf("missing published unit: %v", err)
-			}
-		})
+		}
 	}
 }
 

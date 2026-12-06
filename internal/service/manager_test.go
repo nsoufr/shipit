@@ -92,6 +92,23 @@ func TestNotifyActivityConsistency(t *testing.T) {
 					t.Errorf("%s/%s: invalid=%v, got %v", pair.active, sub, wantMismatch, err)
 				}
 			}
+			for _, edge := range []struct {
+				pid   string
+				valid bool
+			}{
+				{"0", sub != "running"},
+				{"1", false},
+				{"2", group.pid != "0" || sub == "start" || sub == "start-post"},
+				{"4194303", group.pid != "0" || sub == "start" || sub == "start-post"},
+				{"4194304", false},
+			} {
+				for _, job := range []string{"", "19"} {
+					_, err := parseState(managerProperties(group.active, sub, edge.pid, job))
+					if edge.valid && err != nil || !edge.valid && !errors.Is(err, ErrManagerOutput) {
+						t.Errorf("%s/%s pid=%s job=%s: valid=%v, got %v", group.active, sub, edge.pid, job, edge.valid, err)
+					}
+				}
+			}
 		}
 	}
 	for _, tc := range []struct{ active, sub, pid string }{
@@ -115,7 +132,7 @@ func TestNotifyActivityConsistency(t *testing.T) {
 			}
 		}
 	}
-	for _, pid := range []string{"1", "4194303"} {
+	for _, pid := range []string{"2", "4194303"} {
 		state, err := parseState(managerProperties("active", "running", pid, ""))
 		must(t, err)
 		if status, err := state.status(); status != "running" || err != nil {
@@ -176,9 +193,28 @@ func TestManagerSubprocessBounds(t *testing.T) {
 	t.Run("oversized stdout and stderr", func(t *testing.T) {
 		for _, redirect := range []string{"", " >&2"} {
 			t.Run(fmt.Sprintf("redirect %q", redirect), func(t *testing.T) {
-				testSystemctl(t, "/usr/bin/head -c 32769 /dev/zero"+redirect)
-				_, err := m.observe(t.Context())
+				for _, exit := range []string{"0", "1"} {
+					testSystemctl(t, "if [ \"$5\" = '--property=Version' ]; then exit 9; fi\n"+
+						"/usr/bin/head -c 32769 /dev/zero"+redirect+"\nexit "+exit)
+					_, err := m.observe(t.Context())
+					assertError(t, err, ErrManagerOutput)
+					if commandTerminated(err) || errors.Is(err, ErrManagerCommand) {
+						t.Fatalf("ordinary overflow was treated as interruption: %v", err)
+					}
+				}
+			})
+		}
+	})
+	t.Run("oversized output and signal keep both causes", func(t *testing.T) {
+		for _, redirect := range []string{"", " >&2"} {
+			t.Run(fmt.Sprintf("redirect %q", redirect), func(t *testing.T) {
+				testSystemctl(t, "/usr/bin/head -c 32769 /dev/zero"+redirect+"\nkill -TERM $$")
+				out, dispatched, err := m.run(t.Context(), time.Second, showUnit)
+				if !dispatched || len(out) > outputLimit || !commandTerminated(err) {
+					t.Fatalf("dispatch=%v, output bytes=%d, error=%v", dispatched, len(out), err)
+				}
 				assertError(t, err, ErrManagerOutput)
+				assertError(t, err, ErrManagerCommand)
 			})
 		}
 	})
@@ -212,6 +248,8 @@ func TestManagerVersionProbe(t *testing.T) {
 		{"manager rejects query", "printf 'Version=252 (test)\\n'", ErrManagerCommand},
 		{"malformed output", "printf 'Version=252\\nUnexpected=payload\\n'", ErrManagerOutput},
 		{"oversized output", "/usr/bin/head -c 32769 /dev/zero", ErrManagerOutput},
+		{"oversized output with ordinary rejection", "/usr/bin/head -c 32769 /dev/zero; exit 1", ErrManagerOutput},
+		{"oversized output with interruption", "/usr/bin/head -c 32769 /dev/zero; kill -TERM $$", ErrManagerCommand},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testSystemctl(t, "if [ \"$5\" = '--property=Version' ]; then "+tc.probe+"; else exit 1; fi")

@@ -36,9 +36,10 @@ func renderUnit(paths DaemonPaths) ([]byte, error) {
 			return nil, ErrPath
 		}
 	}
-	// systemd checks the unquoted executable before accepting ExecStart.
-	// The service arguments support C escapes even for these characters.
-	if strings.ContainsAny(paths.Executable, "'\"\\*?[") || strings.ContainsFunc(paths.Executable, asciiControl) {
+	// Systemd 262 validates the decoded executable more strictly than arguments.
+	if strings.ContainsAny(paths.Executable, "'\"\\*?[") || strings.ContainsFunc(paths.Executable, func(r rune) bool {
+		return asciiControl(r) || unicodeNoncharacter(r)
+	}) {
 		return nil, ErrExecutable
 	}
 	body := []byte("[Unit]\nDescription=Shipit daemon\n\n" +
@@ -59,7 +60,7 @@ func unitWord(value string) string {
 	word.WriteByte('"')
 	start := 0
 	for offset, r := range value {
-		if r <= 0xffff || r&0xfffe != 0xfffe {
+		if r <= 0xffff || !unicodeNoncharacter(r) {
 			continue
 		}
 		// systemd rejects supplementary noncharacters in \U escapes. Its
@@ -76,6 +77,10 @@ func unitWord(value string) string {
 }
 
 func asciiControl(r rune) bool { return r < ' ' || r == 127 }
+
+func unicodeNoncharacter(r rune) bool {
+	return r >= 0xfdd0 && r <= 0xfdef || r&0xfffe == 0xfffe
+}
 
 func managedHeader(body []byte) []byte {
 	return fmt.Appendf(nil, "# Shipit managed unit v1 sha256=%x\n", sha256.Sum256(body))

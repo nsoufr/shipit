@@ -82,7 +82,12 @@ func (m manager) run(ctx context.Context, timeout time.Duration, op managerComma
 	}
 	err = cmd.Wait()
 	if stdout.overflow || stderr.overflow {
-		err = ErrManagerOutput
+		// Signal termination determines whether a dispatched operation is uncertain.
+		if commandTerminated(err) {
+			err = errors.Join(ErrManagerOutput, err)
+		} else {
+			err = ErrManagerOutput
+		}
 	}
 	return stdout.buffer.String(), true, managerError(ctx, call, err)
 }
@@ -181,7 +186,8 @@ func parseState(out string) (unitState, error) {
 	if values["Job"] != "" {
 		job, jobErr = strconv.ParseUint(values["Job"], 10, 32)
 	}
-	if values["Id"] != unitName || stale != "yes" && stale != "no" || pidErr != nil || pid >= linuxPIDLimit || jobErr != nil ||
+	// Systemd excludes PID 1 and uses zero when the service has no main PID.
+	if values["Id"] != unitName || stale != "yes" && stale != "no" || pidErr != nil || pid == 1 || pid >= linuxPIDLimit || jobErr != nil ||
 		values["SubState"] == "" || strings.ContainsFunc(values["SubState"], asciiControl) {
 		return unitState{}, ErrManagerOutput
 	}

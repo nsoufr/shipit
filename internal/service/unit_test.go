@@ -74,13 +74,13 @@ func TestRenderUnitPathRestrictions(t *testing.T) {
 
 func TestRenderSupplementaryNoncharacters(t *testing.T) {
 	paths := fixedPaths("/test")
-	paths.Executable += " \U0001fffe $%"
+	paths.Executable += " \U0001fffd $%"
 	paths.ConfigDir += "\U0001ffff\U0010fffe\U0010ffff\n"
 	paths.DataDir += "\ufdd0\ufdef\ufffe\uffff\U0001fffd"
 	paths.RuntimeDir += `\U0001fffe` + "\U0001fffe\"%n"
 	unit, err := renderUnit(paths)
 	must(t, err)
-	want := `ExecStart=":/test/shipit \xf0\x9f\xbf\xbe $%%" --config-dir "/test/config\xf0\x9f\xbf\xbf\xf4\x8f\xbf\xbe\xf4\x8f\xbf\xbf\n" --data-dir "/test/data\ufdd0\ufdef\ufffe\uffff\U0001fffd" --runtime-dir "/test/runtime\\U0001fffe\xf0\x9f\xbf\xbe\"%%n" daemon --systemd-notify`
+	want := `ExecStart=":/test/shipit \U0001fffd $%%" --config-dir "/test/config\xf0\x9f\xbf\xbf\xf4\x8f\xbf\xbe\xf4\x8f\xbf\xbf\n" --data-dir "/test/data\ufdd0\ufdef\ufffe\uffff\U0001fffd" --runtime-dir "/test/runtime\\U0001fffe\xf0\x9f\xbf\xbe\"%%n" daemon --systemd-notify`
 	for line := range strings.SplitSeq(string(unit), "\n") {
 		if strings.HasPrefix(line, "ExecStart=") {
 			if line != want {
@@ -90,6 +90,37 @@ func TestRenderSupplementaryNoncharacters(t *testing.T) {
 		}
 	}
 	t.Fatal("missing ExecStart")
+}
+
+func TestExecutableUnicodeNoncharacters(t *testing.T) {
+	paths := fixedPaths("/test")
+	for r := '\ufdd0'; r <= '\ufdef'; r++ {
+		bad := paths
+		bad.Executable += string(r)
+		_, err := renderUnit(bad)
+		if !errors.Is(err, ErrExecutable) {
+			t.Errorf("executable containing %U: want executable error, got %v", r, err)
+		}
+	}
+	for plane := rune(0); plane <= 16; plane++ {
+		for _, low := range []rune{0xfffe, 0xffff} {
+			r := plane<<16 | low
+			bad := paths
+			bad.Executable += string(r)
+			_, err := renderUnit(bad)
+			if !errors.Is(err, ErrExecutable) {
+				t.Errorf("executable containing %U: want executable error, got %v", r, err)
+			}
+		}
+		control := paths
+		control.Executable += string(plane<<16 | 0xfffd)
+		if _, err := renderUnit(control); err != nil {
+			t.Errorf("executable containing %U: %v", plane<<16|0xfffd, err)
+		}
+	}
+	paths.Executable += " \ufdcf\ufdf0\u0085\u00a0\u200b\ufeff ñ 漢字 🦊 %n ${LITERAL}"
+	_, err := renderUnit(paths)
+	must(t, err)
 }
 
 func TestPublishUnitExclusive(t *testing.T) {

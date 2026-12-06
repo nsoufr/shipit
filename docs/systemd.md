@@ -4,8 +4,9 @@ Shipit uses a running systemd user manager in the invoking user's session.
 It calls `systemctl` from an absolute search result in `PATH` with
 `--user --no-pager --no-ask-password` and fixed arguments. The implementation
 uses the structured `show` properties available in systemd 252 and the
-same interfaces documented in systemd 262. The systemd 252 unit parser and
-a synthetic user manager exercise this contract in isolated containers.
+same interfaces documented in systemd 262. The systemd 252 and 262 unit
+parsers and a synthetic user manager exercise this contract in isolated
+containers.
 Native user-manager execution remains a Task 44 requirement. See the
 [systemd 252 systemctl manual](https://www.freedesktop.org/software/systemd/man/252/systemctl.html)
 and [current systemctl manual](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html).
@@ -40,10 +41,10 @@ disables environment substitution. Double percent signs protect literal
 percent signs, and systemd's quoted C escapes preserve spaces, quotes,
 backslashes and control characters in arguments. Paths must be valid UTF-8
 and contain no NUL. Byte escapes preserve supplementary-plane Unicode
-noncharacters that systemd rejects in its `\U` form. Systemd imposes
-additional restrictions on the executable word. Install rejects executable
-paths with quotes, backslashes, ASCII control or glob characters before
-writing a unit.
+noncharacters in arguments when systemd rejects the `\U` form.
+Install rejects executable paths with quotes, backslashes, ASCII control
+characters, glob characters or Unicode noncharacters before writing a unit
+or contacting the manager.
 The configuration directory is resolved with the CLI's existing precedence
 and component ordering. The installation captures paths and reads no
 configuration contents or credentials. See
@@ -80,7 +81,8 @@ with a main PID and no queued job. The existing active state can also
 satisfy a start request. A successful stop observes `inactive/dead` with
 no main PID or queued job. Shipit checks that the activation state and substate
 agree for the notify service. `failed/failed` is recoverable when it has no
-main PID or queued job. Main PIDs must be below Linux's maximum allocation
+main PID or queued job. Systemd represents the absence of a main PID with
+zero and excludes PID 1. Main PIDs must be below Linux's maximum allocation
 limit of 4,194,304. Observed transitions and queued jobs report `pending`.
 See the [systemd 252 service states](https://github.com/systemd/systemd/blob/v252/src/core/service.c#L44),
 the [systemd 262 service states](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L75),
@@ -112,7 +114,8 @@ output limit.
 The manager session check uses a separate structured version query after
 a failed unit query. A systemctl subprocess terminated by a signal during
 preflight reports `service_manager_command`. A signal that terminates the
-mutation or confirmation subprocess reports `service_uncertain`.
+mutation or confirmation subprocess reports `service_uncertain`. These
+signal results also apply when subprocess output exceeds the stream limit.
 Raw systemctl output stays out of CLI diagnostics.
 The unit's startup and shutdown errors can be inspected in
 `journalctl --user -u shipit.service`. An interruption after dispatch
