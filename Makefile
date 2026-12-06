@@ -10,7 +10,7 @@ override CLI_TEST_OVERLAY := $(value CLI_TEST_OVERLAY)
 override CLI_TEST_COUNT := $(value CLI_TEST_COUNT)
 export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
-smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations
+smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility
 isolated := test test-race coverage smoke smoke-service-macos validate test-cli test-cli-race
 checks := build $(filter-out $(isolated),$(smokes)) security lint clean
 .PHONY: dev shell $(checks) $(isolated)
@@ -109,6 +109,10 @@ smoke-execution-control:
 smoke-reservations:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./internal/trackingsmoke -run "^TestExecutionReservationSmoke$$" | tee "$$VALIDATION_DIR/smoke-reservations.txt"'
+
+smoke-eligibility:
+	mkdir -p "$$VALIDATION_DIR"
+	bash -o pipefail -c 'go test -count=1 -v ./internal/trackingsmoke -run "^TestExecutionEligibilitySmoke$$" | tee "$$VALIDATION_DIR/smoke-eligibility.txt"'
 
 security:
 	mkdir -p "$$VALIDATION_DIR"
