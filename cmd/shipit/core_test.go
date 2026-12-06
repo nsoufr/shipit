@@ -37,6 +37,16 @@ func newCLIFixture(t *testing.T) cliFixture {
 		data:   filepath.Join(root, "data"),
 		run:    filepath.Join(root, "run"),
 	}
+	if prebuilt := os.Getenv("SHIPIT_TEST_CLI_BINARY"); prebuilt != "" {
+		binary, err := os.ReadFile(prebuilt)
+		if err != nil {
+			t.Fatalf("read compiled Shipit: %v", err)
+		}
+		if err := os.WriteFile(f.binary, binary, 0700); err != nil {
+			t.Fatalf("copy compiled Shipit: %v", err)
+		}
+		return f
+	}
 	args := []string{"build", "-buildvcs=false", "-o", f.binary}
 	if os.Getenv("SHIPIT_COVERAGE_DIR") != "" {
 		args = append(args, "-cover", "-covermode=atomic", "-coverpkg=./...")

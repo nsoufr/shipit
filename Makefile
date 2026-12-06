@@ -3,8 +3,11 @@
 VALIDATION_DIR ?= artifacts/validation/local
 export VALIDATION_DIR
 
-checks := build test test-race coverage smoke smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos security lint validate clean
-.PHONY: dev shell $(checks)
+smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos
+isolated := test test-race coverage smoke smoke-service-macos validate test-cli test-cli-race
+checks := build $(filter-out $(isolated),$(smokes)) security lint clean
+.PHONY: dev shell $(checks) $(isolated)
+.NOTPARALLEL:
 
 ifeq ($(SHIPIT_DEVCONTAINER),1)
 
@@ -18,17 +21,23 @@ build:
 	mkdir -p bin
 	go build -trimpath -buildvcs=false -o bin/shipit ./cmd/shipit
 
-test:
-	go test -count=1 ./...
+$(isolated):
+	@printf 'Run make %s on the host to start fresh Docker PID namespaces for the CLI tests.\n' "$@" >&2
+	@exit 2
 
-test-race:
-	GOFLAGS=-race go test -count=1 ./...
+.PHONY: test-packages test-race-packages coverage-packages coverage-combine
 
-coverage:
-	bash scripts/coverage.sh
+test-packages:
+	bash scripts/test-packages.sh
 
-smoke:
-	$(MAKE) --no-print-directory -k smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos
+test-race-packages:
+	bash scripts/test-packages.sh -race
+
+coverage-packages:
+	bash scripts/coverage.sh packages
+
+coverage-combine:
+	bash scripts/coverage.sh combine
 
 smoke-foundation:
 	mkdir -p "$$VALIDATION_DIR"
@@ -78,10 +87,6 @@ smoke-service:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestUserServiceCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-service.txt"'
 
-smoke-service-macos:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestLaunchdCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-service-macos.txt"'
-
 security:
 	mkdir -p "$$VALIDATION_DIR"
 	@status=0; \
@@ -98,10 +103,6 @@ lint:
 	fi
 	go vet ./...
 
-.NOTPARALLEL:
-validate:
-	$(MAKE) --no-print-directory -k lint build test test-race coverage smoke security
-
 clean:
 	rm -f bin/shipit
 
@@ -109,6 +110,9 @@ else
 
 .PHONY: compose-config dev-image
 compose = env -u COMPOSE_PROJECT_NAME docker compose --env-file /dev/null --file .devcontainer/compose.yaml
+checks-run = $(compose) run --rm --no-deps --pull never -T -e VALIDATION_DIR checks
+cli-tests = bash .devcontainer/cli-tests.sh $@ $(checks-run)
+export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
 compose-config:
 	bash .devcontainer/prepare.sh
@@ -123,6 +127,28 @@ shell: dev
 	$(compose) exec $$(if ! test -t 0 || ! test -t 1; then printf '%s' -T; fi) dev bash
 
 $(checks): dev-image
-	$(compose) run --rm --no-deps --pull never -T -e VALIDATION_DIR checks make --no-print-directory $@
+	$(checks-run) make --no-print-directory $@
+
+test test-race: dev-image
+	@status=0; \
+	$(checks-run) make --no-print-directory $@-packages || status=$$?; \
+	$(cli-tests) || status=$$?; \
+	exit "$$status"
+
+coverage: dev-image
+	@status=0; \
+	$(checks-run) make --no-print-directory coverage-packages || status=$$?; \
+	$(cli-tests) || status=$$?; \
+	if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+	$(checks-run) make --no-print-directory coverage-combine
+
+smoke-service-macos test-cli test-cli-race: dev-image
+	$(cli-tests)
+
+smoke:
+	$(MAKE) --no-print-directory -k $(smokes)
+
+validate:
+	$(MAKE) --no-print-directory -k lint build test test-race coverage $(smokes) security
 
 endif

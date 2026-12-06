@@ -28,11 +28,10 @@ NF != 3 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ {
 }
 
 END {
-    if (!records[ARGV[1]]) {
-        fail("Go test coverage profile contains no blocks")
-    }
-    if (!records[ARGV[2]]) {
-        fail("CLI coverage profile contains no blocks")
+    for (profile = 1; profile < ARGC; profile++) {
+        if (!records[ARGV[profile]]) {
+            fail(ARGV[profile] ": coverage profile contains no blocks")
+        }
     }
 
     print "mode: atomic"
@@ -42,12 +41,16 @@ END {
         total += statements[block]
         if (hits[block] == 0 && statements[block] > 0) {
             uncovered += statements[block]
-            printf "%s: %d uncovered statements\n", block, statements[block] > "/dev/stderr"
+            if (!partial) {
+                printf "%s: %d uncovered statements\n", block, statements[block] > "/dev/stderr"
+            }
         }
     }
     if (total == 0) {
         fail("Coverage profiles contain no executable statements")
     }
-    printf "%d covered, %d uncovered, %d total statements\n", total - uncovered, uncovered, total > "/dev/stderr"
-    exit (invalid || uncovered > 0) ? 1 : 0
+    if (!partial) {
+        printf "%d covered, %d uncovered, %d total statements\n", total - uncovered, uncovered, total > "/dev/stderr"
+    }
+    exit (invalid || !partial && uncovered > 0) ? 1 : 0
 }
