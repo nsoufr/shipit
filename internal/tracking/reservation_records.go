@@ -198,20 +198,26 @@ func validateClaimOwnership(view store.RecordView, head reservationHead, claim R
 	return active, nil
 }
 
-// readActiveReservation validates the evidence in a task-scoped observation.
-func readActiveReservation(db recordGetter, owner project.ID, id TaskID) (Reservation, error) {
+type activeReservationObservation struct {
+	claim Reservation
+	head  reservationHead
+}
+
+// readActiveReservation validates the task-scoped evidence and retains the
+// head so a caller can check it against other claims read in the same view.
+func readActiveReservation(db recordGetter, owner project.ID, id TaskID) (activeReservationObservation, error) {
 	head, _, err := readReservationHead(db)
 	if err != nil {
-		return Reservation{}, err
+		return activeReservationObservation{}, err
 	}
 	claim, err := lookupActiveClaim(db, head, owner, id)
 	if err != nil {
-		return Reservation{}, err
+		return activeReservationObservation{}, err
 	}
 	if err := (reservationObservation{active: 1, latest: claim.ReservedAt}).validate(head); err != nil {
-		return Reservation{}, err
+		return activeReservationObservation{}, err
 	}
-	return claim, nil
+	return activeReservationObservation{claim: claim, head: head}, nil
 }
 
 func lookupActiveClaim(view recordGetter, head reservationHead, owner project.ID, task TaskID) (Reservation, error) {

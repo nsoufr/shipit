@@ -1,13 +1,15 @@
 package tracking
 
 import (
+	"cmp"
+
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
 
 // SelectAndReserve claims the first eligible task in a project by priority,
 // creation instant, and task ID as observed in one read snapshot. A paused
-// project or a snapshot with no eligible task returns zero, false, nil. The
+// project or an intact snapshot with no eligible task returns zero, false, nil. The
 // selected evidence and reservation membership must still match at publication.
 func (r *Reservations) SelectAndReserve(owner project.ID, proofs DependencyProofReader) (Reservation, bool, error) {
 	limits, err := r.limits(owner)
@@ -45,6 +47,8 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 
 	namespace, after := taskNamespace(owner), ""
 	var winner EligibilitySnapshot
+	var head reservationHead
+	var seen reservationObservation
 	for {
 		rows, scanErr := view.Scan(namespace, after, MaxPageSize)
 		for _, row := range rows {
@@ -52,16 +56,22 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 			if err != nil {
 				return EligibilitySnapshot{}, err
 			}
-			candidate, err := e.inspect(view, control, graph, task, row.Value, conditions)
+			candidate, active, err := e.inspect(view, control, graph, task, row.Value, conditions)
 			if err != nil {
 				return EligibilitySnapshot{}, err
+			}
+			// Each scanned task key is unique and the claim belongs to that task.
+			if active.claim.ID != "" {
+				head = active.head
+				seen.active++
+				seen.noteMutation(active.claim.ReservedAt)
 			}
 			if candidate.Eligible() && (!winner.Eligible() || precedesForAdmission(task, winner.Task)) {
 				winner = candidate
 			}
 		}
 		if scanErr != nil || len(rows) < MaxPageSize {
-			return winner, scanErr
+			return winner, cmp.Or(scanErr, seen.validate(head))
 		}
 		after = rows[len(rows)-1].Key
 	}

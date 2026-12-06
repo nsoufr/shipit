@@ -278,16 +278,16 @@ func (r *Reservations) ActiveForTask(owner project.ID, id TaskID) (Reservation, 
 	if !owner.Valid() || !id.Valid() {
 		return Reservation{}, ErrInvalid
 	}
-	var claim Reservation
+	var observed activeReservationObservation
 	err := r.local.db.ReadRecords(func(view store.RecordView) error {
 		var err error
-		claim, err = readActiveReservation(view, owner, id)
+		observed, err = readActiveReservation(view, owner, id)
 		return err
 	})
 	if err != nil {
 		return Reservation{}, err
 	}
-	return claim, nil
+	return observed.claim, nil
 }
 
 // List reads a bounded project page of current and released claims.

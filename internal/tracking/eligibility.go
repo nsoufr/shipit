@@ -84,27 +84,28 @@ func (e *ExecutionEligibility) InspectTask(owner project.ID, id TaskID) (Eligibi
 			return err
 		}
 		conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph})
-		snapshot, err = e.inspect(view, control, graph, task, rawTask, conditions)
+		snapshot, _, err = e.inspect(view, control, graph, task, rawTask, conditions)
 		return err
 	})
 	return snapshot, err
 }
 
 // inspect checks task-specific eligibility within the caller's coherent view.
-func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionControl, graph taskGraph, task Task, rawTask []byte, shared []store.Condition) (EligibilitySnapshot, error) {
+func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionControl, graph taskGraph, task Task, rawTask []byte, shared []store.Condition) (EligibilitySnapshot, activeReservationObservation, error) {
 	owner, id := task.ProjectID, task.ID
 	taskCondition := store.Condition{Namespace: taskNamespace(owner), Key: string(id), Expected: rawTask}
 	// Force append to use an independent slice. A later candidate may use
 	// the same shared observations while the winner's conditions are retained.
 	observed := eligibilityRecords{view: view, conditions: append(shared[:len(shared):len(shared)], taskCondition)}
 
-	claim, err := readEligibilityReservation(&observed, control, id)
+	active, err := readEligibilityReservation(&observed, control, id)
 	if err != nil {
-		return EligibilitySnapshot{}, err
+		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
+	claim := active.claim
 	planCurrent, err := readEligibilitySubjects(&observed, task, claim)
 	if err != nil {
-		return EligibilitySnapshot{}, err
+		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 
 	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim.ID != "", planCurrent)}
@@ -112,7 +113,7 @@ func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionC
 		for _, prerequisite := range graph.Dependencies[id] {
 			ready, err := e.dependencyReady(&observed, owner, prerequisite)
 			if err != nil {
-				return EligibilitySnapshot{}, err
+				return EligibilitySnapshot{}, activeReservationObservation{}, err
 			}
 			if !ready && result.PrerequisiteID == "" {
 				result.Reason, result.PrerequisiteID = EligibilityDependencyUnknown, prerequisite
@@ -120,7 +121,7 @@ func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionC
 		}
 	}
 	result.conditions = observed.conditions
-	return result, nil
+	return result, active, nil
 }
 
 func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, reserved, planCurrent bool) EligibilityReason {
@@ -155,18 +156,18 @@ func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, r
 	}
 }
 
-func readEligibilityReservation(db recordGetter, control ExecutionControl, id TaskID) (Reservation, error) {
-	claim, err := readActiveReservation(db, control.ProjectID, id)
+func readEligibilityReservation(db recordGetter, control ExecutionControl, id TaskID) (activeReservationObservation, error) {
+	active, err := readActiveReservation(db, control.ProjectID, id)
 	if errors.Is(err, ErrNotFound) {
-		return Reservation{}, nil
+		return activeReservationObservation{}, nil
 	}
 	if err != nil {
-		return Reservation{}, err
+		return activeReservationObservation{}, err
 	}
-	if control.Revision == 0 || control.Revision == 1 && claim.ReservedAt.Before(control.UpdatedAt) {
-		return Reservation{}, store.ErrCorrupt
+	if control.Revision == 0 || control.Revision == 1 && active.claim.ReservedAt.Before(control.UpdatedAt) {
+		return activeReservationObservation{}, store.ErrCorrupt
 	}
-	return claim, nil
+	return active, nil
 }
 
 func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (bool, error) {
