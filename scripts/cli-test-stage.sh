@@ -31,8 +31,10 @@ case "$action" in
             coverage)
                 report_dir=$(cd -- "$VALIDATION_DIR" && pwd -P)
                 export SHIPIT_COVERAGE_DIR="$stage/cli-counters"
-                mkdir "$SHIPIT_COVERAGE_DIR" "$stage/test-counters"
-                test_args+=("-test.coverprofile=$report_dir/coverage-cli-tests.out" "-test.gocoverdir=$stage/test-counters")
+                # The test binary also serves as launchctl and the synthetic harness.
+                export GOCOVERDIR="$stage/test-counters"
+                mkdir "$SHIPIT_COVERAGE_DIR" "$GOCOVERDIR"
+                test_args+=("-test.coverprofile=$report_dir/coverage-cli-tests.out" "-test.gocoverdir=$GOCOVERDIR")
                 (cd cmd/shipit && "$stage/shipit.test" "${test_args[@]}")
                 go tool covdata textfmt -i="$SHIPIT_COVERAGE_DIR" -o="$report_dir/coverage-cli.out"
                 ;;

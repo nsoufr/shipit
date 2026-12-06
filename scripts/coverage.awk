@@ -28,10 +28,11 @@ NF != 3 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ {
 }
 
 END {
-    for (profile = 1; profile < ARGC; profile++) {
-        if (!records[ARGV[profile]]) {
-            fail(ARGV[profile] ": coverage profile contains no blocks")
-        }
+    if (!records[ARGV[1]]) {
+        fail("Go test coverage profile contains no blocks")
+    }
+    if (!records[ARGV[2]]) {
+        fail("CLI coverage profile contains no blocks")
     }
 
     print "mode: atomic"

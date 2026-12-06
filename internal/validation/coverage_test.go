@@ -14,11 +14,12 @@ func TestCoverageGate(t *testing.T) {
 	const second = "github.com/contribyard/shipit/second.go:1.1,2.1 "
 
 	for _, tt := range []struct {
-		name   string
-		unit   string
-		cli    string
-		want   string
-		passes bool
+		name    string
+		unit    string
+		cli     string
+		want    string
+		passes  bool
+		partial bool
 	}{
 		{
 			name:   "merges duplicate blocks without double counting",
@@ -45,6 +46,49 @@ func TestCoverageGate(t *testing.T) {
 			cli:  header + first + "3 1\n",
 			want: "conflicting statement counts",
 		},
+		{
+			name:    "partial merge sums hits and preserves uncovered blocks",
+			unit:    header + first + "2 1\n" + second + "3 0\n",
+			cli:     header + first + "2 4\n",
+			want:    header + first + "2 5\n" + second + "3 0\n",
+			passes:  true,
+			partial: true,
+		},
+		{
+			name:    "partial merge rejects an empty package profile",
+			unit:    "",
+			cli:     header + first + "2 1\n",
+			want:    "Go test coverage profile contains no blocks",
+			partial: true,
+		},
+		{
+			name:    "partial merge rejects a CLI profile without blocks",
+			unit:    header + first + "2 1\n",
+			cli:     header,
+			want:    "CLI coverage profile contains no blocks",
+			partial: true,
+		},
+		{
+			name:    "partial merge rejects non-atomic mode",
+			unit:    header + first + "2 1\n",
+			cli:     "mode: set\n" + first + "2 1\n",
+			want:    "expected an atomic coverage profile",
+			partial: true,
+		},
+		{
+			name:    "partial merge rejects malformed hit counts",
+			unit:    header + first + "2 1\n",
+			cli:     header + first + "2 wrong\n",
+			want:    "invalid coverage record",
+			partial: true,
+		},
+		{
+			name:    "partial merge rejects conflicting statement counts",
+			unit:    header + first + "2 1\n",
+			cli:     header + first + "3 1\n",
+			want:    "conflicting statement counts",
+			partial: true,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -56,10 +100,17 @@ func TestCoverageGate(t *testing.T) {
 				}
 			}
 			script := filepath.Join("..", "..", "scripts", "coverage.awk")
-			cmd := exec.CommandContext(t.Context(), "awk", "-f", script, unit, cli)
+			args := []string{"-f", script, unit, cli}
+			if tt.partial {
+				args = append([]string{"-v", "partial=1"}, args...)
+			}
+			cmd := exec.CommandContext(t.Context(), "awk", args...)
 			output, err := cmd.CombinedOutput()
 			if (err == nil) != tt.passes || !strings.Contains(string(output), tt.want) {
 				t.Fatalf("coverage gate exit = %v, output = %q, want success = %v and %q", err, output, tt.passes, tt.want)
+			}
+			if tt.partial && tt.passes && string(output) != tt.want {
+				t.Fatalf("merged Go test profile = %q, want %q", output, tt.want)
 			}
 		})
 	}
