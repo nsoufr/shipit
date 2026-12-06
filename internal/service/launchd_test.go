@@ -290,6 +290,72 @@ func TestLaunchdStartWaitsForUnchangedExitHistory(t *testing.T) {
 	}
 }
 
+func TestLaunchdStartInterruptsSocketProof(t *testing.T) {
+	root, err := os.MkdirTemp("/tmp", "shipit-proof-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	path, paths, _ := launchdDefinition(t)
+	paths.RuntimeDir, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _, err := renderLaunchAgent(path, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(paths.RuntimeDir, "shipit.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := os.Chmod(socket, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	manager := launchdManager{launchctl: func(ctx context.Context) *exec.Cmd {
+		t.Error("interrupted socket proof triggered a manager query")
+		return exec.CommandContext(ctx, "/bin/false")
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type outcome struct {
+		result Result
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		live := launchdJob{registered: true, pid: 833}
+		result, err := manager.wait(ctx, Result{Action: "start"}, live, agent, false, 5*time.Second)
+		done <- outcome{result, err}
+	}()
+	peer, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := bufio.NewReader(peer).ReadString('\n')
+	if err != nil || frame != "{\"version\":1,\"method\":\"service.identity\"}\n" {
+		t.Fatalf("identity request %q: %v", frame, err)
+	}
+	cancel()
+	select {
+	case got := <-done:
+		if got.result.Status != "" || !errors.Is(got.err, context.Canceled) || errors.Is(got.err, ErrUncertain) {
+			t.Fatalf("interrupted proof for an existing job: %+v, %v", got.result, got.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled start did not return from the socket proof")
+	}
+}
+
 func launchdTestJob(agent launchAgent, pid, lastExit int) string {
 	var job strings.Builder
 	fmt.Fprintf(&job, "{\n\t\"Label\" = %q;\n\t\"LimitLoadToSessionType\" = \"Aqua\";\n", launchdLabel)

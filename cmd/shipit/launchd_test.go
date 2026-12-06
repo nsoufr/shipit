@@ -856,13 +856,15 @@ func TestLaunchdCLIReconcilesChangedManagerState(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		name         string
-		failAt       int
-		unregistered bool
+		name, code, status string
+		failAt             int
+		reject             bool
 	}{
-		{"first start confirmation malformed", 1, false},
-		{"polling confirmation malformed", 2, false},
-		{"polling detects lost registration", 2, true},
+		{"first start confirmation malformed", "service_manager_output", "", 1, false},
+		{"polling confirmation malformed", "service_manager_output", "", 2, false},
+		{"polling detects lost registration", "service_unregistered", "unregistered", 2, false},
+		{"rejected start confirmation malformed", "service_manager_output", "", 1, true},
+		{"rejected start detects lost registration", "service_manager_command", "unregistered", 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newLaunchctlFixture(t)
@@ -872,12 +874,15 @@ func TestLaunchdCLIReconcilesChangedManagerState(t *testing.T) {
 			m.respond(func(w http.ResponseWriter, _ *http.Request, args []string) bool {
 				if args[0] == "kickstart" {
 					changed = true
+					if tc.reject {
+						exitLaunchctl(w, 5)
+					}
 					return true
 				}
 				if changed && slices.Equal(args, []string{"list", macLabel}) {
 					polls++
 					if polls == tc.failAt {
-						if tc.unregistered {
+						if tc.status == "unregistered" {
 							m.args = nil
 							return false
 						}
@@ -887,13 +892,9 @@ func TestLaunchdCLIReconcilesChangedManagerState(t *testing.T) {
 				}
 				return false
 			})
-			if tc.unregistered {
-				launchdError(t, m.call(t.Context(), "start"), 1, "service_unregistered", "unregistered", "present")
-			} else {
-				launchdError(t, m.call(t.Context(), "start"), 1, "service_manager_output", "", "present")
-			}
-			if m.count("kickstart") != 1 {
-				t.Fatal("confirmation failure retried kickstart")
+			launchdError(t, m.call(t.Context(), "start"), 1, tc.code, tc.status, "present")
+			if m.count("kickstart") != 1 || m.count("kill") != 0 || polls != tc.failAt {
+				t.Fatalf("confirmation failure sent another mutation or continued polling: %q", m.commands)
 			}
 		})
 	}
