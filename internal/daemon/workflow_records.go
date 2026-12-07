@@ -41,6 +41,12 @@ func decodeDecisionReceipt(data []byte, receipt *DecisionReceipt) error {
 	return decodeWorkflowRecord(data, (*fields)(receipt), records)
 }
 
+func decodeSplitReceipt(data []byte, receipt *tracking.SplitReceipt) error {
+	type fields tracking.SplitReceipt
+	records := json.JoinUnmarshalers(json.UnmarshalFunc(decodeTaskResult), relationshipIDDecoder)
+	return decodeWorkflowRecord(data, (*fields)(receipt), records)
+}
+
 var relationshipIDDecoder = json.UnmarshalFunc(decodeRelationshipID)
 
 func decodeRelationshipID(data []byte, id *tracking.TaskID) error {

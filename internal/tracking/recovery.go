@@ -126,7 +126,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		}
 		// A bound run pins historical subjects. Fence the current task's
 		// decision and plan as part of the same recovery observation.
-		if _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
+		if _, _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
 			return inboxReferenceError(err)
 		}
 		stored, _, err = read(&observed, recoveryNamespace, string(id), decodeRecoveryReceipt)

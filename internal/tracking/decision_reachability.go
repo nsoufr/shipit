@@ -10,11 +10,11 @@ func (d HumanDecision) input() DecisionInput {
 	return DecisionInput{Action: d.Action, Actor: d.Actor, Plan: d.Plan, PR: d.PR}
 }
 
-func (d HumanDecision) reachableFromCreation(external, needsEdit bool, accepts func(workflowState) bool) bool {
-	return d.reachableFromCreationWithReservation(external, needsEdit, 0, accepts)
+func (d HumanDecision) reachableFromCreation(origin workflowOrigin, needsEdit bool, accepts func(workflowState) bool) bool {
+	return d.reachableFromCreationWithReservation(origin, needsEdit, 0, accepts)
 }
 
-func (d HumanDecision) reachableFromCreationWithReservation(external, needsEdit bool, reservedRevision uint64, accepts func(workflowState) bool) bool {
+func (d HumanDecision) reachableFromCreationWithReservation(origin workflowOrigin, needsEdit bool, reservedRevision uint64, accepts func(workflowState) bool) bool {
 	canDecide := func(source workflowState) bool {
 		if source.linked != (d.PR != (PRRevision{})) ||
 			reservedRevision == d.ReviewedRevision && source.status != StatusQueued {
@@ -29,12 +29,12 @@ func (d HumanDecision) reachableFromCreationWithReservation(external, needsEdit 
 	// A first decision fixes the whole preceding interval as decision-free.
 	// Earlier positions remain unknown when other decisions preceded this one.
 	if d.Version == 1 && reservedRevision != 0 && reservedRevision < d.ReviewedRevision {
-		start := workflowOriginTask(external, d.PR)
+		start := origin.task(d.PR)
 		return workflowReachesThroughReservation(start, d.PR, reservedRevision-1, d.ReviewedRevision-reservedRevision, needsEdit, func(source Task) bool {
 			return canDecide(stateOf(source))
 		})
 	}
-	return graphForInvestigationRetry(d.PriorInvestigationRetry).reaches(external, d.ReviewedRevision, d.Version-1, needsEdit, canDecide)
+	return graphForInvestigationRetry(d.PriorInvestigationRetry).reaches(origin, d.ReviewedRevision, d.Version-1, needsEdit, canDecide)
 }
 
 // ReachesFirstResult checks the origin and resulting position of a validated
@@ -46,10 +46,10 @@ func (d HumanDecision) ReachesFirstResult(task Task) bool {
 // ReachesResult checks the origin and resulting position of a validated
 // decision receipt whose task and decision subjects already agree.
 func (d HumanDecision) ReachesResult(task Task) bool {
-	if d.investigationRetry() != task.LastInvestigationRetry {
+	if d.investigationRetry() != task.LastInvestigationRetry || d.SplitChild != (task.origin() == splitOrigin) {
 		return false
 	}
-	return d.reachableFromCreation(task.ExternalReview, task.Description != task.OriginalReport, func(result workflowState) bool {
+	return d.reachableFromCreation(task.origin(), task.Description != task.OriginalReport, func(result workflowState) bool {
 		return result.phase == task.Phase && result.status == task.Status
 	})
 }
@@ -75,7 +75,7 @@ func (d HumanDecision) reachesCurrentTaskWithReservation(task Task, claim Reserv
 			reached.BuildDecisionVersion == task.BuildDecisionVersion
 	}
 	canReach := func(editBefore, editAfter bool) bool {
-		return d.reachableFromCreationWithReservation(task.ExternalReview, editBefore, claim.TaskRevision, func(result workflowState) bool {
+		return d.reachableFromCreationWithReservation(task.origin(), editBefore, claim.TaskRevision, func(result workflowState) bool {
 			start := result.task()
 			start.PR, start.Stopped = d.PR, d.Action == Stop
 			if result.planned {
@@ -107,7 +107,8 @@ func (d HumanDecision) reachesCurrentTaskWithReservation(task Task, claim Reserv
 // ReachableAfter reports whether the reviewed revision of a validated decision
 // allows a path from the result of the validated, consecutive predecessor.
 func (d HumanDecision) ReachableAfter(previous HumanDecision) bool {
-	if d.ReviewedRevision <= previous.ReviewedRevision || previous.Action == Stop || d.PriorInvestigationRetry != previous.investigationRetry() {
+	if d.ReviewedRevision <= previous.ReviewedRevision || previous.Action == Stop || d.PriorInvestigationRetry != previous.investigationRetry() ||
+		d.SplitChild != previous.SplitChild || !d.maintainsHandoff(previous) {
 		return false
 	}
 	start := decisionResult(Task{

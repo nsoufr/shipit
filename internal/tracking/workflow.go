@@ -161,9 +161,17 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 	} else if pr != task.PR {
 		return Task{}, ErrConflict
 	}
+	var graphConditions []store.Condition
 	if task.Phase == PhaseBuild {
-		if err := checkBuildAuthorization(l.db, task); err != nil {
+		decision, err := checkBuildAuthorization(l.db, task)
+		if err != nil {
 			return Task{}, err
+		}
+		if step == StartBuild {
+			graphConditions, err = l.currentHandoffGraph(task, decision.Handoff)
+			if err != nil {
+				return Task{}, err
+			}
 		}
 	}
 	conditions, err := l.planConditions(task, task.Plan)
@@ -171,7 +179,7 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 		return Task{}, err
 	}
 	event := workflowAudit(task, "workflow."+string(step))
-	return l.commitWorkflow(workflowStepResult(task, step, rule.to, pr), previous, conditions, nil, event)
+	return l.commitWorkflow(workflowStepResult(task, step, rule.to, pr), previous, append(conditions, graphConditions...), nil, event)
 }
 
 func workflowStepResult(task Task, step WorkflowStep, to workflowPosition, pr PRRevision) Task {
@@ -304,6 +312,10 @@ func validPRIdentifier(value string) bool {
 }
 
 func (t Task) validWorkflow() bool {
+	if t.Split != (SplitOrigin{}) && (t.ExternalReview || t.Phase == PhaseBacklog ||
+		t.Revision == 1 && (t.Phase != PhaseShaping || t.Status != StatusWaitingForUser || t.PR != (PRRevision{}))) {
+		return false
+	}
 	if !t.Plan.Valid() || !t.PR.Valid() || t.DecisionVersion >= t.Revision ||
 		t.Stopped != (t.Status == StatusBlocked) || (t.Stopped && t.DecisionVersion == 0) {
 		return false

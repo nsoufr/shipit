@@ -352,11 +352,48 @@ Every referenced task belongs to the project. A parent change checks the
 expected parent when the desired link state differs from the current one.
 Attach expects an unattached child. An operation whose desired link state
 already holds succeeds without changing the graph or writing an audit event.
-An accepted write acknowledges the requested action and IDs.
+An accepted write acknowledges the requested action and IDs. After an
+uncertain reply, read the graph and verify the requested link before
+resubmitting a change. A later edit can change the relationship again.
 Get returns the current parent, children, prerequisites and dependents from
-one graph read. The task revision remains independent of graph edits.
+one graph read. Use its `graph_revision` to review the parent, children and
+prerequisites for release. Changes to those relationships advance a
+task-local generation even if a later edit restores the same IDs. No-op
+edits and changes to incoming dependents leave the review revision alone.
+The task revision remains independent of graph edits.
 Completion cycles across parent links and dependencies return `cycle`
 with exit code 4.
+
+## Split a shared plan
+
+Use `task split` to create one implementation child while its parent is in
+Shaping and waiting for the user. Supply project scope and these arguments.
+
+```text
+--task-id PARENT --revision N --child-id ID --title TITLE --scope TEXT
+--actor LABEL --plan-artifact-id ID --plan-version N
+```
+
+Choose a fresh 32-character lowercase hexadecimal `--child-id` and retain
+it with the request. The plan must be the current artifact version owned by
+the parent. Shipit creates the child and attaches it in one transaction.
+The child starts in Shaping and waits for the user. Its original report is
+the supplied scope. Its `split` record preserves the original parent,
+reviewed revision, actor and exact shared plan. Further edits to the parent
+artifact leave that version available as context.
+
+Read the result's `task` and `parent_id` for the child and its current parent.
+After an uncertain write, read that child ID or repeat the exact request.
+Replay returns the existing child and current parent, including subsequent
+task edits or a changed relationship. Reusing the ID with a different
+request returns `conflict`. A race with another graph edit can also return
+`conflict`. Read the current parent, graph and artifact before retrying.
+
+Create a separate plan artifact under each child with its implementation,
+acceptance criteria and validation. Add any prerequisite links with `task
+relationship` before reviewing that child. Each child requires its own
+explicit release. The parent remains available for shared planning and
+aggregation.
 
 ## Task workflow
 
@@ -388,7 +425,7 @@ records the supplied step. The caller verifies the evidence for it.
 
 | Command | Additional arguments beyond project scope and `--task-id ID` |
 | --- | --- |
-| `task decision release` | `--revision N --actor LABEL --plan-artifact-id ID --plan-version N`, plus a linked PR subject when applicable |
+| `task decision release` | `--revision N --actor LABEL --plan-artifact-id ID --plan-version N`, with the reviewed source and graph for a bound project and a linked PR subject when applicable |
 | `task decision repair` | `--revision N --actor LABEL`, with the current plan and any linked PR subject |
 | `task decision retry-qa` | `--revision N --actor LABEL`, with the linked PR subject and the current plan for an internal task |
 | `task decision return-to-shaping` | `--revision N --actor LABEL`, with the selected plan and any linked PR subject |
@@ -402,11 +439,21 @@ retrieves the verified content of a specific plan version. Release selects
 the artifact's current version. Return to shaping and stop withdraw
 authority from the selected version even if its artifact has since been
 appended. Supply that selected version. The CLI submits the supplied
-revision and subjects once. It never substitutes a newer plan or head.
+revision and subjects once. A project with a canonical repository binding
+requires `--source-commit OID` and `--graph-revision REVISION` for each new
+release. Supply the full reviewed Git commit ID and the `graph_revision`
+from `task relationship get`. Shipit verifies the commit in the bound
+source. A relevant graph edit after release holds Build admission until
+the user returns the task to shaping and releases the updated subjects.
+Dependency delivery remains a separate execution gate. Repair reuses the
+same release source and graph.
+
 A decision result contains the committed `task` and immutable `decision`
 from the same transaction. History lists from oldest to newest using
 task-scoped continuation cursors. Get retrieves one decision by sequence
-version.
+version. When a release reply is uncertain, use that history to match the
+reviewed revision, actor, plan, source, graph and linked PR before retrying.
+Reusing a consumed task revision returns `conflict`.
 
 The local socket is restricted to the daemon's user. Any process running
 as that user can invoke these operations. The actor label is stored for

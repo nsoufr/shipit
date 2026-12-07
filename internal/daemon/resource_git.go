@@ -93,6 +93,10 @@ func (g resourceGit) verifySource(ctx context.Context, owner project.ID, run tra
 			return ErrWorkspaceOwnership
 		}
 	}
+	return g.verifyCommit(ctx, commit)
+}
+
+func (g resourceGit) verifyCommit(ctx context.Context, commit string) error {
 	oid, err := g.run(ctx, "", "rev-parse", "--verify", "--end-of-options", commit+"^{commit}")
 	if err != nil {
 		return err

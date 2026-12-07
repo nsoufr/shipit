@@ -33,6 +33,8 @@ type RelationshipSnapshot struct {
 	ProjectID project.ID      `json:"project_id"`
 	TaskID    tracking.TaskID `json:"task_id"`
 	tracking.TaskRelationships
+	GraphGeneration uint64 `json:"graph_generation,omitempty"`
+	GraphRevision   string `json:"graph_revision"`
 }
 
 type attachParams struct {
@@ -83,11 +85,11 @@ func dispatchRelationship(ctx context.Context, local *tracking.Local, req reques
 		})
 	default: // relationshipGet
 		return track(ctx, req.Params, func(p taskScope) (RelationshipSnapshot, error) {
-			graph, err := local.GetTaskRelationships(p.ProjectID, p.TaskID)
+			graph, generation, err := local.GetReviewedTaskRelationships(p.ProjectID, p.TaskID)
 			return RelationshipSnapshot{ProjectID: p.ProjectID, TaskID: p.TaskID, TaskRelationships: tracking.TaskRelationships{
 				ParentID: graph.ParentID, ChildIDs: nonNilIDs(graph.ChildIDs),
 				DependencyIDs: nonNilIDs(graph.DependencyIDs), DependentIDs: nonNilIDs(graph.DependentIDs),
-			}}, err
+			}, GraphGeneration: generation, GraphRevision: graph.ReviewRevision(p.ProjectID, p.TaskID, generation)}, err
 		})
 	}
 }
@@ -148,7 +150,8 @@ func (c Client) GetTaskRelationships(ctx context.Context, owner project.ID, task
 		return RelationshipSnapshot{}, tracking.ErrInvalid
 	}
 	return callTracking(ctx, c, relationshipGet, scope, func(g RelationshipSnapshot) bool {
-		return g.ProjectID == owner && g.TaskID == task && validRelationships(task, g.TaskRelationships)
+		return g.ProjectID == owner && g.TaskID == task && validRelationships(task, g.TaskRelationships) &&
+			g.GraphRevision == g.TaskRelationships.ReviewRevision(owner, task, g.GraphGeneration)
 	}, false)
 }
 

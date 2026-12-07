@@ -25,30 +25,40 @@ type DecisionInput struct {
 	Actor  string         `json:"actor"`
 	Plan   PlanVersion    `json:"plan,omitzero"`
 	PR     PRRevision     `json:"pr,omitzero"`
+	Review ReleaseReview  `json:"review,omitzero"`
 }
 
 // Valid reports whether the decision input fields are well formed.
 func (input DecisionInput) Valid() bool {
-	return input.Action.valid() && validText(input.Actor, "") && input.Plan.Valid() && input.PR.Valid()
+	return input.Action.valid() && validText(input.Actor, "") && input.Plan.Valid() && input.PR.Valid() &&
+		(input.Review == (ReleaseReview{}) || input.Action == Release && input.Review.Valid())
 }
 
 type HumanDecision struct {
-	ProjectID               project.ID     `json:"project_id"`
-	TaskID                  TaskID         `json:"task_id"`
-	Version                 uint64         `json:"version"`
-	ReviewedRevision        uint64         `json:"reviewed_revision"`
-	Action                  DecisionAction `json:"action"`
-	Actor                   string         `json:"actor"`
-	Plan                    PlanVersion    `json:"plan,omitzero"`
-	PR                      PRRevision     `json:"pr,omitzero"`
-	RecordedAt              time.Time      `json:"recorded_at"`
-	InvestigationFailure    RunID          `json:"investigation_failure,omitempty"`
-	PriorInvestigationRetry RunID          `json:"prior_investigation_retry,omitempty"`
+	ProjectID               project.ID             `json:"project_id"`
+	TaskID                  TaskID                 `json:"task_id"`
+	Version                 uint64                 `json:"version"`
+	ReviewedRevision        uint64                 `json:"reviewed_revision"`
+	Action                  DecisionAction         `json:"action"`
+	Actor                   string                 `json:"actor"`
+	Plan                    PlanVersion            `json:"plan,omitzero"`
+	PR                      PRRevision             `json:"pr,omitzero"`
+	RecordedAt              time.Time              `json:"recorded_at"`
+	InvestigationFailure    RunID                  `json:"investigation_failure,omitempty"`
+	PriorInvestigationRetry RunID                  `json:"prior_investigation_retry,omitempty"`
+	SplitChild              bool                   `json:"split_child,omitempty"`
+	Handoff                 *ImplementationHandoff `json:"handoff,omitempty"`
 }
 
 // RecordHumanDecision is the only operation that releases or authorizes Build.
 // Its caller is responsible for authenticating an explicit user action.
 func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRevision uint64, input DecisionInput) (Task, HumanDecision, error) {
+	return l.RecordHumanDecisionWithSource(owner, taskID, expectedRevision, input, ProjectRepository{})
+}
+
+// RecordHumanDecisionWithSource accepts a canonical source only after the
+// trusted daemon has verified the exact Git commit in that source.
+func (l *Local) RecordHumanDecisionWithSource(owner project.ID, taskID TaskID, expectedRevision uint64, input DecisionInput, verified ProjectRepository) (Task, HumanDecision, error) {
 	if !input.Valid() {
 		return Task{}, HumanDecision{}, ErrInvalid
 	}
@@ -80,7 +90,29 @@ func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRev
 		ProjectID: owner, TaskID: taskID, Version: next.DecisionVersion, ReviewedRevision: task.Revision,
 		Action: input.Action, Actor: input.Actor, Plan: input.Plan, PR: input.PR,
 		PriorInvestigationRetry: task.LastInvestigationRetry,
+		SplitChild:              task.Split != (SplitOrigin{}),
 	}
+	var handoffConditions []store.Condition
+	switch input.Action {
+	case Release:
+		decision.Handoff, handoffConditions, err = l.releaseHandoff(task, input.Review, verified)
+	case Repair, RetryQA:
+		if task.DecisionVersion == 0 {
+			break
+		}
+		prior, priorErr := readDecision(l.db, task, task.DecisionVersion)
+		if priorErr != nil {
+			return Task{}, HumanDecision{}, priorErr
+		}
+		decision.Handoff = prior.Handoff
+		if input.Action == Repair {
+			handoffConditions, err = l.currentHandoffGraph(task, decision.Handoff)
+		}
+	}
+	if err != nil {
+		return Task{}, HumanDecision{}, err
+	}
+	conditions = append(conditions, handoffConditions...)
 	if input.Action == ReturnToShaping && task.Phase == PhaseShaping {
 		decision.InvestigationFailure = task.InvestigationFailure
 	}
@@ -211,15 +243,15 @@ func (l *Local) ListTaskDecisions(owner project.ID, taskID TaskID, page PageRequ
 	return listCommittedVersions(l.db, decisionNamespace(owner, taskID), task.DecisionVersion, page, decisionDecoder(l.db, task))
 }
 
-func checkBuildAuthorization(db recordGetter, task Task) error {
+func checkBuildAuthorization(db recordGetter, task Task) (HumanDecision, error) {
 	if task.BuildDecisionVersion == 0 {
-		return ErrConflict
+		return HumanDecision{}, ErrConflict
 	}
 	decision, err := readDecision(db, task, task.BuildDecisionVersion)
 	if err != nil {
-		return err
+		return HumanDecision{}, err
 	}
-	return validateBuildDecision(task, decision)
+	return decision, validateBuildDecision(task, decision)
 }
 
 func validateBuildDecision(task Task, decision HumanDecision) error {
@@ -255,7 +287,15 @@ func (d HumanDecision) Valid() bool {
 		d.PriorInvestigationRetry != "" && (!d.PriorInvestigationRetry.Valid() || d.Version == 1) {
 		return false
 	}
-	return d.reachableFromCreation(false, false, nil) || d.reachableFromCreation(true, false, nil)
+	if d.Handoff != nil && (!d.Handoff.valid(d.ProjectID, d.TaskID) || d.Plan == (PlanVersion{}) ||
+		d.Action == Stop || d.Action == ReturnToShaping) {
+		return false
+	}
+	if d.SplitChild {
+		return (d.Action != Release && d.Action != Repair && d.Action != RetryQA || d.Handoff != nil) &&
+			d.reachableFromCreation(splitOrigin, false, nil)
+	}
+	return d.reachableFromCreation(internalOrigin, false, nil) || d.reachableFromCreation(externalOrigin, false, nil)
 }
 
 var decisionDecodeOptions = jsonv2.JoinOptions(
@@ -308,6 +348,18 @@ func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (H
 				return HumanDecision{}, err
 			}
 		}
+		if decision.Handoff != nil {
+			repo, _, err := read(db, projectRepositoryNamespace, string(task.ProjectID), decodeProjectRepository)
+			if err != nil || repo != decision.Handoff.Repository {
+				return HumanDecision{}, store.ErrCorrupt
+			}
+			if decision.SplitChild {
+				parent := Task{ProjectID: task.ProjectID, ID: task.Split.ParentID}
+				if _, err := readCommittedPlan(db, parent, task.Split.SharedPlan); err != nil {
+					return HumanDecision{}, err
+				}
+			}
+		}
 		return decision, nil
 	}
 }
@@ -315,7 +367,7 @@ func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (H
 func (task Task) validDecisionSubjects(decision HumanDecision) bool {
 	// A linked PR's identity is permanent. Its head can change, and
 	// decisions recorded before linking can have an empty PR subject.
-	if decision.PR.Identity != "" && decision.PR.Identity != task.PR.Identity ||
+	if decision.SplitChild != (task.Split != (SplitOrigin{})) || decision.PR.Identity != "" && decision.PR.Identity != task.PR.Identity ||
 		decision.Version == task.DecisionVersion && decision.investigationRetry() != task.LastInvestigationRetry {
 		return false
 	}

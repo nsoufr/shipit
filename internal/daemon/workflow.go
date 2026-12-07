@@ -72,7 +72,11 @@ func dispatchWorkflow(ctx context.Context, local *tracking.Local, req request) (
 		})
 	case decisionRecord:
 		return track(ctx, req.Params, func(p decisionParams) (DecisionReceipt, error) {
-			task, decision, err := local.RecordHumanDecision(p.ProjectID, p.TaskID, p.Revision, p.DecisionInput)
+			repository, err := verifiedReleaseRepository(ctx, local, p.ProjectID, p.DecisionInput)
+			if err != nil {
+				return DecisionReceipt{}, err
+			}
+			task, decision, err := local.RecordHumanDecisionWithSource(p.ProjectID, p.TaskID, p.Revision, p.DecisionInput, repository)
 			return DecisionReceipt{Task: task, Decision: decision}, err
 		})
 	case decisionGet:
@@ -145,7 +149,7 @@ func (c Client) RecordHumanDecision(ctx context.Context, owner project.ID, task 
 		return scope.matches(t) && updatedRevision(revision, t.Revision) &&
 			scope.matchesDecision(d) && d.Version == t.DecisionVersion && d.ReviewedRevision == revision &&
 			d.Action == input.Action && d.Actor == input.Actor && d.Plan == input.Plan &&
-			d.PR == input.PR && t.PR == d.PR && t.UpdatedAt.Equal(d.RecordedAt) && matchesDecisionState(t, d) &&
+			d.PR == input.PR && t.PR == d.PR && t.UpdatedAt.Equal(d.RecordedAt) && matchesDecisionState(t, d) && matchesReleaseReview(d, input.Review) &&
 			d.ReachesResult(t)
 	}
 	return callTracking(ctx, c, decisionRecord, decisionParams{taskRevisionParams{scope, revision}, input}, valid, true)

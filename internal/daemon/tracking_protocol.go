@@ -158,7 +158,7 @@ func trackingPrefix(prefix []byte) bool {
 				return false
 			}
 			switch method.String() {
-			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, taskCreate, taskGet, taskUpdate, taskList,
+			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, taskCreate, taskGet, taskUpdate, taskList, taskSplit,
 				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
 				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
 				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
@@ -267,6 +267,10 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (
 		return track(ctx, req.Params, func(p newTaskDraft) (tracking.Task, error) {
 			return local.CreateTask(p.ProjectID, p.NewTask)
 		})
+	case taskSplit:
+		return track(ctx, req.Params, func(p splitParams) (tracking.SplitReceipt, error) {
+			return local.SplitTask(p.ProjectID, p.SplitInput)
+		})
 	case taskGet:
 		return track(ctx, req.Params, func(p taskScope) (tracking.Task, error) {
 			return local.GetTask(p.ProjectID, p.TaskID)
@@ -371,6 +375,7 @@ var recordResultDecoders = json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodeDecisionReceipt),
 	json.UnmarshalFunc(decodeRelationshipChange),
 	json.UnmarshalFunc(decodeRelationshipSnapshot),
+	json.UnmarshalFunc(decodeSplitReceipt),
 )
 
 var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(

@@ -24,6 +24,7 @@ const (
 	taskGet       trackingAction = "task get"
 	taskUpdate    trackingAction = "task update"
 	taskList      trackingAction = "task list"
+	taskSplit     trackingAction = "task split"
 )
 
 const scopeHelp = "[--project-id ID | --repo DIR]"
@@ -37,22 +38,27 @@ var trackingUsage = map[trackingAction]string{
 	taskGet:       scopeHelp + " --task-id ID",
 	taskUpdate:    scopeHelp + " --task-id ID --revision N [--title TITLE] [--description TEXT] [--priority N] [--label LABEL ... | --clear-labels]",
 	taskList:      scopeHelp + " [--limit N] [--cursor CURSOR]",
+	taskSplit:     scopeHelp + " --task-id PARENT --revision N --child-id ID --title TITLE --scope TEXT --actor LABEL " + planHelp,
 }
 
 type trackingOptions struct {
-	projectID   string
-	repo        string
-	taskID      string
-	name        string
-	title       string
-	description string
-	report      string
-	priority    string
-	labels      []string
-	clearLabels bool
-	revision    string
-	limit       string
-	page        tracking.PageRequest
+	projectID        string
+	repo             string
+	taskID           string
+	name             string
+	title            string
+	description      string
+	report           string
+	priority         string
+	labels           []string
+	clearLabels      bool
+	revision         string
+	limit            string
+	page             tracking.PageRequest
+	split            tracking.SplitInput
+	childID          string
+	splitPlanID      string
+	splitPlanVersion string
 }
 
 func trackingCommand(ctx context.Context, global globalOptions, group string, args []string) (any, error) {
@@ -61,7 +67,7 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 			"Run shipit " + group + " <action> --help for arguments.\n"
 		if group == "task" {
 			help += "Run shipit task comment --help or shipit task artifact --help for evidence commands.\n" +
-				"Run shipit task relationship, workflow, or decision with --help for those commands.\n"
+				"Run shipit task relationship, workflow, decision, or split with --help for those commands.\n"
 		} else {
 			help += "Run shipit project execution --help for execution control.\n"
 		}
@@ -123,11 +129,11 @@ func (opts *trackingOptions) flags(action trackingAction) flags {
 		f.text("description", &opts.description)
 	}
 	switch action {
-	case projectUpdate, taskUpdate:
+	case projectUpdate, taskUpdate, taskSplit:
 		f.text("revision", &opts.revision)
 	}
 	switch action {
-	case taskGet, taskUpdate:
+	case taskGet, taskUpdate, taskSplit:
 		f.text("task-id", &opts.taskID)
 	}
 	switch action {
@@ -135,6 +141,13 @@ func (opts *trackingOptions) flags(action trackingAction) flags {
 		f.text("original-report", &opts.report)
 	case taskUpdate:
 		f.boolean("clear-labels", &opts.clearLabels)
+	case taskSplit:
+		f.text("child-id", &opts.childID)
+		f.text("title", &opts.split.Title)
+		f.text("scope", &opts.split.Scope)
+		f.text("actor", &opts.split.Actor)
+		f.text("plan-artifact-id", &opts.splitPlanID)
+		f.text("plan-version", &opts.splitPlanVersion)
 	case projectList, taskList:
 		f.text("limit", &opts.limit)
 		f.text("cursor", &opts.page.Cursor)
@@ -150,7 +163,7 @@ func (opts *trackingOptions) validate(action trackingAction, f flags) (tracking.
 	}
 	var revision uint64
 	switch action {
-	case projectUpdate, taskUpdate:
+	case projectUpdate, taskUpdate, taskSplit:
 		var err error
 		revision, err = strconv.ParseUint(opts.revision, 10, 64)
 		if err != nil || revision == 0 {
@@ -164,6 +177,17 @@ func (opts *trackingOptions) validate(action trackingAction, f flags) (tracking.
 		}
 	case taskUpdate:
 		if !f.seen["title"] && !f.seen["description"] && !f.seen["priority"] && len(opts.labels) == 0 && !opts.clearLabels {
+			return 0, 0, argumentError
+		}
+	case taskSplit:
+		version, err := positiveNumber(opts.splitPlanVersion)
+		if err != nil {
+			return 0, 0, err
+		}
+		opts.split.ChildID = tracking.TaskID(opts.childID)
+		opts.split.ParentID, opts.split.ParentRevision = tracking.TaskID(opts.taskID), revision
+		opts.split.SharedPlan = tracking.PlanVersion{ArtifactID: tracking.ArtifactID(opts.splitPlanID), Version: version}
+		if !opts.split.Valid() {
 			return 0, 0, argumentError
 		}
 	}
@@ -246,6 +270,8 @@ func (opts trackingOptions) call(ctx context.Context, client daemon.Client, acti
 		return client.CreateTask(ctx, owner, tracking.NewTask{
 			Title: opts.title, OriginalReport: opts.report, Priority: priority, Labels: opts.labels,
 		})
+	case taskSplit:
+		return client.SplitTask(ctx, owner, opts.split)
 	case taskGet:
 		return client.GetTask(ctx, owner, id)
 	case taskUpdate:

@@ -218,8 +218,10 @@ func humanResult(value any) string {
 	case daemon.RelationshipChange:
 		return formatRelationshipChange(result)
 	case daemon.RelationshipSnapshot:
-		return fmt.Sprintf("Relationships for task %s (project %s)\n  Parent: %s\n  Children: %v\n  Prerequisites: %v\n  Dependents: %v\n",
-			result.TaskID, result.ProjectID, result.ParentID, result.ChildIDs, result.DependencyIDs, result.DependentIDs)
+		return fmt.Sprintf("Relationships for task %s (project %s)\n  Parent: %s\n  Children: %v\n  Prerequisites: %v\n  Dependents: %v\n  Graph revision: %s\n",
+			result.TaskID, result.ProjectID, result.ParentID, result.ChildIDs, result.DependencyIDs, result.DependentIDs, result.GraphRevision)
+	case tracking.SplitReceipt:
+		return formatTask(result.Task) + fmt.Sprintf("  Current parent: %s\n", result.ParentID)
 	case daemon.DecisionReceipt:
 		return formatTask(result.Task) + formatDecision(result.Decision)
 	case tracking.HumanDecision:
@@ -279,6 +281,10 @@ func formatProject(p tracking.Project) string {
 func formatTask(t tracking.Task) string {
 	text := fmt.Sprintf("Task %s (project %s, revision %d)\n  Title: %q\n  Description: %q\n  Original report: %q\n  Priority: P%d\n  Labels: %q\n  Phase: %s\n  Status: %s\n",
 		t.ID, t.ProjectID, t.Revision, t.Title, t.Description, t.OriginalReport, t.Priority, t.Labels, t.Phase, t.Status)
+	if t.Split != (tracking.SplitOrigin{}) {
+		text += fmt.Sprintf("  Split from: %s (revision %d) by %q\n  Shared plan: %s (version %d)\n",
+			t.Split.ParentID, t.Split.ParentRevision, t.Split.Actor, t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)
+	}
 	return text + formatSubjects(t.Plan, t.PR)
 }
 
@@ -298,9 +304,14 @@ func formatRelationshipChange(change daemon.RelationshipChange) string {
 }
 
 func formatDecision(d tracking.HumanDecision) string {
-	return fmt.Sprintf("Decision %d (task %s, project %s)\n  Action: %s\n  Actor: %q\n  Reviewed revision: %d\n  Recorded: %s\n",
+	text := fmt.Sprintf("Decision %d (task %s, project %s)\n  Action: %s\n  Actor: %q\n  Reviewed revision: %d\n  Recorded: %s\n",
 		d.Version, d.TaskID, d.ProjectID, d.Action, d.Actor, d.ReviewedRevision, d.RecordedAt.Format(time.RFC3339Nano)) +
 		formatSubjects(d.Plan, d.PR)
+	if d.Handoff != nil {
+		text += fmt.Sprintf("  Source: %s in %q\n  Graph revision: %s\n  Prerequisites: %v\n", d.Handoff.SourceCommit,
+			d.Handoff.Repository.CommonDir, d.Handoff.GraphRevision, d.Handoff.PrerequisiteIDs)
+	}
+	return text
 }
 
 func formatSubjects(plan tracking.PlanVersion, pr tracking.PRRevision) string {

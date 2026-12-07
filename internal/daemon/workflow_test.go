@@ -98,6 +98,7 @@ func TestRelationshipResultContract(t *testing.T) {
 	canonical := map[string]any{
 		"project_id": projectOne, "task_id": workflowTaskID,
 		"child_ids": []string{}, "dependency_ids": []string{}, "dependent_ids": []string{},
+		"graph_revision": (tracking.TaskRelationships{}).ReviewRevision(projectOne, workflowTaskID, 0),
 	}
 	call := func(c Client) (RelationshipSnapshot, error) {
 		return c.GetTaskRelationships(t.Context(), projectOne, workflowTaskID)
@@ -113,6 +114,7 @@ func TestRelationshipResultContract(t *testing.T) {
 		{"parent_id": parentTaskID, "dependency_ids": []tracking.TaskID{parentTaskID}},
 		{"child_ids": []tracking.TaskID{parentTaskID}, "dependent_ids": []tracking.TaskID{parentTaskID}},
 		{"dependency_ids": []tracking.TaskID{parentTaskID}, "dependent_ids": []tracking.TaskID{parentTaskID}},
+		{"graph_revision": strings.Repeat("a", 64)}, {"graph_generation": 5},
 	} {
 		obj := maps.Clone(canonical)
 		maps.Copy(obj, patch)

@@ -35,6 +35,7 @@ const (
 	revisionHelp = evidenceScopeHelp + " --revision N"
 	planHelp     = "--plan-artifact-id ID --plan-version N"
 	prHelp       = "--pr-id ID --pr-head HEAD"
+	reviewHelp   = "--source-commit OID --graph-revision REVISION"
 	decisionHelp = revisionHelp + " --actor LABEL"
 	subjectHelp  = " [" + planHelp + "] [" + prHelp + "]"
 )
@@ -51,7 +52,7 @@ var workflowUsage = map[string]string{
 	observePR:      revisionHelp + " " + prHelp,
 	externalReview: trackingUsage[taskCreate] + " " + prHelp,
 
-	releaseTask:     decisionHelp + " " + planHelp + " [" + prHelp + "]",
+	releaseTask:     decisionHelp + " " + planHelp + " [" + prHelp + "] [" + reviewHelp + "]",
 	repairTask:      decisionHelp + subjectHelp,
 	retryQA:         decisionHelp + subjectHelp,
 	returnToShaping: decisionHelp + subjectHelp,
@@ -85,6 +86,7 @@ type workflowOptions struct {
 	planVersion    string
 	pr             tracking.PRRevision
 	plan           tracking.PlanVersion
+	review         tracking.ReleaseReview
 	number         uint64
 }
 
@@ -160,6 +162,10 @@ func (opts *workflowOptions) workflowFlags(action string) flags {
 		f.text("plan-artifact-id", &opts.planID)
 		f.text("plan-version", &opts.planVersion)
 	}
+	if action == releaseTask {
+		f.text("source-commit", &opts.review.SourceCommit)
+		f.text("graph-revision", &opts.review.GraphRevision)
+	}
 	return f
 }
 
@@ -183,6 +189,9 @@ func (opts *workflowOptions) validateWorkflow(action string, f flags) (tracking.
 	}
 	hasPlan := f.seen["plan-artifact-id"]
 	if hasPlan != f.seen["plan-version"] || hasPlan && opts.planID == "" || action == releaseTask && !hasPlan {
+		return 0, argumentError
+	}
+	if (f.seen["source-commit"] || f.seen["graph-revision"]) && !opts.review.Valid() {
 		return 0, argumentError
 	}
 	if hasPlan {
@@ -242,7 +251,7 @@ func (opts workflowOptions) callWorkflow(ctx context.Context, client daemon.Clie
 	case listDecisions:
 		return client.ListTaskDecisions(ctx, owner, task, opts.page)
 	default:
-		input := tracking.DecisionInput{Action: humanActions[action], Actor: opts.actor, Plan: opts.plan, PR: opts.pr}
+		input := tracking.DecisionInput{Action: humanActions[action], Actor: opts.actor, Plan: opts.plan, PR: opts.pr, Review: opts.review}
 		return client.RecordHumanDecision(ctx, owner, task, opts.number, input)
 	}
 }

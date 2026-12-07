@@ -5,7 +5,7 @@ description: Implement one explicitly released Shipit plan in its assigned workt
 
 # Build a released plan
 
-Read the current task and decision history using the Shipit JSON CLI. Confirm the released plan artifact ID and version and any linked PR subject. Use `task artifact export` to read the exact version. Stop on a stale or missing release and surface the mismatch for the user.
+Read the current task and decision history using the Shipit JSON CLI. Confirm the released plan artifact version, starting Git commit, graph revision, and any linked PR subject. Use `task artifact export` to read the exact task-owned plan version and, for a split child, the parent artifact pinned in its split origin. Stop on a stale or missing release and surface the mismatch for the user.
 
 Confirm the assigned worktree and starting revision. Read its repository instructions and use the run's isolated resources. Implement the released behavior, exercise its acceptance criteria, and retain actual commands, revisions, exit codes, and evidence paths. Record omitted or blocked checks. Follow the configured role routing when delegation is part of the run and surface an unavailable explicit model override.
 

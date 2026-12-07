@@ -209,7 +209,7 @@ func (t Task) Valid() bool {
 	}) &&
 		validMetadata(t.Revision, t.CreatedAt, t.UpdatedAt) &&
 		(t.Revision != 1 || t.Description == t.OriginalReport && t.UpdatedAt.Equal(t.CreatedAt)) &&
-		t.validWorkflow()
+		t.validWorkflow() && t.validSplitOrigin()
 }
 
 func decodeProject(_ string, key string, value []byte) (Project, error) {

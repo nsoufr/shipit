@@ -94,7 +94,7 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 		if binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision {
 			return ErrConflict
 		}
-		_, err = readEligibilitySubjects(&observed, binding.task, binding.claim)
+		_, _, err = readEligibilitySubjects(&observed, binding.task, binding.claim)
 		return err
 	})
 	if err != nil {

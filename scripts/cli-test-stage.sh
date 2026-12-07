@@ -38,9 +38,9 @@ case "$action" in
                 (cd cmd/shipit && "$stage/shipit.test" "${test_args[@]}")
                 go tool covdata textfmt -i="$SHIPIT_COVERAGE_DIR" -o="$report_dir/coverage-cli.out"
                 ;;
-            smoke-service-macos)
+            smoke-service-macos|smoke-shaping-handoff)
                 mkdir -p "$VALIDATION_DIR"
-                (cd cmd/shipit && "$stage/shipit.test" "${test_args[@]}" -test.v) | tee "$VALIDATION_DIR/smoke-service-macos.txt"
+                (cd cmd/shipit && "$stage/shipit.test" "${test_args[@]}" -test.v) | tee "$VALIDATION_DIR/$mode.txt"
                 ;;
             test-cli|test-cli-race)
                 cd cmd/shipit

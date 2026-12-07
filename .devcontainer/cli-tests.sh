@@ -24,6 +24,9 @@ case "$mode" in
     smoke-service-macos)
         pattern='^TestLaunchdCLISmoke$'
         ;;
+    smoke-shaping-handoff)
+        pattern='^TestShapingHandoffCLISmoke$'
+        ;;
 esac
 
 mkdir -p .shipit-dev

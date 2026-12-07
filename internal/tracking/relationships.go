@@ -1,9 +1,14 @@
 package tracking
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"math"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
@@ -17,6 +22,7 @@ type taskGraph struct {
 	ProjectID    project.ID          `json:"project_id"`
 	Parents      map[TaskID]TaskID   `json:"parents"`
 	Dependencies map[TaskID][]TaskID `json:"dependencies"`
+	Generations  map[TaskID]uint64   `json:"review_generations,omitempty"`
 }
 
 func (l *Local) AttachTask(owner project.ID, child, parent TaskID) error {
@@ -115,13 +121,24 @@ func (l *Local) editDependency(owner project.ID, task, prerequisite TaskID, add 
 }
 
 func (l *Local) GetTaskRelationships(owner project.ID, task TaskID) (TaskRelationships, error) {
+	graph, _, err := l.GetReviewedTaskRelationships(owner, task)
+	return graph, err
+}
+
+// GetReviewedTaskRelationships returns current relationships and the task's
+// generation in the same graph read. Incoming dependencies are informational.
+func (l *Local) GetReviewedTaskRelationships(owner project.ID, task TaskID) (TaskRelationships, uint64, error) {
 	if _, err := l.GetTask(owner, task); err != nil {
-		return TaskRelationships{}, err
+		return TaskRelationships{}, 0, err
 	}
 	graph, _, err := l.readTaskGraph(owner)
 	if err != nil {
-		return TaskRelationships{}, err
+		return TaskRelationships{}, 0, err
 	}
+	return graph.relationships(task), graph.Generations[task], nil
+}
+
+func (graph taskGraph) relationships(task TaskID) TaskRelationships {
 	result := TaskRelationships{ParentID: graph.Parents[task], DependencyIDs: graph.Dependencies[task]}
 	for child, parent := range graph.Parents {
 		if parent == task {
@@ -135,7 +152,37 @@ func (l *Local) GetTaskRelationships(owner project.ID, task TaskID) (TaskRelatio
 	}
 	slices.Sort(result.ChildIDs)
 	slices.Sort(result.DependentIDs)
-	return result, nil
+	return result
+}
+
+// ReviewRevision identifies only this task's reviewed graph membership. A
+// reverted membership edit still changes the generation and review subject.
+func (relations TaskRelationships) ReviewRevision(owner project.ID, task TaskID, generation uint64) string {
+	fields := []string{string(owner), string(task), strconv.FormatUint(generation, 10), string(relations.ParentID)}
+	for _, group := range [][]TaskID{relations.ChildIDs, relations.DependencyIDs} {
+		fields = append(fields, strconv.Itoa(len(group)))
+		for _, id := range group {
+			fields = append(fields, string(id))
+		}
+	}
+	digest := sha256.Sum256([]byte(strings.Join(fields, "\n")))
+	return hex.EncodeToString(digest[:])
+}
+
+func (graph *taskGraph) advanceReview(ids ...TaskID) error {
+	if graph.Generations == nil {
+		graph.Generations = make(map[TaskID]uint64)
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if graph.Generations[id] == math.MaxUint64 {
+			return ErrConflict
+		}
+		graph.Generations[id]++
+	}
+	return nil
 }
 
 func (l *Local) editTaskGraph(event AuditEvent, apply func(taskGraph) (bool, error)) error {
@@ -150,6 +197,9 @@ func (l *Local) editTaskGraph(event AuditEvent, apply func(taskGraph) (bool, err
 		}
 		if hasCompletionCycle(graph.completionEdges()) {
 			return ErrCycle
+		}
+		if err := graph.advanceReview(event.TaskID, event.PreviousParentID, event.ParentID); err != nil {
+			return err
 		}
 		event.At = l.now().UTC()
 		_, err = commit(l.db, relationshipNamespace, string(event.ProjectID), before, graph, event)
@@ -191,6 +241,14 @@ func readTaskGraph(db recordGetter, owner project.ID) (taskGraph, []byte, error)
 	edges := graph.completionEdges()
 	if hasCompletionCycle(edges) {
 		return taskGraph{}, nil, store.ErrCorrupt
+	}
+	for id, generation := range graph.Generations {
+		if generation == 0 {
+			return taskGraph{}, nil, store.ErrCorrupt
+		}
+		if _, exists := edges[id]; !exists {
+			edges[id] = nil
+		}
 	}
 	// Task identities and ownership are immutable. Check that every persisted
 	// endpoint still resolves, including endpoints unrelated to this request.

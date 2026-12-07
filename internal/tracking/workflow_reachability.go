@@ -79,7 +79,7 @@ func (state workflowState) decide(action DecisionAction, planned bool) (workflow
 func (task Task) ReachesStepResult(revision uint64, step WorkflowStep) bool {
 	outcome := stateOf(task)
 	needsEdit := task.Description != task.OriginalReport
-	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.ExternalReview, revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
+	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.origin(), revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
 		got, ok := source.step(step, outcome.linked)
 		return ok && got == outcome
 	})
@@ -92,7 +92,7 @@ func (task Task) ReachesPRObservationResult(revision uint64) bool {
 	}
 	outcome := stateOf(task)
 	needsEdit := task.Description != task.OriginalReport
-	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.ExternalReview, revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
+	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.origin(), revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
 		if !source.linked {
 			return false
 		}
@@ -136,22 +136,35 @@ type workflowHistory struct {
 	decisions        [64][][]uint64 // entry i represents exactly 2^i decisions
 }
 
-const internalOrigin, externalOrigin = 0, 1
+type workflowOrigin int
 
-func workflowOrigin(external bool) int {
-	if external {
+const (
+	internalOrigin workflowOrigin = iota
+	externalOrigin
+	splitOrigin
+)
+
+func (task Task) origin() workflowOrigin {
+	if task.ExternalReview {
 		return externalOrigin
+	}
+	if task.Split != (SplitOrigin{}) {
+		return splitOrigin
 	}
 	return internalOrigin
 }
 
 // An external review can start on the observed head because its original
 // head is unconstrained by either the task or the active reservation.
-func workflowOriginTask(external bool, pr PRRevision) Task {
-	if external {
+func (o workflowOrigin) task(pr PRRevision) Task {
+	switch o {
+	case externalOrigin:
 		return Task{Phase: PhaseQA, Status: StatusQueued, ExternalReview: true, PR: pr}
+	case splitOrigin:
+		return Task{Phase: PhaseShaping, Status: StatusWaitingForUser}
+	default:
+		return Task{Phase: PhaseBacklog, Status: StatusQueued}
 	}
-	return Task{Phase: PhaseBacklog, Status: StatusQueued}
 }
 
 var history = newWorkflowHistory(false)
@@ -166,10 +179,11 @@ func graphForInvestigationRetry(retry RunID) *workflowHistory {
 
 func newWorkflowHistory(investigationRetries bool) workflowHistory {
 	anchored := []workflowState{
-		internalOrigin: stateOf(workflowOriginTask(false, PRRevision{})),
-		externalOrigin: stateOf(workflowOriginTask(true, historyPR)),
+		internalOrigin: stateOf(internalOrigin.task(PRRevision{})),
+		externalOrigin: stateOf(externalOrigin.task(historyPR)),
+		splitOrigin:    stateOf(splitOrigin.task(PRRevision{})),
 	}
-	indices := map[workflowState]int{anchored[internalOrigin]: internalOrigin, anchored[externalOrigin]: externalOrigin}
+	indices := map[workflowState]int{anchored[internalOrigin]: int(internalOrigin), anchored[externalOrigin]: int(externalOrigin), anchored[splitOrigin]: int(splitOrigin)}
 	var result workflowHistory
 	var transitions []map[int]uint64
 	for i := 0; i < len(anchored); i++ {
@@ -245,12 +259,12 @@ func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, reser
 	target := stateOf(task)
 	needsEdit := task.Description != task.OriginalReport
 	if reservedRevision != 0 {
-		start := workflowOriginTask(task.ExternalReview, task.PR)
+		start := task.origin().task(task.PR)
 		return workflowReachesThroughReservation(start, task.PR, reservedRevision-1, task.Revision-reservedRevision, needsEdit, func(reached Task) bool {
 			return stateOf(reached) == target
 		})
 	}
-	steps, reachable := graph.withoutDecisions[workflowOrigin(task.ExternalReview)][target]
+	steps, reachable := graph.withoutDecisions[task.origin()][target]
 	// Creation starts at revision one. A changed description needs an edit.
 	minimumRevision := steps + 1
 	if needsEdit {
@@ -259,11 +273,10 @@ func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, reser
 	return reachable && task.Revision >= minimumRevision
 }
 
-func (graph *workflowHistory) reaches(external bool, revision, count uint64, needsEdit bool, accepts func(workflowState) bool) bool {
+func (graph *workflowHistory) reaches(origin workflowOrigin, revision, count uint64, needsEdit bool, accepts func(workflowState) bool) bool {
 	if count >= revision || revision == math.MaxUint64 {
 		return false
 	}
-	origin := workflowOrigin(external)
 	costs := unreachableCosts(len(graph.withoutDecisions))
 	costs[origin] = 0
 	// A task update can change the description before any workflow operation

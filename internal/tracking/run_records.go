@@ -141,6 +141,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		Phase: run.Phase, Status: StatusQueued, Plan: run.Plan, PR: run.PR,
 		DecisionVersion: run.DecisionVersion, BuildDecisionVersion: run.BuildDecisionVersion,
 		LastInvestigationRetry: run.LastInvestigationRetry,
+		Split:                  current.Split,
 		CreatedAt:              current.CreatedAt, UpdatedAt: claim.ReservedAt,
 	}
 	if current.Revision == run.TaskRevision {

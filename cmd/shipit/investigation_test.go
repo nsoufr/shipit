@@ -18,6 +18,21 @@ import (
 )
 
 func TestInvestigationCLIUsesOwnedContinuation(t *testing.T) {
+	f, task, linked, _, marker, stop := investigationCLIFixture(t)
+	defer stop(syscall.SIGTERM)
+	inbox := successJSON[tracking.Page[tracking.InboxEntry]](t, f, "inbox", "list", "--repo", linked)
+	native := successJSON[tracking.NativeStatus](t, f, "session", "status", "--repo", linked, string(task.ID))
+	launches, err := os.ReadFile(marker)
+	sessionOK(t, err)
+	if len(inbox.Items) != 1 || inbox.Items[0].Kind != tracking.InboxShapingHandoff || len(native.Candidates) != 1 ||
+		!strings.Contains(inbox.Items[0].ActionHint, string(native.Candidates[0])) || string(launches) != "batch\n" ||
+		task.DecisionVersion != 0 || task.OriginalReport != "Original from the CLI fixture" {
+		t.Fatalf("unexpected persisted handoff: task=%+v inbox=%+v native=%+v launches=%q", task, inbox, native, launches)
+	}
+}
+
+func investigationCLIFixture(t *testing.T) (cliFixture, tracking.Task, string, string, string, func(os.Signal) cliResult) {
+	t.Helper()
 	f := newCLIFixture(t)
 	repo, linked := prepareOnboardingRepo(t, f)
 	revision := exec.CommandContext(t.Context(), "git", "-C", repo, "rev-parse", "HEAD")
@@ -56,6 +71,17 @@ case "$*" in
     printf '%s\n' 'Usage: codex resume [OPTIONS] [SESSION_ID]' '  --cd <DIR> Working root' '  --no-daemon Embedded'
     exit ;;
 esac
+if [ "$1" = resume ]; then
+    test "$2" = --no-daemon
+    test "$3" = --cd
+    test "$4" = "$(pwd -P)"
+    test "$5" = '` + cliNativeUUID + `'
+    test "$(git rev-parse HEAD)" = ` + commit + `
+    printf 'Same investigation conversation\n'
+    IFS= read -r line
+    test "$line" = 'Human reviewed the plan'
+    exit
+fi
 test "$1" = exec
 test "$4" = --sandbox=read-only
 test "$5" = --model=cli-fixture
@@ -100,14 +126,5 @@ JSONL
 	task = successJSON[tracking.Task](t, f, get...)
 	stop(syscall.SIGTERM)
 	stop = start()
-	defer stop(syscall.SIGTERM)
-	inbox := successJSON[tracking.Page[tracking.InboxEntry]](t, f, "inbox", "list", "--repo", linked)
-	native := successJSON[tracking.NativeStatus](t, f, "session", "status", "--repo", linked, string(task.ID))
-	launches, err := os.ReadFile(marker)
-	sessionOK(t, err)
-	if len(inbox.Items) != 1 || inbox.Items[0].Kind != tracking.InboxShapingHandoff || len(native.Candidates) != 1 ||
-		!strings.Contains(inbox.Items[0].ActionHint, string(native.Candidates[0])) || string(launches) != "batch\n" ||
-		task.DecisionVersion != 0 || task.OriginalReport != "Original from the CLI fixture" {
-		t.Fatalf("unexpected persisted handoff: task=%+v inbox=%+v native=%+v launches=%q", task, inbox, native, launches)
-	}
+	return f, task, linked, commit, marker, stop
 }

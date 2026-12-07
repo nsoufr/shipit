@@ -67,6 +67,7 @@ type Task struct {
 	BuildDecisionVersion   uint64      `json:"build_decision_version,omitempty"`
 	InvestigationFailure   RunID       `json:"investigation_failure,omitempty"`
 	LastInvestigationRetry RunID       `json:"last_investigation_retry,omitempty"`
+	Split                  SplitOrigin `json:"split,omitzero"`
 	Revision               uint64      `json:"revision"`
 	CreatedAt              time.Time   `json:"created_at"`
 	UpdatedAt              time.Time   `json:"updated_at"`

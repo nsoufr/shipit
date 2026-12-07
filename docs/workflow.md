@@ -83,6 +83,26 @@ each human decision includes both its exact identity and current head.
 The decision records the reviewed task revision, its own sequence number,
 its action and actor, its subjects, and the local recorded time in UTC.
 
+For an onboarded repository, a new release also records the canonical Git
+source, full reviewed commit, and task-local graph revision, as well as the
+reviewed parent and prerequisites in the immutable `handoff` record. The
+decision and task together identify the approval and original scope. Build
+must use that exact plan and treat later mutable task text as context.
+Historical decisions and unbound local workflows retain their original
+format. A graph revision change invalidates Build admission even if a later
+edit restores the same memberships. Repair carries the existing handoff
+forward with the exact current plan and linked PR subjects. A different
+source or changed graph requires a new release after return to shaping.
+
+An explicit split creates a directly human-shaped child at revision one in
+Shaping and waiting for the user. The child records the original parent,
+reviewed parent revision, actor, immutable child scope and exact shared
+artifact version. Its own release still needs a current task-owned plan
+artifact. Split creation and attachment commit together. Aggregate parents
+remain available for planning and are excluded from implementation
+admission. A dependency needs separate delivery evidence before dependent
+work can start.
+
 The task's Build decision version references the latest applicable release
 or repair. An independent PR head change clears that reference. Appending a
 plan version supersedes the released version even while its decision is

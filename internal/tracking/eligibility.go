@@ -21,6 +21,7 @@ const (
 	EligibilityAggregate         EligibilityReason = "aggregate"
 	EligibilityBuildUnauthorized EligibilityReason = "build_unauthorized"
 	EligibilityPlanSuperseded    EligibilityReason = "plan_superseded"
+	EligibilityGraphSuperseded   EligibilityReason = "graph_superseded"
 	EligibilityDependencyUnknown EligibilityReason = "dependency_unknown"
 )
 
@@ -108,12 +109,15 @@ func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, con
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 	claim := active.claim
-	planCurrent, err := readEligibilitySubjects(observed, task, claim)
+	planCurrent, handoff, err := readEligibilitySubjects(observed, task, claim)
 	if err != nil {
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 
 	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim != own, planCurrent)}
+	if result.Eligible() && task.Phase == PhaseBuild && handoff != nil && !handoff.matchesGraph(task, graph) {
+		result.Reason = EligibilityGraphSuperseded
+	}
 	if result.Eligible() {
 		for _, prerequisite := range graph.Dependencies[id] {
 			ready, err := e.dependencyReady(observed, owner, prerequisite)
@@ -179,30 +183,32 @@ func validClaimControl(control ExecutionControl, claim Reservation) bool {
 	return control.Revision != 0 && (control.Revision != 1 || !claim.ReservedAt.Before(control.UpdatedAt))
 }
 
-func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (bool, error) {
+func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (bool, *ImplementationHandoff, error) {
+	var handoff *ImplementationHandoff
 	if task.DecisionVersion != 0 {
 		decision, err := readDecision(db, task, task.DecisionVersion)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if claim.ID == "" && !decision.reachesCurrentTask(task) ||
 			claim.ID != "" && !decision.reachesCurrentTaskWithReservation(task, claim) {
-			return false, store.ErrCorrupt
+			return false, nil, store.ErrCorrupt
 		}
+		handoff = decision.Handoff
 	} else if !history.reachesFromOriginWithoutDecisions(task, claim.TaskRevision) {
-		return false, store.ErrCorrupt
+		return false, nil, store.ErrCorrupt
 	}
 	if task.Plan == (PlanVersion{}) {
-		return true, nil
+		return true, handoff, nil
 	}
 	head, err := readCommittedPlan(db, task, task.Plan)
 	if err != nil || head == task.Plan.Version {
-		return err == nil, err
+		return err == nil, handoff, err
 	}
 	// A newer committed version makes the selected plan obsolete. A head
 	// pointing to missing or invalid metadata is a damaged reference.
 	_, _, err = readArtifactVersion(db, task.ProjectID, task.ID, task.Plan.ArtifactID, head)
-	return false, err
+	return false, handoff, err
 }
 
 // eligibilityRecords retains the exact owned bytes used by accepted readers.
