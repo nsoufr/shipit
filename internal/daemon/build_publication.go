@@ -75,10 +75,25 @@ func (w builder) finishBuildPublication(ctx context.Context, run tracking.Run, r
 		case recovered && row.DraftFenced:
 			result.Publication, _ = service.Reconcile(ctx, intent)
 		case !recovered && gitMatches:
-			if err := local.FenceBuildDraft(run.ProjectID, run.ID); err != nil {
-				return w.buildFenceFailure(ctx, run, result, err)
+			current, err := local.GetBuild(run.ProjectID, run.ID)
+			if err != nil {
+				return err
 			}
-			result.Publication, _ = service.Publish(ctx, intent)
+			if current.DraftFenced {
+				return w.buildFenceFailure(ctx, run, result, tracking.ErrConflict)
+			}
+			var fenceErr error
+			published, _ := service.PublishWithDispatch(ctx, intent, func(conditions []store.Condition,
+				changes []store.Change, events []store.NewEvent) error {
+				fenceErr = local.CommitBuildDraftDispatch(run.ProjectID, run.ID, conditions, changes, events)
+				return fenceErr
+			})
+			if fenceErr != nil {
+				return w.buildFenceFailure(ctx, run, result, fenceErr)
+			}
+			if published.Status != publication.Prepared && published.Status != "" {
+				result.Publication = published
+			}
 			if result.Publication.Status == publication.Uncertain {
 				reconciled, _ := service.Reconcile(ctx, intent)
 				if reconciled.Receipt.ObjectID != 0 || result.Publication.Receipt.ObjectID == 0 && reconciled.ID != "" {
@@ -188,6 +203,11 @@ func (w builder) reconcileBuild(ctx context.Context, row tracking.Build) error {
 		result.Evidence = investigationOutputRefs(*execution.Completion)
 	}
 	if !execution.CapacityReleased || row.Candidate == (tracking.BuildCandidate{}) {
+		if execution.CapacityReleased {
+			if ref, err := w.runner.artifacts.BuildEvidenceRef(ctx, run); err == nil && !slices.Contains(result.Evidence, ref) {
+				result.Evidence = append([]tracking.InboxArtifactRef{ref}, result.Evidence...)
+			}
+		}
 		return local.FinishBuild(run.ProjectID, run.ID, result)
 	}
 	ref := row.Candidate.Report

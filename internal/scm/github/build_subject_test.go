@@ -16,7 +16,7 @@ func TestVerifyCurrentBuildDraft(t *testing.T) {
 	base := scm.PublicationRevision{Repository: repo, Branch: "main", SHA: strings.Repeat("a", 40)}
 	head := scm.PublicationRevision{Repository: repo, Branch: "shipit/owned", SHA: strings.Repeat("b", 40)}
 	subject := scm.PullRequest{Repository: repo, Number: 7}
-	for _, scenario := range []string{"ready", "invalid", "no actor", "wrong repo", "wrong ref", "missing draft", "stale draft"} {
+	for _, scenario := range []string{"ready", "invalid", "no actor", "wrong repo", "wrong ref", "missing draft", "stale draft", "merge timestamp", "merge actor"} {
 		t.Run(scenario, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				const prefix = "/repos/fixture/shipit"
@@ -46,9 +46,16 @@ func TestVerifyCurrentBuildDraft(t *testing.T) {
 						w.WriteHeader(http.StatusNotFound)
 						return
 					}
+					lifecycle := ""
+					switch scenario {
+					case "merge timestamp":
+						lifecycle = `,"merged_at":"2026-09-01T12:00:00Z"`
+					case "merge actor":
+						lifecycle = `,"merged_by":{"id":17}`
+					}
 					fmt.Fprintf(w, `{"id":73,"number":7,"state":"open","draft":%t,"user":{"id":17},
-"head":{"sha":%q,"ref":%q,"repo":%s},"base":{"sha":%q,"ref":%q,"repo":%s}}`,
-						scenario != "stale draft", head.SHA, head.Branch, repoJSON, base.SHA, base.Branch, repoJSON)
+"head":{"sha":%q,"ref":%q,"repo":%s},"base":{"sha":%q,"ref":%q,"repo":%s}%s}`,
+						scenario != "stale draft", head.SHA, head.Branch, repoJSON, base.SHA, base.Branch, repoJSON, lifecycle)
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}

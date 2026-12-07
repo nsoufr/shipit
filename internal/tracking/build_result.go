@@ -2,6 +2,7 @@ package tracking
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -24,10 +25,33 @@ type BuildResult struct {
 	Message        string
 }
 
+const buildEvidenceTitle = "Build implementation evidence"
+
+func buildEvidenceProvenance(run Run) Provenance {
+	return Provenance{Source: SourceHarness, Author: run.HarnessAdapter, Reference: string(run.ID)}
+}
+
 // WriteBuildEvidence records the same immutable report on replay.
 func (a *Artifacts) WriteBuildEvidence(run Run, body []byte) (ArtifactVersion, error) {
-	provenance := Provenance{Source: SourceHarness, Author: run.HarnessAdapter, Reference: string(run.ID)}
-	return a.writeBuildArtifact(run, ArtifactID(run.ClaimID), "Build implementation evidence", provenance, body)
+	return a.writeBuildArtifact(run, ArtifactID(run.ClaimID), buildEvidenceTitle, buildEvidenceProvenance(run), body)
+}
+
+// BuildEvidenceRef recovers the verified immutable version reserved by the run.
+// Ordinary artifact creation allocates its own ID and appends cannot replace v1.
+func (a *Artifacts) BuildEvidenceRef(ctx context.Context, run Run) (InboxArtifactRef, error) {
+	ref := InboxArtifactRef{ID: ArtifactID(run.ClaimID), Version: 1}
+	artifact, err := a.GetArtifactVersion(run.ProjectID, run.TaskID, ref.ID, ref.Version)
+	if err != nil {
+		return InboxArtifactRef{}, err
+	}
+	if artifact.Title != buildEvidenceTitle || artifact.Provenance != buildEvidenceProvenance(run) {
+		return InboxArtifactRef{}, store.ErrCorrupt
+	}
+	content, err := a.OpenArtifactContentContext(ctx, run.ProjectID, run.TaskID, ref.ID, ref.Version)
+	if err != nil {
+		return InboxArtifactRef{}, err
+	}
+	return ref, content.Close()
 }
 
 func (a *Artifacts) WriteBuildReceipt(run Run, body []byte) (ArtifactVersion, error) {
@@ -76,7 +100,7 @@ func buildAuthority(db recordGetter, run Run, task Task, row Build) (bool, error
 }
 
 func (l *Local) FenceBuildPush(owner project.ID, id RunID, candidate BuildCandidate) error {
-	return l.advanceBuild(owner, id, func(row Build, run Run, db recordGetter) (Build, error) {
+	return l.advanceBuild(owner, id, l.db.WriteIf, func(row Build, run Run, db recordGetter) (Build, error) {
 		if row.Candidate != (BuildCandidate{}) || candidate.Report.ID != ArtifactID(run.ClaimID) ||
 			candidate.Head == row.Source || candidate.Head == row.Prior.Head {
 			return Build{}, ErrConflict
@@ -90,7 +114,17 @@ func (l *Local) FenceBuildPush(owner project.ID, id RunID, candidate BuildCandid
 }
 
 func (l *Local) FenceBuildDraft(owner project.ID, id RunID) error {
-	return l.advanceBuild(owner, id, func(row Build, _ Run, _ recordGetter) (Build, error) {
+	return l.CommitBuildDraftDispatch(owner, id, nil, nil, nil)
+}
+
+// CommitBuildDraftDispatch authorizes the Build and publication journal in the
+// same transaction. Stop and other authority changes compete with that commit.
+func (l *Local) CommitBuildDraftDispatch(owner project.ID, id RunID, conditions []store.Condition,
+	changes []store.Change, events []store.NewEvent) error {
+	commit := func(buildConditions []store.Condition, buildChanges []store.Change, buildEvents []store.NewEvent) error {
+		return l.db.WriteIf(append(buildConditions, conditions...), append(buildChanges, changes...), append(buildEvents, events...))
+	}
+	return l.advanceBuild(owner, id, commit, func(row Build, _ Run, _ recordGetter) (Build, error) {
 		if row.DraftFenced || row.Candidate == (BuildCandidate{}) || row.Prior != (BuildPull{}) {
 			return Build{}, ErrConflict
 		}
@@ -99,7 +133,7 @@ func (l *Local) FenceBuildDraft(owner project.ID, id RunID) error {
 	})
 }
 
-func (l *Local) advanceBuild(owner project.ID, id RunID, update func(Build, Run, recordGetter) (Build, error)) error {
+func (l *Local) advanceBuild(owner project.ID, id RunID, commit publication.DispatchCommit, update func(Build, Run, recordGetter) (Build, error)) error {
 	var observed eligibilityRecords
 	var row Build
 	err := l.db.ReadRecords(func(view store.RecordView) error {
@@ -126,7 +160,7 @@ func (l *Local) advanceBuild(owner project.ID, id RunID, update func(Build, Run,
 	if err != nil {
 		return err
 	}
-	return l.db.WriteIf(observed.conditions, []store.Change{change}, []store.NewEvent{event})
+	return commit(observed.conditions, []store.Change{change}, []store.NewEvent{event})
 }
 
 func observeBuild(db recordGetter, owner project.ID, id RunID) (Run, runClaimObservation, Build, HarnessExecution, error) {

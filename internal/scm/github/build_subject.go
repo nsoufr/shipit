@@ -47,7 +47,7 @@ func (p *Publisher) VerifyBuildDraft(ctx context.Context, pull scm.PullRequest, 
 		return err
 	}
 	endpoint := route{prefix: p.client.endpoint.Path, repo: pull.Repository, suffix: "/pulls/" + strconv.Itoa(pull.Number)}
-	observed, err := r.metadata(pull, endpoint)
+	observed, err := r.metadata(pull, endpoint, true)
 	if err != nil {
 		return err
 	}

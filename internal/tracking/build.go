@@ -62,8 +62,8 @@ type BuildCandidate struct {
 	Report InboxArtifactRef
 }
 
-// The candidate commits the one-shot Git dispatch fence. DraftFenced grants
-// the worker one call to the existing single-POST publication journal.
+// The candidate commits the one-shot Git dispatch fence. DraftFenced marks
+// authorization for the publication journal's one-shot draft POST.
 type Build struct {
 	BuildSpec
 	ProjectID      project.ID

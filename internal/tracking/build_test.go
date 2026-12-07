@@ -153,6 +153,45 @@ func TestManagedBuildPublicationFencesAreOneShot(t *testing.T) {
 	assertError(t, err, ErrConflict)
 }
 
+func TestBuildDraftDispatchRollsBackBothFences(t *testing.T) {
+	f := newBuildLedgerFixture(t)
+	owner, id := f.task.ProjectID, f.run.ID
+	require(t, f.local.FenceBuildPush(owner, id, f.stop(t)))
+	const journal = "fixture-draft-journal"
+	key := string(id)
+	require(t, f.db.Write([]store.Change{{Namespace: journal, Key: key, Value: []byte("prepared")}},
+		[]store.NewEvent{{Namespace: journal}}))
+	events := []store.NewEvent{{Namespace: journal}}
+	before, err := f.db.Events(0, 100)
+	require(t, err)
+	condition := store.Condition{Namespace: journal, Key: key, Expected: []byte("prepared")}
+	change := store.Change{Namespace: journal, Key: key, Value: []byte("dispatch authorized")}
+	stale := condition
+	stale.Expected = []byte("stale")
+	assertError(t, f.local.CommitBuildDraftDispatch(owner, id, []store.Condition{stale},
+		[]store.Change{change}, events), store.ErrConflict)
+	assertError(t, f.local.CommitBuildDraftDispatch(owner, id, []store.Condition{condition},
+		[]store.Change{change, {Namespace: journal}}, events), store.ErrInvalid)
+	row, err := f.local.GetBuild(owner, id)
+	require(t, err)
+	assertEqual(t, row.DraftFenced, false)
+	persisted, err := f.db.Get(journal, key)
+	require(t, err)
+	assertEqual(t, string(persisted), "prepared")
+	after, err := f.db.Events(0, 100)
+	require(t, err)
+	assertEqual(t, len(after), len(before))
+
+	require(t, f.local.CommitBuildDraftDispatch(owner, id, []store.Condition{condition},
+		[]store.Change{change}, events))
+	row, err = f.local.GetBuild(owner, id)
+	require(t, err)
+	assertEqual(t, row.DraftFenced, true)
+	persisted, err = f.db.Get(journal, key)
+	require(t, err)
+	assertEqual(t, string(persisted), "dispatch authorized")
+}
+
 func TestManagedBuildLedgerRejectsDamagedBindings(t *testing.T) {
 	for _, target := range []string{"scope", "task", "invalid state", "branch", "prior", "tree", "post fence", "journal", "remote head", "current pull", "latest pointer", "absent primary"} {
 		t.Run(target, func(t *testing.T) {
@@ -327,4 +366,17 @@ func TestBuildEvidenceReplayRejectsCorruptVersionMetadata(t *testing.T) {
 	investigationWriteFault(t, f.db, artifactVersionNamespace(f.task.ProjectID, f.task.ID, candidate.Report.ID), versionKey(1), "damaged metadata")
 	_, err = f.artifacts.WriteBuildEvidence(run, []byte("verified report bytes"))
 	assertError(t, err, store.ErrCorrupt)
+}
+
+func TestBuildEvidenceRefRejectsOtherProvenance(t *testing.T) {
+	f := newBuildLedgerFixture(t)
+	run, err := f.local.GetRun(f.task.ProjectID, f.run.ID)
+	require(t, err)
+	_, err = f.artifacts.createArtifact(run.ProjectID, run.TaskID, ArtifactID(run.ClaimID),
+		ArtifactDraft{Title: buildEvidenceTitle, Provenance: Provenance{Source: SourceHuman, Author: "Reviewer"}},
+		strings.NewReader("different artifact"))
+	require(t, err)
+	ref, err := f.artifacts.BuildEvidenceRef(t.Context(), run)
+	assertError(t, err, store.ErrCorrupt)
+	assertEqual(t, ref, InboxArtifactRef{})
 }

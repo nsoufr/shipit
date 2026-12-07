@@ -271,6 +271,11 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID, requ
 		if err := validateInvestigationHandoff(db, run, binding.task, investigation, row); err != nil {
 			return NativeTarget{}, RunResources{}, err
 		}
+	} else if requirePublication && run.Build {
+		build, err := readBuild(db, owner, id)
+		if err != nil || build.Outcome == "" {
+			return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
+		}
 	}
 	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, nil
 }

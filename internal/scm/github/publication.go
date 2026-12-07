@@ -127,7 +127,7 @@ func validMarker(marker string) bool {
 }
 
 func (x publication) pullHead() (scm.PublicationRevision, error) {
-	observed, err := x.r.metadata(x.intent.Pull, x.pull)
+	observed, err := x.r.metadata(x.intent.Pull, x.pull, false)
 	if err != nil {
 		return scm.PublicationRevision{}, err
 	}

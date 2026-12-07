@@ -77,7 +77,7 @@ func parseRepository(wire gitHubRepository) (scm.Repository, bool) {
 	return normalized(scm.Repository{Owner: owner, Name: name, ID: wire.ID}), true
 }
 
-func (r *read) metadata(subject scm.PullRequest, pull route) (scm.Observation, error) {
+func (r *read) metadata(subject scm.PullRequest, pull route, currentDraft bool) (scm.Observation, error) {
 	const op = "pull request"
 	var wire pullMetadata
 	headers, err := r.get(op, pull.path(), nil, &wire)
@@ -86,6 +86,9 @@ func (r *read) metadata(subject scm.PullRequest, pull route) (scm.Observation, e
 	}
 	if len(headers.Values("Link")) != 0 || wire.ID <= 0 {
 		return scm.Observation{}, failure(scm.Protocol, op)
+	}
+	if currentDraft && (wire.MergedAt != nil || wire.MergedBy != nil) {
+		return scm.Observation{}, failure(scm.Incoherent, op)
 	}
 	head, headOK := parseRevision(wire.Head)
 	base, baseOK := parseRevision(wire.Base)
@@ -153,7 +156,7 @@ func (c *Client) Observe(ctx context.Context, subject scm.PullRequest) (scm.Obse
 	subject.Repository = normalized(repo)
 	number := strconv.Itoa(subject.Number)
 	pull := route{prefix: c.endpoint.Path, repo: subject.Repository, suffix: "/pulls/" + number}
-	first, err := r.metadata(subject, pull)
+	first, err := r.metadata(subject, pull, false)
 	if err != nil {
 		return first, err
 	}
@@ -176,7 +179,7 @@ func (c *Client) Observe(ctx context.Context, subject scm.PullRequest) (scm.Obse
 	if err != nil {
 		return observed, err
 	}
-	last, err := r.metadata(first.PullRequest, pull)
+	last, err := r.metadata(first.PullRequest, pull, false)
 	if err != nil {
 		return observed, err
 	}

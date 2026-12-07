@@ -53,6 +53,11 @@ type Service struct {
 	scope    scm.PublicationScope
 }
 
+// DispatchCommit can include caller authority in the journal's one-shot CAS.
+// A successful commit must write all supplied conditions, changes and events
+// together with any caller records.
+type DispatchCommit func([]store.Condition, []store.Change, []store.NewEvent) error
+
 // New binds a trusted provider to the daemon's existing database handle.
 func New(db *store.Store, provider scm.PublicationProvider) *Service {
 	return &Service{db: db, provider: provider, scope: provider.Scope()}
@@ -61,6 +66,12 @@ func New(db *store.Store, provider scm.PublicationProvider) *Service {
 // Publish records an immutable operation ID and intent before contacting the
 // provider. Only a prepared operation may claim permission for one POST.
 func (s *Service) Publish(ctx context.Context, intent scm.Publication) (Result, error) {
+	return s.PublishWithDispatch(ctx, intent, s.db.WriteIf)
+}
+
+// PublishWithDispatch commits the dispatch fence after read-only preparation.
+// The supplied writer participates only in that fence.
+func (s *Service) PublishWithDispatch(ctx context.Context, intent scm.Publication, commit DispatchCommit) (Result, error) {
 	row, raw, err := s.load(ctx, intent)
 	if err != nil {
 		return Result{}, err
@@ -90,7 +101,7 @@ func (s *Service) Publish(ctx context.Context, intent scm.Publication) (Result, 
 		return row.Result, err
 	}
 	row.Result.Status = Uncertain
-	fenced, err := s.save(row, raw)
+	fenced, err := saveWith(commit, row, raw)
 	if err != nil {
 		// A failed or uncertain fence commit never authorizes transmission.
 		return row.Result, errors.Join(ErrUncertain, err)
@@ -190,10 +201,14 @@ func (s *Service) load(ctx context.Context, intent scm.Publication) (entry, []by
 }
 
 func (s *Service) save(row entry, prior []byte) ([]byte, error) {
+	return saveWith(s.db.WriteIf, row, prior)
+}
+
+func saveWith(commit DispatchCommit, row entry, prior []byte) ([]byte, error) {
 	// The record and event consist solely of JSON-compatible scalar values.
 	data, _ := json.Marshal(row)
 	event, _ := json.Marshal(row.Result)
-	err := s.db.WriteIf([]store.Condition{{Namespace: namespace, Key: row.Intent.ID, Expected: prior}},
+	err := commit([]store.Condition{{Namespace: namespace, Key: row.Intent.ID, Expected: prior}},
 		[]store.Change{{Namespace: namespace, Key: row.Intent.ID, Value: data}},
 		[]store.NewEvent{{Namespace: namespace, Data: event}})
 	return data, err
