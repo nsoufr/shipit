@@ -287,6 +287,14 @@ func TestPaginationTrustAndBounds(t *testing.T) {
 		{"cycle", "<" + reviewsPath + "?page=1&per_page=100>; rel=\"next\"", scm.Protocol, 1},
 		{"skipped page", "<" + reviewsPath + "?page=3&per_page=100>; rel=\"next\"", scm.Protocol, 1},
 		{"duplicate next", "<?page=2&per_page=100>; rel=\"next\", <?page=2&per_page=100>; rel=\"next\"", scm.Protocol, 1},
+		{"terminal last", `<?page=1>; rel="first", <?page=1>; rel="last"`, "", 1},
+		{"future last without next", `<?page=2>; rel="last"`, scm.Protocol, 1},
+		{"current last with next", `<?page=1>; rel="last", <?page=2&per_page=100>; rel="next"`, scm.Protocol, 1},
+		{"malformed last URL", `<http://%ZZ?page=1>; rel="last"`, scm.Protocol, 1},
+		{"invalid last page", `<?page=unknown>; rel="last"`, scm.Protocol, 1},
+		{"ambiguous last page", `<?page=1&page=2>; rel="last"`, scm.Protocol, 1},
+		{"duplicate last", `<?page=1>; rel="last", <?page=1>; rel="last"`, scm.Protocol, 1},
+		{"untrusted last", `<https://outside.invalid` + reviewsPath + `?page=1>; rel="last"`, scm.Protocol, 1},
 		{"invalid link", "garbage secret-token", scm.Protocol, 1},
 		{"nonnumeric query", "<?page=2&per_page=%A>; rel=\"next\"", scm.Protocol, 1},
 		{"page bound", "", scm.Limit, 10},
@@ -316,6 +324,50 @@ func TestPaginationTrustAndBounds(t *testing.T) {
 			}
 			if count != tt.pages || len(got.Reviews.Items) != count || got.Reviews.Complete != (tt.kind == "") {
 				t.Fatalf("incorrect pagination result: count=%d %+v", count, got.Reviews)
+			}
+		})
+	}
+}
+
+func TestCombinedStatusParentCommitURL(t *testing.T) {
+	for _, tt := range []struct {
+		name, host, path string
+		wantError        bool
+	}{
+		{"absent", "", "", false},
+		{"commit API route", "", "/api/v3/repos/upstream/project/commits/" + head, false},
+		{"documented API route", "", "/api/v3/repos/upstream/project/" + head, false},
+		{"numeric repository API route", "", "/api/v3/repositories/21/commits/" + head, false},
+		{"different commit", "", "/api/v3/repos/upstream/project/commits/" + old, true},
+		{"fork repository", "", "/api/v3/repos/fork/project/" + head, true},
+		{"untrusted origin", "outside.invalid", "/api/v3/repos/upstream/project/commits/" + head, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fixture(t, map[string]reply{statusPath: func(w http.ResponseWriter, r *http.Request) {
+				body := map[string]any{
+					"sha": head, "state": "success", "total_count": 1,
+					"statuses": []any{map[string]any{"id": 1, "context": "ci", "state": "success"}},
+				}
+				if tt.path != "" {
+					host := r.Host
+					if tt.host != "" {
+						host = tt.host
+					}
+					body["commit_url"] = "http://" + host + tt.path
+				}
+				encode(t, w, body)
+			}})
+			got, err := client.Observe(t.Context(), subject)
+			if tt.wantError {
+				checkError(t, err, scm.Incoherent)
+				if got.Statuses.Complete || got.Coherent || got.StatusState != nil {
+					t.Fatalf("conflicting status parent promoted: %+v", got)
+				}
+				return
+			}
+			if err != nil || !got.Coherent || !got.Statuses.Complete || len(got.Statuses.Items) != 1 ||
+				got.StatusState == nil || *got.StatusState != "success" {
+				t.Fatalf("valid status parent rejected: %+v, %v", got, err)
 			}
 		})
 	}

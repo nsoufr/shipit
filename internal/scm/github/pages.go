@@ -45,32 +45,44 @@ func (r *read) trustedURL(u *url.URL, endpoint route) bool {
 
 // nextPage validates pagination instructions without issuing requests to the
 // supplied URL. A validated link only authorizes incrementing the generated page.
-func (r *read) nextPage(headers http.Header, endpoint route, query url.Values) (bool, bool) {
+func (r *read) nextPage(headers http.Header, endpoint route, query url.Values, number int) (bool, bool) {
 	next := false
+	last := 0
 	for _, header := range headers.Values("Link") {
 		for _, part := range strings.Split(header, ",") {
 			match := linkRelation.FindStringSubmatch(strings.TrimSpace(part))
 			if match == nil {
 				return false, false
 			}
-			if match[2] != "next" {
+			if match[2] != "next" && match[2] != "last" {
 				continue
 			}
 			ref, err := url.Parse(match[1])
-			if next || err != nil || strings.Contains(match[1], "#") {
+			if err != nil || strings.Contains(match[1], "#") {
 				return false, false
 			}
 			current := r.client.endpoint
 			current.Path = endpoint.path()
 			u := current.ResolveReference(ref)
 			q, err := url.ParseQuery(u.RawQuery)
-			if !r.trustedURL(u, endpoint) || err != nil || q.Encode() != query.Encode() {
+			if !r.trustedURL(u, endpoint) || err != nil {
 				return false, false
 			}
-			next = true
+			if match[2] == "next" {
+				if next || q.Encode() != query.Encode() {
+					return false, false
+				}
+				next = true
+				continue
+			}
+			page, err := strconv.Atoi(q.Get("page"))
+			if last != 0 || err != nil || len(q["page"]) != 1 || page < number {
+				return false, false
+			}
+			last = page
 		}
 	}
-	return next, true
+	return next, last == 0 || next == (last > number)
 }
 
 type page[T any] struct {
@@ -110,7 +122,7 @@ func collect[T any](r *read, op string, endpoint route, query url.Values,
 			result.Items = append(result.Items, item)
 		}
 		query.Set("page", strconv.Itoa(number+1))
-		next, ok := r.nextPage(current.link, endpoint, query)
+		next, ok := r.nextPage(current.link, endpoint, query, number)
 		if !ok {
 			return result, failure(scm.Protocol, op)
 		}

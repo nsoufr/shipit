@@ -85,11 +85,12 @@ func (r *read) statuses(endpoint route, sha string) (scm.Listing[scm.CommitStatu
 	contexts := make(map[string]struct{})
 	result, err := collect(r, op, endpoint, url.Values{}, func(query url.Values) (page[scm.CommitStatus], error) {
 		var wire struct {
-			SHA      string            `json:"sha"`
-			Total    *int              `json:"total_count"`
-			State    *string           `json:"state"`
-			Statuses []commitStatus    `json:"statuses"`
-			Repo     *gitHubRepository `json:"repository"`
+			SHA       string            `json:"sha"`
+			Total     *int              `json:"total_count"`
+			State     *string           `json:"state"`
+			Statuses  []commitStatus    `json:"statuses"`
+			Repo      *gitHubRepository `json:"repository"`
+			CommitURL *string           `json:"commit_url"`
 		}
 		header, err := r.get(op, endpoint.path(), query, &wire)
 		if err != nil {
@@ -101,6 +102,15 @@ func (r *read) statuses(endpoint route, sha string) (scm.Listing[scm.CommitStatu
 		if wire.SHA != sha || (wire.Repo != nil && (wire.Repo.ID != endpoint.repo.ID ||
 			!strings.EqualFold(wire.Repo.FullName, endpoint.repo.Owner+"/"+endpoint.repo.Name))) {
 			return page[scm.CommitStatus]{}, failure(scm.Incoherent, op)
+		}
+		if wire.CommitURL != nil {
+			parent := endpoint
+			parent.suffix = "/commits/" + sha
+			documented := endpoint
+			documented.suffix = "/" + sha
+			if !r.sameResource(*wire.CommitURL, parent) && !r.sameResource(*wire.CommitURL, documented) {
+				return page[scm.CommitStatus]{}, failure(scm.Incoherent, op)
+			}
 		}
 		if query.Get("page") == "1" {
 			state = wire.State
