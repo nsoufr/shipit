@@ -64,13 +64,17 @@ func parseRevision(wire gitHubRevision) (scm.Revision, bool) {
 	if wire.Repo == nil {
 		return rev, true
 	}
-	owner, name, found := strings.Cut(wire.Repo.FullName, "/")
-	if !found || !validComponent(owner) || !validComponent(name) || wire.Repo.ID <= 0 {
-		return scm.Revision{}, false
-	}
-	repo := normalized(scm.Repository{Owner: owner, Name: name, ID: wire.Repo.ID})
+	repo, ok := parseRepository(*wire.Repo)
 	rev.Repository = &repo
-	return rev, true
+	return rev, ok
+}
+
+func parseRepository(wire gitHubRepository) (scm.Repository, bool) {
+	owner, name, found := strings.Cut(wire.FullName, "/")
+	if !found || !validComponent(owner) || !validComponent(name) || wire.ID <= 0 {
+		return scm.Repository{}, false
+	}
+	return normalized(scm.Repository{Owner: owner, Name: name, ID: wire.ID}), true
 }
 
 func (r *read) metadata(subject scm.PullRequest, pull route) (scm.Observation, error) {

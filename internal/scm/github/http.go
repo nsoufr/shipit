@@ -1,4 +1,4 @@
-// Package github implements read-only observations using the GitHub REST API.
+// Package github implements Shipit SCM primitives using GitHub REST.
 package github
 
 import (
@@ -78,12 +78,22 @@ type read struct {
 }
 
 func (r *read) get(op, apiPath string, query url.Values, target any) (http.Header, error) {
+	return r.request(op, http.MethodGet, apiPath, query, nil, http.StatusOK, target)
+}
+
+func (r *read) request(op, method, apiPath string, query url.Values, payload []byte, success int, target any) (http.Header, error) {
 	u := r.client.endpoint
 	u.Path = apiPath
 	u.RawQuery = query.Encode()
 	ctx, cancel := context.WithTimeout(r.ctx, requestTimeout)
 	defer cancel()
-	req := (&http.Request{Method: http.MethodGet, URL: &u, Header: make(http.Header)}).WithContext(ctx)
+	req := (&http.Request{Method: method, URL: &u, Header: make(http.Header)}).WithContext(ctx)
+	if payload != nil {
+		// Leave GetBody unset and omit any retry/idempotency headers.
+		req.Body = io.NopCloser(bytes.NewReader(payload))
+		req.ContentLength = int64(len(payload))
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
 	if r.token != "" {
@@ -94,7 +104,7 @@ func (r *read) get(op, apiPath string, query url.Values, target any) (http.Heade
 		return nil, r.readFailure(op)
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
+	if res.StatusCode != success {
 		rateMessage := false
 		if res.StatusCode == http.StatusForbidden && res.Header.Get("X-RateLimit-Remaining") != "0" &&
 			res.Header.Get("Retry-After") == "" {

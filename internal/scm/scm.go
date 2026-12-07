@@ -1,4 +1,4 @@
-// Package scm describes read-only source-control observations.
+// Package scm defines vendor-neutral source-control primitives.
 package scm
 
 import (
