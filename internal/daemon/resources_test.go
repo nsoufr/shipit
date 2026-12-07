@@ -101,6 +101,106 @@ func TestOwnedResourcesSmoke(t *testing.T) {
 	t.Log("real detached Git worktrees and durable bbolt leases survived reopen, blocked conflicting runs, and preserved the original checkout, index and refs")
 }
 
+func TestWorkspacePreservesFilesWithIgnoreCaseConfigured(t *testing.T) {
+	f := newResourceFixture(t)
+	run, successor := f.run(t, "preserve workspace content"), f.run(t, "competing lease")
+	lease := []string{"db:case"}
+	fixtureGit(t, f.repo, "config", "core.ignoreCase", "true")
+	owned, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, lease)
+	resourceOK(t, err)
+	tracked := filepath.Join(owned.Worktree, "payload")
+	path := filepath.Join(owned.Worktree, "PAYLOAD")
+	if _, err := os.Lstat(path); err == nil {
+		// On a case-insensitive volume the alternate name aliases the tracked file.
+		path = tracked
+	} else {
+		resourceError(t, err, os.ErrNotExist)
+	}
+	const contents = "user-authored payload\n"
+	resourceOK(t, os.WriteFile(path, []byte(contents), 0600))
+	result, err := f.resources.Release(t.Context(), f.owner, run.ID)
+	resourceError(t, err, ErrWorkspaceDirty)
+	if result.State != tracking.ResourcesReady {
+		t.Fatalf("blocked release returned %s", result.State)
+	}
+	remaining, err := os.ReadFile(path)
+	resourceOK(t, err)
+	if string(remaining) != contents {
+		t.Fatalf("release changed user content to %q", remaining)
+	}
+	if path != tracked {
+		original, err := os.ReadFile(tracked)
+		resourceOK(t, err)
+		if string(original) != "committed payload\n" {
+			t.Fatalf("release changed tracked content to %q", original)
+		}
+	}
+	f.reopen(t)
+	stored, err := f.resources.Get(f.owner, run.ID)
+	resourceOK(t, err)
+	if stored.State != tracking.ResourcesReady || !slices.Equal(stored.Shared, lease) {
+		t.Fatalf("blocked release changed durable ownership: %+v", stored)
+	}
+	_, err = f.resources.Acquire(t.Context(), f.owner, successor.ID, f.repo, f.commit, lease)
+	resourceError(t, err, tracking.ErrConflict)
+	if got := fixtureGit(t, f.repo, "config", "core.ignoreCase"); got != "true" {
+		t.Fatalf("repository configuration changed to %q", got)
+	}
+}
+
+func TestWorkspaceRejectsSourceBelowDataDir(t *testing.T) {
+	for _, placement := range []string{"workspace base", "project directory"} {
+		t.Run(placement, func(t *testing.T) {
+			f := newResourceFixture(t)
+			base := filepath.Join(f.data, workspaceDirectory)
+			path := base
+			checkout := filepath.Join(filepath.Dir(f.data), "new source")
+			resourceOK(t, os.Mkdir(checkout, 0700))
+			common := filepath.Join(filepath.Dir(f.data), "separate git directory")
+			fixtureGit(t, checkout, "init", "--initial-branch=fixture", "--separate-git-dir="+common)
+			identity, err := project.Discover(t.Context(), checkout)
+			resourceOK(t, err)
+			if placement == "project directory" {
+				resourceOK(t, os.Mkdir(base, 0700))
+				path = filepath.Join(base, string(identity.ID))
+			}
+			resourceOK(t, os.Rename(checkout, path))
+			f.repo, f.owner = path, identity.ID
+			payload := filepath.Join(path, "payload")
+			resourceOK(t, os.WriteFile(payload, []byte("fixture\n"), 0600))
+			fixtureGit(t, path, "add", "payload")
+			fixtureGit(t, path, "commit", "-m", "fixture")
+			f.commit = fixtureGit(t, path, "rev-parse", "HEAD")
+			resourceOK(t, os.WriteFile(payload, []byte("staged source edit\n"), 0600))
+			fixtureGit(t, path, "add", "payload")
+			beforeStatus := fixtureGit(t, path, "status", "--porcelain=v1")
+			beforeRefs := fixtureGit(t, path, "show-ref")
+			beforeIndex, err := os.ReadFile(filepath.Join(common, "index"))
+			resourceOK(t, err)
+			_, err = f.local.CreateProject(f.owner, tracking.ProjectDraft{Name: "source below data"})
+			resourceOK(t, err)
+			_, err = f.local.EnableProjectExecution(f.owner, 0, "operator")
+			resourceOK(t, err)
+			run := f.run(t, "reject source overlap")
+			got, err := f.resources.Acquire(t.Context(), f.owner, run.ID, path, f.commit, []string{"db:overlap"})
+			resourceError(t, err, ErrWorkspaceOwnership)
+			if got.State != "" {
+				t.Fatalf("unexpected resource state on rejected overlap: %+v", got)
+			}
+			_, err = f.resources.Get(f.owner, run.ID)
+			resourceError(t, err, tracking.ErrNotFound)
+			_, err = os.Lstat(filepath.Join(base, lockName))
+			resourceError(t, err, os.ErrNotExist)
+			afterIndex, err := os.ReadFile(filepath.Join(common, "index"))
+			resourceOK(t, err)
+			if beforeStatus != fixtureGit(t, path, "status", "--porcelain=v1") || beforeRefs != fixtureGit(t, path, "show-ref") ||
+				!slices.Equal(beforeIndex, afterIndex) {
+				t.Fatal("rejected overlap changed the original checkout, index, or refs")
+			}
+		})
+	}
+}
+
 type resourceFixture struct {
 	data, repo, commit string
 	owner              project.ID

@@ -76,7 +76,7 @@ func (m *Resources) Acquire(ctx context.Context, owner project.ID, id tracking.R
 	}
 	return m.operate(ctx, func() (OwnedResources, error) {
 		git := resourceGit{commonDir: identity.CommonDir}
-		if err := git.verifySource(ctx, owner, m.dataDir, commit); err != nil {
+		if err := git.verifySource(ctx, owner, id, m.dataDir, commit); err != nil {
 			return OwnedResources{}, err
 		}
 		bundle, err := m.local.BeginRunResources(owner, id, tracking.ResourceSpec{
@@ -155,7 +155,7 @@ func (m *Resources) withWorkspace(ctx context.Context, bundle tracking.RunResour
 		return result, ErrWorkspaceOwnership
 	}
 	git := resourceGit{commonDir: bundle.CommonDir}
-	if err := git.verifySource(ctx, bundle.ProjectID, bundle.DataDir, bundle.Commit); err != nil {
+	if err := git.verifySource(ctx, bundle.ProjectID, bundle.RunID, bundle.DataDir, bundle.Commit); err != nil {
 		return result, err
 	}
 	if err := ownedDirectory(m.dataDir, false, false); err != nil {
@@ -288,11 +288,15 @@ func (m *Resources) advanceResources(ctx context.Context, bundle tracking.RunRes
 	return m.local.AdvanceRunResources(bundle.ProjectID, bundle.RunID, bundle.Revision, state, proof)
 }
 
+func resourceRunDirectory(dataDir string, owner project.ID, run tracking.RunID) string {
+	return filepath.Join(dataDir, workspaceDirectory, string(owner), string(run))
+}
+
 func describeResources(bundle tracking.RunResources) OwnedResources {
 	if bundle.RunID == "" {
 		return OwnedResources{}
 	}
-	dir := filepath.Join(bundle.DataDir, workspaceDirectory, string(bundle.ProjectID), string(bundle.RunID))
+	dir := resourceRunDirectory(bundle.DataDir, bundle.ProjectID, bundle.RunID)
 	return OwnedResources{
 		ProjectID: bundle.ProjectID, RunID: bundle.RunID, State: bundle.State, Commit: bundle.Commit,
 		Directory: dir, Worktree: filepath.Join(dir, "checkout-"+string(bundle.RunID)), Namespace: string(bundle.ProjectID) + "." + string(bundle.RunID),

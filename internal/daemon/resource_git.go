@@ -56,7 +56,7 @@ func (g resourceGit) run(ctx context.Context, checkout string, args ...string) (
 	return output, nil
 }
 
-func (g resourceGit) verifySource(ctx context.Context, owner project.ID, dataDir, commit string) error {
+func (g resourceGit) verifySource(ctx context.Context, owner project.ID, run tracking.RunID, dataDir, commit string) error {
 	identity := project.Identity{ID: owner, CommonDir: g.commonDir}
 	if !identity.VerifyCommonDir() {
 		return ErrWorkspaceOwnership
@@ -71,13 +71,16 @@ func (g resourceGit) verifySource(ctx context.Context, owner project.ID, dataDir
 	if err != nil {
 		return err
 	}
-	if string(common) != g.commonDir+"\n" || atOrBelowReservedPath(dataDir, g.commonDir) {
+	runDir := resourceRunDirectory(dataDir, owner, run)
+	if string(common) != g.commonDir+"\n" || atOrBelowReservedPath(runDir, g.commonDir) {
 		return ErrWorkspaceOwnership
 	}
 	// A repository using --separate-git-dir may report a different primary
-	// worktree path when opened directly through its common directory.
-	if source, err := project.Discover(ctx, dataDir); err == nil && source.ID == owner {
-		return ErrWorkspaceOwnership
+	// worktree path. Check the destinations even if some are yet to be created.
+	for _, path := range []string{dataDir, filepath.Join(dataDir, workspaceDirectory), filepath.Dir(runDir), runDir} {
+		if source, err := project.Discover(ctx, path); err == nil && source.ID == owner {
+			return ErrWorkspaceOwnership
+		}
 	}
 	paths, err := g.registrations(ctx)
 	if err != nil {
@@ -86,7 +89,7 @@ func (g resourceGit) verifySource(ctx context.Context, owner project.ID, dataDir
 	for index, path := range paths {
 		// The primary record can be inferred from the common directory. The
 		// discovery above checks the actual primary checkout, if it exists.
-		if index != 0 && atOrBelowReservedPath(dataDir, path) {
+		if index != 0 && atOrBelowReservedPath(runDir, path) {
 			return ErrWorkspaceOwnership
 		}
 	}
@@ -128,7 +131,7 @@ func (g resourceGit) remove(ctx context.Context, path string, unlock bool) error
 			return err
 		}
 	}
-	_, err := g.run(ctx, "", "worktree", "remove", "--", path)
+	_, err := g.run(ctx, "", "-c", "core.ignoreCase=false", "worktree", "remove", "--", path)
 	return err
 }
 
@@ -384,7 +387,8 @@ func (w workspace) checkStatus(ctx context.Context) error {
 			return ErrWorkspaceDirty
 		}
 	}
-	status, err := w.git.run(ctx, w.owned.Worktree, "status", "--porcelain=v1", "-z", "--no-renames",
+	// Git can hide a distinct untracked name when the repository folds case.
+	status, err := w.git.run(ctx, w.owned.Worktree, "-c", "core.ignoreCase=false", "status", "--porcelain=v1", "-z", "--no-renames",
 		"--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
 	if err != nil {
 		return err
