@@ -1,0 +1,270 @@
+package tracking
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/contribyard/shipit/internal/harness"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+const nativeFixtureID = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+
+func finishNativeBatchFixture(t *testing.T, local *Local, claim Reservation) NativeTarget {
+	t.Helper()
+	run := bindFixtureRun(t, local, claim)
+	spec := resourceFixtureSpec()
+	spec.Shared = nil
+	bundle, err := local.BeginRunResources(run.ProjectID, run.ID, spec)
+	require(t, err)
+	bundle, err = local.AdvanceRunResources(run.ProjectID, run.ID, bundle.Revision, ResourcesReady, resourceFixtureProof())
+	require(t, err)
+	_, grant, err := local.RecordHarnessLaunch(run.ProjectID, run.ID, run.Revision, bundle.Revision, "codex", nil)
+	require(t, err)
+	code := 0
+	_, err = local.FinishHarnessExecution(grant, HarnessCompletion{
+		Outcome: HarnessSucceeded, ExitCode: &code, Observations: []harness.EventKind{harness.EventResult},
+		Stdout: HarnessOutput{Unavailable: true}, Stderr: HarnessOutput{Unavailable: true},
+		Result: &harness.Result{Status: harness.ResultSuccess, Continuation: harness.Continuation{SessionID: nativeFixtureID}},
+	})
+	require(t, err)
+	target, _, err := local.FindNativeTarget(run.ProjectID, run.TaskID, run.ID)
+	require(t, err)
+	return target
+}
+
+func TestNativeBindingFaultsAndMutationFences(t *testing.T) {
+	l, db, ledger, task, claim := runFixture(t)
+	target := finishNativeBatchFixture(t, l, claim)
+	before := inboxEvents(t, db)
+	_, err := l.RecordNativeLaunch(NativeTarget{}, "")
+	assertError(t, err, ErrInvalid)
+	_, err = l.RecordNativeLaunch(target, "different")
+	assertError(t, err, ErrInvalid)
+	_, err = l.FinishNativeSession(NativeLaunch{}, NativeStartFailed, nil)
+	assertError(t, err, ErrInvalid)
+	_, err = l.GetNativeStatus(projectID(9), task.ID)
+	assertError(t, err, ErrNotFound)
+	_, _, err = l.FindNativeTarget("bad project", task.ID, "")
+	assertError(t, err, ErrInvalid)
+	wrong := target
+	wrong.SessionID = strings.Repeat("f", 8) + nativeFixtureID[8:]
+	_, err = l.RecordNativeLaunch(wrong, target.RunID)
+	assertError(t, err, ErrConflict)
+
+	clock := NewLocal(db, func() time.Time { return time.Time{} })
+	_, err = clock.RecordNativeLaunch(target, target.RunID)
+	assertError(t, err, ErrInvalid)
+	assertEqual(t, inboxEvents(t, db), before)
+
+	// A second confirmed batch completion changes the implicit selection
+	// between the snapshot and grant commit. No first attempt is recorded.
+	secondClaim := takeReservation(t, ledger, task)
+	newer := NewLocal(db, func() time.Time {
+		finishNativeBatchFixture(t, l, secondClaim)
+		return fixtureTime
+	})
+	_, err = newer.RecordNativeLaunch(target, "")
+	assertError(t, err, ErrConflict)
+	_, _, err = l.FindNativeTarget(task.ProjectID, task.ID, "")
+	assertError(t, err, ErrNativeAmbiguous)
+	status, err := l.GetNativeStatus(task.ProjectID, task.ID)
+	require(t, err)
+	assertEqual(t, status.Last, nil)
+
+	future := fixtureTime.Add(time.Hour)
+	grant, err := NewLocal(db, func() time.Time { return future }).RecordNativeLaunch(target, target.RunID)
+	require(t, err)
+	_, err = clock.FinishNativeSession(grant, NativeUncertain, nil)
+	assertError(t, err, ErrInvalid)
+	_, err = l.FinishNativeSession(grant, "unknown status", nil)
+	assertError(t, err, ErrInvalid)
+	finished, err := l.FinishNativeSession(grant, NativeStartFailed, nil)
+	require(t, err)
+	assertEqual(t, finished.FinishedAt, future)
+	if !finished.Valid() {
+		t.Fatal("time regression damaged recorded process outcome")
+	}
+
+	reopened, err := l.RecordNativeLaunch(target, target.RunID)
+	require(t, err)
+	assertEqual(t, reopened.session.IntendedAt, future)
+	if reopened.session.AttemptID == finished.AttemptID {
+		t.Fatal("second intent reused a stale attempt")
+	}
+	_, err = l.FinishNativeSession(grant, NativeExited, nil)
+	assertError(t, err, ErrInvalid)
+}
+
+func TestNativeStoredOwnershipCorruptionPreservesWorktree(t *testing.T) {
+	for _, kind := range []string{"missing task row", "bad task row", "bad lease", "wrong generation", "missing lease", "bad batch", "bad run", "bad reservation head"} {
+		t.Run(kind, func(t *testing.T) {
+			l, db, ledger, task, claim := runFixture(t)
+			target := finishNativeBatchFixture(t, l, claim)
+			taskKey := reservationActiveKey(task.ProjectID, task.ID)
+			if kind == "bad batch" || kind == "bad run" || kind == "bad reservation head" {
+				switch kind {
+				case "bad batch":
+					overwriteHistory(t, db, harnessNamespace(task.ProjectID), string(target.RunID), []byte("{}"))
+				case "bad run":
+					overwriteHistory(t, db, runNamespace(task.ProjectID), string(target.RunID), []byte("{}"))
+				case "bad reservation head":
+					overwriteHistory(t, db, reservationHeadNamespace, reservationHeadKey, []byte("{}"))
+				}
+				_, _, err := l.FindNativeTarget(task.ProjectID, task.ID, "")
+				assertError(t, err, store.ErrCorrupt)
+				_, err = l.GetNativeStatus(task.ProjectID, task.ID)
+				assertError(t, err, store.ErrCorrupt)
+				return
+			}
+			grant, err := l.RecordNativeLaunch(target, target.RunID)
+			require(t, err)
+			// A second task binding to the same UUID must fail closed if the
+			// active global ownership cannot be reconstructed.
+			other := createTask(t, l, task.ProjectID)
+			competitor := finishNativeBatchFixture(t, l, takeReservation(t, ledger, other))
+			before := inboxEvents(t, db)
+			switch kind {
+			case "missing task row":
+				require(t, db.Write([]store.Change{{Namespace: nativeAudit, Key: taskKey, Delete: true}}, []store.NewEvent{{Namespace: "fixture"}}))
+			case "bad task row":
+				overwriteHistory(t, db, nativeAudit, taskKey, []byte("{}"))
+			case "bad lease":
+				overwriteHistory(t, db, nativeLeases, target.key(), []byte("invalid"))
+			case "wrong generation":
+				overwriteHistory(t, db, nativeLeases, target.key(), []byte(taskKey+":"+strings.Repeat("f", 32)))
+			case "missing lease":
+				require(t, db.Write([]store.Change{{Namespace: nativeLeases, Key: target.key(), Delete: true}}, []store.NewEvent{{Namespace: "fixture"}}))
+			}
+			err = l.CheckRunResourceRemoval(task.ProjectID, target.RunID)
+			assertError(t, err, store.ErrCorrupt)
+			_, err = l.FinishNativeSession(grant, NativeStartFailed, nil)
+			if kind == "missing task row" {
+				assertError(t, err, ErrConflict)
+			} else {
+				assertError(t, err, store.ErrCorrupt)
+			}
+			if kind != "missing lease" {
+				_, err = l.RecordNativeLaunch(competitor, competitor.RunID)
+				assertError(t, err, store.ErrCorrupt)
+			}
+			assertEqual(t, len(inboxEvents(t, db)), len(before)+1)
+		})
+	}
+}
+
+func TestNativeStatusBoundedCandidatesAndAudit(t *testing.T) {
+	l, db, ledger, task, claim := runFixture(t)
+	first := finishNativeBatchFixture(t, l, claim)
+	for range MaxNativeCandidates {
+		finishNativeBatchFixture(t, l, takeReservation(t, ledger, task))
+	}
+	for range MaxNativeCandidates {
+		other := createTask(t, l, task.ProjectID)
+		finishNativeBatchFixture(t, l, takeReservation(t, ledger, other))
+	}
+	status, err := l.GetNativeStatus(task.ProjectID, task.ID)
+	require(t, err)
+	if !status.Valid() || !status.MoreCandidates || len(status.Candidates) != MaxNativeCandidates {
+		t.Fatalf("status did not bound candidates: %+v", status)
+	}
+	before := inboxEvents(t, db)
+	grant, err := l.RecordNativeLaunch(first, first.RunID)
+	require(t, err)
+	finished, err := l.FinishNativeSession(grant, NativeUncertain, nil)
+	require(t, err)
+	events := inboxEvents(t, db)[len(before):]
+	assertEqual(t, len(events), 2)
+	for i, want := range []NativeSession{grant.session, finished} {
+		var recorded NativeSession
+		require(t, json.Unmarshal(events[i].Data, &recorded))
+		assertEqual(t, events[i].Namespace, nativeAudit)
+		assertEqual(t, recorded, want)
+	}
+}
+
+func TestNativeValidationRejectsImpossibleReceipts(t *testing.T) {
+	l, db, _, task, claim := runFixture(t)
+	target := finishNativeBatchFixture(t, l, claim)
+	grant, err := l.RecordNativeLaunch(target, target.RunID)
+	require(t, err)
+	code := 0
+	for _, session := range []NativeSession{
+		{}, {NativeTarget: target, State: NativeLaunchIntended, IntendedAt: fixtureTime},
+		{NativeTarget: target, AttemptID: grant.session.AttemptID, State: NativeLaunchIntended, IntendedAt: fixtureTime, ExitCode: &code},
+		{NativeTarget: target, AttemptID: grant.session.AttemptID, State: NativeExited, IntendedAt: fixtureTime},
+	} {
+		if session.Valid() {
+			t.Fatalf("invalid receipt accepted: %+v", session)
+		}
+	}
+	for _, status := range []NativeStatus{
+		{}, {ProjectID: task.ProjectID, TaskID: task.ID, Candidates: []RunID{}, MoreCandidates: true},
+		{ProjectID: task.ProjectID, TaskID: task.ID, Candidates: []RunID{"bad"}},
+		{ProjectID: task.ProjectID, TaskID: task.ID, Candidates: []RunID{target.RunID, target.RunID}},
+	} {
+		if status.Valid() {
+			t.Fatalf("invalid status accepted: %+v", status)
+		}
+	}
+	invalidTime := grant.session
+	invalidTime.IntendedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := l.publishNativeSession(nil, invalidTime); err == nil {
+		t.Fatal("unserializable intent was recorded")
+	}
+	// The trusted completion writer must not release the hold if it loses
+	// the compare-and-swap after reading process ownership.
+	other, _, err := read(db, nativeAudit, reservationActiveKey(task.ProjectID, task.ID), func(_, _ string, raw []byte) ([]byte, error) { return raw, nil })
+	require(t, err)
+	clock := NewLocal(db, func() time.Time {
+		copy := grant.session
+		copy.IntendedAt = fixtureTime.Add(time.Minute)
+		raw, err := json.Marshal(copy)
+		require(t, err)
+		overwriteHistory(t, db, nativeAudit, reservationActiveKey(task.ProjectID, task.ID), raw)
+		return fixtureTime
+	})
+	_, err = clock.FinishNativeSession(grant, NativeStartFailed, nil)
+	assertError(t, err, ErrConflict)
+	overwriteHistory(t, db, nativeAudit, reservationActiveKey(task.ProjectID, task.ID), other)
+	require(t, db.Close())
+	_, err = l.GetNativeStatus(task.ProjectID, task.ID)
+	assertError(t, err, store.ErrClosed)
+}
+
+func TestNativeSelectionIgnoresReleasedCandidateAndRejectsDamagedEvidence(t *testing.T) {
+	l, db, _, task, claim := runFixture(t)
+	target := finishNativeBatchFixture(t, l, claim)
+	_, err := l.AdvanceRunResources(target.ProjectID, target.RunID, target.ResourceRevision, ResourcesRemoving, resourceFixtureProof())
+	require(t, err)
+	status, err := l.GetNativeStatus(task.ProjectID, task.ID)
+	require(t, err)
+	if len(status.Candidates) != 0 {
+		t.Fatal("workspace in removal is listed as resumable")
+	}
+	_, err = l.RecordNativeLaunch(target, target.RunID)
+	assertError(t, err, ErrNativeWorkspace)
+
+	// Keep the harness row readable so the validator must detect that its
+	// continuation points to a damaged exact worktree journal.
+	overwriteHistory(t, db, resourceNamespace(task.ProjectID), string(target.RunID), []byte("{}"))
+	_, _, err = l.FindNativeTarget(task.ProjectID, task.ID, target.RunID)
+	assertError(t, err, store.ErrCorrupt)
+	_, err = l.GetNativeStatus(task.ProjectID, task.ID)
+	assertError(t, err, store.ErrCorrupt)
+
+	err = db.ReadRecords(func(view store.RecordView) error {
+		return eachNativeAttempt(view, project.ID(strings.Repeat("x", 1<<16)), task.ID, nil)
+	})
+	assertError(t, err, store.ErrInvalid)
+
+	key := reservationActiveKey(task.ProjectID, task.ID)
+	overwriteHistory(t, db, nativeAudit, key, []byte("{}"))
+	_, _, err = l.FindNativeTarget(task.ProjectID, task.ID, target.RunID)
+	assertError(t, err, store.ErrCorrupt)
+	_, err = l.GetNativeStatus(task.ProjectID, task.ID)
+	assertError(t, err, store.ErrCorrupt)
+}

@@ -142,6 +142,11 @@ func (l *Local) GetHarnessExecution(owner project.ID, id RunID) (HarnessExecutio
 }
 
 func readHarnessExecution(db recordGetter, run Run, claim Reservation) (HarnessExecution, error) {
+	var bundle RunResources
+	return readHarnessExecutionWithResources(db, run, claim, &bundle)
+}
+
+func readHarnessExecutionWithResources(db recordGetter, run Run, claim Reservation, resources *RunResources) (HarnessExecution, error) {
 	row, err := readHarnessRow(db, run.ProjectID, run.ID)
 	if err != nil {
 		if run.HarnessAdapter == "" {
@@ -158,6 +163,7 @@ func readHarnessExecution(db recordGetter, run Run, claim Reservation) (HarnessE
 		row.ResourceRevision != 2 || bundle.Revision < row.ResourceRevision || bundle.Worktree == nil {
 		return HarnessExecution{}, store.ErrCorrupt
 	}
+	*resources = bundle
 	if row.Completion == nil {
 		if claim.Revision != 1 || bundle.State != ResourcesReady || !row.FinishedAt.IsZero() || row.CapacityReleased {
 			return HarnessExecution{}, store.ErrCorrupt

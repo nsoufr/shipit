@@ -232,7 +232,7 @@ func requireRunResourceRemoval(db recordGetter, run Run, claim Reservation) erro
 	if !execution.CapacityReleased {
 		return ErrConflict
 	}
-	return nil
+	return requireNativeResourceRemoval(db, run, execution)
 }
 
 func canPrepareResources(run Run, binding runClaimObservation) bool {

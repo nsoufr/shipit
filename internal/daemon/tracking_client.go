@@ -164,11 +164,17 @@ func decodeTrackingReply(frame []byte, method string, uncertain bool) (trackingR
 	}
 	if reply.Error != nil {
 		var code errorCode
-		if reply.Result != nil || json.Unmarshal(reply.Error, &code) != nil || remoteErrors[code] == nil ||
+		if reply.Result != nil || json.Unmarshal(reply.Error, &code) != nil ||
 			(isInboxMethod(method) || isProjectExecutionMethod(method)) && !localMetadataErrorAllowed(code, uncertain) {
 			return trackingReply{}, trackingOutcomeError(ErrProtocol, uncertain)
 		}
 		err := remoteErrors[code]
+		if method == sessionOpen && nativeRemoteErrors[code] != nil {
+			err = nativeRemoteErrors[code]
+		}
+		if err == nil {
+			return trackingReply{}, trackingOutcomeError(ErrProtocol, uncertain)
+		}
 		return trackingReply{}, trackingOutcomeError(err, uncertain && (err == ErrResponseTooLarge || err == ErrServer))
 	}
 	return reply, nil

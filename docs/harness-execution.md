@@ -107,8 +107,7 @@ prevent acceptance. The runner's stdout and observation limits still apply.
 [Codex 0.174.0 event types](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/exec/src/exec_events.rs),
 [Codex 0.174.0 JSONL emitter](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs).
 
-Session identity and result are evidence about the invocation. Native resume,
-session ownership and workflow decisions belong to later tasks.
+Session identity and result are evidence about the invocation. See native resume below.
 
 ## Claude Code adapter
 
@@ -186,3 +185,74 @@ discards the result. Unknown or conflicting records and an unfinished
 Claude turn also prevent acceptance. Process proof and capacity release
 remain independent of the output. Native resume and workflow decisions
 are separate operations.
+
+## Native continuation
+
+`shipit session open <task>` opens the verified native conversation from a
+prior managed run in that run's existing owned workspace. Resolve the project
+from the current Git checkout or use `--project-id ID` or `--repo DIR` before
+the task ID. `shipit session status <task>` shows the most recent handoff and
+up to 32 selectable run IDs. When several runs can resume, use
+`shipit session open --run-id ID <task>` to select an exact verified run.
+The daemon uses the run's normalized continuation and the existing Git
+registration and inode ownership checks. A modified, still-owned checkout can
+be reopened for work in progress. Cleanup applies its own existing checks.
+
+The daemon records a unique launch attempt, its exact task, run, adapter,
+canonical session UUID and workspace revision before starting the provider.
+The daemon holds the task and adapter/session keys together. Only the live
+caller that committed intent may start the process or complete that attempt.
+One private Unix socket stays open through the handoff. The daemon sends a
+PTY master descriptor to the CLI. A separate POSIX session owns the PTY slave
+as its controlling terminal and uses it for all three provider streams.
+The foreground CLI uses its controlling terminal, temporarily changes its
+line discipline to raw mode and restores the saved settings on return.
+It copies terminal bytes, applies the initial size and relays SIGWINCH
+through the PTY window-size ioctl on Linux and macOS. Keyboard control bytes
+reach the provider through the slave. External interrupt, termination, hangup,
+quit, suspend signals or loss of the control socket end the CLI attachment
+and request cancellation through the daemon's live direct-child handle.
+Shipit saves process metadata without capturing native terminal content.
+A CLI killed before it can restore termios can leave the local terminal in
+raw mode. Resetting that terminal is independent of the daemon's ownership
+state. The daemon accepts up to four simultaneous native attachments so
+metadata requests can still reach it.
+
+A committed known start failure or a reaped direct child with an absent
+original private group releases the exact hold. Cancellation still needs this
+proof. A remaining or unqueryable group leaves an `uncertain` hold, even
+when an exit code was observed. A daemon crash or loss of its terminal commit
+leaves `launch_intended` durable, which can represent a live attempt or a
+lost result. Run `session status` after a lost reply. There is no automatic
+restart, restart-time PID check or force-clear. When proof never commits,
+Shipit retains the hold and protects the owned workspace. A stale completion
+cannot clear a newer attempt. A native exit leaves task decisions and workflow
+as they were. Workspace cleanup is a separate operation.
+
+This exclusivity covers Shipit-owned openings. Processes launched independently
+and tools that detach from the provider's owned process group fall outside
+the proof. Shipit uses only the following interactive entry points.
+
+- Codex CLI 0.174.0 with `resume --no-daemon --cd <owned-worktree> <uuid>`.
+  The explicit cwd selects the owned workspace. The embedded server stays
+  with the interactive CLI. Shipit uses no picker, latest-session or fork
+  option. [Codex CLI reference](https://learn.chatgpt.com/docs/cli/reference)
+- Claude Code 2.1.337 with `--resume <uuid> --permission-mode manual`.
+  The documented manual/default permission setting enables native prompts.
+  A session-configuring flag such as `--permission-mode` makes Claude refuse
+  attachment to an already-running background conversation. Shipit sets
+  `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` and
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` only in the child environment.
+  These controls disable agent view and supported background operations.
+  MCP tasks, Monitor and independently detached tools have their own behavior.
+  [Claude session behavior](https://code.claude.com/docs/en/sessions)
+  [CLI reference](https://code.claude.com/docs/en/cli-reference)
+  [Environment variables](https://code.claude.com/docs/en/env-vars)
+
+Capability probes run fixed version and help commands on the daemon user's
+PATH. Interactive resume preserves the existing native environment allowlist
+including native config and authentication locations, with a validated TERM
+from the CLI. Interactive permission prompts and saved settings remain with the
+native provider. Shipit passes no model override, automatically retried request,
+trust persistence, extra worktree or permission bypass. The local compatibility
+check does not verify account access or the existence of the native transcript.

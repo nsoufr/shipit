@@ -22,6 +22,7 @@ Commands
   project      Manage local projects and execution control
   task         Manage local tasks, evidence and workflow
   inbox        Create, view, read or resolve local inbox entries
+  session      Open or inspect a native task session
   help         Show this help
   version      Print the Shipit version
 

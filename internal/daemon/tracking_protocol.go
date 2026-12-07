@@ -214,8 +214,11 @@ func (b *frameBuffer) Write(p []byte) (int, error) {
 }
 
 func trackingResponseLimit(method string) int {
-	if method == inboxList {
+	switch method {
+	case inboxList:
 		return maxInboxListResponse
+	case sessionOpen, sessionStatus:
+		return maxFrame
 	}
 	return maxTrackingResponse
 }
@@ -241,6 +244,11 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (
 		return dispatchProjectExecution(ctx, local, req)
 	}
 	switch req.Method {
+	case sessionStatus:
+		return track(ctx, req.Params, func(p taskScope) (tracking.NativeStatus, error) {
+			return local.GetNativeStatus(p.ProjectID, p.TaskID)
+		})
+
 	case projectCreate:
 		return track(ctx, req.Params, func(p createProjectDraft) (tracking.Project, error) {
 			return local.CreateProject(p.ProjectID, p.ProjectDraft)

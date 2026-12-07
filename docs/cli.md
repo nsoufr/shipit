@@ -356,3 +356,14 @@ audit and carries no proof of identity or human involvement. Invoke
 decision commands only for explicit human choices through a trusted
 path. Task reports, artifact provenance, and agent outcomes do not
 authorize decisions.
+
+## Native sessions
+
+Use `shipit session status <task>` to inspect the available managed runs and
+the task's last native handoff. Run `shipit session open <task>` from a
+foreground terminal to continue the conversation in the run's owned worktree.
+Use `--run-id ID` before the task ID when multiple runs qualify. Both
+commands accept `--project-id ID` or `--repo DIR` before the task ID.
+The native UI uses the controlling terminal. `--json` returns a structured
+status or exit receipt on stdout. If an opening loses its reply, check status
+before trying again. [Native execution and ownership](harness-execution.md#native-continuation)

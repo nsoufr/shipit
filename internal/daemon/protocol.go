@@ -13,8 +13,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"github.com/contribyard/shipit/internal/tracking"
 )
 
 const (
@@ -169,7 +167,7 @@ func exchangeProbe[T any](conn io.ReadWriter, method string) (T, error) {
 	return reply, nil
 }
 
-func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local, cfg Config) {
+func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -192,11 +190,14 @@ func handle(ctx context.Context, conn *net.UnixConn, local *tracking.Local, cfg 
 	case r.Method == identityMethod && cfg.ServiceID != "":
 		_ = writeFrame(conn, Identity{Version: protocolVersion, PID: os.Getpid(), ID: cfg.ServiceID})
 		return
+	case r.Method == sessionOpen:
+		serveNativeOpen(ctx, conn, reader, resources, cfg, nativeSlots, r)
+		return
 	case isArtifactMethod(r.Method):
-		serveArtifact(ctx, conn, reader, local, cfg.DataDir, r)
+		serveArtifact(ctx, conn, reader, resources.local, cfg.DataDir, r)
 		return
 	default:
-		reply.Result, reply.Error = dispatchTracking(ctx, local, r)
+		reply.Result, reply.Error = dispatchTracking(ctx, resources.local, r)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return
 	}

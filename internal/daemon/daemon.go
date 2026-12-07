@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -27,7 +28,10 @@ type Config struct {
 	// ServiceID identifies a launchd definition for the local readiness proof.
 	ServiceID string
 	// OnReady is called after execution recovery and protected socket setup.
-	OnReady func(context.Context) error
+	OnReady          func(context.Context) error
+	nativeCodexPath  string
+	nativeClaudePath string
+	nativePTY        func() (*os.File, *os.File, error)
 }
 
 // Run owns the store until ctx is canceled or the listener fails. Cancellation
@@ -100,10 +104,11 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 			return err
 		}
 	}
-	return serve(ctx, listener, local, cfg)
+	resources := &Resources{local: local, dataDir: cfg.DataDir}
+	return serve(ctx, listener, resources, cfg)
 }
 
-func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Local, cfg Config) error {
+func serve(ctx context.Context, listener *net.UnixListener, resources *Resources, cfg Config) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var requests sync.WaitGroup
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
@@ -113,6 +118,7 @@ func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Loca
 		requests.Wait()
 	}()
 	slots := make(chan struct{}, maxClients)
+	nativeSlots := make(chan struct{}, maxNativeClients)
 	for {
 		select {
 		case <-ctx.Done():
@@ -128,7 +134,7 @@ func serve(ctx context.Context, listener *net.UnixListener, local *tracking.Loca
 		}
 		requests.Go(func() {
 			defer func() { <-slots }()
-			handle(ctx, conn, local, cfg)
+			handle(ctx, conn, resources, cfg, nativeSlots)
 		})
 	}
 }

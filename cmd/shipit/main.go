@@ -115,6 +115,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "inbox":
 		return inboxCommand(ctx, *opts, rest)
+	case "session":
+		return sessionCommand(ctx, *opts, rest)
 	default:
 		return nil, argumentError
 	}
