@@ -126,8 +126,8 @@ func newHarnessProcess(parent context.Context, dir string, invocation harness.In
 func (p *harnessProcess) start() bool {
 	err := p.cmd.Start()
 	// Only inherited writers should be able to keep a stream open after Start.
-	p.pipes.stdout.writer.Close()
-	p.pipes.stderr.writer.Close()
+	_ = p.pipes.stdout.writer.Close()
+	_ = p.pipes.stderr.writer.Close()
 	return err == nil
 }
 
@@ -138,8 +138,8 @@ func (p *harnessProcess) wait() (harnessCapture, harnessCapture, error) {
 	// A retained writer can outlive the direct child. Give both readers the
 	// same budget to reach EOF, then unblock any reads still in progress.
 	drain := time.AfterFunc(harnessPipeWait, func() {
-		p.pipes.stdout.reader.Close()
-		p.pipes.stderr.reader.Close()
+		_ = p.pipes.stdout.reader.Close()
+		_ = p.pipes.stderr.reader.Close()
 	})
 	defer drain.Stop()
 	return <-stdout, <-stderr, err
@@ -165,10 +165,11 @@ func (p *harnessPipes) open() error {
 }
 
 func (p *harnessPipes) close() {
+	// Start and drain may already have closed either end.
 	for _, pipe := range []*harnessPipe{&p.stdout, &p.stderr} {
 		if pipe.reader != nil {
-			pipe.reader.Close()
-			pipe.writer.Close()
+			_ = pipe.reader.Close()
+			_ = pipe.writer.Close()
 		}
 	}
 }
