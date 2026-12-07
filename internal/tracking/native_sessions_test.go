@@ -100,7 +100,7 @@ func TestNativeBindingFaultsAndMutationFences(t *testing.T) {
 }
 
 func TestNativeStoredOwnershipCorruptionPreservesWorktree(t *testing.T) {
-	for _, kind := range []string{"missing task row", "bad task row", "bad lease", "wrong generation", "missing lease", "bad batch", "bad run", "bad reservation head"} {
+	for _, kind := range []string{"missing task row", "bad task row", "bad lease", "wrong generation", "missing lease", "wrong run", "bad batch", "bad run", "bad reservation head"} {
 		t.Run(kind, func(t *testing.T) {
 			l, db, ledger, task, claim := runFixture(t)
 			target := finishNativeBatchFixture(t, l, claim)
@@ -138,6 +138,14 @@ func TestNativeStoredOwnershipCorruptionPreservesWorktree(t *testing.T) {
 				overwriteHistory(t, db, nativeLeases, target.key(), []byte(taskKey+":"+strings.Repeat("f", 32)))
 			case "missing lease":
 				require(t, db.Write([]store.Change{{Namespace: nativeLeases, Key: target.key(), Delete: true}}, []store.NewEvent{{Namespace: "fixture"}}))
+			case "wrong run":
+				corrupt := grant.session
+				corrupt.RunID = competitor.RunID
+				raw, err := json.Marshal(corrupt)
+				require(t, err)
+				overwriteHistory(t, db, nativeAudit, taskKey, raw)
+				_, err = l.GetNativeStatus(task.ProjectID, task.ID)
+				assertError(t, err, store.ErrCorrupt)
 			}
 			err = l.CheckRunResourceRemoval(task.ProjectID, target.RunID)
 			assertError(t, err, store.ErrCorrupt)
@@ -147,13 +155,54 @@ func TestNativeStoredOwnershipCorruptionPreservesWorktree(t *testing.T) {
 			} else {
 				assertError(t, err, store.ErrCorrupt)
 			}
-			if kind != "missing lease" {
-				_, err = l.RecordNativeLaunch(competitor, competitor.RunID)
-				assertError(t, err, store.ErrCorrupt)
-			}
+			_, err = l.RecordNativeLaunch(competitor, competitor.RunID)
+			assertError(t, err, store.ErrCorrupt)
 			assertEqual(t, len(inboxEvents(t, db)), len(before)+1)
 		})
 	}
+}
+
+func TestNativeMissingLeaseChecksLaterHistoryPages(t *testing.T) {
+	l, db, ledger, task, claim := runFixture(t)
+	target := finishNativeBatchFixture(t, l, claim)
+	other := createTask(t, l, task.ProjectID)
+	competitor := finishNativeBatchFixture(t, l, takeReservation(t, ledger, other))
+	grant, err := l.RecordNativeLaunch(target, target.RunID)
+	require(t, err)
+	_, err = l.RecordNativeLaunch(competitor, competitor.RunID)
+	assertError(t, err, ErrNativeBusy)
+
+	// Released attempts for this adapter/session can precede the orphaned
+	// held attempt. Cross the page boundary to reach the matching hold.
+	var changes []store.Change
+	for i := 1; i <= MaxPageSize; i++ {
+		historical := grant.session
+		historical.ProjectID = projectID(0)
+		historical.TaskID = taskID(i)
+		historical.State = NativeStartFailed
+		historical.FinishedAt = historical.IntendedAt
+		raw, err := json.Marshal(historical)
+		require(t, err)
+		changes = append(changes, store.Change{
+			Namespace: nativeAudit, Key: reservationActiveKey(historical.ProjectID, historical.TaskID), Value: raw,
+		})
+	}
+	changes = append(changes, store.Change{Namespace: nativeLeases, Key: target.key(), Delete: true})
+	require(t, db.Write(changes, []store.NewEvent{{Namespace: "fixture"}}))
+	_, err = l.RecordNativeLaunch(competitor, competitor.RunID)
+	assertError(t, err, store.ErrCorrupt)
+	status, err := l.GetNativeStatus(competitor.ProjectID, competitor.TaskID)
+	require(t, err)
+	assertEqual(t, status.Last, nil)
+
+	// With intact paired records, the exact owner can finish and another
+	// task can acquire the same canonical session after the hold ends.
+	lease := reservationActiveKey(target.ProjectID, target.TaskID) + ":" + grant.session.AttemptID
+	overwriteHistory(t, db, nativeLeases, target.key(), []byte(lease))
+	_, err = l.FinishNativeSession(grant, NativeStartFailed, nil)
+	require(t, err)
+	_, err = l.RecordNativeLaunch(competitor, competitor.RunID)
+	require(t, err)
 }
 
 func TestNativeStatusBoundedCandidatesAndAudit(t *testing.T) {
@@ -170,6 +219,14 @@ func TestNativeStatusBoundedCandidatesAndAudit(t *testing.T) {
 	require(t, err)
 	if !status.Valid() || !status.MoreCandidates || len(status.Candidates) != MaxNativeCandidates {
 		t.Fatalf("status did not bound candidates: %+v", status)
+	}
+	// A task without a run needs to search past a full page of other tasks'
+	// executions before concluding that there is no verified continuation.
+	unstarted := createTask(t, l, task.ProjectID)
+	empty, err := l.GetNativeStatus(unstarted.ProjectID, unstarted.ID)
+	require(t, err)
+	if !empty.Valid() || len(empty.Candidates) != 0 || empty.Last != nil {
+		t.Fatalf("task without a managed run returned %+v", empty)
 	}
 	before := inboxEvents(t, db)
 	grant, err := l.RecordNativeLaunch(first, first.RunID)
@@ -233,6 +290,7 @@ func TestNativeValidationRejectsImpossibleReceipts(t *testing.T) {
 	require(t, db.Close())
 	_, err = l.GetNativeStatus(task.ProjectID, task.ID)
 	assertError(t, err, store.ErrClosed)
+	assertError(t, checkNativeLeaseAbsent(db, target.key()), store.ErrClosed)
 }
 
 func TestNativeSelectionIgnoresReleasedCandidateAndRejectsDamagedEvidence(t *testing.T) {

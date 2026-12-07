@@ -99,7 +99,7 @@ func (c Client) OpenNativeSession(ctx context.Context, owner project.ID, task tr
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(sessionHandshakeTimeout))
-	master, err := requestNativeControl(conn, p)
+	master, err := requestNativeControl(ctx, conn, p)
 	if err != nil {
 		return zero, nativeReplyError(ctx, err)
 	}
@@ -130,24 +130,27 @@ func (c Client) OpenNativeSession(ctx context.Context, owner project.ID, task tr
 	return session, nativeReplyError(ctx, err)
 }
 
-func requestNativeControl(conn *net.UnixConn, p nativeSessionRequest) (*os.File, error) {
-	if err := writeFrame(conn, struct {
-		Version int                  `json:"version"`
-		Method  string               `json:"method"`
-		Params  nativeSessionRequest `json:"params"`
-	}{protocolVersion, sessionOpen, p}); err != nil {
-		return nil, errors.Join(ErrUncertainWrite, err)
+func requestNativeControl(ctx context.Context, conn *net.UnixConn, p nativeSessionRequest) (*os.File, error) {
+	frame, err := trackingRequest(sessionOpen, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if written, err := conn.Write(frame); err != nil {
+		// Only a complete frame can dispatch a launch.
+		return nil, trackingTransportError(ctx, err, written == len(frame))
 	}
 	return readNativeControl(conn)
 }
 
 func nativeReplyError(ctx context.Context, err error) error {
 	switch {
-	case err == nil:
-		return nil
-	case ctx.Err() != nil:
-		return ctx.Err()
 	case errors.Is(err, ErrUncertainWrite), errors.Is(err, ErrProtocol), errors.Is(err, io.EOF):
+		if cause := ctx.Err(); cause != nil {
+			return errors.Join(ErrNativeReply, cause)
+		}
 		return ErrNativeReply
 	default:
 		return err
@@ -290,20 +293,22 @@ func (m *Resources) startNativeChild(ctx context.Context, target tracking.Native
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	var grant tracking.NativeLaunch
-	var startErr error
+	var startErr, launchErr error
 	_, err := m.operate(ctx, func() (OwnedResources, error) {
-		return m.withWorkspace(ctx, bundle, func(ctx context.Context, w workspace) (OwnedResources, error) {
+		owned, workspaceErr := m.withWorkspace(ctx, bundle, func(ctx context.Context, w workspace) (OwnedResources, error) {
 			if _, err := m.prepareWorkspace(ctx, w); err != nil {
-				return w.owned, errors.Join(tracking.ErrNativeWorkspace, err)
-			}
-			var err error
-			grant, err = m.local.RecordNativeLaunch(target, explicit)
-			if err != nil {
 				return w.owned, err
 			}
-			startErr = cmd.Start()
+			grant, launchErr = m.local.RecordNativeLaunch(target, explicit)
+			if launchErr == nil {
+				startErr = cmd.Start()
+			}
 			return w.owned, nil
 		})
+		if workspaceErr != nil {
+			return owned, errors.Join(tracking.ErrNativeWorkspace, workspaceErr)
+		}
+		return owned, launchErr
 	})
 	return grant, startErr, err
 }

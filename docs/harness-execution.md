@@ -197,6 +197,9 @@ up to 32 selectable run IDs. When several runs can resume, use
 The daemon uses the run's normalized continuation and the existing Git
 registration and inode ownership checks. A modified, still-owned checkout can
 be reopened for work in progress. Cleanup applies its own existing checks.
+If the source repository or owned worktree is unavailable, inspect the
+resource journal and Git registration. The daemon refuses the launch before
+recording an attempt.
 
 The daemon records a unique launch attempt, its exact task, run, adapter,
 canonical session UUID and workspace revision before starting the provider.
@@ -228,6 +231,11 @@ restart, restart-time PID check or force-clear. When proof never commits,
 Shipit retains the hold and protects the owned workspace. A stale completion
 cannot clear a newer attempt. A native exit leaves task decisions and workflow
 as they were. Workspace cleanup is a separate operation.
+
+Cancellation before the request is sent reports an interruption. If the
+request was sent and cancellation interrupts the final reply, Shipit reports
+an unknown outcome. Check `session status` for the durable result before
+trying again.
 
 This exclusivity covers Shipit-owned openings. Processes launched independently
 and tools that detach from the provider's owned process group fall outside

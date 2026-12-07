@@ -288,7 +288,7 @@ func (l *Local) RecordNativeLaunch(target NativeTarget, explicit RunID) (NativeL
 			}
 			return ErrNativeBusy
 		}
-		return nil
+		return checkNativeLeaseAbsent(view, target.key())
 	})
 	if err != nil {
 		return NativeLaunch{}, err
@@ -359,6 +359,10 @@ func readNativeSessionRow(db recordGetter, key string) (*NativeSession, error) {
 	if err != nil || raw == nil {
 		return nil, err
 	}
+	return decodeNativeSessionRow(key, raw)
+}
+
+func decodeNativeSessionRow(key string, raw []byte) (*NativeSession, error) {
 	var row NativeSession
 	if json.Unmarshal(raw, &row, json.RejectUnknownMembers(true)) != nil || !row.Valid() ||
 		reservationActiveKey(row.ProjectID, row.TaskID) != key {
@@ -380,7 +384,34 @@ func readNativeLease(db recordGetter, key string) (*NativeSession, error) {
 	if err != nil || s == nil || !s.Held() || s.key() != key || s.AttemptID != attempt {
 		return nil, store.ErrCorrupt
 	}
+	target, _, err := nativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
+	if err != nil || target != s.NativeTarget {
+		return nil, store.ErrCorrupt
+	}
 	return s, nil
+}
+
+// A missing index entry is only a fast negative lookup. The same snapshot
+// must also rule out an outstanding task record before granting ownership.
+// The observed empty index entry fences concurrent grants at commit.
+func checkNativeLeaseAbsent(db recordScanner, key string) error {
+	var after string
+	for {
+		rows, err := db.Scan(nativeAudit, after, MaxPageSize)
+		if err != nil {
+			return err
+		}
+		for _, record := range rows {
+			row, err := decodeNativeSessionRow(record.Key, record.Value)
+			if err != nil || (row.Held() && row.key() == key) {
+				return store.ErrCorrupt
+			}
+		}
+		if len(rows) < MaxPageSize {
+			return nil
+		}
+		after = rows[len(rows)-1].Key
+	}
 }
 
 func (l *Local) publishNativeSession(conditions []store.Condition, s NativeSession) error {

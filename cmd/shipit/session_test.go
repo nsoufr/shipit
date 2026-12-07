@@ -191,7 +191,7 @@ printf 'ACK %s %s\n' "$answer" "$(stty size)" >&2
 	p, out, errOut, wait = runNativeCLI(t, cmd)
 	cliReadUntil(t, bufio.NewReader(p), "READY")
 	sessionOK(t, cmd.Process.Signal(syscall.SIGTERM))
-	checkSessionCLIExit(t, wait(), out.String(), errOut.String(), 130, "canceled")
+	checkSessionCLIExit(t, wait(), out.String(), errOut.String(), 7, "native_reply_uncertain")
 	stop(syscall.SIGTERM)
 
 	db, err = store.Open(filepath.Join(f.data, "shipit.db"))

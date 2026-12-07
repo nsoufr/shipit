@@ -299,6 +299,7 @@ exit 23
 		return err
 	})
 	resourceError(t, err, context.Canceled)
+	resourceError(t, err, ErrNativeReply)
 	waitNativeState(t, c, f.owner, run.TaskID, tracking.NativeExited)
 	stopped, err := nativeOpen(t.Context(), c, f.owner, run.TaskID, run.ID, func(master *os.File, done <-chan struct{}) error {
 		_, err := io.WriteString(master, "exit\n")
@@ -342,6 +343,56 @@ func TestNativeWaitRetainsOccupiedGroup(t *testing.T) {
 	state, code := waitNativeChild(cmd)
 	if state != tracking.NativeUncertain || code == nil || *code != 0 {
 		t.Fatalf("occupied process group declared stopped: %s %v", state, code)
+	}
+}
+
+func TestNativeCancellationRetainsUnresolvedOwnership(t *testing.T) {
+	f := newResourceFixture(t)
+	run := f.run(t, "canceled native attachment")
+	completedNativeFixture(t, f, run, "codex", nativeResult(codexFixtureThread))
+	script := nativeCodexProbe + "trap '' HUP\nsleep 2 &\nprintf 'READY\\n'\nexec /bin/cat\n"
+	c := serveNativeFixture(t, f, Config{nativeCodexPath: nativeFixturePath(t, script)})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := nativeOpen(ctx, c, f.owner, run.TaskID, run.ID, func(master *os.File, done <-chan struct{}) error {
+		line, err := bufio.NewReader(master).ReadString('\n')
+		resourceOK(t, err)
+		if strings.TrimSpace(line) != "READY" {
+			t.Fatalf("provider readiness = %q", line)
+		}
+		cancel()
+		<-done
+		return ctx.Err()
+	})
+	resourceError(t, err, context.Canceled)
+	resourceError(t, err, ErrNativeReply)
+	waitNativeState(t, c, f.owner, run.TaskID, tracking.NativeUncertain)
+	_, err = f.resources.Release(t.Context(), f.owner, run.ID)
+	resourceError(t, err, tracking.ErrNativeBusy)
+}
+
+func TestNativeOpenRestoredSource(t *testing.T) {
+	f := newResourceFixture(t)
+	run := f.run(t, "missing source registration")
+	completedNativeFixture(t, f, run, "codex", nativeResult(codexFixtureThread))
+	c := serveNativeFixture(t, f, Config{nativeCodexPath: nativeFixturePath(t, nativeCodexProbe+"exit 0\n")})
+	source := filepath.Join(f.repo, ".git")
+	resourceOK(t, os.Rename(source, source+".missing"))
+	_, err := nativeOpen(t.Context(), c, f.owner, run.TaskID, run.ID, func(*os.File, <-chan struct{}) error {
+		t.Error("unavailable source opened a terminal")
+		return nil
+	})
+	resourceError(t, err, tracking.ErrNativeWorkspace)
+	status, err := c.NativeStatus(t.Context(), f.owner, run.TaskID)
+	resourceOK(t, err)
+	if status.Last != nil {
+		t.Fatalf("unavailable source recorded an attempt: %+v", status.Last)
+	}
+	resourceOK(t, os.Rename(source+".missing", source))
+	receipt, err := nativeOpen(t.Context(), c, f.owner, run.TaskID, run.ID, noNativeInteraction)
+	resourceOK(t, err)
+	if receipt.State != tracking.NativeExited || receipt.ExitCode == nil || *receipt.ExitCode != 0 {
+		t.Fatalf("restored source returned %+v", receipt)
 	}
 }
 
@@ -650,9 +701,22 @@ func TestNativeLostTerminalTransferStillWaits(t *testing.T) {
 	}
 	_, err = readNativeControl(peer)
 	resourceError(t, err, ErrProtocol)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = requestNativeControl(ctx, peer, params)
+	resourceError(t, nativeReplyError(ctx, err), context.Canceled)
+	if errors.Is(nativeReplyError(ctx, err), ErrNativeReply) {
+		t.Fatal("cancellation before sending carried an uncertain result")
+	}
 	resourceOK(t, peer.Close())
-	_, err = requestNativeControl(peer, params)
-	resourceError(t, err, ErrUncertainWrite)
+	_, err = requestNativeControl(t.Context(), peer, params)
+	resourceError(t, nativeReplyError(t.Context(), err), ErrUnavailable)
+	if errors.Is(err, ErrUncertainWrite) {
+		t.Fatal("closed sender dispatched an incomplete request")
+	}
+	params.Terminal = strings.Repeat("x", maxTrackingRequest)
+	_, err = requestNativeControl(t.Context(), peer, params)
+	resourceError(t, err, ErrRequestTooLarge)
 }
 
 func TestNativeChildRechecksOwnershipBeforeStart(t *testing.T) {
