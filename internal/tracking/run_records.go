@@ -117,6 +117,11 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 	if err != nil || id != run.ID {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
+	row, err := readInvestigation(db, run.ProjectID, run.ID)
+	if run.Investigation && (err != nil || !investigationPhase(run.Phase) || run.HarnessAdapter != "" && run.HarnessAdapter != row.adapter()) ||
+		!run.Investigation && !errors.Is(err, ErrNotFound) {
+		return runClaimObservation{}, store.ErrCorrupt
+	}
 	binding, err := observeRunClaim(db, run.ProjectID, run.ClaimID)
 	if err != nil {
 		return runClaimObservation{}, store.ErrCorrupt
@@ -137,11 +142,13 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		ProjectID: run.ProjectID, ID: run.TaskID, Revision: run.TaskRevision, ExternalReview: current.ExternalReview,
 		Phase: run.Phase, Status: StatusQueued, Plan: run.Plan, PR: run.PR,
 		DecisionVersion: run.DecisionVersion, BuildDecisionVersion: run.BuildDecisionVersion,
-		CreatedAt: current.CreatedAt, UpdatedAt: claim.ReservedAt,
+		LastInvestigationRetry: run.LastInvestigationRetry,
+		CreatedAt:              current.CreatedAt, UpdatedAt: claim.ReservedAt,
 	}
 	if current.Revision == run.TaskRevision {
 		if run.Phase != current.Phase || run.Plan != current.Plan || run.PR != current.PR ||
-			run.DecisionVersion != current.DecisionVersion || run.BuildDecisionVersion != current.BuildDecisionVersion {
+			run.DecisionVersion != current.DecisionVersion || run.BuildDecisionVersion != current.BuildDecisionVersion ||
+			run.LastInvestigationRetry != current.LastInvestigationRetry {
 			return runClaimObservation{}, store.ErrCorrupt
 		}
 		subject = current
@@ -155,7 +162,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		}
 	} else {
 		decision, err := readDecision(db, subject, run.DecisionVersion)
-		if err != nil || decision.RecordedAt.After(current.UpdatedAt) {
+		if err != nil || decision.RecordedAt.After(current.UpdatedAt) || decision.investigationRetry() != run.LastInvestigationRetry {
 			return runClaimObservation{}, store.ErrCorrupt
 		}
 		if current.Revision != run.TaskRevision && run.TaskRevision == decision.ReviewedRevision+1 {

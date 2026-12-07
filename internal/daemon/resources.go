@@ -74,6 +74,11 @@ func (m *Resources) Acquire(ctx context.Context, owner project.ID, id tracking.R
 	if identity.ID != owner {
 		return OwnedResources{}, tracking.ErrConflict
 	}
+	return m.acquireSource(ctx, identity, id, commit, shared)
+}
+
+func (m *Resources) acquireSource(ctx context.Context, identity project.Identity, id tracking.RunID, commit string, shared []string) (OwnedResources, error) {
+	owner := identity.ID
 	return m.operate(ctx, func() (OwnedResources, error) {
 		git := resourceGit{commonDir: identity.CommonDir}
 		if err := git.verifySource(ctx, owner, id, m.dataDir, commit); err != nil {

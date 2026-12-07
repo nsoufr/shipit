@@ -120,3 +120,35 @@ The internal `Local.GetRecoveryReceipt` reads one claim's receipt in its
 project. Its UTC observation time records when startup evaluated the claim.
 Reservation release timestamps keep their existing ledger ordering. The
 process stop time remains unknown.
+
+## Preliminary investigation
+
+The daemon considers queued Backlog and Shaping tasks in enabled local
+projects. Admission uses task priority and creation time, respects known
+dependency proof and configured capacity, and checks enablement again before
+launch. Set the `investigate` role with a supported provider. The project
+needs a reachable canonical Git source from `shipit init`.
+Configuration, provider availability and repository binding problems produce
+project inbox entries. Eligible tasks remain queued while the prerequisites
+are unavailable.
+
+The investigator records the requested model or native-default selection,
+source commit and task revision,
+then uses an owned detached Git worktree and the bundled investigation guidance.
+Codex uses its native read-only sandbox. Claude Code uses restricted mode, the
+Read, Glob and Grep built-ins and strict MCP configuration. Native provider
+settings and managed integrations remain part of the local trust boundary.
+
+The handoff inbox entry pins the original run and its preliminary evidence.
+Follow its `shipit session open` command to continue the same conversation in
+the original worktree. The completed batch frees its task slot. The user
+chooses how to shape, plan, split and validate the work during that session.
+Native session exit changes session history. Implementation requires a
+separate explicit human release.
+
+For a failed investigation with confirmed process termination or no launch,
+review the evidence and use `shipit task decision return-to-shaping` with the
+current task revision to request another attempt. An interrupted run with
+uncertain process ownership retains its claim and workspace. Inspect that run
+before proceeding. Restart reconciles existing attempts, and acknowledging an
+inbox entry only updates the inbox.

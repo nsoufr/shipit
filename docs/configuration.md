@@ -22,6 +22,7 @@ A missing configuration uses the local tracking backend, 20 executing tasks per 
   "project_concurrency": 20,
   "global_concurrency": 0,
   "roles": {
+    "investigate": {"harness": "codex", "model": "example-model"},
     "build": {"harness": "codex", "model": "example-model"},
     "qa": {"harness": "claude-code"}
   },
@@ -38,5 +39,7 @@ A missing configuration uses the local tracking backend, 20 executing tasks per 
 ```
 
 A project can override its tracking backend (`local` or `todoist`), its concurrency, and any role. Each role override specifies the full route. An omitted or empty model uses the chosen harness's default. Omitted project roles inherit the global route for that role. JSON keys are case-sensitive. Unknown or duplicate keys and `null` values are rejected.
+
+Automatic preliminary investigation for enabled local projects uses the `investigate` route. An omitted model selects the configured harness's native default. The daemon checks the provider's batch and native resume interfaces using its own `PATH`. The executable and skill directory overrides on `shipit init` apply to that command's skill discovery and installation. [Project execution and investigation](project-execution.md#preliminary-investigation).
 
 Project discovery runs Git on the supplied worktree directory. A project key is the lowercase SHA-256 digest of the canonical absolute path to Git's common directory. The main checkout and all linked worktrees resolve to the same key. A separate clone has its own key. Moving the common directory changes the key, so a moved repository needs to be associated with its configuration again.

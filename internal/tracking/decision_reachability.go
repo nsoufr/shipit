@@ -1,5 +1,11 @@
 package tracking
 
+import "cmp"
+
+func (d HumanDecision) investigationRetry() RunID {
+	return cmp.Or(d.InvestigationFailure, d.PriorInvestigationRetry)
+}
+
 func (d HumanDecision) input() DecisionInput {
 	return DecisionInput{Action: d.Action, Actor: d.Actor, Plan: d.Plan, PR: d.PR}
 }
@@ -14,6 +20,9 @@ func (d HumanDecision) reachableFromCreationWithReservation(external, needsEdit 
 			reservedRevision == d.ReviewedRevision && source.status != StatusQueued {
 			return false
 		}
+		if d.Action == ReturnToShaping && (source.phase == PhaseShaping) != (d.InvestigationFailure != "") {
+			return false
+		}
 		result, ok := source.decide(d.Action, d.Plan != (PlanVersion{}))
 		return ok && (accepts == nil || accepts(result))
 	}
@@ -25,7 +34,7 @@ func (d HumanDecision) reachableFromCreationWithReservation(external, needsEdit 
 			return canDecide(stateOf(source))
 		})
 	}
-	return history.reaches(external, d.ReviewedRevision, d.Version-1, needsEdit, canDecide)
+	return graphForInvestigationRetry(d.PriorInvestigationRetry).reaches(external, d.ReviewedRevision, d.Version-1, needsEdit, canDecide)
 }
 
 // ReachesFirstResult checks the origin and resulting position of a validated
@@ -37,6 +46,9 @@ func (d HumanDecision) ReachesFirstResult(task Task) bool {
 // ReachesResult checks the origin and resulting position of a validated
 // decision receipt whose task and decision subjects already agree.
 func (d HumanDecision) ReachesResult(task Task) bool {
+	if d.investigationRetry() != task.LastInvestigationRetry {
+		return false
+	}
 	return d.reachableFromCreation(task.ExternalReview, task.Description != task.OriginalReport, func(result workflowState) bool {
 		return result.phase == task.Phase && result.status == task.Status
 	})
@@ -95,16 +107,19 @@ func (d HumanDecision) reachesCurrentTaskWithReservation(task Task, claim Reserv
 // ReachableAfter reports whether the reviewed revision of a validated decision
 // allows a path from the result of the validated, consecutive predecessor.
 func (d HumanDecision) ReachableAfter(previous HumanDecision) bool {
-	if d.ReviewedRevision <= previous.ReviewedRevision || previous.Action == Stop {
+	if d.ReviewedRevision <= previous.ReviewedRevision || previous.Action == Stop || d.PriorInvestigationRetry != previous.investigationRetry() {
 		return false
 	}
 	start := decisionResult(Task{
 		Plan: previous.Plan, PR: previous.PR,
-		ExternalReview: previous.Plan == (PlanVersion{}),
+		ExternalReview: previous.Action == RetryQA && previous.Plan == (PlanVersion{}),
 	}, previous.input())
 	// The predecessor itself consumed one revision. Task edits can account for
 	// any additional revisions beyond those required by the workflow.
 	return workflowReachesWithoutDecision(start, d.PR, d.ReviewedRevision-previous.ReviewedRevision-1, func(task Task) bool {
+		if d.Action == ReturnToShaping && (task.Phase == PhaseShaping) != (d.InvestigationFailure != "") {
+			return false
+		}
 		return checkDecision(task, d.input()) == nil
 	})
 }

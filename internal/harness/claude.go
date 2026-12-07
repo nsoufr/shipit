@@ -31,9 +31,10 @@ var (
 // Claude describes a local executable advertising the supported print
 // interface. Discovery does not verify native login or model access.
 type Claude struct {
-	path    string
-	env     []string
-	Version string
+	path     string
+	env      []string
+	readOnly bool
+	Version  string
 }
 
 // DiscoverClaude checks only the version and top-level help. Only a trusted
@@ -65,7 +66,9 @@ func DiscoverClaude(ctx context.Context, absoluteOverride string) (Claude, error
 	if !supportsClaudePrint(help) {
 		return Claude{}, fmt.Errorf("%w: help lacks the required print, stream, permission or model settings options", ErrClaudeIncompatible)
 	}
-	return Claude{path: path, env: env, Version: claudeReferenceVersion}, nil
+	options := cliHelpOptions(claudeHelpOption, help)
+	readOnly := options["--restricted"] != "" && options["--strict-mcp-config"] != "" && options["--tools"] != ""
+	return Claude{path: path, env: env, readOnly: readOnly, Version: claudeReferenceVersion}, nil
 }
 
 func supportsClaudePrint(help string) bool {
@@ -116,6 +119,7 @@ type ClaudeRequest struct {
 	Prompt          string
 	Timeout         time.Duration
 	SensitiveValues []string
+	ReadOnly        bool
 }
 
 // Invocation supplies a fresh print-stream decoder and passes the prompt on
@@ -139,6 +143,12 @@ func (c Claude) Invocation(req ClaudeRequest) (Invocation, error) {
 	}
 	args := []string{"--print", "--verbose", "--input-format=text", "--output-format=stream-json",
 		"--permission-mode=" + string(permission), "--permission-prompts=none"}
+	if req.ReadOnly {
+		if !c.readOnly || permission != ClaudeDontAsk {
+			return Invocation{}, fmt.Errorf("%w: restricted read-only tools are unavailable", ErrClaudeInvocation)
+		}
+		args = append(args, "--restricted", "--strict-mcp-config", "--tools=Read,Glob,Grep")
+	}
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model, `--settings={"fallbackModel":[],"switchModelsOnFlag":false}`)
 	}

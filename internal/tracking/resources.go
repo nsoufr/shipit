@@ -232,6 +232,12 @@ func requireRunResourceRemoval(db recordGetter, run Run, claim Reservation) erro
 	if !execution.CapacityReleased {
 		return ErrConflict
 	}
+	if run.Investigation {
+		row, err := readInvestigation(db, run.ProjectID, run.ID)
+		if err != nil || row.Outcome == "" || row.Outcome == InvestigationHandoff {
+			return errors.Join(ErrConflict, err)
+		}
+	}
 	return requireNativeResourceRemoval(db, run, execution)
 }
 

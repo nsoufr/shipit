@@ -98,14 +98,6 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if err != nil {
 		return fmt.Errorf("activate daemon socket: %w", err)
 	}
-	if cfg.OnReady != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err := cfg.OnReady(ctx); err != nil {
-			return err
-		}
-	}
 	resources := &Resources{local: local, dataDir: cfg.DataDir}
 	return serve(ctx, listener, resources, cfg)
 }
@@ -119,6 +111,31 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		stop()
 		requests.Wait()
 	}()
+	var worker investigator
+	if cfg.ConfigFile != "" {
+		runner, err := NewRunner(resources)
+		if err != nil {
+			return fmt.Errorf("prepare daemon investigation: %w", err)
+		}
+		worker = investigator{cfg: cfg, runner: runner}
+		if err := worker.reconcile(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("reconcile daemon investigation: %w", err)
+		}
+	}
+	if cfg.OnReady != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := cfg.OnReady(ctx); err != nil {
+			return err
+		}
+	}
+	if worker.runner != nil {
+		requests.Go(func() { worker.loop(ctx) })
+	}
 	slots := make(chan struct{}, maxClients)
 	nativeSlots := make(chan struct{}, maxNativeClients)
 	for {

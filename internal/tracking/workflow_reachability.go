@@ -79,7 +79,7 @@ func (state workflowState) decide(action DecisionAction, planned bool) (workflow
 func (task Task) ReachesStepResult(revision uint64, step WorkflowStep) bool {
 	outcome := stateOf(task)
 	needsEdit := task.Description != task.OriginalReport
-	return history.reaches(task.ExternalReview, revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
+	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.ExternalReview, revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
 		got, ok := source.step(step, outcome.linked)
 		return ok && got == outcome
 	})
@@ -92,7 +92,7 @@ func (task Task) ReachesPRObservationResult(revision uint64) bool {
 	}
 	outcome := stateOf(task)
 	needsEdit := task.Description != task.OriginalReport
-	return history.reaches(task.ExternalReview, revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
+	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.ExternalReview, revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
 		if !source.linked {
 			return false
 		}
@@ -154,9 +154,17 @@ func workflowOriginTask(external bool, pr PRRevision) Task {
 	return Task{Phase: PhaseBacklog, Status: StatusQueued}
 }
 
-var history = newWorkflowHistory()
+var history = newWorkflowHistory(false)
+var investigationHistory = newWorkflowHistory(true)
 
-func newWorkflowHistory() workflowHistory {
+func graphForInvestigationRetry(retry RunID) *workflowHistory {
+	if retry != "" {
+		return &investigationHistory
+	}
+	return &history
+}
+
+func newWorkflowHistory(investigationRetries bool) workflowHistory {
 	anchored := []workflowState{
 		internalOrigin: stateOf(workflowOriginTask(false, PRRevision{})),
 		externalOrigin: stateOf(workflowOriginTask(true, historyPR)),
@@ -171,6 +179,9 @@ func newWorkflowHistory() workflowHistory {
 		for source, cost := range distances {
 			// Stop is terminal, so it can only be the visible final operation.
 			for _, action := range []DecisionAction{Release, Repair, RetryQA, ReturnToShaping} {
+				if action == ReturnToShaping && source.phase == PhaseShaping && !investigationRetries {
+					continue
+				}
 				target, ok := source.decide(action, source.planned || action == Release)
 				if !ok {
 					continue

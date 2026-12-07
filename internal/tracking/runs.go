@@ -32,21 +32,23 @@ const (
 // Run records the exact queued task subject bound to a claim. An intent is
 // durable before launch and carries no process acknowledgement or result.
 type Run struct {
-	ID                   RunID       `json:"id"`
-	ProjectID            project.ID  `json:"project_id"`
-	ClaimID              ClaimID     `json:"claim_id"`
-	TaskID               TaskID      `json:"task_id"`
-	TaskRevision         uint64      `json:"task_revision"`
-	Phase                Phase       `json:"phase"`
-	Plan                 PlanVersion `json:"plan"`
-	PR                   PRRevision  `json:"pr"`
-	DecisionVersion      uint64      `json:"decision_version"`
-	BuildDecisionVersion uint64      `json:"build_decision_version"`
-	Revision             uint64      `json:"revision"`
-	State                RunState    `json:"state"`
-	CreatedAt            time.Time   `json:"created_at"`
-	LaunchIntentAt       time.Time   `json:"launch_intent_at,omitzero"`
-	HarnessAdapter       string      `json:"harness_adapter,omitempty"`
+	ID                     RunID       `json:"id"`
+	ProjectID              project.ID  `json:"project_id"`
+	ClaimID                ClaimID     `json:"claim_id"`
+	TaskID                 TaskID      `json:"task_id"`
+	TaskRevision           uint64      `json:"task_revision"`
+	Phase                  Phase       `json:"phase"`
+	Plan                   PlanVersion `json:"plan"`
+	PR                     PRRevision  `json:"pr"`
+	DecisionVersion        uint64      `json:"decision_version"`
+	BuildDecisionVersion   uint64      `json:"build_decision_version"`
+	Revision               uint64      `json:"revision"`
+	State                  RunState    `json:"state"`
+	CreatedAt              time.Time   `json:"created_at"`
+	LaunchIntentAt         time.Time   `json:"launch_intent_at,omitzero"`
+	HarnessAdapter         string      `json:"harness_adapter,omitempty"`
+	Investigation          bool        `json:"investigation,omitempty"`
+	LastInvestigationRetry RunID       `json:"last_investigation_retry,omitempty"`
 }
 
 // BindRun records a prepared run for an intact active claim (revision one)
@@ -56,6 +58,10 @@ type Run struct {
 // A concurrent publication conflict must be handled by the caller. Binding
 // allocates no capacity and grants no launch authority.
 func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run, error) {
+	return l.bindRun(owner, id, claimRevision, nil)
+}
+
+func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, investigation *InvestigationSpec) (Run, error) {
 	if !owner.Valid() || !id.Valid() || claimRevision == 0 {
 		return Run{}, ErrInvalid
 	}
@@ -70,8 +76,20 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 		observed.view = view
 		var err error
 		run, binding, err = readRunForBinding(&observed, owner, id)
-		if err != nil || run.ID != "" {
+		if err != nil {
 			return err
+		}
+		if run.ID != "" {
+			if run.Investigation != (investigation != nil) {
+				return ErrConflict
+			}
+			if investigation != nil {
+				row, err := readInvestigation(&observed, owner, run.ID)
+				if err != nil || row.InvestigationSpec != *investigation {
+					return errors.Join(ErrConflict, err)
+				}
+			}
+			return nil
 		}
 		if binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision {
 			return ErrConflict
@@ -96,9 +114,21 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 		TaskID: task.ID, TaskRevision: task.Revision, Phase: task.Phase, Plan: task.Plan, PR: task.PR,
 		DecisionVersion: task.DecisionVersion, BuildDecisionVersion: task.BuildDecisionVersion,
 		Revision: 1, State: RunPrepared, CreatedAt: at,
+		Investigation:          investigation != nil,
+		LastInvestigationRetry: task.LastInvestigationRetry,
 	}
 	index := store.Change{Namespace: runBindingNamespace(owner), Key: string(id), Value: []byte(run.ID)}
-	return l.publishRun(run, observed.conditions, []store.Change{index}, nil)
+	changes := []store.Change{index}
+	var events []store.NewEvent
+	if investigation != nil {
+		if !investigationPhase(run.Phase) {
+			return Run{}, ErrConflict
+		}
+		conditions, change, event := investigationBinding(run, *investigation)
+		observed.conditions = append(observed.conditions, conditions...)
+		changes, events = append(changes, change), append(events, event)
+	}
+	return l.publishRun(run, observed.conditions, changes, nil, events...)
 }
 
 // RecordLaunchIntent grants launch once to the trusted runtime following a
@@ -115,6 +145,8 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		return Run{}, false, ErrInvalid
 	}
 	var run Run
+	var task Task
+	var investigation Investigation
 	var controlTime time.Time
 	var observed eligibilityRecords
 	err := l.db.ReadRecords(func(view store.RecordView) error {
@@ -160,6 +192,13 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		if !snapshot.Eligible() {
 			return ErrConflict
 		}
+		if run.Investigation {
+			investigation, err = readInvestigation(&observed, owner, id)
+			if err != nil || resources.CommonDir != investigation.CommonDir || resources.Commit != investigation.Commit {
+				return errors.Join(ErrConflict, err)
+			}
+		}
+		task = binding.task
 		controlTime = binding.control.UpdatedAt
 		return nil
 	})
@@ -178,7 +217,11 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	if launch != nil {
 		run.HarnessAdapter = launch.adapter
 	}
-	result, err := l.publishRun(run, observed.conditions, nil, launch)
+	changes, events, err := l.investigationLaunch(investigation, run, task, launch)
+	if err != nil {
+		return Run{}, false, err
+	}
+	result, err := l.publishRun(run, observed.conditions, changes, launch, events...)
 	return result, err == nil, err
 }
 
@@ -257,10 +300,10 @@ func (l *Local) ListRuns(owner project.ID, request PageRequest) (Page[Run], erro
 	return page, nil
 }
 
-func (l *Local) publishRun(run Run, conditions []store.Condition, changes []store.Change, launch *harnessLaunchSpec) (Run, error) {
+func (l *Local) publishRun(run Run, conditions []store.Condition, changes []store.Change, launch *harnessLaunchSpec, audit ...store.NewEvent) (Run, error) {
 	data, err := json.Marshal(runRecord{Kind: run.State, Run: run})
 	changes = append(changes, store.Change{Namespace: runNamespace(run.ProjectID), Key: string(run.ID), Value: data})
-	audit := []store.NewEvent{{Namespace: runAuditNamespace, Data: data}}
+	audit = append(audit, store.NewEvent{Namespace: runAuditNamespace, Data: data})
 	if launch != nil {
 		change, event, attemptErr := harnessWrite(newHarnessExecution(run, launch.resourceRevision))
 		err = errors.Join(err, attemptErr)

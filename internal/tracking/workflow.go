@@ -49,16 +49,18 @@ type PRRevision struct {
 type WorkflowStep string
 
 const (
-	QueueShaping         WorkflowStep = "shaping_queued"
-	StartShaping         WorkflowStep = "shaping_started"
-	AwaitShapingDecision WorkflowStep = "shaping_waiting"
-	StartBuild           WorkflowStep = "build_started"
-	ReportBuildFailure   WorkflowStep = "build_failed"
-	ReportBuildReady     WorkflowStep = "build_ready"
-	StartQA              WorkflowStep = "qa_started"
-	ReportQAFindings     WorkflowStep = "qa_findings"
-	ReportQAIncomplete   WorkflowStep = "qa_incomplete"
-	ReportQAPass         WorkflowStep = "qa_passed"
+	QueueShaping             WorkflowStep = "shaping_queued"
+	StartShaping             WorkflowStep = "shaping_started"
+	AwaitShapingDecision     WorkflowStep = "shaping_waiting"
+	StartBuild               WorkflowStep = "build_started"
+	ReportBuildFailure       WorkflowStep = "build_failed"
+	ReportBuildReady         WorkflowStep = "build_ready"
+	StartQA                  WorkflowStep = "qa_started"
+	ReportQAFindings         WorkflowStep = "qa_findings"
+	ReportQAIncomplete       WorkflowStep = "qa_incomplete"
+	ReportQAPass             WorkflowStep = "qa_passed"
+	failQueuedInvestigation  WorkflowStep = "queued_investigation_failed"
+	failRunningInvestigation WorkflowStep = "running_investigation_failed"
 )
 
 // WorkflowBackend exposes deterministic operations. The caller must verify
@@ -82,22 +84,28 @@ type workflowPosition struct {
 }
 
 var workflowSteps = map[WorkflowStep]struct{ from, to workflowPosition }{
-	QueueShaping:         {workflowPosition{PhaseBacklog, StatusQueued}, workflowPosition{PhaseShaping, StatusQueued}},
-	StartShaping:         {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusRunning}},
-	AwaitShapingDecision: {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusWaitingForUser}},
-	StartBuild:           {workflowPosition{PhaseBuild, StatusQueued}, workflowPosition{PhaseBuild, StatusRunning}},
-	ReportBuildFailure:   {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseBuild, StatusFailed}},
-	ReportBuildReady:     {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseQA, StatusQueued}},
-	StartQA:              {workflowPosition{PhaseQA, StatusQueued}, workflowPosition{PhaseQA, StatusRunning}},
-	ReportQAFindings:     {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
-	ReportQAIncomplete:   {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
-	ReportQAPass:         {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseShip, StatusWaitingForUser}},
+	QueueShaping:             {workflowPosition{PhaseBacklog, StatusQueued}, workflowPosition{PhaseShaping, StatusQueued}},
+	StartShaping:             {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusRunning}},
+	AwaitShapingDecision:     {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusWaitingForUser}},
+	StartBuild:               {workflowPosition{PhaseBuild, StatusQueued}, workflowPosition{PhaseBuild, StatusRunning}},
+	ReportBuildFailure:       {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseBuild, StatusFailed}},
+	ReportBuildReady:         {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseQA, StatusQueued}},
+	StartQA:                  {workflowPosition{PhaseQA, StatusQueued}, workflowPosition{PhaseQA, StatusRunning}},
+	ReportQAFindings:         {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	ReportQAIncomplete:       {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	ReportQAPass:             {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseShip, StatusWaitingForUser}},
+	failQueuedInvestigation:  {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusFailed}},
+	failRunningInvestigation: {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusFailed}},
 }
 
 // Destination returns the phase and status reached by a recognized reported step.
 func (s WorkflowStep) Destination() (Phase, Status, bool) {
 	rule, known := workflowSteps[s]
-	return rule.to.phase, rule.to.status, known
+	return rule.to.phase, rule.to.status, known && s.reportable()
+}
+
+func (s WorkflowStep) reportable() bool {
+	return s != failQueuedInvestigation && s != failRunningInvestigation
 }
 
 func (s WorkflowStep) reportsBuildResult() bool {
@@ -130,7 +138,7 @@ func (l *Local) TransitionTaskForPlan(owner project.ID, taskID TaskID, expectedR
 
 func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision uint64, step WorkflowStep, pr PRRevision, plan *PlanVersion) (Task, error) {
 	rule, ok := workflowSteps[step]
-	if !ok || !pr.Valid() || (step == ReportBuildReady && pr == (PRRevision{})) {
+	if !ok || !step.reportable() || !pr.Valid() || (step == ReportBuildReady && pr == (PRRevision{})) {
 		return Task{}, ErrInvalid
 	}
 	task, previous, err := l.readWorkflowTask(owner, taskID, expectedRevision)
@@ -244,6 +252,13 @@ func (l *Local) commitWorkflow(task Task, previous []byte, conditions []store.Co
 		conditions = append(conditions, store.Condition{Namespace: namespace, Key: key})
 		changes = append(changes, store.Change{Namespace: namespace, Key: key, Value: data})
 		event.DecisionVersion, event.DecisionAction = decision.Version, decision.Action
+		if decision.InvestigationFailure != "" {
+			condition, change, err := l.investigationRetryWrite(task, *decision)
+			if err != nil {
+				return Task{}, err
+			}
+			conditions, changes = append(conditions, condition), append(changes, change)
+		}
 	}
 	value, err := json.Marshal(task)
 	if err != nil {
@@ -293,6 +308,11 @@ func (t Task) validWorkflow() bool {
 		t.Stopped != (t.Status == StatusBlocked) || (t.Stopped && t.DecisionVersion == 0) {
 		return false
 	}
+	if (t.InvestigationFailure != "") != (t.Phase == PhaseShaping && t.Status == StatusFailed) ||
+		t.InvestigationFailure != "" && !t.InvestigationFailure.Valid() ||
+		t.LastInvestigationRetry != "" && (!t.LastInvestigationRetry.Valid() || t.DecisionVersion == 0 || t.ExternalReview) {
+		return false
+	}
 	hasPlan, hasPR := t.Plan != (PlanVersion{}), t.PR != (PRRevision{})
 	buildActive := t.Phase == PhaseBuild && (t.Status == StatusQueued || t.Status == StatusRunning)
 	if t.BuildDecisionVersion != 0 && (!buildActive || t.BuildDecisionVersion != t.DecisionVersion) {
@@ -308,7 +328,7 @@ func (t Task) validWorkflow() bool {
 	case PhaseBacklog:
 		return !hasPlan && !hasPR && ((t.Status == StatusQueued && t.DecisionVersion == 0) || t.Stopped)
 	case PhaseShaping:
-		return !hasPlan && (t.Status == StatusQueued || t.Status == StatusRunning || t.Status == StatusWaitingForUser || t.Stopped)
+		return !hasPlan && (t.Status == StatusQueued || t.Status == StatusRunning || t.Status == StatusWaitingForUser || t.Status == StatusFailed || t.Stopped)
 	case PhaseBuild:
 		return hasPlan && t.DecisionVersion != 0 && (t.Status == StatusQueued || t.Status == StatusRunning || t.Status == StatusFailed || t.Stopped)
 	case PhaseQA:

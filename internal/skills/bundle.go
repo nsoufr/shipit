@@ -31,6 +31,9 @@ const (
 //go:embed bundle
 var embedded embed.FS
 
+//go:embed bundle/shipit-investigate/SKILL.md
+var investigationGuide string
+
 var (
 	ErrBundle = errors.New("invalid Shipit skill bundle")
 	skillName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -66,6 +69,9 @@ func Manifest() (BundleManifest, error) {
 	b, err := loadBundle(embedded)
 	return b.manifest, err
 }
+
+// InvestigationGuide returns the same bundled guidance installed by init.
+func InvestigationGuide() string { return investigationGuide }
 
 func loadBundle(source fs.FS) (bundle, error) {
 	manifestBytes, err := fs.ReadFile(source, bundleDir+"/"+manifestFile)

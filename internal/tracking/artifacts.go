@@ -53,6 +53,10 @@ type Artifacts struct {
 
 // CreateArtifact records version 1 of a new artifact after storing its content.
 func (a *Artifacts) CreateArtifact(owner project.ID, task TaskID, draft ArtifactDraft, body io.Reader) (ArtifactVersion, error) {
+	return a.createArtifact(owner, task, ArtifactID(newID()), draft, body)
+}
+
+func (a *Artifacts) createArtifact(owner project.ID, task TaskID, id ArtifactID, draft ArtifactDraft, body io.Reader) (ArtifactVersion, error) {
 	provenance := draft.Provenance.Normalized()
 	if !validText(draft.Title, "") || !provenance.Valid() || body == nil {
 		return ArtifactVersion{}, ErrInvalid
@@ -62,7 +66,7 @@ func (a *Artifacts) CreateArtifact(owner project.ID, task TaskID, draft Artifact
 	}
 	record := artifactRecord{
 		ArtifactVersion: ArtifactVersion{
-			ID: ArtifactID(newID()), ProjectID: owner, TaskID: task, Version: 1,
+			ID: id, ProjectID: owner, TaskID: task, Version: 1,
 			Title: draft.Title, Provenance: provenance, RecordedAt: a.local.now().UTC(),
 		},
 		BlobID: newID(),

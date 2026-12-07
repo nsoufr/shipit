@@ -33,15 +33,17 @@ func (input DecisionInput) Valid() bool {
 }
 
 type HumanDecision struct {
-	ProjectID        project.ID     `json:"project_id"`
-	TaskID           TaskID         `json:"task_id"`
-	Version          uint64         `json:"version"`
-	ReviewedRevision uint64         `json:"reviewed_revision"`
-	Action           DecisionAction `json:"action"`
-	Actor            string         `json:"actor"`
-	Plan             PlanVersion    `json:"plan,omitzero"`
-	PR               PRRevision     `json:"pr,omitzero"`
-	RecordedAt       time.Time      `json:"recorded_at"`
+	ProjectID               project.ID     `json:"project_id"`
+	TaskID                  TaskID         `json:"task_id"`
+	Version                 uint64         `json:"version"`
+	ReviewedRevision        uint64         `json:"reviewed_revision"`
+	Action                  DecisionAction `json:"action"`
+	Actor                   string         `json:"actor"`
+	Plan                    PlanVersion    `json:"plan,omitzero"`
+	PR                      PRRevision     `json:"pr,omitzero"`
+	RecordedAt              time.Time      `json:"recorded_at"`
+	InvestigationFailure    RunID          `json:"investigation_failure,omitempty"`
+	PriorInvestigationRetry RunID          `json:"prior_investigation_retry,omitempty"`
 }
 
 // RecordHumanDecision is the only operation that releases or authorizes Build.
@@ -77,6 +79,10 @@ func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRev
 	decision := HumanDecision{
 		ProjectID: owner, TaskID: taskID, Version: next.DecisionVersion, ReviewedRevision: task.Revision,
 		Action: input.Action, Actor: input.Actor, Plan: input.Plan, PR: input.PR,
+		PriorInvestigationRetry: task.LastInvestigationRetry,
+	}
+	if input.Action == ReturnToShaping && task.Phase == PhaseShaping {
+		decision.InvestigationFailure = task.InvestigationFailure
 	}
 	next, err = l.commitWorkflow(next, previous, conditions, &decision, event)
 	if err != nil {
@@ -144,7 +150,8 @@ func checkDecision(task Task, input DecisionInput) error {
 			return ErrConflict
 		}
 		if input.Action == ReturnToShaping &&
-			(task.ExternalReview || (task.Phase != PhaseBuild && task.Phase != PhaseQA && task.Phase != PhaseShip)) {
+			(task.ExternalReview || (task.Phase != PhaseBuild && task.Phase != PhaseQA && task.Phase != PhaseShip &&
+				!(task.Phase == PhaseShaping && task.Status == StatusFailed))) {
 			return ErrTransition
 		}
 	}
@@ -162,9 +169,14 @@ func decisionResult(task Task, input DecisionInput) Task {
 	case ReturnToShaping:
 		task.Phase, task.Status, task.Plan = PhaseShaping, StatusQueued, PlanVersion{}
 		task.BuildDecisionVersion = 0
+		if task.InvestigationFailure != "" {
+			task.LastInvestigationRetry = task.InvestigationFailure
+			task.InvestigationFailure = ""
+		}
 	case Stop:
 		task.Stopped, task.Status = true, StatusBlocked
 		task.BuildDecisionVersion = 0
+		task.InvestigationFailure = ""
 	}
 	return task
 }
@@ -238,6 +250,11 @@ func (d HumanDecision) Valid() bool {
 		!d.Action.valid() || !validText(d.Actor, "") || !d.Plan.Valid() || !d.PR.Valid() || d.RecordedAt.IsZero() {
 		return false
 	}
+	if (d.InvestigationFailure != "") != (d.Action == ReturnToShaping && d.Plan == (PlanVersion{})) ||
+		d.InvestigationFailure != "" && !d.InvestigationFailure.Valid() ||
+		d.PriorInvestigationRetry != "" && (!d.PriorInvestigationRetry.Valid() || d.Version == 1) {
+		return false
+	}
 	return d.reachableFromCreation(false, false, nil) || d.reachableFromCreation(true, false, nil)
 }
 
@@ -257,6 +274,18 @@ func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (H
 		if !task.validDecisionSubjects(decision) {
 			return HumanDecision{}, store.ErrCorrupt
 		}
+		if decision.InvestigationFailure != "" {
+			row, _, err := readInvestigationFailure(db, task, decision.InvestigationFailure)
+			if err != nil || row.RetryVersion != decision.Version {
+				return HumanDecision{}, store.ErrCorrupt
+			}
+		}
+		if decision.PriorInvestigationRetry != "" {
+			row, _, err := readInvestigationFailure(db, task, decision.PriorInvestigationRetry)
+			if err != nil || row.RetryVersion == 0 || row.RetryVersion >= decision.Version {
+				return HumanDecision{}, store.ErrCorrupt
+			}
+		}
 
 		if plan := decision.Plan; plan != (PlanVersion{}) {
 			if _, err := readCommittedPlan(db, task, plan); err != nil {
@@ -270,7 +299,8 @@ func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (H
 func (task Task) validDecisionSubjects(decision HumanDecision) bool {
 	// A linked PR's identity is permanent. Its head can change, and
 	// decisions recorded before linking can have an empty PR subject.
-	if decision.PR.Identity != "" && decision.PR.Identity != task.PR.Identity {
+	if decision.PR.Identity != "" && decision.PR.Identity != task.PR.Identity ||
+		decision.Version == task.DecisionVersion && decision.investigationRetry() != task.LastInvestigationRetry {
 		return false
 	}
 	hasPlan := decision.Plan != (PlanVersion{})

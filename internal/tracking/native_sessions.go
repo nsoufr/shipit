@@ -121,7 +121,7 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 		}
 		status.Last = last
 		return eachNativeAttempt(view, owner, id, func(run RunID) (bool, error) {
-			_, _, err := nativeTarget(view, owner, id, run)
+			_, _, err := selectableNativeTarget(view, owner, id, run)
 			if skippableNativeTarget(err) {
 				return false, nil
 			}
@@ -168,7 +168,7 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	}
 	selected := nativeSelection{last: last}
 	if run != "" {
-		selected.target, selected.bundle, err = nativeTarget(records, owner, task, run)
+		selected.target, selected.bundle, err = selectableNativeTarget(records, owner, task, run)
 		return selected, err
 	}
 	// A new eligible batch completion advances the reservation head. Observe
@@ -178,7 +178,7 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	}
 	unavailable := ErrNativeMissing
 	err = eachNativeAttempt(records.view, owner, task, func(id RunID) (bool, error) {
-		candidate, workspace, err := nativeTarget(records, owner, task, id)
+		candidate, workspace, err := selectableNativeTarget(records, owner, task, id)
 		if skippableNativeTarget(err) {
 			if !errors.Is(err, ErrNativeMissing) {
 				unavailable = err
@@ -230,6 +230,18 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 		}
 		after = rows[len(rows)-1].Key
 	}
+}
+
+func selectableNativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
+	target, workspace, err := nativeTarget(db, owner, task, id)
+	if err != nil {
+		return NativeTarget{}, RunResources{}, err
+	}
+	row, err := readInvestigation(db, owner, id)
+	if errors.Is(err, ErrNotFound) || err == nil && row.Outcome == InvestigationHandoff {
+		return target, workspace, nil
+	}
+	return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
 }
 
 func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
