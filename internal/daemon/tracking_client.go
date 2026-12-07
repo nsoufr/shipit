@@ -165,7 +165,7 @@ func decodeTrackingReply(frame []byte, method string, uncertain bool) (trackingR
 	if reply.Error != nil {
 		var code errorCode
 		if reply.Result != nil || json.Unmarshal(reply.Error, &code) != nil ||
-			(isInboxMethod(method) || isProjectExecutionMethod(method)) && !localMetadataErrorAllowed(code, uncertain) {
+			(isInboxMethod(method) || isProjectExecutionMethod(method) || method == projectOnboard) && !localMetadataErrorAllowed(code, uncertain) {
 			return trackingReply{}, trackingOutcomeError(ErrProtocol, uncertain)
 		}
 		err := remoteErrors[code]

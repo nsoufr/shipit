@@ -60,7 +60,7 @@ func (w Worktree) Name() string {
 // when a configured destination has yet to be created.
 func CheckWritePaths(protected []string, paths ...string) error {
 	for _, path := range paths {
-		resolved, err := writePath(path)
+		resolved, err := ResolveWritePath(path)
 		if err != nil {
 			return ErrRepositoryWritePath
 		}
@@ -73,9 +73,15 @@ func CheckWritePaths(protected []string, paths ...string) error {
 	return nil
 }
 
-func writePath(path string) (string, error) {
-	if len(path) > 1 {
-		path = strings.TrimRight(path, "/")
+// ResolveWritePath resolves existing components and retains an absent suffix.
+// Parent traversal requires existing, searchable directories.
+func ResolveWritePath(path string) (string, error) {
+	if trimmed := strings.TrimRight(path, "/"); trimmed != "" {
+		path = trimmed
+	}
+	// EvalSymlinks can process '..' without checking search permission.
+	if _, err := os.Stat(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err == nil || !errors.Is(err, fs.ErrNotExist) {
@@ -89,7 +95,7 @@ func writePath(path string) (string, error) {
 	if parent == "" || name == "." || name == ".." {
 		return "", ErrRepositoryWritePath
 	}
-	resolved, err = writePath(parent)
+	resolved, err = ResolveWritePath(parent)
 	return filepath.Join(resolved, name), err
 }
 

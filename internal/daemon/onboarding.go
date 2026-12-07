@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"path/filepath"
 
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
@@ -98,7 +99,7 @@ func dispatchOnboarding(ctx context.Context, local *tracking.Local, cfg Config, 
 			return OnboardingReceipt{}, tracking.ErrInvalid
 		}
 		result := OnboardingReceipt{ProjectID: params.ProjectID}
-		if cfg.ConfigFile == "" || cfg.ConfigFile != params.ConfigFile || cfg.DataDir != params.DataDir {
+		if cfg.DataDir != params.DataDir || !sameOnboardingConfigFile(cfg.ConfigFile, params.ConfigFile) {
 			result.Failure = OnboardingMismatch
 			return result, nil
 		}
@@ -117,6 +118,22 @@ func dispatchOnboarding(ctx context.Context, local *tracking.Local, cfg Config, 
 		}
 		return registerOnboarding(local, worktree.Identity, draft, result), nil
 	})
+}
+
+func sameOnboardingConfigFile(configured, requested string) bool {
+	if configured == requested {
+		return configured != ""
+	}
+	configuredDir, configuredName := filepath.Split(configured)
+	requestedDir, requestedName := filepath.Split(requested)
+	if configuredName != "config.json" || requestedName != configuredName ||
+		!filepath.IsAbs(configuredDir) || !filepath.IsAbs(requestedDir) {
+		return false
+	}
+	// The writer refuses config.json symlinks. Only resolve directory aliases.
+	configuredDir, cfgErr := project.ResolveWritePath(configuredDir)
+	requestedDir, reqErr := project.ResolveWritePath(requestedDir)
+	return cfgErr == nil && reqErr == nil && configuredDir == requestedDir
 }
 
 func (r *OnboardingReceipt) recordConfig(settings config.Project, changed bool, err error) {

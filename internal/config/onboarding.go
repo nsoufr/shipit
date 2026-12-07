@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/contribyard/shipit/internal/project"
@@ -101,22 +100,20 @@ func mergeRoutes(dest *map[string]Route, change map[string]Route) bool {
 // complete v1 document. It never replaces a symbolic link or a foreign file.
 // A manually edited document that differs from the staged snapshot is retained.
 func ConfigureProject(path string, id project.ID, change ProjectChange) (Project, bool, error) {
-	parent := strings.TrimRight(filepath.Dir(path), "/")
-	// Dir cleans its input, changing the meaning of a symlink before '..'.
-	original, name := filepath.Split(path)
+	parent, name := filepath.Split(path)
 	if name != "config.json" {
 		return Project{}, false, ErrWrite
 	}
-	if _, err := os.Stat(original); errors.Is(err, fs.ErrNotExist) {
-		if !configAbsent(path) || parent != strings.TrimRight(original, "/") || os.MkdirAll(original, 0700) != nil {
+	if _, err := os.Stat(parent); errors.Is(err, fs.ErrNotExist) {
+		if _, err := project.ResolveWritePath(parent); err != nil || os.MkdirAll(parent, 0700) != nil {
 			return Project{}, false, ErrWrite
 		}
 	}
-	fd, err := unix.Open(original, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(parent, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return Project{}, false, ErrWrite
 	}
-	dir := os.NewFile(uintptr(fd), original)
+	dir := os.NewFile(uintptr(fd), parent)
 	defer dir.Close()
 	info, err := dir.Stat()
 	if err != nil || !ownedForConfiguration(info) || unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {

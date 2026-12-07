@@ -183,6 +183,59 @@ func TestOnboardingWireRevalidatesRepositoryAndCurrentConfig(t *testing.T) {
 	}
 }
 
+func TestOnboardingConfigIdentityFollowsDirectoryTraversal(t *testing.T) {
+	cfg := layout(t)
+	root := filepath.Dir(cfg.DataDir)
+	repo, actual := filepath.Join(root, "repo"), filepath.Join(root, "actual")
+	cmd := exec.CommandContext(t.Context(), "git", "init", "-q", repo)
+	cmd.Env = project.GitEnvironment(cmd.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	worktree, err := project.DiscoverWorktree(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(actual, "child"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for alias, dest := range map[string]string{"alias": "actual/child", "dangling": "absent"} {
+		if err := os.Symlink(dest, filepath.Join(root, alias)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "opaque"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConfigFile = filepath.Join(actual, "config", "config.json")
+	cancel, done := start(t, cfg)
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	client := Client{RuntimeDir: cfg.RuntimeDir}
+	params := OnboardingRequest{ProjectID: worktree.ID, Checkout: worktree.Root, DataDir: cfg.DataDir, Name: "Project"}
+	for _, path := range []string{"/config/config.json", "/dangling/../actual/config/config.json", "/opaque/../actual/config/config.json", "/actual/config/other.json"} {
+		params.ConfigFile = root + path
+		if got, err := client.Onboard(t.Context(), params); err != nil || got.Failure != OnboardingMismatch || got.Config != nil || got.Project != nil {
+			t.Fatalf("mismatched directory %q: %+v %v", path, got, err)
+		}
+	}
+	params.ConfigFile = root + "/alias/../config/config.json"
+	got, err := client.Onboard(t.Context(), params)
+	if err != nil || got.Failure != "" || got.ConfigStatus != "published" || got.Registration != "created" {
+		t.Fatalf("equivalent path with symlink and parent segment: %+v %v", got, err)
+	}
+	if _, err := os.Lstat(cfg.ConfigFile); err != nil {
+		t.Fatalf("effective configuration was not published: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lexically cleaned path was created: %v", err)
+	}
+}
+
 func TestOnboardingReceiptRejectsContradictions(t *testing.T) {
 	id := project.ID(strings.Repeat("a", 64))
 	other := project.ID(strings.Repeat("b", 64))

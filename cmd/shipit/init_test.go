@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -250,6 +251,58 @@ func TestOnboardingFreshService(t *testing.T) {
 	})
 }
 
+func TestOnboardingReportsServicePublicationOnManagerFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, status string
+		exit               int
+		failReload         func(http.ResponseWriter)
+	}{
+		{"rejected", "service_manager_command", "partial", 1, func(w http.ResponseWriter) {
+			w.Header().Set("X-Exit-Code", "2")
+		}},
+		{"interrupted", "service_uncertain", "uncertain", 7, func(w http.ResponseWriter) {
+			w.Header().Set("X-Terminate-Process", "yes")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newManagerFixture(t)
+			f := m.f
+			repo, _ := prepareOnboardingRepo(t, f)
+			m.onCommand(func(w http.ResponseWriter, args []string) bool {
+				if args[0] != "daemon-reload" {
+					return false
+				}
+				tc.failReload(w)
+				return true
+			})
+			args := append([]string{"--json", "init", "--repo", repo, "--unit-dir", m.unitDir}, prepareOnboardingSkills(t, f)...)
+			cmd := f.command(t, args...)
+			cmd.Env = append(cmd.Env, "PATH="+m.binDir+":"+os.Getenv("PATH"), "SHIPIT_TEST_SYSTEMCTL_URL="+m.endpoint,
+				"GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
+			got := runCommand(t, cmd)
+			jsonError(t, got, tc.exit, tc.code)
+			receipt := partialInitReceipt(t, got)
+			expectInstall := service.Result{Action: "install", Unit: "shipit.service", UnitFile: "published"}
+			if receipt.Status != tc.status || receipt.Daemon.Status != "unavailable" ||
+				receipt.Daemon.Install == nil || *receipt.Daemon.Install != expectInstall || receipt.Daemon.Start != nil ||
+				receipt.Project != nil || receipt.Config != nil || len(receipt.Skills) != 0 {
+				t.Fatalf("service onboarding receipt = %+v", receipt)
+			}
+			if _, err := os.Stat(m.unitPath()); err != nil {
+				t.Fatalf("confirmed service file is missing: %v", err)
+			}
+			for _, path := range []string{f.config, f.data, filepath.Join(f.root, "codex-skills")} {
+				assertOnboardingAbsent(t, path)
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if !reflect.DeepEqual(m.seen, []string{"show", "daemon-reload"}) {
+				t.Fatalf("unexpected manager calls: %v", m.seen)
+			}
+		})
+	}
+}
+
 func (f cliFixture) gitOnlyPATH(t *testing.T, run func(string)) {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -292,6 +345,30 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 		t.Fatalf("uncertain reply reported an unverified state: %+v", receipt)
 	}
 	lost()
+	assertOnboardingAbsent(t, filepath.Join(f.root, "codex-skills"))
+
+	proxy, listener = f.withPeer(t, "unusable-onboarding")
+	unusable := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
+		if req.Method != "project.onboard" {
+			return fmt.Errorf("unexpected onboarding wire request: %+v", req)
+		}
+		frame, err := forwardFrame(f.run, req)
+		if err != nil {
+			return err
+		}
+		if !bytes.Contains(frame, []byte(`"registration":"existing"`)) {
+			return fmt.Errorf("unexpected forwarded reply: %s", frame)
+		}
+		return replyFrame(conn, []byte("{\"version\":1,\"error\":\"artifact_content\"}\n"))
+	})
+	got = proxy.call(t, args...)
+	jsonError(t, got, 7, "uncertain_write")
+	receipt = partialInitReceipt(t, got)
+	if receipt.Status != "uncertain" || receipt.Daemon.Status != "uncertain" || receipt.Project != nil ||
+		len(receipt.Skills) != 0 || len(receipt.NextSteps) != 1 || receipt.NextSteps[0].Code != "retry_onboarding" {
+		t.Fatalf("unusable reply reported an unverified state: %+v", receipt)
+	}
+	unusable()
 	assertOnboardingAbsent(t, filepath.Join(f.root, "codex-skills"))
 
 	projectRecord := successJSON[tracking.Project](t, f, "project", "get", "--repo", repo)

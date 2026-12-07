@@ -151,3 +151,50 @@ func TestOnboardingConfigRejectsUnusableDocument(t *testing.T) {
 		t.Fatalf("dangling parent accepted: %v", err)
 	}
 }
+
+func TestOnboardingConfigCreatesAbsentDirectoryInFilesystemOrder(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	if err := os.MkdirAll("actual/child", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("actual/child", "alias"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", "dangling"); err != nil {
+		t.Fatal(err)
+	}
+	owner := project.ID(strings.Repeat("c", 64))
+	for path, effective := range map[string]string{
+		"./config/config.json":       "config/config.json",
+		"alias/../fresh/config.json": "actual/fresh/config.json",
+	} {
+		if settings, changed, err := ConfigureProject(path, owner, ProjectChange{}); err != nil || !changed || !settings.ValidLocal() {
+			t.Fatalf("configure %q: %+v %t %v", path, settings, changed, err)
+		}
+		cfg, err := Load(effective)
+		if settings, exists := cfg.Project(owner); err != nil || !exists || !settings.ValidLocal() {
+			t.Fatalf("configuration at %q: %+v %t %v", effective, settings, exists, err)
+		}
+	}
+	for _, path := range []string{"absent/../fresh/config.json", "dangling/../fresh/config.json"} {
+		if _, _, err := ConfigureProject(path, owner, ProjectChange{}); !errors.Is(err, ErrWrite) {
+			t.Fatalf("untraversable directory in %q: %v", path, err)
+		}
+	}
+	for _, path := range []string{"fresh", "absent", "missing"} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected write to %q: %v", path, err)
+		}
+	}
+	fileParent := "not-a-directory"
+	if err := os.WriteFile(fileParent, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ConfigureProject(fileParent+"/../fresh/config.json", owner, ProjectChange{}); !errors.Is(err, ErrWrite) {
+		t.Fatalf("non-directory traversal: %v", err)
+	}
+	if contents, err := os.ReadFile(fileParent); err != nil || string(contents) != "keep" {
+		t.Fatalf("non-directory parent changed: %q, %v", contents, err)
+	}
+}

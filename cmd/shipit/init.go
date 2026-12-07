@@ -185,6 +185,8 @@ func (opts initOptions) execute(ctx context.Context, global globalOptions, host 
 		if errors.Is(err, daemon.ErrUncertainWrite) || errors.Is(err, service.ErrUncertain) {
 			result.Status = "uncertain"
 			result.NextSteps = append(result.NextSteps, initNextStep{Code: "retry_onboarding", Message: "Rerun init with the same options to reconcile the project, configuration and offer."})
+		} else if result.Daemon.Install != nil && result.Daemon.Install.UnitFile == "published" {
+			result.Status = "partial"
 		}
 		return result, err
 	}
