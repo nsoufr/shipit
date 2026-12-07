@@ -28,7 +28,8 @@ const (
 
 var (
 	codexVersionLine = regexp.MustCompile(`^codex-cli ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)*)$`)
-	codexHelpOption  = regexp.MustCompile(`(?m)^[ \t]+(?:-[a-zA-Z], )?(--[a-z][a-z-]*)(?:[ \t]|$)`)
+	codexHelpOption  = regexp.MustCompile(`(?m)^[ \t]+(?:-[a-zA-Z], )?(--[a-z][a-z0-9-]*)(?:[ \t]|\r?$)`)
+	codexHelpChoices = regexp.MustCompile(`(?m)^[ \t]+\[possible values:[ \t]*([^]]+)\][ \t]*\r?$`)
 )
 
 // Codex describes a local executable that advertises the supported exec
@@ -73,17 +74,40 @@ func DiscoverCodex(ctx context.Context, absoluteOverride string) (Codex, error) 
 }
 
 func supportsCodexExec(help string) bool {
-	var options []string
-	for _, match := range codexHelpOption.FindAllStringSubmatch(help, -1) {
-		options = append(options, match[1])
+	matches := codexHelpOption.FindAllStringSubmatchIndex(help, -1)
+	options := make(map[string]string, len(matches))
+	for i, match := range matches {
+		end := len(help)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		options[help[match[2]:match[3]]] = help[match[1]:end]
 	}
 	for _, option := range []string{"--json", "--model", "--color", "--sandbox"} {
-		if !slices.Contains(options, option) {
+		if _, ok := options[option]; !ok {
 			return false
 		}
 	}
-	for _, text := range []string{"Usage: codex exec", "[PROMPT]", "read from stdin", "read-only", "workspace-write", "never"} {
+	for _, text := range []string{"Usage: codex exec", "[PROMPT]", "read from stdin"} {
 		if !strings.Contains(help, text) {
+			return false
+		}
+	}
+	return codexHelpHasChoices(options["--color"], "never") &&
+		codexHelpHasChoices(options["--sandbox"], string(CodexReadOnly), string(CodexWorkspaceWrite))
+}
+
+func codexHelpHasChoices(option string, required ...string) bool {
+	match := codexHelpChoices.FindStringSubmatch(option)
+	if match == nil {
+		return false
+	}
+	choices := strings.Split(match[1], ",")
+	for i := range choices {
+		choices[i] = strings.TrimSpace(choices[i])
+	}
+	for _, choice := range required {
+		if !slices.Contains(choices, choice) {
 			return false
 		}
 	}

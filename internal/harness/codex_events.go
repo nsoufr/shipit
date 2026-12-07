@@ -110,10 +110,11 @@ func validCodexUsage(raw jsontext.Value) bool {
 
 func (d *codexDecoder) observeItem(kind string, raw jsontext.Value) bool {
 	var item struct {
-		ID      string  `json:"id"`
-		Type    string  `json:"type"`
-		Text    *string `json:"text"`
-		Message *string `json:"message"`
+		ID      string         `json:"id"`
+		Type    string         `json:"type"`
+		Text    *string        `json:"text"`
+		Message *string        `json:"message"`
+		Status  jsontext.Value `json:"status"`
 	}
 	if json.Unmarshal(raw, &item) != nil || item.ID == "" || !validOpaque(item.ID, 128) {
 		return false
@@ -134,7 +135,11 @@ func (d *codexDecoder) observeItem(kind string, raw jsontext.Value) bool {
 		// Codex uses this item shape for reroutes and stream-lag notices.
 		d.blocksSuccess = d.blocksSuccess || strings.HasPrefix(*item.Message, "model rerouted: ") ||
 			strings.HasPrefix(*item.Message, "in-process app-server event stream lagged; dropped ")
-	case "command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search", "todo_list":
+	case "command_execution", "file_change", "mcp_tool_call", "collab_tool_call":
+		if !validCodexItemStatus(kind, item.Type, item.Status) {
+			return false
+		}
+	case "web_search", "todo_list":
 		// Provider-specific item payloads stay in the raw artifact.
 	default:
 		return false
@@ -160,4 +165,17 @@ func (d *codexDecoder) observeItem(kind string, raw jsontext.Value) bool {
 		d.items[item.ID] = codexItemState{kind: item.Type, finished: true}
 	}
 	return true
+}
+
+func validCodexItemStatus(eventKind, itemType string, raw jsontext.Value) bool {
+	var status string
+	if json.Unmarshal(raw, &status) != nil {
+		return false
+	}
+	if eventKind != "item.completed" {
+		return status == "in_progress"
+	}
+	// Codex exec's command status enum alone includes declined.
+	return status == "completed" || status == "failed" ||
+		(status == "declined" && itemType == "command_execution")
 }

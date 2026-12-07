@@ -65,8 +65,9 @@ fixture. A missing or unusable executable and an incompatible CLI interface
 produce separate errors. Discovery runs only `--version` and `exec --help`.
 Each probe has a three-second deadline, a 32 KiB stdout limit and a short
 pipe drain bound. Shipit discards stderr and returns diagnostics without
-provider output. A recognized version line and help that advertises the
-required options establish local command compatibility. Event handling uses
+provider output. Local command compatibility requires a recognized version
+line and help that advertises the required options, including `never` under
+`--color` and both supported modes under `--sandbox`. Event handling uses
 the Codex 0.174.0 protocol as its reference. Discovery makes no claim about
 login, account access, or the availability of a model.
 [Non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),
@@ -93,6 +94,9 @@ literals use the runner's existing artifact and continuation scrubber.
 
 Each invocation decodes one JSONL thread and one turn. It verifies the
 UUID-shaped session identity, lifecycle order and item identity consistency.
+Command, file change, MCP and collaboration tool items must report a status
+from their provider enum that agrees with the item event's lifecycle stage.
+Their remaining payload stays in the captured stdout artifact.
 A successful or failed turn retains only the validated opaque session ID.
 Warnings and individual tool failures remain observations. A stream error,
 a provider notice of dropped events, or a reported model reroute blocks a

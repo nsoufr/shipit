@@ -163,6 +163,29 @@ func TestCodexRejectsInvalidRequest(t *testing.T) {
 	}
 }
 
+func TestCodexDiscoveryRequiresChoicesOnTheirOwnOption(t *testing.T) {
+	const approval = "      --ask-for-approval <POLICY>\n          [possible values: never, on-request]\n"
+	const otherModes = "      --external-policy <POLICY>\n          [possible values: read-only, workspace-write]\n"
+	for _, tc := range []struct {
+		name, help string
+		compatible bool
+	}{
+		{"unrelated never", strings.Replace(codexHelpFixture, "always, never, auto", "always, auto", 1) + approval, false},
+		{"unrelated sandbox modes", strings.Replace(codexHelpFixture, "read-only, workspace-write, danger-full-access", "danger-full-access", 1) + otherModes, false},
+		{"choice substring", strings.Replace(codexHelpFixture, "never", "never-other", 1), false},
+		{"description without choices", strings.Replace(codexHelpFixture, "[possible values: always, never, auto]", "Color defaults to never", 1), false},
+		{"default and wrapped choices", strings.Replace(codexHelpFixture, "[possible values: always, never, auto]", "Specifies color output\n\n          [default: auto]\n          [possible values: always,\n            never, auto]", 1) + approval, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeCodexTestExecutable(t, t.TempDir(), "codex", codexProbeScript("codex-cli 0.174.0", tc.help))
+			_, err := DiscoverCodex(t.Context(), path)
+			if tc.compatible && err != nil || !tc.compatible && !errors.Is(err, ErrCodexIncompatible) {
+				t.Fatalf("expected compatible=%v, got %v", tc.compatible, err)
+			}
+		})
+	}
+}
+
 const codexThreadA = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 const codexThreadB = "0199a213-81c0-7800-8aa1-bbab2a035a54"
 const codexTurnStart = `{"type":"turn.started"}`
@@ -250,6 +273,14 @@ func TestCodexDecoderRejectsMalformedAndConflictingEvents(t *testing.T) {
 		{"item conflicting kind", append(slices.Clone(prefix), codexCommandStart), strings.Replace(codexMessage, "item_2", "item_1", 1)},
 		{"item duplicate started", append(slices.Clone(prefix), codexCommandStart), codexCommandStart},
 		{"item duplicate completed", append(slices.Clone(prefix), codexMessage), codexMessage},
+		{"completed command still running", prefix, strings.Replace(codexCommandDone, `"failed"`, `"in_progress"`, 1)},
+		{"completed command has no status", prefix, strings.Replace(codexCommandDone, `,"status":"failed"`, ``, 1)},
+		{"completed command has unknown status", prefix, strings.Replace(codexCommandDone, `"failed"`, `"canceled"`, 1)},
+		{"completed file change has object status", prefix, `{"type":"item.completed","item":{"id":"item_1","type":"file_change","changes":[],"status":{}}}`},
+		{"started command already terminal", prefix, strings.Replace(codexCommandStart, `"in_progress"`, `"completed"`, 1)},
+		{"update already terminal", append(slices.Clone(prefix), codexCommandStart), strings.Replace(codexCommandDone, "item.completed", "item.updated", 1)},
+		{"MCP tool has null status", prefix, `{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","status":null}}`},
+		{"collaboration tool has command-only status", prefix, `{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","status":"declined"}}`},
 		{"unfinished item", append(slices.Clone(prefix), codexCommandStart), codexTurnComplete},
 		{"malformed error", prefix, `{"type":"error","message":87}`},
 		{"malformed failed", prefix, `{"type":"turn.failed","error":{"message":5}}`},
@@ -276,6 +307,29 @@ func TestCodexDecoderRejectsMalformedAndConflictingEvents(t *testing.T) {
 				t.Fatalf("invalid stream recovered a result: %+v", got)
 			}
 		})
+	}
+}
+
+func TestCodexDecoderAcceptsToolLifecycleAndKeepsNestedPayloadOpaque(t *testing.T) {
+	decode := testCodexDecoder(t)
+	for _, record := range []string{
+		codexStart(codexThreadA), codexWarning, codexTurnStart,
+		codexCommandStart,
+		strings.Replace(codexCommandStart, "item.started", "item.updated", 1),
+		strings.Replace(codexCommandDone, `"failed"`, `"declined"`, 1),
+		`{"type":"item.completed","item":{"id":"patch","type":"file_change","status":"failed","changes":[]}}`,
+		`{"type":"item.started","item":{"id":"call","type":"mcp_tool_call","status":"in_progress","arguments":{"status":{"nested":true}}}}`,
+		`{"type":"item.completed","item":{"id":"call","type":"mcp_tool_call","status":"completed","result":{"structured_content":{"status":"custom"}}}}`,
+		`{"type":"item.completed","item":{"id":"collab","type":"collab_tool_call","status":"failed","agents_states":{"peer":{"status":"not_found"}}}}`,
+		`{"type":"item.completed","item":{"id":"search","type":"web_search","results":[{"status":false}]}}`,
+	} {
+		if got := decode([]byte(record)); got.Kind != EventProgress || got.Result != nil {
+			t.Fatalf("record %s yielded %+v", record, got)
+		}
+	}
+	want := Event{Kind: EventResult, Result: &Result{Status: ResultSuccess, Continuation: Continuation{SessionID: codexThreadA}}}
+	if got := decode([]byte(codexTurnComplete)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected successful turn after terminal tool items, got %+v", got)
 	}
 }
 

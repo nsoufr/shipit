@@ -159,6 +159,7 @@ func TestCodexRunnerRejectsUnverifiedOutput(t *testing.T) {
 	}{
 		{"missing turn result", codexFixtureStart, tracking.HarnessMissingResult, harness.EventProgress},
 		{"unknown before result", codexFixtureStart + "{\"type\":\"new.provider.event\"}\n" + codexFixtureComplete, tracking.HarnessInvalidOutput, harness.EventMalformed},
+		{"completed command still running", codexFixtureStart + `{"type":"item.completed","item":{"id":"cmd","type":"command_execution","command":"ls","aggregated_output":"","exit_code":null,"status":"in_progress"}}` + "\n" + codexFixtureComplete, tracking.HarnessInvalidOutput, harness.EventMalformed},
 		{"unknown after result", codexFixtureStart + codexFixtureComplete + "{\"type\":\"new.provider.event\"}\n", tracking.HarnessInvalidOutput, harness.EventMalformed},
 		{"unterminated terminal", codexFixtureStart + strings.TrimSuffix(codexFixtureComplete, "\n"), tracking.HarnessInvalidOutput, harness.EventPartial},
 	} {
