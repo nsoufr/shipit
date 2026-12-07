@@ -148,8 +148,8 @@ func (l *Local) GetRunResources(owner project.ID, id RunID) (RunResources, error
 }
 
 // AdvanceRunResources advances one exact journal revision. Only ready may
-// enable a subsequent launch attempt. Removal requires a never-intended run,
-// including a prepared run whose claim has already been released at startup.
+// enable a subsequent launch attempt. Removal requires either a never-intended
+// run or trusted process proof published by its exact managed attempt.
 func (l *Local) AdvanceRunResources(owner project.ID, id RunID, revision uint64, state ResourceState, proof *WorktreeIdentity) (RunResources, error) {
 	if !owner.Valid() || !id.Valid() || revision == 0 || proof != nil && !validWorktreeIdentity(*proof) {
 		return RunResources{}, ErrInvalid
@@ -167,7 +167,7 @@ func (l *Local) AdvanceRunResources(owner project.ID, id RunID, revision uint64,
 		if err != nil {
 			return inboxReferenceError(err)
 		}
-		if bundle.Revision != revision || run.State != RunPrepared {
+		if bundle.Revision != revision {
 			return ErrConflict
 		}
 		switch state {
@@ -177,11 +177,11 @@ func (l *Local) AdvanceRunResources(owner project.ID, id RunID, revision uint64,
 			}
 		case ResourcesRemoving:
 			if bundle.State == ResourcesCreating || bundle.State == ResourcesReady && sameWorktree(bundle.Worktree, proof) {
-				return nil
+				return requireRunResourceRemoval(&observed, run, binding.claim)
 			}
 		case ResourcesReleased:
 			if bundle.State == ResourcesRemoving && sameWorktree(bundle.Worktree, proof) {
-				return nil
+				return requireRunResourceRemoval(&observed, run, binding.claim)
 			}
 		}
 		return ErrConflict
@@ -201,6 +201,38 @@ func (l *Local) AdvanceRunResources(owner project.ID, id RunID, revision uint64,
 		}
 	}
 	return l.publishResources(bundle, observed.conditions, changes)
+}
+
+// CheckRunResourceRemoval guards workspace inspection/removal. The same check
+// also runs inside the journal transition, with exact read conditions.
+func (l *Local) CheckRunResourceRemoval(owner project.ID, id RunID) error {
+	return l.db.ReadRecords(func(view store.RecordView) error {
+		run, binding, err := readRun(view, owner, id)
+		if err != nil {
+			return err
+		}
+		return requireRunResourceRemoval(view, run, binding.claim)
+	})
+}
+
+func requireRunResourceRemoval(db recordGetter, run Run, claim Reservation) error {
+	if run.State == RunPrepared {
+		if _, err := readHarnessRow(db, run.ProjectID, run.ID); !errors.Is(err, ErrNotFound) {
+			return store.ErrCorrupt
+		}
+		return nil
+	}
+	if run.HarnessAdapter == "" {
+		return ErrConflict
+	}
+	execution, err := readHarnessExecution(db, run, claim)
+	if err != nil {
+		return err
+	}
+	if !execution.CapacityReleased {
+		return ErrConflict
+	}
+	return nil
 }
 
 func canPrepareResources(run Run, binding runClaimObservation) bool {

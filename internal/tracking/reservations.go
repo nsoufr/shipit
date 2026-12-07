@@ -144,7 +144,8 @@ func (r *Reservations) publishAdmission(admission reservationAdmission) (Reserva
 }
 
 // Release relinquishes the slot of one exact claim. A repeat at its current
-// released revision returns the stored record without writing.
+// released revision returns the stored record without writing. Managed harness
+// attempts release capacity only with the runner's terminal proof.
 func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, actor string) (Reservation, error) {
 	if !owner.Valid() || !id.Valid() || revision == 0 || !ValidInboxActor(actor) {
 		return Reservation{}, ErrInvalid
@@ -153,6 +154,7 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 	var head reservationHead
 	var claim Reservation
 	var priorHead, priorClaim []byte
+	var observed eligibilityRecords
 	err := r.local.db.ReadRecords(func(view store.RecordView) error {
 		var err error
 		claim, priorClaim, err = readClaim(view, owner, id)
@@ -181,6 +183,19 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 			}
 			return seen.validate(head)
 		}
+		observed.view = view
+		runID := runIDForClaim(claim.ID)
+		managed, err := observed.Get(harnessNamespace(owner), string(runID))
+		if err != nil || managed != nil {
+			return errors.Join(ErrConflict, err)
+		}
+		run, _, err := read(view, runNamespace(owner), string(runID), decodeRun)
+		if err == nil && run.HarnessAdapter != "" {
+			return store.ErrCorrupt
+		}
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
 		usage, err := readReservationUsage(view, head, owner, claim.TaskID, time.Time{})
 		if err != nil {
 			return err
@@ -205,7 +220,7 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 		return Reservation{}, err
 	}
 	head, claim = releaseReservation(head, claim, at, actor)
-	return r.publish(head, priorHead, claim, priorClaim, nil)
+	return r.publish(head, priorHead, claim, priorClaim, observed.conditions)
 }
 
 func releaseReservation(head reservationHead, claim Reservation, at time.Time, actor string) (reservationHead, Reservation) {

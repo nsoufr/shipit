@@ -110,19 +110,15 @@ func (m *Resources) Reconcile(ctx context.Context, owner project.ID, id tracking
 	})
 }
 
-// Release cleans resources only while the exact run has never crossed launch
-// intent. Task 16 will supply positive process-stop evidence for later states.
+// Release cleans resources for a never-launched run or one whose managed
+// harness attempt has published positive process-stop evidence.
 func (m *Resources) Release(ctx context.Context, owner project.ID, id tracking.RunID) (OwnedResources, error) {
 	return m.operate(ctx, func() (OwnedResources, error) {
 		bundle, err := m.local.GetRunResources(owner, id)
 		if err != nil || bundle.State == tracking.ResourcesReleased {
 			return describeResources(bundle), err
 		}
-		run, err := m.local.GetRun(owner, id)
-		if err == nil && run.State != tracking.RunPrepared {
-			err = tracking.ErrConflict
-		}
-		if err != nil {
+		if err := m.local.CheckRunResourceRemoval(owner, id); err != nil {
 			return describeResources(bundle), err
 		}
 		return m.withWorkspace(ctx, bundle, m.removeWorkspace)

@@ -7,6 +7,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 
+	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -54,10 +55,11 @@ func decodeRun(namespace, key string, data []byte) (Run, error) {
 		return Run{}, store.ErrCorrupt
 	}
 	switch {
-	case run.State == RunPrepared && run.Revision == 1 && row.LaunchIntentAt == nil:
+	case run.State == RunPrepared && run.Revision == 1 && row.LaunchIntentAt == nil && run.HarnessAdapter == "":
 		return run, nil
 	case run.State == RunLaunchIntended && run.Revision == 2 &&
-		decodeExecutionTime(row.LaunchIntentAt, &run.LaunchIntentAt) && !run.LaunchIntentAt.Before(run.CreatedAt):
+		decodeExecutionTime(row.LaunchIntentAt, &run.LaunchIntentAt) && !run.LaunchIntentAt.Before(run.CreatedAt) &&
+		(run.HarnessAdapter == "" || harness.ValidAdapter(run.HarnessAdapter)):
 		return run, nil
 	default:
 		return Run{}, store.ErrCorrupt

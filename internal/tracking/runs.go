@@ -46,6 +46,7 @@ type Run struct {
 	State                RunState    `json:"state"`
 	CreatedAt            time.Time   `json:"created_at"`
 	LaunchIntentAt       time.Time   `json:"launch_intent_at,omitzero"`
+	HarnessAdapter       string      `json:"harness_adapter,omitempty"`
 }
 
 // BindRun records a prepared run for an intact active claim (revision one)
@@ -97,7 +98,7 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 		Revision: 1, State: RunPrepared, CreatedAt: at,
 	}
 	index := store.Change{Namespace: runBindingNamespace(owner), Key: string(id), Value: []byte(run.ID)}
-	return l.publishRun(run, observed.conditions, []store.Change{index})
+	return l.publishRun(run, observed.conditions, []store.Change{index}, nil)
 }
 
 // RecordLaunchIntent grants launch once to the trusted runtime following a
@@ -106,6 +107,10 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 // any error or loss of the result, rereading intent grants no permission to
 // launch. The proof reader follows the same contract as eligibility.
 func (l *Local) RecordLaunchIntent(owner project.ID, id RunID, revision uint64, proofs DependencyProofReader) (Run, bool, error) {
+	return l.recordLaunchIntent(owner, id, revision, proofs, nil)
+}
+
+func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, proofs DependencyProofReader, launch *harnessLaunchSpec) (Run, bool, error) {
 	if !owner.Valid() || !id.Valid() || revision == 0 {
 		return Run{}, false, ErrInvalid
 	}
@@ -132,6 +137,14 @@ func (l *Local) RecordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		}
 		if err == nil && resources.State != ResourcesReady {
 			return ErrConflict
+		}
+		if launch != nil {
+			if resources.Revision != launch.resourceRevision {
+				return ErrConflict
+			}
+			if _, err := readHarnessRow(&observed, owner, id); !errors.Is(err, ErrNotFound) {
+				return store.ErrCorrupt
+			}
 		}
 		if binding.claim.Revision != 1 || binding.task.Revision != run.TaskRevision {
 			return ErrConflict
@@ -162,7 +175,10 @@ func (l *Local) RecordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		return Run{}, false, err
 	}
 	run.LaunchIntentAt, run.Revision, run.State = at, 2, RunLaunchIntended
-	result, err := l.publishRun(run, observed.conditions, nil)
+	if launch != nil {
+		run.HarnessAdapter = launch.adapter
+	}
+	result, err := l.publishRun(run, observed.conditions, nil, launch)
 	return result, err == nil, err
 }
 
@@ -241,13 +257,19 @@ func (l *Local) ListRuns(owner project.ID, request PageRequest) (Page[Run], erro
 	return page, nil
 }
 
-func (l *Local) publishRun(run Run, conditions []store.Condition, changes []store.Change) (Run, error) {
+func (l *Local) publishRun(run Run, conditions []store.Condition, changes []store.Change, launch *harnessLaunchSpec) (Run, error) {
 	data, err := json.Marshal(runRecord{Kind: run.State, Run: run})
+	changes = append(changes, store.Change{Namespace: runNamespace(run.ProjectID), Key: string(run.ID), Value: data})
+	audit := []store.NewEvent{{Namespace: runAuditNamespace, Data: data}}
+	if launch != nil {
+		change, event, attemptErr := harnessWrite(newHarnessExecution(run, launch.resourceRevision))
+		err = errors.Join(err, attemptErr)
+		changes, audit = append(changes, change), append(audit, event)
+	}
 	if err != nil {
 		return Run{}, ErrInvalid
 	}
-	changes = append(changes, store.Change{Namespace: runNamespace(run.ProjectID), Key: string(run.ID), Value: data})
-	err = l.db.WriteIf(conditions, changes, []store.NewEvent{{Namespace: runAuditNamespace, Data: data}})
+	err = l.db.WriteIf(conditions, changes, audit)
 	if errors.Is(err, store.ErrConflict) {
 		return Run{}, ErrConflict
 	}

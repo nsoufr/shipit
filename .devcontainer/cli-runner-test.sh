@@ -167,7 +167,8 @@ expected=$(printf '%s\n' 'build' \
     'checks --no-print-directory smoke-inbox' 'checks --no-print-directory smoke-inbox-cli' 'checks --no-print-directory smoke-execution-control' \
     'checks --no-print-directory smoke-reservations' 'checks --no-print-directory smoke-eligibility' \
     'checks --no-print-directory smoke-admission' 'checks --no-print-directory smoke-run-intent' \
-    'checks --no-print-directory smoke-execution-recovery' 'checks --no-print-directory smoke-owned-resources')
+    'checks --no-print-directory smoke-execution-recovery' 'checks --no-print-directory smoke-owned-resources' \
+    'checks --no-print-directory smoke-harness-process')
 check 'recursive smoke ignores focused inputs' 0 "$expected" \
     make smoke "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
 

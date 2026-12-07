@@ -1,0 +1,199 @@
+// Package harness defines the trusted adapter's local process contract.
+// An adapter normalizes external stdout records, which carry no authority
+// to launch or resume a process, release resources, or change workflow.
+package harness
+
+import (
+	"bytes"
+	json "encoding/json/v2"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	MaxLineBytes    = 16 << 10
+	MaxObservations = 256
+	MaxCaptureBytes = 1 << 20
+)
+
+var adapterName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// ValidAdapter reports whether name is a stable adapter identifier.
+func ValidAdapter(name string) bool { return adapterName.MatchString(name) }
+
+// Invocation comes from trusted local Shipit adapter code. The executable is
+// an absolute path, path lookup and shell evaluation are disabled, and Env
+// replaces the inherited environment. The daemon selects the directory.
+type Invocation struct {
+	Adapter    string
+	Executable string
+	Args       []string
+	Env        []string
+	Timeout    time.Duration
+	Decode     func(line []byte) Event
+	// SensitiveValues lists known credential bytes, including any encoded
+	// representations the adapter permits the harness to print. Adapters
+	// must avoid other secret-bearing output and never use it as authority.
+	SensitiveValues []string
+}
+
+func (i Invocation) Valid() bool {
+	if !ValidAdapter(i.Adapter) || !filepath.IsAbs(i.Executable) ||
+		strings.ContainsRune(i.Executable, 0) || i.Timeout <= 0 || i.Decode == nil ||
+		len(i.SensitiveValues) > 32 {
+		return false
+	}
+	for _, arg := range i.Args {
+		if strings.ContainsRune(arg, 0) {
+			return false
+		}
+	}
+	keys := make(map[string]bool, len(i.Env))
+	for _, variable := range i.Env {
+		key, _, found := strings.Cut(variable, "=")
+		if !found || key == "" || strings.ContainsRune(variable, 0) || keys[key] {
+			return false
+		}
+		keys[key] = true
+	}
+	for _, value := range i.SensitiveValues {
+		if value == "" || len(value) > 4096 || strings.ContainsRune(value, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+type EventKind string
+
+const (
+	EventProgress  EventKind = "progress"
+	EventResult    EventKind = "result"
+	EventUnknown   EventKind = "unknown"
+	EventMalformed EventKind = "malformed"
+	EventPartial   EventKind = "partial"
+	EventOversized EventKind = "oversized"
+	EventLimit     EventKind = "observation_limit"
+)
+
+// Event contains normalized metadata. Free-form output is kept in bounded
+// artifacts instead of copying it into every durable observation.
+type Event struct {
+	Kind   EventKind
+	Result *Result
+}
+
+type ResultStatus string
+
+const (
+	ResultSuccess ResultStatus = "success"
+	ResultFailure ResultStatus = "failure"
+)
+
+// Continuation is opaque adapter context, scoped to its originating attempt.
+type Continuation struct {
+	SessionID string `json:"session_id,omitempty"`
+	Context   string `json:"context,omitempty"`
+}
+
+type Result struct {
+	Status       ResultStatus `json:"status"`
+	Continuation Continuation `json:"continuation,omitzero"`
+}
+
+func (r Result) Valid() bool {
+	return (r.Status == ResultSuccess || r.Status == ResultFailure) &&
+		validOpaque(r.Continuation.SessionID, 256) && validOpaque(r.Continuation.Context, 1024)
+}
+
+func validOpaque(value string, limit int) bool {
+	return len(value) <= limit && utf8.ValidString(value) && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+// DecodeJSONEvent is the synthetic adapter's newline-delimited JSON format.
+// Unknown event types remain visible without interpreting their payload.
+func DecodeJSONEvent(line []byte) Event {
+	var header struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(line, &header) != nil || header.Type == "" {
+		return Event{Kind: EventMalformed}
+	}
+	switch header.Type {
+	case string(EventProgress):
+		if json.Unmarshal(line, &header, json.RejectUnknownMembers(true)) == nil {
+			return Event{Kind: EventProgress}
+		}
+	case string(EventResult):
+		var body struct {
+			Type string `json:"type"`
+			Result
+		}
+		if json.Unmarshal(line, &body, json.RejectUnknownMembers(true)) == nil && body.Result.Valid() {
+			return Event{Kind: EventResult, Result: &body.Result}
+		}
+	default:
+		return Event{Kind: EventUnknown}
+	}
+	return Event{Kind: EventMalformed}
+}
+
+// Scrub zeroes known literal sensitive bytes and any final prefix that
+// may have been cut by the capture limit or process exit. Matches always use
+// the original capture, so redacting one credential cannot hide another.
+func Scrub(data []byte, sensitive []string) ([]byte, bool) {
+	var masked []byte
+	for _, value := range sensitive {
+		if value != "" {
+			masked = scrubValue(data, masked, value)
+		}
+	}
+	if masked == nil {
+		return data, false
+	}
+	return masked, true
+}
+
+func scrubValue(data, masked []byte, value string) []byte {
+	// Prefix lengths allow overlapping matches in one pass over the capture.
+	prefix := make([]int, len(value))
+	for i := 1; i < len(value); i++ {
+		prefix[i] = extendPrefix(value, prefix, prefix[i-1], value[i])
+	}
+	matched, cleared := 0, 0
+	for i, b := range data {
+		matched = extendPrefix(value, prefix, matched, b)
+		if matched == len(value) {
+			end := i + 1
+			masked = maskBytes(data, masked, max(cleared, end-matched), end)
+			cleared = end
+			matched = prefix[matched-1]
+		}
+	}
+	if matched > 0 {
+		masked = maskBytes(data, masked, max(cleared, len(data)-matched), len(data))
+	}
+	return masked
+}
+
+func extendPrefix(value string, prefix []int, matched int, b byte) int {
+	for matched > 0 && b != value[matched] {
+		matched = prefix[matched-1]
+	}
+	if b == value[matched] {
+		matched++
+	}
+	return matched
+}
+
+func maskBytes(data, masked []byte, start, end int) []byte {
+	if masked == nil {
+		masked = bytes.Clone(data)
+	}
+	clear(masked[start:end])
+	return masked
+}
