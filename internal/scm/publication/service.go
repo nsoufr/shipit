@@ -134,7 +134,18 @@ func (s *Service) finish(row entry, prior []byte, receipt scm.PublicationReceipt
 			row.Result.Status = Observed
 		}
 	}
-	if _, err := s.save(row, prior); err != nil {
+	_, err := s.save(row, prior)
+	if errors.Is(err, store.ErrConflict) && row.Intent.Kind == scm.PublishDraft && source == scm.CreatedPublication {
+		// A listing can win the receipt transaction while the POST reply is
+		// in flight. Its evidence cannot establish the creation-time revisions.
+		current, raw, loadErr := s.load(context.Background(), row.Intent)
+		if loadErr != nil {
+			err = loadErr
+		} else if current.Marker == row.Marker && current.Result.Receipt.Evidence == scm.ListedPublication {
+			_, err = s.save(row, raw)
+		}
+	}
+	if err != nil {
 		// Return discovered provider evidence but never claim a durable receipt.
 		row.Result.Status = Uncertain
 		return row.Result, errors.Join(ErrUncertain, remoteErr, err)

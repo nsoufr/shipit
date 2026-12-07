@@ -22,9 +22,9 @@ func (x publication) draftReceipt(wire pullMetadata) (scm.PublicationReceipt, er
 		return scm.PublicationReceipt{}, failure(scm.Incoherent, op)
 	}
 	receipt := scm.PublicationReceipt{
-		Pull:   scm.PullRequest{Repository: *base.Repository, Number: wire.Number},
+		Pull:   scm.PullRequest{Repository: x.intent.Pull.Repository, Number: wire.Number},
 		PullID: wire.ID, ObjectID: wire.ID, AuthorID: actorID(wire.Actor),
-		Head: publicationRevision(head), Base: publicationRevision(base),
+		Head: x.receiptRevision(head), Base: x.receiptRevision(base),
 	}
 	if !headOK || receipt.Head != x.intent.Head || receipt.Base != x.intent.Base ||
 		receipt.AuthorID != x.author || !textIs(wire.Body, x.body) || !textIs(wire.Title, x.intent.Title) ||
@@ -33,6 +33,28 @@ func (x publication) draftReceipt(wire pullMetadata) (scm.PublicationReceipt, er
 		return receipt, failure(scm.Incoherent, op)
 	}
 	return receipt, nil
+}
+
+func (x publication) receiptRevision(rev scm.Revision) scm.PublicationRevision {
+	result := publicationRevision(rev)
+	result.Branch = x.receiptText(result.Branch, 255)
+	result.SHA = x.receiptText(result.SHA, 40)
+	// parseRepository canonicalizes names before they reach the receipt.
+	token := strings.ToLower(x.r.token)
+	if strings.Contains(result.Repository.Owner, token) {
+		result.Repository.Owner = ""
+	}
+	if strings.Contains(result.Repository.Name, token) {
+		result.Repository.Name = ""
+	}
+	return result
+}
+
+func (x publication) receiptText(value string, limit int) string {
+	if len(value) > limit || strings.Contains(value, x.r.token) {
+		return ""
+	}
+	return value
 }
 
 func (x publication) reportReceipt(wire commentRecord) (scm.PublicationReceipt, error) {
@@ -66,12 +88,15 @@ func (x publication) reviewReceipt(wire reviewRecord) (scm.PublicationReceipt, e
 
 func (x publication) reviewEvidence(review scm.Review) (scm.PublicationReceipt, error) {
 	receipt := x.discussionReceipt(review.ID, review.Actor)
-	receipt.Review = review.State
+	switch review.State {
+	case "APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING":
+		receipt.Review = x.receiptText(review.State, len("CHANGES_REQUESTED"))
+	}
 	if validOptionalSHA(review.CommitSHA) && review.CommitSHA != nil {
-		receipt.Head.SHA = *review.CommitSHA
+		receipt.Head.SHA = x.receiptText(*review.CommitSHA, 40)
 	}
 	if receipt.ObjectID <= 0 || receipt.AuthorID != x.author || !textIs(review.Body, x.body) ||
-		receipt.Head.SHA != x.intent.Head.SHA || review.State != reviewState(x.intent.Review) {
+		receipt.Head.SHA != x.intent.Head.SHA || receipt.Review != reviewState(x.intent.Review) {
 		return receipt, failure(scm.Incoherent, "review receipt")
 	}
 	receipt.Head = x.intent.Head
@@ -178,7 +203,7 @@ func findMarked[T any](items []T, x publication, metadata func(T) (*string, *scm
 	var matched *T
 	for _, item := range items {
 		body, actor := metadata(item)
-		if body == nil || !strings.HasPrefix(*body, x.marker) || (actor != nil && actor.ID != x.author) {
+		if body == nil || !strings.HasPrefix(*body, x.marker) || (actor != nil && actor.ID > 0 && actor.ID != x.author) {
 			continue
 		}
 		if matched != nil {

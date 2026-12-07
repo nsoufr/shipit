@@ -1,6 +1,7 @@
 package github
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -35,6 +36,7 @@ func TestDiscussionReconciliationRequiresUniqueExactEvidence(t *testing.T) {
 		{"edited report", scm.PublishReport, scm.Incoherent, 81},
 		{"wrong review commit", scm.PublishReview, scm.Incoherent, 81},
 		{"dismissed review", scm.PublishReview, scm.Incoherent, 81},
+		{"credential echoed in review state", scm.PublishReview, scm.Incoherent, 81},
 		{"invalid review commit", scm.PublishReview, scm.Protocol, 0},
 		{"no report", scm.PublishReport, scm.Unavailable, 0},
 		{"pagination is partial", scm.PublishReport, scm.Protocol, 0},
@@ -91,6 +93,8 @@ func TestDiscussionReconciliationRequiresUniqueExactEvidence(t *testing.T) {
 						comment["commit_id"] = strings.Repeat("e", 40)
 					case "dismissed review":
 						comment["state"] = "DISMISSED"
+					case "credential echoed in review state":
+						comment["state"] = "unexpected-private-fixture-state"
 					case "invalid review commit":
 						comment["commit_id"] = "abbrev"
 					case "no report":
@@ -122,6 +126,17 @@ func TestDiscussionReconciliationRequiresUniqueExactEvidence(t *testing.T) {
 			if got.ObjectID != tc.id {
 				t.Fatalf("object ID changed or evidence lost: %+v, want %d", got, tc.id)
 			}
+			switch tc.name {
+			case "dismissed review":
+				if got.Review != "DISMISSED" || got.Head.SHA != p.Head.SHA {
+					t.Fatalf("lost safe review evidence: %+v", got)
+				}
+			case "credential echoed in review state":
+				raw, err := json.Marshal(got)
+				if err != nil || strings.Contains(string(raw), "private-fixture") || got.Review != "" || got.Head.SHA != p.Head.SHA {
+					t.Fatal("review receipt did not retain only safe evidence")
+				}
+			}
 		})
 	}
 }
@@ -135,6 +150,8 @@ func TestDraftReconciliationAndPOSTDrift(t *testing.T) {
 	}{
 		{"exact current draft", "", true, 73},
 		{"changed branch at observation", scm.Incoherent, true, 73},
+		{"credential echoed in draft metadata", scm.Incoherent, true, 73},
+		{"oversize draft ref", scm.Incoherent, true, 73},
 		{"draft head changed during POST", scm.Incoherent, false, 73},
 		{"created PR unexpectedly ready", scm.Incoherent, false, 73},
 		{"mismatched create API locator", scm.Incoherent, false, 0},
@@ -166,6 +183,13 @@ func TestDraftReconciliationAndPOSTDrift(t *testing.T) {
 					switch tc.name {
 					case "changed branch at observation", "draft head changed during POST":
 						result["head"].(map[string]any)["sha"] = strings.Repeat("d", 40)
+					case "credential echoed in draft metadata":
+						head := result["head"].(map[string]any)
+						head["ref"] = "feature/private-fixture/echo"
+						head["repo"] = map[string]any{"id": 27, "full_name": "PRIVATE-FIXTURE/private-fixture"}
+						head["sha"] = strings.Repeat("d", 40)
+					case "oversize draft ref":
+						result["head"].(map[string]any)["ref"] = strings.Repeat("x", 256)
 					case "created PR unexpectedly ready":
 						result["draft"] = false
 					case "mismatched create API locator":
@@ -218,6 +242,19 @@ func TestDraftReconciliationAndPOSTDrift(t *testing.T) {
 			}
 			if strings.Contains(tc.name, "changed") && got.Head == p.Head {
 				t.Fatalf("drift got rebound: %+v", got)
+			}
+			switch tc.name {
+			case "credential echoed in draft metadata":
+				want := scm.PublicationRevision{Repository: scm.Repository{ID: 27}, SHA: strings.Repeat("d", 40)}
+				if got.Head != want || got.Base != p.Base {
+					t.Fatal("draft receipt did not retain only safe revision evidence")
+				}
+			case "oversize draft ref":
+				want := p.Head
+				want.Branch = ""
+				if got.Head != want || got.Base != p.Base {
+					t.Fatal("lost bounded draft evidence")
+				}
 			}
 		})
 	}

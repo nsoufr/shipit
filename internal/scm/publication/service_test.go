@@ -351,3 +351,118 @@ func TestPublicationCanRecoverParentVerificationWithoutSwitchingObject(t *testin
 		t.Fatalf("reconciliation lost stable object %+v %v", final, err)
 	}
 }
+
+type receiptRaceJournal struct {
+	journal
+	failRead bool
+	failSave error
+	marker   scm.PublicationEvidence
+}
+
+func (j *receiptRaceJournal) Get(namespace, key string) ([]byte, error) {
+	if j.failRead {
+		return nil, store.ErrStorage
+	}
+	return j.journal.Get(namespace, key)
+}
+
+func (j *receiptRaceJournal) WriteIf(c []store.Condition, changes []store.Change, events []store.NewEvent) error {
+	var previous entry
+	if json.Unmarshal(c[0].Expected, &previous) == nil && previous.Result.Status == Uncertain &&
+		previous.Result.Receipt.Evidence == j.marker && j.failSave != nil {
+		return j.failSave
+	}
+	return j.journal.WriteIf(c, changes, events)
+}
+
+func TestDraftReceiptSupersedesListingInJournal(t *testing.T) {
+	for _, name := range []string{"exact", "drift", "partial listing", "reload fails", "retry write fails", "no listing winner"} {
+		t.Run(name, func(t *testing.T) {
+			db, _, intent, provider, listed := fixture(t)
+			intent.Kind, intent.Pull.Number, intent.PullID, intent.Title = scm.PublishDraft, 0, 0, "Draft"
+			intent.Base = intent.Head
+			intent.Base.Branch = "main"
+			listed.Base = intent.Base
+			created := listed
+			var createErr, listErr, wantError error
+			if name == "drift" {
+				created.Head.SHA = strings.Repeat("c", 40)
+				createErr = &scm.Error{Kind: scm.Incoherent, Operation: "draft receipt"}
+			}
+			if name == "partial listing" || name == "retry write fails" {
+				listed.Head.SHA = strings.Repeat("d", 40)
+				listErr = &scm.Error{Kind: scm.Incoherent, Operation: "draft listing"}
+			}
+			writer := New(db, provider)
+			j := &receiptRaceJournal{journal: db}
+			writer.db = j
+			provider.find = func(context.Context, scm.Publication, string) (scm.PublicationReceipt, error) {
+				return listed, listErr
+			}
+			var observation Result
+			var posts int
+			provider.prepare = func(context.Context, scm.Publication, string) (func(context.Context) (scm.PublicationReceipt, error), error) {
+				return func(context.Context) (scm.PublicationReceipt, error) {
+					posts++
+					if name != "no listing winner" {
+						var err error
+						observation, err = New(db, provider).Reconcile(t.Context(), intent)
+						if !errors.Is(err, ErrUncertain) || observation.Receipt.Evidence != scm.ListedPublication {
+							t.Fatalf("concurrent listing missing: %+v %v", observation, err)
+						}
+					}
+					switch name {
+					case "reload fails":
+						j.failRead, wantError = true, store.ErrStorage
+					case "retry write fails":
+						j.marker, j.failSave, wantError = scm.ListedPublication, store.ErrStorage, store.ErrStorage
+					case "no listing winner":
+						j.failSave, wantError = store.ErrConflict, store.ErrConflict
+					}
+					return created, createErr
+				}, nil
+			}
+			got, err := writer.Publish(t.Context(), intent)
+			created.Evidence = scm.CreatedPublication
+			if got.Receipt != created || posts != 1 {
+				t.Fatalf("create receipt %+v, posts %d, error %v", got, posts, err)
+			}
+			want := Confirmed
+			if createErr != nil || wantError != nil {
+				want = Uncertain
+				if !errors.Is(err, ErrUncertain) || (wantError != nil && !errors.Is(err, wantError)) {
+					t.Fatalf("expected uncertain result with cause %v, got %v", wantError, err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != want {
+				t.Fatalf("status %s, want %s", got.Status, want)
+			}
+			replay, _ := New(db, provider).Publish(t.Context(), intent)
+			switch {
+			case name == "no listing winner":
+				if replay.Status != Uncertain || replay.Receipt.ObjectID != 0 {
+					t.Fatalf("unexpected durable receipt: %+v", replay)
+				}
+			case wantError != nil:
+				if replay != observation {
+					t.Fatalf("failed update changed the durable listing: %+v", replay)
+				}
+			default:
+				again, _ := New(db, provider).Reconcile(t.Context(), intent)
+				if replay != got || again != got {
+					t.Fatalf("create receipt lost: replay %+v, reconcile %+v", replay, again)
+				}
+				events, err := db.Events(0, 10)
+				var last Result
+				if err != nil || len(events) != 4 || json.Unmarshal(events[3].Data, &last) != nil || last != got {
+					t.Fatalf("missing atomic creation event: %+v %v", events, err)
+				}
+			}
+			if posts != 1 {
+				t.Fatalf("replay sent another POST: %d", posts)
+			}
+		})
+	}
+}
