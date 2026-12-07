@@ -130,7 +130,10 @@ launch. Set the `investigate` role with a supported provider. The project
 needs a reachable canonical Git source from `shipit init`.
 Configuration, provider availability and repository binding problems produce
 project inbox entries. Eligible tasks remain queued while the prerequisites
-are unavailable.
+are unavailable. The same outage keeps its inbox identity after an operator
+resolves the entry. After a successful prerequisite check and operator
+resolution, a later outage gets a new entry and the earlier resolution stays
+in the inbox history.
 
 The investigator records the requested model or native-default selection,
 source commit and task revision,
@@ -148,7 +151,11 @@ separate explicit human release.
 
 For a failed investigation with confirmed process termination or no launch,
 review the evidence and use `shipit task decision return-to-shaping` with the
-current task revision to request another attempt. An interrupted run with
-uncertain process ownership retains its claim and workspace. Inspect that run
-before proceeding. Restart reconciles existing attempts, and acknowledging an
-inbox entry only updates the inbox.
+current task revision to request another attempt. The decision records the
+specific failed investigation and must review a revision at or after its
+failure. An interrupted run with uncertain process ownership retains its
+claim and workspace. Inspect that run before proceeding. On restart, the
+daemon verifies the pinned report before
+reusing it for an unpublished handoff. Native selection requires the committed
+task transition, evidence references and handoff inbox entry. Later task
+decisions can leave the original conversation available in its owned workspace.

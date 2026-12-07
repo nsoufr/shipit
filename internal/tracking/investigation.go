@@ -29,8 +29,9 @@ type Investigation struct {
 	ProjectID project.ID `json:"project_id"`
 	RunID     RunID      `json:"run_id"`
 	InvestigationSpec
-	Outcome      InvestigationOutcome `json:"outcome,omitempty"`
-	RetryVersion uint64               `json:"retry_version,omitempty"`
+	Outcome            InvestigationOutcome `json:"outcome,omitempty"`
+	TransitionRevision uint64               `json:"transition_revision,omitempty"`
+	RetryVersion       uint64               `json:"retry_version,omitempty"`
 }
 
 type InvestigationOutcome string
@@ -86,7 +87,8 @@ func decodeInvestigation(_ string, key string, value []byte) (Investigation, err
 	var row Investigation
 	if json.Unmarshal(value, &row, json.RejectUnknownMembers(true)) != nil ||
 		!row.RunID.Valid() || string(row.RunID) != key || !row.InvestigationSpec.valid(row.ProjectID) ||
-		row.RetryVersion != 0 && !row.recoverable() {
+		row.RetryVersion != 0 && !row.recoverable() ||
+		row.TransitionRevision != 0 && (row.Outcome == "" || row.Outcome == InvestigationDeferred) {
 		return Investigation{}, store.ErrCorrupt
 	}
 	switch row.Outcome {
@@ -109,7 +111,7 @@ func readInvestigation(db recordGetter, owner project.ID, id RunID) (Investigati
 	return row, err
 }
 
-func readInvestigationFailure(db recordGetter, task Task, id RunID) (Investigation, []byte, error) {
+func readInvestigationFailure(db recordGetter, task Task, id RunID, reviewedRevision, retryVersion uint64) (Investigation, []byte, error) {
 	row, raw, err := read(db, investigationNamespace, string(id), decodeInvestigation)
 	if err != nil {
 		return row, raw, err
@@ -118,14 +120,20 @@ func readInvestigationFailure(db recordGetter, task Task, id RunID) (Investigati
 	if err != nil {
 		return row, raw, err
 	}
-	if row.ProjectID != task.ProjectID || !row.recoverable() || !run.Investigation || run.TaskID != task.ID {
+	if retryVersion == 0 {
+		retryVersion = row.RetryVersion
+	}
+	if row.ProjectID != task.ProjectID || !row.recoverable() || !run.Investigation || run.TaskID != task.ID ||
+		retryVersion == 0 || run.DecisionVersion != retryVersion-1 ||
+		row.TransitionRevision <= run.TaskRevision || row.TransitionRevision > reviewedRevision ||
+		row.TransitionRevision-run.TaskRevision < run.investigationFinalDistance() {
 		return row, raw, ErrConflict
 	}
 	return row, raw, nil
 }
 
 func (l *Local) investigationRetryWrite(task Task, decision HumanDecision) (store.Condition, store.Change, error) {
-	row, raw, err := readInvestigationFailure(l.db, task, decision.InvestigationFailure)
+	row, raw, err := readInvestigationFailure(l.db, task, decision.InvestigationFailure, decision.ReviewedRevision, decision.Version)
 	if err != nil || row.RetryVersion != 0 {
 		return store.Condition{}, store.Change{}, errors.Join(ErrConflict, err)
 	}
@@ -178,26 +186,6 @@ func (l *Local) investigationTaskWrite(task Task, step WorkflowStep, run RunID) 
 	return []store.Change{{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Value: value}}, events, err
 }
 
-func investigationNoticeID(owner project.ID, reason string) InboxID {
-	sum := sha256.Sum256([]byte("investigation prerequisite " + string(owner) + " " + reason))
-	return InboxID(hex.EncodeToString(sum[:16]))
-}
-
-// NoticeInvestigationPrerequisite records at most one outstanding issue of a
-// given kind per project. It has no task and changes no workflow.
-func (l *Local) NoticeInvestigationPrerequisite(owner project.ID, reason, message, action string) error {
-	id := investigationNoticeID(owner, reason)
-	_, err := l.GetInboxEntry(owner, id)
-	if !errors.Is(err, ErrNotFound) {
-		return err
-	}
-	_, err = l.createInboxEntry(owner, id, InboxDraft{
-		Kind: InboxIntegrationFailure, Message: message, ActionHint: action,
-		Provenance: Provenance{Source: SourceUnknown, Author: investigationActor, Reference: reason},
-	})
-	return err
-}
-
 func (a *Artifacts) WriteInvestigationEvidence(run Run, body []byte) (ArtifactVersion, error) {
 	// This ID belongs to an exact attempt. If publication is interrupted
 	// after recording the version, reuse that immutable version on restart.
@@ -206,16 +194,25 @@ func (a *Artifacts) WriteInvestigationEvidence(run Run, body []byte) (ArtifactVe
 	if !errors.Is(err, ErrNotFound) {
 		if err == nil {
 			sum := sha256.Sum256(body)
-			if current.SHA256 != hex.EncodeToString(sum[:]) || current.Provenance.Reference != string(run.ID) {
+			if current.SHA256 != hex.EncodeToString(sum[:]) || current.Provenance != investigationEvidenceProvenance(run) {
 				return ArtifactVersion{}, store.ErrCorrupt
 			}
+			content, err := a.OpenArtifactContent(run.ProjectID, run.TaskID, id, current.Version)
+			if err != nil {
+				return ArtifactVersion{}, err
+			}
+			return current, content.Close()
 		}
 		return current, err
 	}
 	return a.createArtifact(run.ProjectID, run.TaskID, id, ArtifactDraft{
 		Title:      "Preliminary investigation",
-		Provenance: Provenance{Source: SourceHarness, Author: run.HarnessAdapter, Reference: string(run.ID)},
+		Provenance: investigationEvidenceProvenance(run),
 	}, bytes.NewReader(body))
+}
+
+func investigationEvidenceProvenance(run Run) Provenance {
+	return Provenance{Source: SourceHarness, Author: run.HarnessAdapter, Reference: string(run.ID)}
 }
 
 type InvestigationResult struct {
@@ -269,6 +266,9 @@ func observeInvestigationPublication(db *eligibilityRecords, owner project.ID, i
 		return p, err
 	}
 	p.row, err = readInvestigation(db, owner, id)
+	if err == nil && p.row.Outcome == InvestigationHandoff {
+		return p, checkRecordedInvestigationHandoff(db, p.run, p.binding, p.row)
+	}
 	if err != nil || p.row.Outcome != "" {
 		return p, err
 	}
@@ -301,25 +301,24 @@ func observeInvestigationPublication(db *eligibilityRecords, owner project.ID, i
 			}
 			// This is the same underlying target the native API will select
 			// after publication, irrespective of model-produced evidence.
-			if _, _, err := nativeTarget(db, owner, task.ID, id); err != nil {
+			if _, _, err := nativeTarget(db, owner, task.ID, id, false); err != nil {
+				return p, err
+			}
+			if err := checkInvestigationSummary(db, run); err != nil {
 				return p, err
 			}
 		case result.Outcome != InvestigationFailed:
 			return p, ErrConflict
 		}
 	}
-	launchedRevision := run.TaskRevision + 1
-	if run.Phase == PhaseBacklog {
-		launchedRevision++ // QueueShaping was part of the launch commit.
-	}
 	current := task.DecisionVersion == run.DecisionVersion && task.PR == run.PR &&
 		(run.State == RunPrepared && task.Revision == run.TaskRevision ||
-			run.State == RunLaunchIntended && task.Revision == launchedRevision && task.Phase == PhaseShaping && task.Status == StatusRunning)
+			run.State == RunLaunchIntended && task.Revision-run.TaskRevision == run.investigationFinalDistance()-1 && p.stillRunning())
 	if !current && result.Outcome != InvestigationDeferred && result.Outcome != InvestigationInterrupted {
 		result.Outcome = InvestigationSuperseded
 		result.Message = "The task changed during preliminary investigation. Its current workflow was preserved."
 		result.Action = "Review this run's evidence alongside the current task."
-		if task.Phase == PhaseShaping && task.Status == StatusRunning {
+		if p.stillRunning() {
 			result.Message = "The task was edited during preliminary investigation. Review the run against the current report before choosing whether to investigate again."
 		}
 	}
@@ -331,23 +330,27 @@ func observeInvestigationPublication(db *eligibilityRecords, owner project.ID, i
 	if !errors.Is(err, ErrNotFound) {
 		return p, store.ErrCorrupt
 	}
-	for _, ref := range result.Evidence {
-		head, _, err := readArtifactHead(db, owner, task.ID, ref.ID)
+	return p, checkInvestigationEvidenceRefs(db, run, result.Evidence)
+}
+
+func checkInvestigationEvidenceRefs(db recordGetter, run Run, refs []InboxArtifactRef) error {
+	for _, ref := range refs {
+		head, _, err := readArtifactHead(db, run.ProjectID, run.TaskID, ref.ID)
 		if err != nil || ref.Version > head {
-			return p, errors.Join(ErrConflict, err)
+			return errors.Join(ErrConflict, err)
 		}
-		if _, _, err := readArtifactVersion(db, owner, task.ID, ref.ID, ref.Version); err != nil {
-			return p, err
+		if _, _, err := readArtifactVersion(db, run.ProjectID, run.TaskID, ref.ID, ref.Version); err != nil {
+			return err
 		}
 	}
-	return p, nil
+	return nil
 }
 
 func (l *Local) commitInvestigation(conditions []store.Condition, p investigationPublication) error {
 	run, task, claim := p.run, p.binding.task, p.binding.claim
 	p.row.Outcome = p.result.Outcome
-	change, event := investigationWrite(p.row)
-	changes, events := []store.Change{change}, []store.NewEvent{event}
+	var changes []store.Change
+	var events []store.NewEvent
 	at, err := l.executionMutationTime()
 	if err != nil {
 		return err
@@ -369,6 +372,7 @@ func (l *Local) commitInvestigation(conditions []store.Condition, p investigatio
 		if err != nil {
 			return err
 		}
+		p.row.TransitionRevision = task.Revision + uint64(len(audit))
 		changes, events = append(changes, writes...), append(events, audit...)
 	}
 	if p.result.Outcome != InvestigationDeferred && p.recovery.ClaimID == "" {
@@ -378,7 +382,27 @@ func (l *Local) commitInvestigation(conditions []store.Condition, p investigatio
 		}
 		changes, events = append(changes, writes...), append(events, audit...)
 	}
-	return l.db.WriteIf(conditions, changes, events)
+	change, event := investigationWrite(p.row)
+	return l.db.WriteIf(conditions, append(changes, change), append(events, event))
+}
+
+func (run Run) investigationFinalDistance() uint64 {
+	distance := uint64(1)
+	if run.State == RunLaunchIntended {
+		distance++
+	}
+	if run.Phase == PhaseBacklog {
+		distance++ // QueueShaping preceded launch or preparation failure.
+	}
+	return distance
+}
+
+func (p investigationPublication) stillRunning() bool {
+	task, run := p.binding.task, p.run
+	// Starting again after a running attempt requires a new human decision.
+	// Edits during this exact launch can advance the revision independently.
+	return run.State == RunLaunchIntended && task.DecisionVersion == run.DecisionVersion &&
+		task.Phase == PhaseShaping && task.Status == StatusRunning
 }
 
 func investigationFinalStep(p investigationPublication) WorkflowStep {
@@ -389,7 +413,7 @@ func investigationFinalStep(p investigationPublication) WorkflowStep {
 	case p.result.Outcome == InvestigationFailed && task.Status == StatusQueued:
 		return failQueuedInvestigation
 	case (p.result.Outcome == InvestigationFailed || p.result.Outcome == InvestigationInterrupted || p.result.Outcome == InvestigationSuperseded) &&
-		task.Phase == PhaseShaping && task.Status == StatusRunning:
+		p.stillRunning():
 		return failRunningInvestigation
 	default:
 		return ""
@@ -397,7 +421,7 @@ func investigationFinalStep(p investigationPublication) WorkflowStep {
 }
 
 func investigationInbox(p investigationPublication, at time.Time) ([]store.Change, []store.NewEvent, error) {
-	run, task, result := p.run, p.binding.task, p.result
+	run, result := p.run, p.result
 	entry := InboxEntry{
 		ID: InboxID(run.ClaimID), ProjectID: run.ProjectID, Revision: 1, CreatedAt: at, UpdatedAt: at,
 		InboxDraft: InboxDraft{
@@ -411,7 +435,7 @@ func investigationInbox(p investigationPublication, at time.Time) ([]store.Chang
 	switch result.Outcome {
 	case InvestigationHandoff:
 		entry.Kind = InboxShapingHandoff
-		entry.ActionHint = fmt.Sprintf("Run shipit session open --project-id %s --run-id %s %s to continue shaping in the original session.", run.ProjectID, run.ID, task.ID)
+		entry.ActionHint = investigationHandoffAction(run)
 	case InvestigationInterrupted:
 		entry.Kind = InboxInterruptedRun
 		entry.Artifacts = nil // Keep this compatible with the startup recovery receipt.
@@ -431,4 +455,8 @@ func investigationInbox(p investigationPublication, at time.Time) ([]store.Chang
 	}
 	change, event, err := inboxWrite(entry, "inbox.created")
 	return append(changes, change), append(events, event), err
+}
+
+func investigationHandoffAction(run Run) string {
+	return fmt.Sprintf("Run shipit session open --project-id %s --run-id %s %s to continue shaping in the original session.", run.ProjectID, run.ID, run.TaskID)
 }

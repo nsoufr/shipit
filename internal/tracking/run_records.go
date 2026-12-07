@@ -117,10 +117,8 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 	if err != nil || id != run.ID {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
-	row, err := readInvestigation(db, run.ProjectID, run.ID)
-	if run.Investigation && (err != nil || !investigationPhase(run.Phase) || run.HarnessAdapter != "" && run.HarnessAdapter != row.adapter()) ||
-		!run.Investigation && !errors.Is(err, ErrNotFound) {
-		return runClaimObservation{}, store.ErrCorrupt
+	if err := validateRunPurpose(db, run); err != nil {
+		return runClaimObservation{}, err
 	}
 	binding, err := observeRunClaim(db, run.ProjectID, run.ClaimID)
 	if err != nil {
@@ -183,6 +181,15 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	return binding, nil
+}
+
+func validateRunPurpose(db recordGetter, run Run) error {
+	row, err := readInvestigation(db, run.ProjectID, run.ID)
+	if run.Investigation && (err != nil || !investigationPhase(run.Phase) || run.HarnessAdapter != "" && run.HarnessAdapter != row.adapter()) ||
+		!run.Investigation && !errors.Is(err, ErrNotFound) {
+		return store.ErrCorrupt
+	}
+	return nil
 }
 
 type runClaimObservation struct {

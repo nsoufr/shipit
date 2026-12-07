@@ -233,18 +233,10 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 }
 
 func selectableNativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
-	target, workspace, err := nativeTarget(db, owner, task, id)
-	if err != nil {
-		return NativeTarget{}, RunResources{}, err
-	}
-	row, err := readInvestigation(db, owner, id)
-	if errors.Is(err, ErrNotFound) || err == nil && row.Outcome == InvestigationHandoff {
-		return target, workspace, nil
-	}
-	return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
+	return nativeTarget(db, owner, task, id, true)
 }
 
-func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
+func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID, requirePublication bool) (NativeTarget, RunResources, error) {
 	run, binding, err := readRun(db, owner, id)
 	switch {
 	case errors.Is(err, ErrNotFound), err == nil && (run.TaskID != task || run.HarnessAdapter == ""):
@@ -270,6 +262,15 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (Nat
 	}
 	if bundle.State != ResourcesReady {
 		return NativeTarget{}, RunResources{}, ErrNativeWorkspace
+	}
+	if requirePublication && run.Investigation {
+		investigation, err := readInvestigation(db, owner, id)
+		if err != nil || investigation.Outcome != InvestigationHandoff {
+			return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
+		}
+		if err := validateInvestigationHandoff(db, run, binding.task, investigation, row); err != nil {
+			return NativeTarget{}, RunResources{}, err
+		}
 	}
 	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, nil
 }
@@ -396,7 +397,7 @@ func readNativeLease(db recordGetter, key string) (*NativeSession, error) {
 	if err != nil || s == nil || !s.Held() || s.key() != key || s.AttemptID != attempt {
 		return nil, store.ErrCorrupt
 	}
-	target, _, err := nativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
+	target, _, err := selectableNativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
 	if err != nil || target != s.NativeTarget {
 		return nil, store.ErrCorrupt
 	}

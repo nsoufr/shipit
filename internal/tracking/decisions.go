@@ -263,7 +263,7 @@ var decisionDecodeOptions = jsonv2.JoinOptions(
 	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFunc(unmarshalInboxTime)),
 )
 
-func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (HumanDecision, error) {
+func decisionRecordDecoder(task Task) func(string, string, []byte) (HumanDecision, error) {
 	return func(namespace, key string, value []byte) (HumanDecision, error) {
 		var decision HumanDecision
 		if jsonv2.Unmarshal(value, &decision, decisionDecodeOptions) != nil ||
@@ -274,15 +274,31 @@ func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (H
 		if !task.validDecisionSubjects(decision) {
 			return HumanDecision{}, store.ErrCorrupt
 		}
+		return decision, nil
+	}
+}
+
+func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (HumanDecision, error) {
+	decode := decisionRecordDecoder(task)
+	return func(namespace, key string, value []byte) (HumanDecision, error) {
+		decision, err := decode(namespace, key, value)
+		if err != nil {
+			return decision, err
+		}
 		if decision.InvestigationFailure != "" {
-			row, _, err := readInvestigationFailure(db, task, decision.InvestigationFailure)
+			row, _, err := readInvestigationFailure(db, task, decision.InvestigationFailure, decision.ReviewedRevision, decision.Version)
 			if err != nil || row.RetryVersion != decision.Version {
 				return HumanDecision{}, store.ErrCorrupt
 			}
 		}
 		if decision.PriorInvestigationRetry != "" {
-			row, _, err := readInvestigationFailure(db, task, decision.PriorInvestigationRetry)
-			if err != nil || row.RetryVersion == 0 || row.RetryVersion >= decision.Version {
+			row, _, err := readInvestigationFailure(db, task, decision.PriorInvestigationRetry, decision.ReviewedRevision, 0)
+			if err != nil || row.RetryVersion >= decision.Version {
+				return HumanDecision{}, store.ErrCorrupt
+			}
+			prior, _, err := read(db, namespace, versionKey(row.RetryVersion), decode)
+			if err != nil || prior.InvestigationFailure != decision.PriorInvestigationRetry ||
+				prior.ReviewedRevision < row.TransitionRevision || prior.ReviewedRevision >= decision.ReviewedRevision {
 				return HumanDecision{}, store.ErrCorrupt
 			}
 		}

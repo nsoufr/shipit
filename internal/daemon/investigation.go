@@ -67,8 +67,11 @@ func (w investigator) schedule(ctx context.Context, attempts *sync.WaitGroup) er
 			if configErr != nil {
 				err = local.NoticeInvestigationPrerequisite(p.ID, "configuration", "Shipit cannot read a valid configuration for preliminary investigation.",
 					"Correct the daemon's Shipit configuration. Enabled local projects will be reconsidered when the configuration can be read.")
-			} else if selection.Backend == config.Local {
-				err = w.offer(ctx, attempts, settings, p.ID, selection.Roles[investigationRole])
+			} else {
+				err = local.ConfirmInvestigationPrerequisite(p.ID, "configuration")
+				if err == nil && selection.Backend == config.Local {
+					err = w.offer(ctx, attempts, settings, p.ID, selection.Roles[investigationRole])
+				}
 			}
 			if err != nil && !errors.Is(err, tracking.ErrConflict) && !errors.Is(err, tracking.ErrReservationCapacity) {
 				return err
@@ -129,8 +132,15 @@ func (w investigator) prepare(ctx context.Context, task tracking.Task, route con
 		return investigationOffer{}, investigationPrerequisite{"route", "Preliminary investigation requires a configured harness.",
 			"Set roles.investigate to a supported harness in the project or global Shipit configuration."}
 	}
+	local := w.runner.resources.local
+	if err := local.ConfirmInvestigationPrerequisite(task.ProjectID, "route"); err != nil {
+		return investigationOffer{}, err
+	}
 	identity, commit, err := w.repository(ctx, task.ProjectID)
 	if err != nil {
+		return investigationOffer{}, err
+	}
+	if err := local.ConfirmInvestigationPrerequisite(task.ProjectID, "repository"); err != nil {
 		return investigationOffer{}, err
 	}
 	prompt := investigationPrompt(task, commit)
@@ -147,6 +157,9 @@ func (w investigator) prepare(ctx context.Context, task tracking.Task, route con
 		}
 		return investigationOffer{}, investigationPrerequisite{"provider", "The configured investigation route is unavailable or cannot start and resume a supported native session.",
 			"Check roles.investigate and the harness executable in the daemon's PATH. Check support for batch execution and native resume."}
+	}
+	if err := local.ConfirmInvestigationPrerequisite(task.ProjectID, "provider"); err != nil {
+		return investigationOffer{}, err
 	}
 	return investigationOffer{identity, tracking.InvestigationSpec{Route: route, CommonDir: identity.CommonDir, Commit: commit}, invocation}, nil
 }
@@ -294,12 +307,21 @@ func investigationOutputRefs(completion tracking.HarnessCompletion) []tracking.I
 
 func (w investigator) reconcile(ctx context.Context) error {
 	local := w.runner.resources.local
+	if err := local.CheckInvestigationRunPurposes(ctx); err != nil {
+		return err
+	}
 	for request := (tracking.PageRequest{}); ctx.Err() == nil; {
 		page, err := local.ListInvestigations(request)
 		if err != nil {
 			return err
 		}
 		for _, investigation := range page.Items {
+			if investigation.Outcome == tracking.InvestigationHandoff {
+				if err := local.CheckInvestigationHandoff(investigation.ProjectID, investigation.RunID); err != nil {
+					return err
+				}
+				continue
+			}
 			if investigation.Outcome != "" {
 				continue
 			}
