@@ -193,6 +193,10 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 	case r.Method == sessionOpen:
 		serveNativeOpen(ctx, conn, reader, resources, cfg, nativeSlots, r)
 		return
+	case r.Method == projectOnboard:
+		reply.Result, reply.Error = dispatchOnboarding(ctx, resources.local, cfg, r)
+		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
+		return
 	case isArtifactMethod(r.Method):
 		serveArtifact(ctx, conn, reader, resources.local, cfg.DataDir, r)
 		return

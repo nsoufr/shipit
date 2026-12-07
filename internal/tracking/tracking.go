@@ -46,6 +46,9 @@ type ProjectDraft struct {
 	Description string `json:"description"`
 }
 
+// Valid reports whether the project name and description are acceptable.
+func (draft ProjectDraft) Valid() bool { return validText(draft.Name, draft.Description) }
+
 type Task struct {
 	ID                   TaskID      `json:"id"`
 	ProjectID            project.ID  `json:"project_id"`

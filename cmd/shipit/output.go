@@ -181,6 +181,8 @@ func writeResult(w io.Writer, value any, structured bool) error {
 
 func humanResult(value any) string {
 	switch result := value.(type) {
+	case initResult:
+		return formatInit(result)
 	case versionInfo:
 		return "shipit " + result.Version + "\n"
 	case daemon.Health:

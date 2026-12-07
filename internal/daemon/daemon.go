@@ -25,6 +25,8 @@ const (
 type Config struct {
 	DataDir    string
 	RuntimeDir string
+	// ConfigFile is the configuration used by the daemon-enabled CLI.
+	ConfigFile string
 	// ServiceID identifies a launchd definition for the local readiness proof.
 	ServiceID string
 	// OnReady is called after execution recovery and protected socket setup.

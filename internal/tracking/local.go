@@ -40,7 +40,7 @@ func NewLocal(db *store.Store, clock func() time.Time) *Local {
 }
 
 func (l *Local) CreateProject(id project.ID, draft ProjectDraft) (Project, error) {
-	if !id.Valid() || !validText(draft.Name, draft.Description) {
+	if !id.Valid() || !draft.Valid() {
 		return Project{}, ErrInvalid
 	}
 	at := l.now().UTC()

@@ -22,8 +22,8 @@ database ownership and process startup to the foreground daemon.
 Configuration and data paths follow the [existing precedence](configuration.md).
 Use `--config-dir DIR` for the directory containing `config.json` and
 `--data-dir DIR` for the persistent database directory. Both flags precede
-their corresponding Shipit environment overrides. Configuration is read-only
-and defaults to local tracking when the file is absent. The daemon creates the
+their corresponding Shipit environment overrides. Configuration defaults to local tracking when the file is absent.
+The onboarding command can publish the initial file and update named routes. The daemon creates the
 data and runtime directories as needed. Use canonical, absolute daemon
 paths without symbolic-link components. Relative configuration and data
 overrides resolve from the process working directory.
@@ -40,6 +40,64 @@ path. The runtime directory must be private to the user and short enough for
 the Unix socket. Use the same runtime directory for the daemon and its clients.
 Use separate runtime and data directories to isolate daemon instances. The
 [daemon documentation](daemon.md) describes path ownership and socket limits.
+
+## Repository onboarding
+
+Run `shipit init` inside a Git worktree, or supply `--repo DIR`. All linked
+worktrees share one project. The daemon creates the local project when it
+is absent, using the name derived from Git's common directory or `--name`.
+The project also records the canonical Git common directory as its source.
+Repeating initialization preserves that association, the saved project name,
+tasks, and execution state. New projects start paused.
+
+```sh
+shipit init --role build=codex --role qa=claude-code:example-model
+shipit --json init --repo /work/example --skill-target codex
+```
+
+Tracking defaults to local. Use `--backend local` to select it explicitly.
+A selected Todoist backend produces an unsupported-backend error. Role
+routing inherits the saved global settings. Use repeated
+`--role ROLE=HARNESS[:MODEL]` options for project routes and
+`--global-role ROLE=HARNESS[:MODEL]` options for global routes. Each named
+route replaces that route in its scope. The omission of a model selects
+the harness default, and a supplied model is retained exactly. Route
+settings use the harness name `claude-code`.
+
+Shipit first contacts the daemon at the selected runtime directory. On an
+absent or refused socket it attempts to install and start the user service
+for those configuration, data and runtime directories. Choose
+`--unit-dir DIR` when using an alternate directory searched by the
+manager. Existing service definitions must match before Shipit starts
+them. In a session without a supported user manager, run `shipit daemon`
+in a separate terminal with the same directory overrides, then run
+`shipit init --no-service`. The daemon verifies its own directory
+settings before configuring or registering the project.
+
+By default init attempts the personal skill install for both Codex and
+Claude. Use repeated `--skill-target codex` or `--skill-target claude`
+options to narrow the request. Each harness accepts an absolute trusted
+executable override and a pair of absolute skill and legacy directory
+overrides. See `shipit init --help` for their names. The backup location
+defaults to `skill-backups` under the Shipit data directory and accepts
+an absolute `--skill-backup-dir` override. Shipit confines setup writes
+to user directories outside the repository, preserves edited skills and
+reports unavailable or incompatible harnesses.
+
+A successful init records a deployment-probe investigation offer in the
+project inbox. Repeating init preserves the existing offer and its
+read or resolution state. The offer schedules no investigation.
+
+With `--json`, init emits a versioned receipt containing the project
+ID, registration, Git source, effective configuration and execution state, daemon
+and skill results, and next steps as each becomes known. Success is
+`complete` on stdout. An error after discovery includes the same
+receipt under `onboarding` alongside the coded `error` on stderr. For
+example, `partial` may include a working local project and unavailable
+or conflicting skills. An interrupted write may report `uncertain`.
+Rerun with the same directories and options to reconcile a partial or
+uncertain onboarding. Configuration publication may survive if
+registration or offer recording is interrupted.
 
 ## User service
 

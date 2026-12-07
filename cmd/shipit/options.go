@@ -16,6 +16,7 @@ import (
 const rootHelp = `Usage: shipit [global options] <command>
 
 Commands
+  init         Register a repository and install personal harness skills
   daemon       Run the local daemon in the foreground
   health       Check daemon readiness
   service      Install, start, stop or inspect the user service
@@ -106,7 +107,7 @@ func (opts globalOptions) settings() (config.Config, daemon.Config, error) {
 		return config.Config{}, daemon.Config{}, err
 	}
 	cfg, err := config.Load(paths.ConfigFile)
-	return cfg, daemon.Config{DataDir: paths.DataDir, RuntimeDir: runtime}, err
+	return cfg, daemon.Config{DataDir: paths.DataDir, RuntimeDir: runtime, ConfigFile: paths.ConfigFile}, err
 }
 
 func (opts globalOptions) directories() (config.Paths, string, error) {

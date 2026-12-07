@@ -158,7 +158,7 @@ func trackingPrefix(prefix []byte) bool {
 				return false
 			}
 			switch method.String() {
-			case projectCreate, projectGet, projectUpdate, projectList, taskCreate, taskGet, taskUpdate, taskList,
+			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, taskCreate, taskGet, taskUpdate, taskList,
 				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
 				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
 				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // ID is the lowercase SHA-256 digest of the canonical Git common directory.
@@ -80,6 +81,14 @@ func GitEnvironment(environ []string) []string {
 func commonDirID(path string) ID {
 	digest := sha256.Sum256([]byte(path))
 	return ID(hex.EncodeToString(digest[:]))
+}
+
+// ValidReference checks the identity's stable path and digest without requiring
+// that the repository is currently present on this host.
+func (identity Identity) ValidReference() bool {
+	path := identity.CommonDir
+	return filepath.IsAbs(path) && path == filepath.Clean(path) && utf8.ValidString(path) && !strings.ContainsRune(path, 0) &&
+		identity.ID == commonDirID(path)
 }
 
 // VerifyCommonDir checks a previously discovered identity before reopening its

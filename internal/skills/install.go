@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/harness"
+	"github.com/contribyard/shipit/internal/project"
 	"golang.org/x/sys/unix"
 )
 
@@ -61,6 +62,8 @@ type Options struct {
 	BackupDir string
 	Targets   []Target
 	Overrides map[Target]Override
+	// ProtectedDirs are checkout and Git metadata paths outside install targets.
+	ProtectedDirs []string
 }
 
 // TargetResult distinguishes discovery failures from mixed skill outcomes.
@@ -122,6 +125,12 @@ func defaults() environment {
 	return environment{homeDir: os.UserHomeDir, getenv: os.Getenv}
 }
 
+// ValidateOptions checks resolved roots before other onboarding changes.
+func ValidateOptions(opts Options) error {
+	_, _, err := resolveOptions(opts, defaults())
+	return err
+}
+
 // Install validates the bundle and options before any mutation. It returns
 // discovery and write outcomes per target. A top-level error means the bundle
 // or options could not be validated and no targets were attempted.
@@ -179,6 +188,11 @@ func resolveOptions(opts Options, env environment) ([]Target, map[Target]Overrid
 		active = append(active, root.SkillsDir)
 		if target != Codex || root.LegacyDir != root.SkillsDir {
 			active = append(active, root.LegacyDir)
+		}
+	}
+	if len(opts.ProtectedDirs) != 0 {
+		if err := project.CheckWritePaths(opts.ProtectedDirs, active...); err != nil {
+			return nil, nil, err
 		}
 	}
 	if err := distinctRoots(active); err != nil {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/project"
 )
@@ -40,9 +41,14 @@ type Route struct {
 
 // Project contains effective settings after applying repository-specific overrides.
 type Project struct {
-	Backend     Backend
-	Concurrency int
-	Roles       map[string]Route
+	Backend     Backend          `json:"backend"`
+	Concurrency int              `json:"concurrency"`
+	Roles       map[string]Route `json:"roles"`
+}
+
+// ValidLocal checks the effective settings in a local onboarding receipt.
+func (p Project) ValidLocal() bool {
+	return p.Backend == Local && p.Concurrency > 0 && p.Roles != nil && routeProblem(p.Roles) == ""
 }
 
 type Config struct {
@@ -59,8 +65,8 @@ type configDocument struct {
 }
 
 type projectOverride struct {
-	Backend     *Backend         `json:"backend"`
-	Concurrency *int             `json:"concurrency"`
+	Backend     *Backend         `json:"backend,omitempty"`
+	Concurrency *int             `json:"concurrency,omitempty"`
 	Roles       map[string]Route `json:"roles"`
 }
 
@@ -71,12 +77,11 @@ var (
 
 // Load reads a versioned user configuration, or uses defaults if the file is absent.
 func Load(path string) (Config, error) {
-	document := configDocument{Backend: Local, ProjectConcurrency: 20}
 	// A nonblocking open lets us reject a FIFO before attempting to read it.
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- The local user chooses the configuration path, including symlinks to other directories.
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && configAbsent(path) {
-			return Config{document: document}, nil
+			return Config{document: defaultDocument()}, nil
 		}
 		return Config{}, ErrRead
 	}
@@ -88,6 +93,16 @@ func Load(path string) (Config, error) {
 	if err != nil || len(data) > maxConfigSize {
 		return Config{}, ErrRead
 	}
+	return parseConfig(data)
+}
+
+func defaultDocument() configDocument {
+	return configDocument{Version: configVersion, Backend: Local, ProjectConcurrency: 20}
+}
+
+func parseConfig(data []byte) (Config, error) {
+	document := defaultDocument()
+	document.Version = 0
 	if !nonNullJSON(data) || json.Unmarshal(data, &document, json.RejectUnknownMembers(true)) != nil {
 		// Decoder errors can quote field names and values from the file.
 		return Config{}, fmt.Errorf("%w: malformed, unknown or mistyped JSON field", ErrInvalid)
@@ -204,5 +219,5 @@ func routeProblem(routes map[string]Route) string {
 }
 
 func validRouteText(value string) bool {
-	return value != "" && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
+	return value != "" && utf8.ValidString(value) && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
 }

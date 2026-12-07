@@ -11,7 +11,7 @@ Shipit resolves the configuration directory and data directory independently.
 | 3 | `$XDG_CONFIG_HOME/shipit` | `$XDG_DATA_HOME/shipit` |
 | 4 | `~/.config/shipit` | `~/.local/share/shipit` |
 
-Explicit directories and Shipit environment overrides can be relative to the working directory. Relative XDG values are ignored. Symbolic links and `..` components are resolved in filesystem order. Shipit reads `config.json` in the configuration directory and follows a symbolic link to its target. Path resolution and configuration loading are read-only.
+Explicit directories and Shipit environment overrides can be relative to the working directory. Relative XDG values are ignored. Symbolic links and `..` components are resolved in filesystem order. Shipit reads `config.json` in the configuration directory and follows a symbolic link to its target. Path resolution and loading are read-only. Repository onboarding publishes configuration through the daemon. The writer serializes Shipit updates, stages the complete versioned document, and refuses to replace a symlink or foreign file. Initializing an existing project preserves unspecified routes and settings.
 
 A missing configuration uses the local tracking backend, 20 executing tasks per project, and no global execution limit. A broken symbolic link in the configuration path causes a read error. A configuration file is a regular file up to 1 MiB and must declare `"version": 1`. A `global_concurrency` of zero means unlimited. Project concurrency values must be positive integers.
 

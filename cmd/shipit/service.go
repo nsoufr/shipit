@@ -51,11 +51,7 @@ func serviceCommand(ctx context.Context, opts globalOptions, host serviceHost, a
 	if err := service.Available(host.platform); err != nil {
 		return nil, err
 	}
-	directory := service.UnitDir
-	if host.platform == "darwin" {
-		directory = host.launchd.Directory
-	}
-	dir, err := directory(unitDir)
+	dir, err := serviceDirectory(host, unitDir)
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +62,17 @@ func serviceCommand(ctx context.Context, opts globalOptions, host serviceHost, a
 			return nil, err
 		}
 	}
+	return operateService(ctx, host, action, dir, paths)
+}
+
+func serviceDirectory(host serviceHost, explicit string) (string, error) {
+	if host.platform == "darwin" {
+		return host.launchd.Directory(explicit)
+	}
+	return service.UnitDir(explicit)
+}
+
+func operateService(ctx context.Context, host serviceHost, action, dir string, paths service.DaemonPaths) (service.Result, error) {
 	if host.platform == "darwin" {
 		return host.launchd.Run(ctx, action, dir, paths)
 	}

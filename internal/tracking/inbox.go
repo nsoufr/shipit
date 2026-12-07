@@ -124,6 +124,10 @@ func InboxPageBounds(owner project.ID, filter InboxFilter, request PageRequest) 
 
 // CreateInboxEntry records immutable context with a new project-scoped ID.
 func (l *Local) CreateInboxEntry(owner project.ID, draft InboxDraft) (InboxEntry, error) {
+	return l.createInboxEntry(owner, InboxID(newID()), draft)
+}
+
+func (l *Local) createInboxEntry(owner project.ID, id InboxID, draft InboxDraft) (InboxEntry, error) {
 	if len(draft.Artifacts) > MaxInboxArtifactRefs {
 		return InboxEntry{}, ErrInvalid
 	}
@@ -141,7 +145,7 @@ func (l *Local) CreateInboxEntry(owner project.ID, draft InboxDraft) (InboxEntry
 		return InboxEntry{}, ErrInvalid
 	}
 	entry := InboxEntry{
-		ID: InboxID(newID()), ProjectID: owner, InboxDraft: draft,
+		ID: id, ProjectID: owner, InboxDraft: draft,
 		Revision: 1, CreatedAt: at, UpdatedAt: at,
 	}
 	conditions = append(conditions, store.Condition{Namespace: inboxNamespace(owner), Key: string(entry.ID)})
