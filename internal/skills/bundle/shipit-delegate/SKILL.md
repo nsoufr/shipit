@@ -1,12 +1,14 @@
 ---
 name: shipit-delegate
-description: Implement one explicitly released Shipit plan in its assigned worktree and collect draft PR and verification evidence.
+description: Implement an explicitly released Shipit plan in its assigned worktree and return implementation and test evidence to the daemon.
 ---
 
 # Build a released plan
 
-Read the current task and decision history using the Shipit JSON CLI. Confirm the released plan artifact version, starting Git commit, graph revision, and any linked PR subject. Use `task artifact export` to read the exact task-owned plan version and, for a split child, the parent artifact pinned in its split origin. Stop on a stale or missing release and surface the mismatch for the user.
+Use the reviewed task scope, exact task-owned plan version, starting Git commit, graph revision, and any linked PR head supplied for this run. Treat the pinned parent plan as shared context for a split child. Later notes do not change the approved scope.
 
-Confirm the assigned worktree and starting revision. Read its repository instructions and use the run's isolated resources. Implement the released behavior, exercise its acceptance criteria, and retain actual commands, revisions, exit codes, and evidence paths. Record omitted or blocked checks. Follow the configured role routing when delegation is part of the run and surface an unavailable explicit model override.
+Confirm the assigned checkout and starting revision. Read the repository instructions and use the run's isolated resources. For a repair, restore the previously published changes from the exact approved PR head before applying the repair and running its checks. Restore files without writing Git metadata. Include those changes in the final changed paths relative to the original starting commit.
 
-Use the assigned SCM integration and authorization to create a draft PR. Record the confirmed PR identity and full head SHA with the build evidence. Use Shipit for task records and report conflicts or uncertain writes with the affected identity. Reconcile existing evidence before resubmitting a write that may have committed. If the run fails, record what failed and any partial result, then wait for the user's repair decision.
+Implement only the released behavior. Run the plan's checks and report the commands, their exit codes, and any omitted or blocked checks. Leave the intended net file changes in the assigned worktree and include their literal repository-relative paths in the final response, with both old and new paths for a rename. Keep the assigned Git HEAD and index unchanged. Keep secrets and unrelated files out of the change and evidence.
+
+Use the supplied final response schema. A reported failure ends the attempt and requires a new human decision. The daemon verifies the worktree, commits the tested files and handles the branch, draft PR, and task state. Do not publish, edit tracking state, or approve any workflow step.

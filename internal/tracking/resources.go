@@ -135,9 +135,11 @@ func (l *Local) GetRunResources(owner project.ID, id RunID) (RunResources, error
 		if err != nil {
 			return err
 		}
-		run, _, err := readRun(view, owner, id)
+		run, binding, err := readRun(view, owner, id)
 		if err == nil && run.State == RunLaunchIntended && bundle.State != ResourcesReady {
-			return store.ErrCorrupt
+			if !run.Build || requireRunResourceRemoval(view, run, binding.claim) != nil {
+				return store.ErrCorrupt
+			}
 		}
 		return inboxReferenceError(err)
 	})
@@ -238,6 +240,13 @@ func requireRunResourceRemoval(db recordGetter, run Run, claim Reservation) erro
 			return errors.Join(ErrConflict, err)
 		}
 	}
+	if run.Build {
+		row, err := readBuild(db, run.ProjectID, run.ID)
+		if err != nil || row.Outcome != BuildReady {
+			return errors.Join(ErrConflict, err)
+		}
+	}
+
 	return requireNativeResourceRemoval(db, run, execution)
 }
 

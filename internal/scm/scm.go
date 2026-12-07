@@ -15,9 +15,9 @@ type Observer interface {
 // Repository names a repository on the configured provider. ID is the
 // provider's stable identifier, when known.
 type Repository struct {
-	Owner string
-	Name  string
-	ID    int64
+	Owner string `json:"owner"`
+	Name  string `json:"name"`
+	ID    int64  `json:"id"`
 }
 
 type PullRequest struct {

@@ -163,15 +163,29 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 	}
 	var graphConditions []store.Condition
 	if task.Phase == PhaseBuild {
+		var observed eligibilityRecords
+		err := l.db.ReadRecords(func(view store.RecordView) error {
+			observed.view = view
+			managed, err := readLatestBuild(&observed, task)
+			if managed.RunID != "" && managed.Outcome == "" {
+				return ErrConflict
+			}
+			return err
+		})
+		if err != nil {
+			return Task{}, err
+		}
+		graphConditions = observed.conditions
 		decision, err := checkBuildAuthorization(l.db, task)
 		if err != nil {
 			return Task{}, err
 		}
 		if step == StartBuild {
-			graphConditions, err = l.currentHandoffGraph(task, decision.Handoff)
+			currentGraph, err := l.currentHandoffGraph(task, decision.Handoff)
 			if err != nil {
 				return Task{}, err
 			}
+			graphConditions = append(graphConditions, currentGraph...)
 		}
 	}
 	conditions, err := l.planConditions(task, task.Plan)

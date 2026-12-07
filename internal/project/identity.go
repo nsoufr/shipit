@@ -73,7 +73,7 @@ func Discover(ctx context.Context, path string) (Identity, error) {
 // GitEnvironment strips inherited Git overrides and global/system Git config.
 func GitEnvironment(environ []string) []string {
 	environ = slices.DeleteFunc(environ, func(entry string) bool {
-		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "LC_ALL=")
+		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "SHIPIT_BUILD_TOKEN_") || strings.HasPrefix(entry, "LC_ALL=")
 	})
 	return append(environ, "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 }

@@ -67,6 +67,7 @@ type configDocument struct {
 type projectOverride struct {
 	Backend     *Backend         `json:"backend,omitempty"`
 	Concurrency *int             `json:"concurrency,omitempty"`
+	BuildSCM    *BuildSCM        `json:"build_scm,omitempty"`
 	Roles       map[string]Route `json:"roles"`
 }
 
@@ -192,6 +193,8 @@ func (doc configDocument) validate() error {
 			return fmt.Errorf("%w: project backend must be local or todoist", ErrInvalid)
 		case override.Concurrency != nil && *override.Concurrency < 1:
 			return fmt.Errorf("%w: project concurrency must be positive", ErrInvalid)
+		case override.BuildSCM != nil && !override.BuildSCM.Valid():
+			return fmt.Errorf("%w: invalid project Build SCM binding", ErrInvalid)
 		}
 		if problem := routeProblem(override.Roles); problem != "" {
 			return fmt.Errorf("%w: project roles: %s", ErrInvalid, problem)

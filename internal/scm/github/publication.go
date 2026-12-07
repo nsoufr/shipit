@@ -179,8 +179,19 @@ func (r *read) verifyRepository(repo scm.Repository) error {
 }
 
 func (r *read) verifyBranch(branch scm.PublicationRevision) error {
+	sha, err := r.branchTip(branch.Repository, branch.Branch)
+	if err != nil {
+		return err
+	}
+	if sha != branch.SHA {
+		return failure(scm.Incoherent, "publication branch")
+	}
+	return nil
+}
+
+func (r *read) branchTip(repo scm.Repository, branch string) (string, error) {
 	const op = "publication branch"
-	endpoint := route{prefix: r.client.endpoint.Path, repo: branch.Repository, suffix: "/git/ref/heads/" + branch.Branch}
+	endpoint := route{prefix: r.client.endpoint.Path, repo: repo, suffix: "/git/ref/heads/" + branch}
 	var wire struct {
 		Ref    string `json:"ref"`
 		Object struct {
@@ -190,15 +201,15 @@ func (r *read) verifyBranch(branch scm.PublicationRevision) error {
 	}
 	header, err := r.get(op, endpoint.path(), nil, &wire)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(header.Values("Link")) != 0 || !commitSHA.MatchString(wire.Object.SHA) {
-		return failure(scm.Protocol, op)
+		return "", failure(scm.Protocol, op)
 	}
-	if wire.Ref != "refs/heads/"+branch.Branch || wire.Object.Type != "commit" || wire.Object.SHA != branch.SHA {
-		return failure(scm.Incoherent, op)
+	if wire.Ref != "refs/heads/"+branch || wire.Object.Type != "commit" {
+		return "", failure(scm.Incoherent, op)
 	}
-	return nil
+	return wire.Object.SHA, nil
 }
 
 type draftRequest struct {

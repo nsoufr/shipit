@@ -34,6 +34,7 @@ type Config struct {
 	nativeCodexPath  string
 	nativeClaudePath string
 	nativePTY        func() (*os.File, *os.File, error)
+	BuildTransport   BuildTransport
 }
 
 // Run owns the store until ctx is canceled or the listener fails. Cancellation
@@ -99,10 +100,10 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 		return fmt.Errorf("activate daemon socket: %w", err)
 	}
 	resources := &Resources{local: local, dataDir: cfg.DataDir}
-	return serve(ctx, listener, resources, cfg)
+	return serve(ctx, listener, resources, cfg, db)
 }
 
-func serve(ctx context.Context, listener *net.UnixListener, resources *Resources, cfg Config) error {
+func serve(ctx context.Context, listener *net.UnixListener, resources *Resources, cfg Config, db *store.Store) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var requests sync.WaitGroup
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
@@ -112,6 +113,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		requests.Wait()
 	}()
 	var worker investigator
+	var buildWorker builder
 	if cfg.ConfigFile != "" {
 		runner, err := NewRunner(resources)
 		if err != nil {
@@ -124,6 +126,13 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			}
 			return fmt.Errorf("reconcile daemon investigation: %w", err)
 		}
+		buildWorker = builder{cfg: cfg, runner: runner, db: db}
+		if err := buildWorker.reconcile(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("reconcile daemon Build: %w", err)
+		}
 	}
 	if cfg.OnReady != nil {
 		if ctx.Err() != nil {
@@ -135,6 +144,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	}
 	if worker.runner != nil {
 		requests.Go(func() { worker.loop(ctx) })
+		requests.Go(func() { buildWorker.loop(ctx) })
 	}
 	slots := make(chan struct{}, maxClients)
 	nativeSlots := make(chan struct{}, maxNativeClients)

@@ -34,6 +34,12 @@ var embedded embed.FS
 //go:embed bundle/shipit-investigate/SKILL.md
 var investigationGuide string
 
+//go:embed bundle/shipit-delegate/SKILL.md
+var buildGuide string
+
+// BuildGuide returns the same guidance installed into the native harnesses.
+func BuildGuide() string { return buildGuide }
+
 var (
 	ErrBundle = errors.New("invalid Shipit skill bundle")
 	skillName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)

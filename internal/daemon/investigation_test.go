@@ -694,7 +694,7 @@ func TestInvestigationWorkerFaultsAreVisible(t *testing.T) {
 				switch scenario {
 				case "invalid investigation":
 					damage("execution.investigations", string(run.ID), false)
-					err := serve(ctx, investigationFixtureListener(t), f.resources, cfg)
+					err := serve(ctx, investigationFixtureListener(t), f.resources, cfg, f.db)
 					if err == nil || !strings.Contains(err.Error(), "reconcile daemon investigation") {
 						t.Fatalf("unexpected startup reconciliation result: %v", err)
 					}
@@ -713,14 +713,14 @@ func TestInvestigationWorkerFaultsAreVisible(t *testing.T) {
 			case "setup directory":
 				resourceOK(t, os.Remove(filepath.Join(f.data, "artifacts")))
 				resourceOK(t, os.WriteFile(filepath.Join(f.data, "artifacts"), []byte("collision"), 0600))
-				err := serve(ctx, investigationFixtureListener(t), f.resources, cfg)
+				err := serve(ctx, investigationFixtureListener(t), f.resources, cfg, f.db)
 				if err == nil || !strings.Contains(err.Error(), "prepare daemon investigation") {
 					t.Fatalf("unexpected startup error: %v", err)
 				}
 			case "canceled setup":
 				startCtx, cancel := context.WithCancel(ctx)
 				cancel()
-				resourceOK(t, serve(startCtx, investigationFixtureListener(t), f.resources, cfg))
+				resourceOK(t, serve(startCtx, investigationFixtureListener(t), f.resources, cfg, f.db))
 			}
 		})
 	}

@@ -87,7 +87,7 @@ var (
 // Valid requires a canonical project and stable provider subjects before a
 // publication can be recorded. Branch names are unqualified Git branch names.
 func (p Publication) Valid() bool {
-	if !operationID.MatchString(p.ID) || !p.Project.Valid() || !p.Pull.Repository.validPublicationRepository() ||
+	if !operationID.MatchString(p.ID) || !p.Project.Valid() || !p.Pull.Repository.ValidPublicationRepository() ||
 		!p.Head.validPublicationRevision() || !validPublicationText(p.Body, 48<<10) {
 		return false
 	}
@@ -114,16 +114,16 @@ func (p Publication) Valid() bool {
 	}
 }
 
-func (r Repository) validPublicationRepository() bool {
+func (r Repository) ValidPublicationRepository() bool {
 	return r.ID > 0 && repositoryComponent.MatchString(r.Owner) && repositoryComponent.MatchString(r.Name) &&
 		r.Owner != "." && r.Owner != ".." && r.Name != "." && r.Name != ".."
 }
 
 func (r PublicationRevision) validPublicationRevision() bool {
-	return r.Repository.validPublicationRepository() && fullSHA.MatchString(r.SHA) && validBranch(r.Branch)
+	return r.Repository.ValidPublicationRepository() && fullSHA.MatchString(r.SHA) && ValidBranch(r.Branch)
 }
 
-func validBranch(name string) bool {
+func ValidBranch(name string) bool {
 	if name == "" || name == "@" || len(name) > 255 || !utf8.ValidString(name) || strings.HasPrefix(name, "-") ||
 		strings.HasPrefix(name, "refs/") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") ||
 		strings.ContainsAny(name, " ~^:?*[\\") || strings.ContainsFunc(name, unicode.IsControl) {

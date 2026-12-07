@@ -238,8 +238,22 @@ func (m *Resources) removeWorkspace(ctx context.Context, w workspace) (OwnedReso
 	}
 	var needsCheckout bool
 	if proof != nil {
+		build, err := m.local.GetBuild(w.bundle.ProjectID, w.bundle.RunID)
+		if err != nil && !errors.Is(err, tracking.ErrNotFound) {
+			return w.owned, err
+		}
+		if build.Outcome == tracking.BuildReady {
+			// Advancing the detached checkout changes only its private Git
+			// metadata. Subsequent cleanup still requires an exact clean tree.
+			if err := w.preparePublishedBuildRemoval(ctx, proof, build.Candidate.Head); err != nil {
+				return w.owned, err
+			}
+			w.bundle.Commit = build.Candidate.Head
+		}
+
 		fromCreating := w.bundle.State == tracking.ResourcesCreating || w.bundle.State == tracking.ResourcesRemoving && w.bundle.Revision == 2
 		needsCheckout, err = w.inspectRemoval(ctx, proof, fromCreating)
+		w.bundle.Commit = w.owned.Commit
 		if err != nil {
 			return w.owned, err
 		}

@@ -27,6 +27,9 @@ case "$mode" in
     smoke-shaping-handoff)
         pattern='^TestShapingHandoffCLISmoke$'
         ;;
+    smoke-released-build)
+        pattern='^TestReleasedBuildCLISmoke$'
+        ;;
 esac
 
 mkdir -p .shipit-dev

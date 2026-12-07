@@ -12,17 +12,22 @@ import (
 // project or an intact snapshot with no eligible task returns zero, false, nil. The
 // selected evidence and reservation membership must still match at publication.
 func (r *Reservations) SelectAndReserve(owner project.ID, proofs DependencyProofReader) (Reservation, bool, error) {
-	return r.selectAndReserve(owner, proofs, nil)
+	return r.selectAndReserve(owner, proofs, nil, nil)
 }
 
 // SelectInvestigation reserves only Backlog and Shaping work. prepare checks
 // project prerequisites outside the bbolt snapshot. The original selection
 // and capacity conditions are still required when the claim is published.
 func (r *Reservations) SelectInvestigation(owner project.ID, prepare func(Task) error) (Reservation, bool, error) {
-	return r.selectAndReserve(owner, nil, prepare)
+	return r.selectAndReserve(owner, nil, investigationPhase, prepare)
 }
 
-func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProofReader, prepare func(Task) error) (Reservation, bool, error) {
+// SelectBuild uses the same admission snapshot and limits as investigation.
+func (r *Reservations) SelectBuild(owner project.ID, proofs DependencyProofReader, prepare func(Task) error) (Reservation, bool, error) {
+	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseBuild }, prepare)
+}
+
+func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProofReader, accepts func(Phase) bool, prepare func(Task) error) (Reservation, bool, error) {
 	limits, err := r.limits(owner)
 	if err != nil {
 		return Reservation{}, false, err
@@ -34,7 +39,7 @@ func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProof
 		if err != nil || control.State != ExecutionEnabled {
 			return err
 		}
-		winner, err := eligibility.selectTask(view, control, conditions, prepare != nil)
+		winner, err := eligibility.selectTask(view, control, conditions, accepts)
 		if err != nil || !winner.Eligible() {
 			return err
 		}
@@ -53,7 +58,7 @@ func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProof
 	return claim, err == nil, err
 }
 
-func (e *ExecutionEligibility) selectTask(view store.RecordView, control ExecutionControl, conditions []store.Condition, investigation bool) (EligibilitySnapshot, error) {
+func (e *ExecutionEligibility) selectTask(view store.RecordView, control ExecutionControl, conditions []store.Condition, accepts func(Phase) bool) (EligibilitySnapshot, error) {
 	owner := control.ProjectID
 	graph, rawGraph, err := readTaskGraph(view, owner)
 	if err != nil {
@@ -82,7 +87,7 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 				seen.active++
 				seen.noteMutation(active.claim.ReservedAt)
 			}
-			if candidate.Eligible() && (!investigation || investigationPhase(task.Phase)) &&
+			if candidate.Eligible() && (accepts == nil || accepts(task.Phase)) &&
 				(!winner.Eligible() || precedesForAdmission(task, winner.Task)) {
 				winner = candidate
 			}

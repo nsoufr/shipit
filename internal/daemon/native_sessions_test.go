@@ -77,7 +77,7 @@ func serveNativeFixture(t *testing.T, f *resourceFixture, cfg Config) Client {
 	resourceOK(t, os.Chmod(path, 0600))
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, listener, f.resources, cfg) }()
+	go func() { done <- serve(ctx, listener, f.resources, cfg, f.db) }()
 	t.Cleanup(func() {
 		cancel()
 		resourceOK(t, <-done)

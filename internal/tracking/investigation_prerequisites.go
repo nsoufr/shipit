@@ -18,7 +18,7 @@ type investigationPrerequisiteState struct {
 // NoticeInvestigationPrerequisite records an observed outage. An ongoing
 // outage keeps its inbox identity, even after the operator resolves it.
 func (l *Local) NoticeInvestigationPrerequisite(owner project.ID, reason, message, action string) error {
-	return l.observeInvestigationPrerequisite(owner, reason, &InboxDraft{
+	return l.observePrerequisite(owner, investigationActor, reason, &InboxDraft{
 		Kind: InboxIntegrationFailure, Message: message, ActionHint: action,
 		Provenance: Provenance{Source: SourceUnknown, Author: investigationActor, Reference: reason},
 	})
@@ -27,10 +27,23 @@ func (l *Local) NoticeInvestigationPrerequisite(owner project.ID, reason, messag
 // ConfirmInvestigationPrerequisite records an actual successful check.
 // The inbox entry and its operator resolution remain independent.
 func (l *Local) ConfirmInvestigationPrerequisite(owner project.ID, reason string) error {
-	return l.observeInvestigationPrerequisite(owner, reason, nil)
+	return l.observePrerequisite(owner, investigationActor, reason, nil)
 }
 
-func (l *Local) observeInvestigationPrerequisite(owner project.ID, reason string, outage *InboxDraft) error {
+// NoticeBuildPrerequisite deduplicates a Build outage independently of investigation.
+func (l *Local) NoticeBuildPrerequisite(owner project.ID, reason, message, action string) error {
+	reason = "build/" + reason
+	return l.observePrerequisite(owner, buildActor, reason, &InboxDraft{
+		Kind: InboxIntegrationFailure, Message: message, ActionHint: action,
+		Provenance: Provenance{Source: SourceUnknown, Author: buildActor, Reference: reason},
+	})
+}
+
+func (l *Local) ConfirmBuildPrerequisite(owner project.ID, reason string) error {
+	return l.observePrerequisite(owner, buildActor, "build/"+reason, nil)
+}
+
+func (l *Local) observePrerequisite(owner project.ID, actor, reason string, outage *InboxDraft) error {
 	key := string(owner) + "/" + reason
 	var observed eligibilityRecords
 	var state investigationPrerequisiteState
@@ -46,7 +59,7 @@ func (l *Local) observeInvestigationPrerequisite(owner project.ID, reason string
 		}
 		entry, _, err = read(&observed, inboxNamespace(owner), string(state.InboxID), decodeInboxEntry)
 		if err != nil || entry.Kind != InboxIntegrationFailure || entry.TaskID != "" ||
-			entry.Provenance != (Provenance{Source: SourceUnknown, Author: investigationActor, Reference: reason}) {
+			entry.Provenance != (Provenance{Source: SourceUnknown, Author: actor, Reference: reason}) {
 			return store.ErrCorrupt
 		}
 		return nil
