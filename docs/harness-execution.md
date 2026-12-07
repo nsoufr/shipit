@@ -55,5 +55,53 @@ prevent recording confirmed process termination or releasing capacity.
 Workspace cleanup is an explicit resource-manager operation. Confirmed process
 proof enables the existing owned cleanup checks. A dirty, ambiguous or
 interrupted cleanup preserves the resource journal and cannot revise the
-process outcome. No remote providers, native session ownership, shell command
-surface, scheduling or automatic retry are included.
+process outcome.
+
+## Codex adapter
+
+`harness.DiscoverCodex` looks for `codex` on the daemon user's PATH. A
+trusted caller can supply an absolute executable override for an isolated
+fixture. A missing or unusable executable and an incompatible CLI interface
+produce separate errors. Discovery runs only `--version` and `exec --help`.
+Each probe has a three-second deadline, a 32 KiB stdout limit and a short
+pipe drain bound. Shipit discards stderr and returns diagnostics without
+provider output. A recognized version line and help that advertises the
+required options establish local command compatibility. Event handling uses
+the Codex 0.174.0 protocol as its reference. Discovery makes no claim about
+login, account access, or the availability of a model.
+[Non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),
+[CLI reference](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-exec).
+
+The adapter passes `exec --json --color=never --sandbox=<mode>`, an exact
+`--model=<value>` when configured, and the stdin prompt marker `-`.
+The default mode is `read-only`. A trusted request can select
+`workspace-write`. The runner starts in the existing owned worktree.
+Codex applies its normal approval, user configuration and project trust
+policies. Shipit supplies no trust-persistence, approval-bypass, policy-override,
+extra-worktree, or arbitrary-argument options.
+
+The adapter copies an explicit allowlist from the daemon environment. It
+preserves `HOME`, `CODEX_HOME` and ordinary path, locale, XDG and desktop
+session settings so Codex can use its native saved-session authentication
+and session location. API-key and custom secret environment forwarding are
+unsupported. Shipit does not read or copy native credential files. Native
+Codex session persistence is controlled by Codex. Shipit sends at most 64 KiB
+of prompt text through stdin, outside process arguments, environment and
+durable execution metadata. Native Codex may retain its own conversation
+history, and provider output can quote prompt text. Known sensitive output
+literals use the runner's existing artifact and continuation scrubber.
+
+Each invocation decodes one JSONL thread and one turn. It verifies the
+UUID-shaped session identity, lifecycle order and item identity consistency.
+A successful or failed turn retains only the validated opaque session ID.
+Warnings and individual tool failures remain observations. A stream error,
+a provider notice of dropped events, or a reported model reroute blocks a
+successful result. Codex JSONL provides no general effective-model
+attestation. Shipit never retries the request with a different model or
+provider. Unknown, malformed, incomplete, oversized or conflicting records
+prevent acceptance. The runner's stdout and observation limits still apply.
+[Codex 0.174.0 event types](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/exec/src/exec_events.rs),
+[Codex 0.174.0 JSONL emitter](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs).
+
+Session identity and result are evidence about the invocation. Native resume,
+session ownership and workflow decisions belong to later tasks.

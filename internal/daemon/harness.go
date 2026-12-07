@@ -103,11 +103,9 @@ type harnessProcess struct {
 
 func newHarnessProcess(parent context.Context, dir string, invocation harness.Invocation, pipes *harnessPipes) *harnessProcess {
 	ctx, cancel := context.WithTimeout(parent, invocation.Timeout)
-	// #nosec G204 -- This single launch site accepts only a trusted local adapter's validated absolute executable and literal argv.
-	cmd := exec.CommandContext(ctx, invocation.Executable, invocation.Args...)
+	cmd := invocation.Command(ctx)
 	process := &harnessProcess{cmd: cmd, cancel: cancel, pipes: pipes}
 	cmd.Dir = dir
-	cmd.Env = append([]string{}, invocation.Env...)
 	cmd.Stdout, cmd.Stderr = pipes.stdout.writer, pipes.stderr.writer
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = harnessPipeWait

@@ -10,7 +10,7 @@ override CLI_TEST_OVERLAY := $(value CLI_TEST_OVERLAY)
 override CLI_TEST_COUNT := $(value CLI_TEST_COUNT)
 export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
-smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process
+smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter
 isolated := test test-race coverage smoke smoke-service-macos validate test-cli test-cli-race
 checks := build $(filter-out $(isolated),$(smokes)) security lint clean
 .PHONY: dev shell $(checks) $(isolated)
@@ -133,6 +133,10 @@ smoke-owned-resources:
 smoke-harness-process:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestHarnessProcessSmoke$$" | tee "$$VALIDATION_DIR/smoke-harness-process.txt"'
+
+smoke-codex-adapter:
+	mkdir -p "$$VALIDATION_DIR"
+	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestCodexAdapterSmoke$$" | tee "$$VALIDATION_DIR/smoke-codex-adapter.txt"'
 
 security:
 	mkdir -p "$$VALIDATION_DIR"

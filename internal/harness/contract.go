@@ -5,7 +5,9 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	json "encoding/json/v2"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,6 +20,7 @@ const (
 	MaxLineBytes    = 16 << 10
 	MaxObservations = 256
 	MaxCaptureBytes = 1 << 20
+	MaxStdinBytes   = 64 << 10
 )
 
 var adapterName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -33,8 +36,10 @@ type Invocation struct {
 	Executable string
 	Args       []string
 	Env        []string
-	Timeout    time.Duration
-	Decode     func(line []byte) Event
+	// Stdin holds bounded input for this single invocation. The runner does not persist it.
+	Stdin   string
+	Timeout time.Duration
+	Decode  func(line []byte) Event
 	// SensitiveValues lists known credential bytes, including any encoded
 	// representations the adapter permits the harness to print. Adapters
 	// must avoid other secret-bearing output and never use it as authority.
@@ -44,7 +49,7 @@ type Invocation struct {
 func (i Invocation) Valid() bool {
 	if !ValidAdapter(i.Adapter) || !filepath.IsAbs(i.Executable) ||
 		strings.ContainsRune(i.Executable, 0) || i.Timeout <= 0 || i.Decode == nil ||
-		len(i.SensitiveValues) > 32 {
+		len(i.Stdin) > MaxStdinBytes || len(i.SensitiveValues) > 32 {
 		return false
 	}
 	for _, arg := range i.Args {
@@ -66,6 +71,23 @@ func (i Invocation) Valid() bool {
 		}
 	}
 	return true
+}
+
+// Command constructs the local process for a validated Invocation. The daemon
+// assigns the owned directory and manages launch, cancellation, and completion.
+func (i Invocation) Command(ctx context.Context) *exec.Cmd {
+	cmd := localCommand(ctx, i.Executable, i.Args, i.Env)
+	if i.Stdin != "" {
+		cmd.Stdin = strings.NewReader(i.Stdin)
+	}
+	return cmd
+}
+
+func localCommand(ctx context.Context, path string, args, env []string) *exec.Cmd {
+	// #nosec G204 -- The daemon validates trusted adapter invocations; Codex capability probes use a verified absolute executable and fixed read-only argv.
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = append([]string{}, env...)
+	return cmd
 }
 
 type EventKind string
