@@ -1,16 +1,18 @@
 ---
 name: shipit-qa
-description: Independently verify one Shipit-linked PR revision and report PASS, FINDINGS, or INCOMPLETE with reproducible evidence.
+description: Run a fresh repository QA baseline for an exact Shipit PR revision, or use that baseline as evidence in an explicitly requested independent review.
 ---
 
-# Review the recorded PR head
+# Run a repository baseline
 
-Capture the task and PR IDs, full head and base revisions, and applicable requirements. Use the released plan for an internal change. Review in an isolated checkout at the recorded head and preserve contributor code.
+Work in the assigned fresh checkout. Verify the recorded full PR head and keep tracked source, the Git index, HEAD, branch refs and worktree registration unchanged. Generated caches and test output may stay in the assigned checkout. Read the supplied requirements and record any missing context.
 
-For a contributor PR, derive intended behavior and post-deploy verification from the PR and linked context. Record the environment or service, check, and expected observation with their sources in the task's Shipit evidence as instructions for TAD. Record missing requirements and specific missing monitoring inputs for a user decision.
+Identify the full baseline from repository instructions, build and test definitions, and CI configuration at the assigned head. Inspect the repository's normal validation entrypoint and the checks it delegates. Include the full required baseline even when the diff is small. Prefer a documented aggregate command when its definition covers the required checks. Distinguish local commands from required CI jobs that need unavailable services, permissions or infrastructure. Cite the repository paths and line numbers that establish each command or omission. Record disagreements between sources and any part of the required baseline you cannot determine.
 
-Run a fresh repository baseline and check the acceptance criteria. Independently examine correctness and security. Add API, background, or UI checks where changed behavior calls for them. Assign UI scenario planning and execution separately. Use configured routing and record a material gap when an explicitly selected model is unavailable.
+Run each required local command in the foreground in the assigned checkout using the native command tool and the receipt format in the runtime prompt. Preserve actual failures, including subprocess errors and failed dependencies. Expose unavailable checks, blocked permissions, missing receipts and incomplete output as gaps. Reused Build logs and prose summaries provide context only. Do not repair failures, change configuration, publish results, approve a PR or run a deployment as part of the baseline.
 
-For each finding record the trigger, expected and observed behavior, impact, location at the tested revision, and reproducible evidence. Distinguish verified defects from hypotheses and record missing checks. Inspect actual required provider check states and recheck the head before reporting.
+# Use baseline evidence in a separate review
 
-Report FINDINGS for verified defects, INCOMPLETE for material verification gaps or stale evidence, and PASS only when required checks and reviews support the current head. Use Shipit JSON records for evidence and workflow outcomes. Leave failed or incomplete reviews for a user decision. Provider rules govern any approval.
+A baseline is one input to independent correctness and security review. Add API, background and UI checks where changed behavior calls for them. Keep UI scenario planning and execution separate. Capture exact requirements, head and base, provider check states and review scope. For each finding record the trigger, expected and observed behavior, impact, location and reproducible evidence. Keep hypotheses and gaps explicit.
+
+For contributor PR review, derive intended behavior and any post-deploy verification instructions from the PR and linked context. Record the environment or service, check and expected observation with their sources for TAD. Leave missing requirements and monitoring inputs for a user decision. A combined PASS requires all applicable evidence at the current head. Provider rules govern approval, and incomplete evidence or verified findings require a user decision.

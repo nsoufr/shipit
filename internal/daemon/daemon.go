@@ -114,6 +114,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	}()
 	var worker investigator
 	var buildWorker builder
+	var baselineWorker qaBaselineWorker
 	if cfg.ConfigFile != "" {
 		runner, err := NewRunner(resources)
 		if err != nil {
@@ -133,6 +134,10 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			}
 			return fmt.Errorf("reconcile daemon Build: %w", err)
 		}
+		baselineWorker = qaBaselineWorker{builder: buildWorker}
+		if err := baselineWorker.reconcile(ctx); err != nil && ctx.Err() == nil {
+			return fmt.Errorf("reconcile daemon QA baseline: %w", err)
+		}
 	}
 	if cfg.OnReady != nil {
 		if ctx.Err() != nil {
@@ -145,6 +150,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	if worker.runner != nil {
 		requests.Go(func() { worker.loop(ctx) })
 		requests.Go(func() { buildWorker.loop(ctx) })
+		requests.Go(func() { baselineWorker.loop(ctx) })
 	}
 	slots := make(chan struct{}, maxClients)
 	nativeSlots := make(chan struct{}, maxNativeClients)

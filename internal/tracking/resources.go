@@ -137,7 +137,7 @@ func (l *Local) GetRunResources(owner project.ID, id RunID) (RunResources, error
 		}
 		run, binding, err := readRun(view, owner, id)
 		if err == nil && run.State == RunLaunchIntended && bundle.State != ResourcesReady {
-			if !run.Build || requireRunResourceRemoval(view, run, binding.claim) != nil {
+			if !(run.Build || run.QABaseline) || requireRunResourceRemoval(view, run, binding.claim) != nil {
 				return store.ErrCorrupt
 			}
 		}
@@ -247,6 +247,12 @@ func requireRunResourceRemoval(db recordGetter, run Run, claim Reservation) erro
 		}
 	}
 
+	if run.QABaseline {
+		row, err := readQABaseline(db, run.ProjectID, run.ID)
+		if err != nil || row.Outcome != QABaselineSucceeded {
+			return errors.Join(ErrConflict, err)
+		}
+	}
 	return requireNativeResourceRemoval(db, run, execution)
 }
 

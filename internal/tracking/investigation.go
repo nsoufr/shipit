@@ -66,7 +66,7 @@ func (l *Local) BindInvestigation(claim Reservation, spec InvestigationSpec) (Ru
 	if !spec.valid(claim.ProjectID) {
 		return Run{}, ErrInvalid
 	}
-	return l.bindRun(claim.ProjectID, claim.ID, claim.Revision, &spec, nil)
+	return l.bindRun(claim.ProjectID, claim.ID, claim.Revision, &spec, nil, nil)
 }
 
 func investigationBinding(run Run, spec InvestigationSpec) ([]store.Condition, store.Change, store.NewEvent) {

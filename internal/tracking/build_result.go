@@ -201,7 +201,7 @@ func (l *Local) finishBuild(owner project.ID, id RunID, result BuildResult) erro
 			return err
 		}
 		if run.State == RunLaunchIntended && !execution.CapacityReleased {
-			return l.buildInbox(&observed, &changes, &events, run, InboxInterruptedRun, result.Evidence,
+			return l.managedRunInbox(&observed, &changes, &events, run, buildActor, InboxInterruptedRun, result.Evidence,
 				"Shipit cannot verify that this Build process stopped. Its capacity and workspace remain held.",
 				"Inspect the exact run and its process. A held claim prevents another launch.")
 		}
@@ -221,18 +221,8 @@ func (l *Local) finishBuild(owner project.ID, id RunID, result BuildResult) erro
 				return err
 			}
 		}
-		if run.State == RunPrepared && binding.claim.Revision == 1 {
-			head := binding.head
-			at, err := l.executionMutationTime()
-			if err != nil || head.Generation == math.MaxUint64 {
-				return errors.Join(ErrConflict, err)
-			}
-			head, claim := releaseReservation(head, binding.claim, laterTime(at, head.UpdatedAt), buildActor)
-			released, event, err := reservationWrite(head, claim, false)
-			if err != nil {
-				return err
-			}
-			changes, events = append(changes, released...), append(events, event)
+		if err := l.releasePreparedManagedRun(run, binding, buildActor, &changes, &events); err != nil {
+			return err
 		}
 		change, event, err := buildWrite(row)
 		if err == nil {
@@ -291,12 +281,12 @@ func (l *Local) buildWorkflowResult(db *eligibilityRecords, changes *[]store.Cha
 		result.Message += fmt.Sprintf(" The publication journal retained GitHub PR #%d under %s/%s.",
 			row.Publication.Receipt.Pull.Number, row.SCM.Repository.Owner, row.SCM.Repository.Name)
 	}
-	return l.buildInbox(db, changes, events, run, InboxIntegrationFailure, result.Evidence, result.Message,
+	return l.managedRunInbox(db, changes, events, run, buildActor, InboxIntegrationFailure, result.Evidence, result.Message,
 		"Review the exact Build run and evidence. Use an explicit Repair decision after resolving the cause, or return the task to shaping.")
 }
 
-func (l *Local) buildInbox(db recordGetter, changes *[]store.Change, events *[]store.NewEvent,
-	run Run, kind InboxKind, evidence []InboxArtifactRef, message, action string) error {
+func (l *Local) managedRunInbox(db recordGetter, changes *[]store.Change, events *[]store.NewEvent,
+	run Run, actor string, kind InboxKind, evidence []InboxArtifactRef, message, action string) error {
 	id := InboxID(run.ClaimID)
 	_, _, err := read(db, inboxNamespace(run.ProjectID), string(id), decodeInboxEntry)
 	if !errors.Is(err, ErrNotFound) {
@@ -309,9 +299,28 @@ func (l *Local) buildInbox(db recordGetter, changes *[]store.Change, events *[]s
 	entry := InboxEntry{
 		ID: id, ProjectID: run.ProjectID, Revision: 1, CreatedAt: at, UpdatedAt: at,
 		InboxDraft: InboxDraft{Kind: kind, TaskID: run.TaskID, Message: message, ActionHint: action, Artifacts: evidence,
-			Provenance: Provenance{Source: SourceUnknown, Author: buildActor, Reference: string(run.ID)}},
+			Provenance: Provenance{Source: SourceUnknown, Author: actor, Reference: string(run.ID)}},
 	}
 	change, event, err := inboxWrite(entry, "inbox.created")
 	*changes, *events = append(*changes, change), append(*events, event)
 	return err
+}
+
+func (l *Local) releasePreparedManagedRun(run Run, binding runClaimObservation, actor string,
+	changes *[]store.Change, events *[]store.NewEvent) error {
+	if run.State != RunPrepared || binding.claim.Revision != 1 {
+		return nil
+	}
+	head := binding.head
+	at, err := l.executionMutationTime()
+	if err != nil || head.Generation == math.MaxUint64 {
+		return errors.Join(ErrConflict, err)
+	}
+	head, claim := releaseReservation(head, binding.claim, laterTime(at, head.UpdatedAt), actor)
+	released, event, err := reservationWrite(head, claim, false)
+	if err != nil {
+		return err
+	}
+	*changes, *events = append(*changes, released...), append(*events, event)
+	return nil
 }

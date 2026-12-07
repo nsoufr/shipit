@@ -37,6 +37,12 @@ var investigationGuide string
 //go:embed bundle/shipit-delegate/SKILL.md
 var buildGuide string
 
+//go:embed bundle/shipit-qa/SKILL.md
+var qaGuide string
+
+// QAGuide returns the same procedure installed into the native harnesses.
+func QAGuide() string { return qaGuide }
+
 // BuildGuide returns the same guidance installed into the native harnesses.
 func BuildGuide() string { return buildGuide }
 

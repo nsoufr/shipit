@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/scm"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -37,11 +38,14 @@ type buildGit struct {
 }
 
 func openBuildGit(ctx context.Context, dataDir string, transport BuildTransport, row tracking.BuildSpec, token string) (buildGit, error) {
+	return openOwnedRemoteGit(ctx, dataDir, transport, row.Repository.CommonDir, row.SCM.Repository, token)
+}
+
+func openOwnedRemoteGit(ctx context.Context, dataDir string, transport BuildTransport, commonDir string, repo scm.Repository, token string) (buildGit, error) {
 	dir, err := os.MkdirTemp(dataDir, "build-git-")
 	if err != nil {
 		return buildGit{}, errBuildGit
 	}
-	repo := row.SCM.Repository
 	git := buildGit{dir: dir, token: token, remote: "https://github.com/" + repo.Owner + "/" + repo.Name + ".git"}
 	if transport.BareRepository != "" {
 		git.local, git.remote = true, transport.BareRepository
@@ -50,7 +54,7 @@ func openBuildGit(ctx context.Context, dataDir string, transport BuildTransport,
 		git.close()
 		return buildGit{}, err
 	}
-	git.objects = filepath.Join(row.Repository.CommonDir, "objects")
+	git.objects = filepath.Join(commonDir, "objects")
 	if err := ownedDirectory(git.objects, false, false); err != nil {
 		git.close()
 		return buildGit{}, errBuildGit

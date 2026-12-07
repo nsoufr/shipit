@@ -3,6 +3,7 @@ package tracking
 import (
 	json "encoding/json/v2"
 	"errors"
+	"strings"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
@@ -43,6 +44,18 @@ func (l *Local) ConfirmBuildPrerequisite(owner project.ID, reason string) error 
 	return l.observePrerequisite(owner, buildActor, "build/"+reason, nil)
 }
 
+func (l *Local) NoticeQABaselinePrerequisite(owner project.ID, task TaskID, reason, message, action string) error {
+	reason = "qa/" + string(task) + "/" + reason
+	return l.observePrerequisite(owner, qaBaselineActor, reason, &InboxDraft{
+		Kind: InboxIntegrationFailure, TaskID: task, Message: message, ActionHint: action,
+		Provenance: Provenance{Source: SourceUnknown, Author: qaBaselineActor, Reference: reason},
+	})
+}
+
+func (l *Local) ConfirmQABaselinePrerequisite(owner project.ID, task TaskID, reason string) error {
+	return l.observePrerequisite(owner, qaBaselineActor, "qa/"+string(task)+"/"+reason, nil)
+}
+
 func (l *Local) observePrerequisite(owner project.ID, actor, reason string, outage *InboxDraft) error {
 	key := string(owner) + "/" + reason
 	var observed eligibilityRecords
@@ -58,7 +71,7 @@ func (l *Local) observePrerequisite(owner project.ID, actor, reason string, outa
 			return store.ErrCorrupt
 		}
 		entry, _, err = read(&observed, inboxNamespace(owner), string(state.InboxID), decodeInboxEntry)
-		if err != nil || entry.Kind != InboxIntegrationFailure || entry.TaskID != "" ||
+		if err != nil || entry.Kind != InboxIntegrationFailure || entry.TaskID != prerequisiteTask(reason) ||
 			entry.Provenance != (Provenance{Source: SourceUnknown, Author: actor, Reference: reason}) {
 			return store.ErrCorrupt
 		}
@@ -101,4 +114,13 @@ func (l *Local) observePrerequisite(owner project.ID, actor, reason string, outa
 		return ErrConflict
 	}
 	return err
+}
+
+func prerequisiteTask(reason string) TaskID {
+	rest, qa := strings.CutPrefix(reason, "qa/")
+	if !qa {
+		return ""
+	}
+	task, _, _ := strings.Cut(rest, "/")
+	return TaskID(task)
 }

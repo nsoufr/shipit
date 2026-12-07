@@ -197,6 +197,13 @@ func validateRunPurpose(db recordGetter, run Run) error {
 		!run.Build && !errors.Is(err, ErrNotFound) {
 		return store.ErrCorrupt
 	}
+	qa, err := readQABaseline(db, run.ProjectID, run.ID)
+	if run.QABaseline && (err != nil || run.Phase != PhaseQA || qa.TaskID != run.TaskID ||
+		qa.Subject.revision() != run.PR || qa.Plan != run.Plan || qa.DecisionVersion != run.DecisionVersion ||
+		run.HarnessAdapter != "" && run.HarnessAdapter != qa.adapter()) ||
+		!run.QABaseline && !errors.Is(err, ErrNotFound) {
+		return store.ErrCorrupt
+	}
 	return nil
 }
 

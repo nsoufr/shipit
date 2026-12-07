@@ -204,7 +204,7 @@ func buildPrior(db recordGetter, task Task, binding config.BuildSCM) (BuildPull,
 }
 
 func (l *Local) BindBuild(claim Reservation, spec BuildSpec) (Run, error) {
-	return l.bindRun(claim.ProjectID, claim.ID, claim.Revision, nil, &spec)
+	return l.bindRun(claim.ProjectID, claim.ID, claim.Revision, nil, &spec, nil)
 }
 
 func bindBuild(db *eligibilityRecords, run Run, task Task, spec BuildSpec) ([]store.Change, store.NewEvent, error) {

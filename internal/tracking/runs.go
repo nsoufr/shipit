@@ -47,6 +47,7 @@ type Run struct {
 	CreatedAt              time.Time   `json:"created_at"`
 	LaunchIntentAt         time.Time   `json:"launch_intent_at,omitzero"`
 	HarnessAdapter         string      `json:"harness_adapter,omitempty"`
+	QABaseline             bool        `json:"qa_baseline,omitempty"`
 	Build                  bool        `json:"build,omitempty"`
 	Investigation          bool        `json:"investigation,omitempty"`
 	LastInvestigationRetry RunID       `json:"last_investigation_retry,omitempty"`
@@ -59,10 +60,10 @@ type Run struct {
 // A concurrent publication conflict must be handled by the caller. Binding
 // allocates no capacity and grants no launch authority.
 func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run, error) {
-	return l.bindRun(owner, id, claimRevision, nil, nil)
+	return l.bindRun(owner, id, claimRevision, nil, nil, nil)
 }
 
-func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, investigation *InvestigationSpec, build *BuildSpec) (Run, error) {
+func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, investigation *InvestigationSpec, build *BuildSpec, qa *QABaselineSpec) (Run, error) {
 	if !owner.Valid() || !id.Valid() || claimRevision == 0 {
 		return Run{}, ErrInvalid
 	}
@@ -73,8 +74,8 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 	var run Run
 	var binding runClaimObservation
 	var observed eligibilityRecords
-	var buildChanges []store.Change
-	var buildEvent store.NewEvent
+	var purposeChanges []store.Change
+	var purposeEvent store.NewEvent
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		observed.view = view
 		var err error
@@ -83,12 +84,18 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 			return err
 		}
 		if run.ID != "" {
-			if run.Investigation != (investigation != nil) || run.Build != (build != nil) {
+			if run.Investigation != (investigation != nil) || run.Build != (build != nil) || run.QABaseline != (qa != nil) {
 				return ErrConflict
 			}
 			if investigation != nil {
 				row, err := readInvestigation(&observed, owner, run.ID)
 				if err != nil || row.InvestigationSpec != *investigation {
+					return errors.Join(ErrConflict, err)
+				}
+			}
+			if qa != nil {
+				row, err := readQABaseline(&observed, owner, run.ID)
+				if err != nil || row.QABaselineSpec != *qa {
 					return errors.Join(ErrConflict, err)
 				}
 			}
@@ -106,7 +113,11 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 		_, _, err = readEligibilitySubjects(&observed, binding.task, binding.claim)
 		if err == nil && build != nil {
 			selected := Run{ID: runID, ProjectID: owner, TaskID: binding.task.ID}
-			buildChanges, buildEvent, err = bindBuild(&observed, selected, binding.task, *build)
+			purposeChanges, purposeEvent, err = bindBuild(&observed, selected, binding.task, *build)
+		}
+		if err == nil && qa != nil {
+			selected := Run{ID: runID, ProjectID: owner, TaskID: binding.task.ID}
+			purposeChanges, purposeEvent, err = bindQABaseline(&observed, selected, binding.task, *qa)
 		}
 		return err
 	})
@@ -129,6 +140,7 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 		Revision: 1, State: RunPrepared, CreatedAt: at,
 		Investigation:          investigation != nil,
 		Build:                  build != nil,
+		QABaseline:             qa != nil,
 		LastInvestigationRetry: task.LastInvestigationRetry,
 	}
 	index := store.Change{Namespace: runBindingNamespace(owner), Key: string(id), Value: []byte(run.ID)}
@@ -142,8 +154,8 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 		observed.conditions = append(observed.conditions, conditions...)
 		changes, events = append(changes, change), append(events, event)
 	}
-	if build != nil {
-		changes, events = append(changes, buildChanges...), append(events, buildEvent)
+	if build != nil || qa != nil {
+		changes, events = append(changes, purposeChanges...), append(events, purposeEvent)
 	}
 	return l.publishRun(run, observed.conditions, changes, nil, events...)
 }
@@ -165,6 +177,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	var task Task
 	var investigation Investigation
 	var build Build
+	var qa QABaseline
 	var controlTime time.Time
 	var observed eligibilityRecords
 	err := l.db.ReadRecords(func(view store.RecordView) error {
@@ -222,6 +235,16 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 				return errors.Join(ErrConflict, err)
 			}
 		}
+		if run.QABaseline {
+			qa, err = readQABaseline(&observed, owner, id)
+			if err != nil || resources.CommonDir != qa.Repository.CommonDir || resources.Commit != qa.Subject.Head.SHA {
+				return errors.Join(ErrConflict, err)
+			}
+			held, err := readNativeSession(&observed, owner, binding.task.ID)
+			if err != nil || held != nil && held.Held() {
+				return errors.Join(ErrConflict, err)
+			}
+		}
 		task = binding.task
 		controlTime = binding.control.UpdatedAt
 		return nil
@@ -250,6 +273,16 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 			return Run{}, false, ErrConflict
 		}
 		change, event, err := l.buildTaskWrite(task, []WorkflowStep{StartBuild}, task.PR)
+		if err != nil {
+			return Run{}, false, err
+		}
+		changes, events = append(changes, change), append(events, event...)
+	}
+	if run.QABaseline {
+		if launch == nil || qa.adapter() != launch.adapter || qa.Outcome != "" {
+			return Run{}, false, ErrConflict
+		}
+		change, event, err := l.buildTaskWrite(task, []WorkflowStep{StartQA}, task.PR)
 		if err != nil {
 			return Run{}, false, err
 		}

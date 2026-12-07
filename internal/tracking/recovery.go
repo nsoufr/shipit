@@ -129,8 +129,8 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		if _, _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
 			return inboxReferenceError(err)
 		}
-		if run.Build && run.State == RunLaunchIntended {
-			// The Build ledger retains exact process and publication evidence.
+		if (run.Build || run.QABaseline) && run.State == RunLaunchIntended {
+			// The managed stage retains its exact process and evidence.
 			// Only its dedicated recovery path may report this interruption.
 			return nil
 		}
@@ -147,7 +147,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		}
 		return nil
 	})
-	if err != nil || stored.ClaimID != "" || run.Build && run.State == RunLaunchIntended {
+	if err != nil || stored.ClaimID != "" || (run.Build || run.QABaseline) && run.State == RunLaunchIntended {
 		return head, err
 	}
 

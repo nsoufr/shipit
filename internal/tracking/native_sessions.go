@@ -120,7 +120,8 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 			return err
 		}
 		status.Last = last
-		return eachNativeAttempt(view, owner, id, func(run RunID) (bool, error) {
+		return eachNativeAttempt(view, owner, id, func(row HarnessExecution) (bool, error) {
+			run := row.RunID
 			_, _, err := selectableNativeTarget(view, owner, id, run)
 			if skippableNativeTarget(err) {
 				return false, nil
@@ -166,6 +167,10 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	if last != nil && last.Held() {
 		return nativeSelection{}, ErrNativeBusy
 	}
+	baseline, err := readLatestQABaseline(records, owner, task)
+	if err != nil || baseline.RunID != "" && baseline.Outcome == "" {
+		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
+	}
 	selected := nativeSelection{last: last}
 	if run != "" {
 		selected.target, selected.bundle, err = selectableNativeTarget(records, owner, task, run)
@@ -177,8 +182,8 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 		return nativeSelection{}, err
 	}
 	unavailable := ErrNativeMissing
-	err = eachNativeAttempt(records.view, owner, task, func(id RunID) (bool, error) {
-		candidate, workspace, err := selectableNativeTarget(records, owner, task, id)
+	err = eachNativeAttempt(records.view, owner, task, func(row HarnessExecution) (bool, error) {
+		candidate, workspace, err := selectableNativeTarget(records, owner, task, row.RunID)
 		if skippableNativeTarget(err) {
 			if !errors.Is(err, ErrNativeMissing) {
 				unavailable = err
@@ -205,7 +210,7 @@ func skippableNativeTarget(err error) bool {
 		errors.Is(err, ErrNativeInvalid) || errors.Is(err, ErrNativeWorkspace)
 }
 
-func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, visit func(RunID) (bool, error)) error {
+func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, visit func(HarnessExecution) (bool, error)) error {
 	const pageSize = 64
 	var after string
 	for {
@@ -219,7 +224,7 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 				return err
 			}
 			if row.TaskID == task {
-				done, err := visit(row.RunID)
+				done, err := visit(row)
 				if done || err != nil {
 					return err
 				}
@@ -230,6 +235,26 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 		}
 		after = rows[len(rows)-1].Key
 	}
+}
+
+// CheckFreshQASession rejects a continuation already reported by another run of this task.
+func (l *Local) CheckFreshQASession(run Run, continuation string) error {
+	session := harness.NativeSessionID(continuation)
+	if session == "" {
+		return ErrNativeInvalid
+	}
+	return l.db.ReadRecords(func(view store.RecordView) error {
+		return eachNativeAttempt(view, run.ProjectID, run.TaskID, func(row HarnessExecution) (bool, error) {
+			if row.RunID == run.ID {
+				return false, nil
+			}
+			if row.Adapter == run.HarnessAdapter && row.Completion != nil && row.Completion.Result != nil &&
+				harness.NativeSessionID(row.Completion.Result.Continuation.SessionID) == session {
+				return false, ErrNativeBusy
+			}
+			return false, nil
+		})
+	})
 }
 
 func selectableNativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
@@ -274,6 +299,12 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID, requ
 	} else if requirePublication && run.Build {
 		build, err := readBuild(db, owner, id)
 		if err != nil || build.Outcome == "" {
+			return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
+		}
+	}
+	if requirePublication && run.QABaseline {
+		baseline, err := readQABaseline(db, owner, id)
+		if err != nil || baseline.Outcome == "" {
 			return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
 		}
 	}

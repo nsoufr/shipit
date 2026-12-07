@@ -59,6 +59,7 @@ const (
 	ReportQAFindings         WorkflowStep = "qa_findings"
 	ReportQAIncomplete       WorkflowStep = "qa_incomplete"
 	ReportQAPass             WorkflowStep = "qa_passed"
+	failQABaseline           WorkflowStep = "qa_baseline_failed"
 	failQueuedInvestigation  WorkflowStep = "queued_investigation_failed"
 	failRunningInvestigation WorkflowStep = "running_investigation_failed"
 )
@@ -94,6 +95,7 @@ var workflowSteps = map[WorkflowStep]struct{ from, to workflowPosition }{
 	ReportQAFindings:         {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
 	ReportQAIncomplete:       {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
 	ReportQAPass:             {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseShip, StatusWaitingForUser}},
+	failQABaseline:           {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
 	failQueuedInvestigation:  {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusFailed}},
 	failRunningInvestigation: {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusFailed}},
 }
@@ -105,7 +107,7 @@ func (s WorkflowStep) Destination() (Phase, Status, bool) {
 }
 
 func (s WorkflowStep) reportable() bool {
-	return s != failQueuedInvestigation && s != failRunningInvestigation
+	return s != failQueuedInvestigation && s != failRunningInvestigation && s != failQABaseline
 }
 
 func (s WorkflowStep) reportsBuildResult() bool {
@@ -187,6 +189,21 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 			}
 			graphConditions = append(graphConditions, currentGraph...)
 		}
+	}
+	if task.Phase == PhaseQA {
+		var observed eligibilityRecords
+		err := l.db.ReadRecords(func(view store.RecordView) error {
+			observed.view = view
+			baseline, err := readLatestQABaseline(&observed, owner, taskID)
+			if baseline.blocks(task) {
+				return ErrConflict
+			}
+			return err
+		})
+		if err != nil {
+			return Task{}, err
+		}
+		graphConditions = append(graphConditions, observed.conditions...)
 	}
 	conditions, err := l.planConditions(task, task.Plan)
 	if err != nil {

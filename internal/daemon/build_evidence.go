@@ -81,10 +81,13 @@ func (w builder) readBuildArtifact(ctx context.Context, task tracking.Task, owne
 	if err != nil {
 		return "", err
 	}
-	defer content.Close()
+	return boundedArtifactText(content, max)
+}
+
+func boundedArtifactText(content io.ReadCloser, max int64) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(content, max+1))
-	if err != nil || int64(len(data)) > max {
-		return "", errBuildEvidence
+	if err := errors.Join(err, content.Close()); err != nil || int64(len(data)) > max {
+		return "", errors.Join(errBuildEvidence, err)
 	}
 	return string(data), nil
 }
