@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 
@@ -48,6 +51,8 @@ func (r *Runner) Execute(ctx context.Context, owner project.ID, id tracking.RunI
 	}
 	m := r.resources
 	var process *harnessProcess
+	var pipes harnessPipes
+	defer pipes.close()
 	var run tracking.Run
 	var grant tracking.HarnessLaunch
 	var started bool
@@ -63,16 +68,16 @@ func (r *Runner) Execute(ctx context.Context, owner project.ID, id tracking.RunI
 			if _, err := m.prepareWorkspace(ctx, w); err != nil {
 				return w.owned, err
 			}
-			if err := errors.Join(w.pinned(bundle.Worktree), ctx.Err()); err != nil {
+			if err := errors.Join(w.pinned(bundle.Worktree), pipes.open(), ctx.Err()); err != nil {
 				return w.owned, err
 			}
-			process = newHarnessProcess(ctx, w.owned.Worktree, invocation)
+			process = newHarnessProcess(ctx, w.owned.Worktree, invocation, &pipes)
 			var err error
 			run, grant, err = m.local.RecordHarnessLaunch(owner, id, revision, bundle.Revision, invocation.Adapter, proofs)
 			if err != nil {
 				return w.owned, err
 			}
-			started = process.cmd.Start() == nil
+			started = process.start()
 			return w.owned, nil
 		})
 	})
@@ -93,18 +98,17 @@ type harnessProcess struct {
 	cmd         *exec.Cmd
 	cancel      context.CancelFunc
 	interrupted error
-	stdout      harnessCapture
-	stderr      harnessCapture
+	pipes       *harnessPipes
 }
 
-func newHarnessProcess(parent context.Context, dir string, invocation harness.Invocation) *harnessProcess {
+func newHarnessProcess(parent context.Context, dir string, invocation harness.Invocation, pipes *harnessPipes) *harnessProcess {
 	ctx, cancel := context.WithTimeout(parent, invocation.Timeout)
 	// #nosec G204 -- This single launch site accepts only a trusted local adapter's validated absolute executable and literal argv.
 	cmd := exec.CommandContext(ctx, invocation.Executable, invocation.Args...)
-	process := &harnessProcess{cmd: cmd, cancel: cancel}
+	process := &harnessProcess{cmd: cmd, cancel: cancel, pipes: pipes}
 	cmd.Dir = dir
 	cmd.Env = append([]string{}, invocation.Env...)
-	cmd.Stdout, cmd.Stderr = &process.stdout, &process.stderr
+	cmd.Stdout, cmd.Stderr = pipes.stdout.writer, pipes.stderr.writer
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = harnessPipeWait
 	cmd.Cancel = func() error {
@@ -119,6 +123,56 @@ func newHarnessProcess(parent context.Context, dir string, invocation harness.In
 	return process
 }
 
+func (p *harnessProcess) start() bool {
+	err := p.cmd.Start()
+	// Only inherited writers should be able to keep a stream open after Start.
+	p.pipes.stdout.writer.Close()
+	p.pipes.stderr.writer.Close()
+	return err == nil
+}
+
+func (p *harnessProcess) wait() (harnessCapture, harnessCapture, error) {
+	stdout := captureHarnessOutput(p.pipes.stdout.reader)
+	stderr := captureHarnessOutput(p.pipes.stderr.reader)
+	err := p.cmd.Wait()
+	// A retained writer can outlive the direct child. Give both readers the
+	// same budget to reach EOF, then unblock any reads still in progress.
+	drain := time.AfterFunc(harnessPipeWait, func() {
+		p.pipes.stdout.reader.Close()
+		p.pipes.stderr.reader.Close()
+	})
+	defer drain.Stop()
+	return <-stdout, <-stderr, err
+}
+
+type harnessPipe struct {
+	reader, writer *os.File
+}
+
+type harnessPipes struct {
+	stdout, stderr harnessPipe
+}
+
+func (p *harnessPipes) open() error {
+	for _, pipe := range []*harnessPipe{&p.stdout, &p.stderr} {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		pipe.reader, pipe.writer = reader, writer
+	}
+	return nil
+}
+
+func (p *harnessPipes) close() {
+	for _, pipe := range []*harnessPipe{&p.stdout, &p.stderr} {
+		if pipe.reader != nil {
+			pipe.reader.Close()
+			pipe.writer.Close()
+		}
+	}
+}
+
 type harnessCapture struct {
 	data      []byte
 	truncated bool
@@ -131,8 +185,21 @@ func (c *harnessCapture) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+func captureHarnessOutput(reader *os.File) <-chan harnessCapture {
+	done := make(chan harnessCapture, 1)
+	go func() {
+		var capture harnessCapture
+		// io.Copy succeeds at EOF. A forced close or other read error leaves
+		// this stream incomplete, independently of the child's exit status.
+		_, err := io.Copy(&capture, reader)
+		capture.truncated = capture.truncated || err != nil
+		done <- capture
+	}()
+	return done
+}
+
 func (r *Runner) wait(run tracking.Run, process *harnessProcess, invocation harness.Invocation) tracking.HarnessCompletion {
-	waitErr := process.cmd.Wait()
+	stdout, stderr, waitErr := process.wait()
 	state := process.cmd.ProcessState
 	// Wait establishes the direct child's termination. During this same
 	// execution, ESRCH for its original private group also establishes that
@@ -144,24 +211,22 @@ func (r *Runner) wait(run tracking.Run, process *harnessProcess, invocation harn
 		code := state.ExitCode()
 		completion.ExitCode = &code
 	}
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
-		process.stdout.truncated, process.stderr.truncated = true, true
-	}
-	observations, result, invalid := harnessObservations(process.stdout.data, invocation.Decode)
-	if process.stdout.truncated {
+	observations, result, invalid := harnessObservations(stdout.data, invocation.Decode)
+	if stdout.truncated {
 		result, invalid = nil, true
 	}
 	if result != nil {
-		_, sessionSensitive := harness.Scrub([]byte(result.Continuation.SessionID), invocation.SensitiveValues)
-		_, contextSensitive := harness.Scrub([]byte(result.Continuation.Context), invocation.SensitiveValues)
-		if sessionSensitive || contextSensitive {
-			result.Continuation = harness.Continuation{}
+		for _, value := range invocation.SensitiveValues {
+			if strings.Contains(result.Continuation.SessionID, value) || strings.Contains(result.Continuation.Context, value) {
+				result.Continuation = harness.Continuation{}
+				break
+			}
 		}
 	}
 	completion.Observations, completion.Result = observations, result
 	completion.Outcome = harnessOutcome(confirmed, process.interrupted, waitErr, completion, invalid)
-	completion.Stdout = r.recordOutput(run, "Harness stdout", process.stdout, invocation.SensitiveValues)
-	completion.Stderr = r.recordOutput(run, "Harness stderr", process.stderr, invocation.SensitiveValues)
+	completion.Stdout = r.recordOutput(run, "Harness stdout", stdout, invocation.SensitiveValues)
+	completion.Stderr = r.recordOutput(run, "Harness stderr", stderr, invocation.SensitiveValues)
 	return completion
 }
 

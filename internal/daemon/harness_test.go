@@ -152,12 +152,18 @@ func TestHarnessFixtureProcess(t *testing.T) {
 		fmt.Fprint(os.Stderr, args[1])
 	case "pass-pipe":
 		fmt.Fprint(os.Stdout, harnessFixtureOutput)
+		fmt.Fprint(os.Stderr, "synthetic diagnostic\n")
+		fd, err := strconv.Atoi(args[2])
+		resourceOK(t, err)
+		status, err := strconv.Atoi(args[3])
+		resourceOK(t, err)
 		socket := &net.UnixAddr{Name: args[1], Net: "unix"}
 		conn, err := net.DialUnix("unix", nil, socket)
 		resourceOK(t, err)
-		_, _, err = conn.WriteMsgUnix([]byte{1}, unix.UnixRights(1), nil)
+		_, _, err = conn.WriteMsgUnix([]byte{1}, unix.UnixRights(fd), nil)
 		resourceOK(t, err)
 		resourceOK(t, conn.Close())
+		os.Exit(status)
 	case "wait":
 		fmt.Fprint(os.Stdout, args[1])
 		fmt.Fprint(os.Stderr, args[2])
@@ -451,6 +457,23 @@ func TestHarnessUncertainGroupOrUnrecordedStopSurvivesRecovery(t *testing.T) {
 }
 
 func TestHarnessDrainsInheritedOutputForBoundedTime(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		fd, status int
+		outcome    tracking.HarnessOutcome
+	}{
+		{"held stdout", 1, 0, tracking.HarnessInvalidOutput},
+		{"held stderr", 2, 0, tracking.HarnessSucceeded},
+		{"held stdout with failed exit", 1, 7, tracking.HarnessExitFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testHarnessHeldPipe(t, tc.fd, tc.status, tc.outcome)
+		})
+	}
+}
+
+func testHarnessHeldPipe(t *testing.T, fd, status int, outcome tracking.HarnessOutcome) {
+	t.Helper()
 	f := newResourceFixture(t)
 	run := f.run(t, "pipes outlive process")
 	_, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, nil)
@@ -465,7 +488,7 @@ func TestHarnessDrainsInheritedOutputForBoundedTime(t *testing.T) {
 	resourceOK(t, err)
 	defer listener.Close()
 	resourceOK(t, listener.SetDeadline(time.Now().Add(5*time.Second)))
-	invocation := harnessFixtureInvocation(t, "pass-pipe", path)
+	invocation := harnessFixtureInvocation(t, "pass-pipe", path, strconv.Itoa(fd), strconv.Itoa(status))
 	type response struct {
 		row tracking.HarnessExecution
 		err error
@@ -484,6 +507,9 @@ func TestHarnessDrainsInheritedOutputForBoundedTime(t *testing.T) {
 	resourceOK(t, err)
 	headers, err := unix.ParseSocketControlMessage(control[:n])
 	resourceOK(t, err)
+	if len(headers) != 1 {
+		t.Fatalf("unexpected descriptor message: %v", headers)
+	}
 	fds, err := unix.ParseUnixRights(&headers[0])
 	resourceOK(t, err)
 	if len(fds) != 1 {
@@ -494,12 +520,91 @@ func TestHarnessDrainsInheritedOutputForBoundedTime(t *testing.T) {
 	case got := <-done:
 		resourceOK(t, got.err)
 		c := got.row.Completion
-		if c == nil || c.Outcome != tracking.HarnessInvalidOutput || !c.Stdout.Truncated || c.Result != nil || !got.row.CapacityReleased {
-			t.Fatalf("pipe-held output was represented as complete: %+v", c)
+		if c == nil || c.ExitCode == nil || *c.ExitCode != status || !got.row.CapacityReleased {
+			t.Fatalf("drain affected process proof: %+v", c)
+		}
+		_, err := f.local.Reservations(f.settings).ActiveForTask(f.owner, run.TaskID)
+		resourceError(t, err, tracking.ErrNotFound)
+		if c.Outcome != outcome || c.Stdout.Truncated != (fd == 1) || c.Stderr.Truncated != (fd == 2) || (c.Result != nil) != (fd == 2) {
+			t.Errorf("held fd %d: %+v, want outcome %s and only held stream truncated", fd, c, outcome)
+		}
+		artifacts, err := tracking.OpenArtifacts(f.local, f.data)
+		resourceOK(t, err)
+		if readHarnessArtifact(t, artifacts, run, c.Stdout.Artifact) != harnessFixtureOutput ||
+			readHarnessArtifact(t, artifacts, run, c.Stderr.Artifact) != "synthetic diagnostic\n" {
+			t.Fatal("drain lost an available output prefix")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("runner did not time-bound pipe draining")
 	}
+}
+
+func TestHarnessPersistsCompletePublicContinuation(t *testing.T) {
+	f := newResourceFixture(t)
+	run := f.run(t, "public continuation with matching suffix")
+	_, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, nil)
+	resourceOK(t, err)
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	invocation := harnessFixtureInvocation(t, "emit", harnessFixtureOutput, "", "0")
+	invocation.SensitiveValues = []string{"never-printed-placeholder", "contextual-fixture-placeholder"}
+	_, err = runner.Execute(t.Context(), f.owner, run.ID, run.Revision, invocation, nil)
+	resourceOK(t, err)
+	f.reopen(t)
+	runner, err = NewRunner(f.resources)
+	resourceOK(t, err)
+	stored, err := runner.Get(f.owner, run.ID)
+	resourceOK(t, err)
+	want := harness.Continuation{SessionID: "fixture/session", Context: "opaque fixture context"}
+	c := stored.Completion
+	if c == nil || c.Outcome != tracking.HarnessSucceeded || c.Stdout.Redacted || c.Result == nil || c.Result.Continuation != want {
+		t.Fatalf("complete public continuation did not survive reopen: %+v, want %+v", c, want)
+	}
+}
+
+func TestHarnessClosesPartiallyOpenedPipes(t *testing.T) {
+	// Exhaust descriptors only in this test process, with two slots for the
+	// first pipe. The second allocation must fail without leaking either end.
+	var original unix.Rlimit
+	resourceOK(t, unix.Getrlimit(unix.RLIMIT_NOFILE, &original))
+	limit := original
+	limit.Cur = min(limit.Cur, 64)
+	resourceOK(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &limit))
+	defer func() { resourceOK(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &original)) }()
+
+	var held []*os.File
+	defer func() {
+		for _, file := range held {
+			file.Close()
+		}
+	}()
+	for {
+		file, err := os.Open(os.DevNull)
+		if err != nil {
+			resourceError(t, err, unix.EMFILE)
+			break
+		}
+		held = append(held, file)
+	}
+	if len(held) < 2 {
+		t.Fatal("descriptor limit left fewer than two slots for setup")
+	}
+	for _, file := range held[len(held)-2:] {
+		resourceOK(t, file.Close())
+	}
+	held = held[:len(held)-2]
+
+	var pipes harnessPipes
+	defer pipes.close()
+	resourceError(t, pipes.open(), unix.EMFILE)
+	if pipes.stdout.reader == nil || pipes.stdout.writer == nil || pipes.stderr.reader != nil {
+		t.Fatal("expected only stdout to be set up")
+	}
+	pipes.close()
+	read, write, err := os.Pipe()
+	resourceOK(t, err)
+	resourceOK(t, read.Close())
+	resourceOK(t, write.Close())
 }
 
 func TestHarnessPreservesProcessEvidenceWhenOutputAndCleanupFail(t *testing.T) {
