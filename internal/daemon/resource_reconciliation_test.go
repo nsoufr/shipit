@@ -202,7 +202,7 @@ func TestWorkspacePreservesDirtyAndAmbiguousPaths(t *testing.T) {
 }
 
 func TestWorkspaceNeverAdoptsForeignPaths(t *testing.T) {
-	for _, kind := range []string{"directory", "symlink", "foreign registration", "different lock", "replaced worktree", "missing worktree", "missing marker"} {
+	for _, kind := range []string{"directory", "symlink", "unrelated symlink", "foreign registration", "different lock", "replaced worktree", "missing worktree", "missing marker"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newResourceFixture(t)
 			run := f.run(t, kind)
@@ -211,9 +211,13 @@ func TestWorkspaceNeverAdoptsForeignPaths(t *testing.T) {
 			switch kind {
 			case "directory":
 				resourceOK(t, os.MkdirAll(target, 0700))
-			case "symlink":
+			case "symlink", "unrelated symlink":
+				linkTarget := f.repo
+				if kind == "unrelated symlink" {
+					linkTarget = t.TempDir()
+				}
 				resourceOK(t, os.MkdirAll(filepath.Dir(target), 0700))
-				resourceOK(t, os.Symlink(f.repo, target))
+				resourceOK(t, os.Symlink(linkTarget, target))
 			case "foreign registration", "different lock":
 				resourceOK(t, w.checkRoot(true))
 				args := []string{"worktree", "add", "--detach"}
