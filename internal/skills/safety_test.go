@@ -115,6 +115,8 @@ func TestLegacyAndAliasedNamesPreserveEvidence(t *testing.T) {
 	writeFile(t, filepath.Join(codex.LegacyDir, ".ordinary-file"), []byte("hidden file"), 0600)
 	command := filepath.Join(claude.LegacyDir, "shipit-shape.md")
 	writeFile(t, command, []byte("existing private shaping command"), 0600)
+	namespaced := filepath.Join(claude.LegacyDir, "team", "shipit-qa.md")
+	writeFile(t, namespaced, []byte("existing team QA command"), 0600)
 	support := filepath.Join(claude.SkillsDir, "unrelated", "references", "shipit-delegate", skillFile)
 	writeFile(t, support, []byte("support file in a Claude skill"), 0600)
 
@@ -137,6 +139,9 @@ func TestLegacyAndAliasedNamesPreserveEvidence(t *testing.T) {
 	if string(readFile(t, command)) != "existing private shaping command" {
 		t.Fatal("changed legacy command")
 	}
+	if string(readFile(t, namespaced)) != "existing team QA command" {
+		t.Fatal("changed namespaced command")
+	}
 }
 
 func TestUnreadableNamespacesFailClosedAndPreserveOtherTargets(t *testing.T) {
@@ -151,7 +156,7 @@ func TestUnreadableNamespacesFailClosedAndPreserveOtherTargets(t *testing.T) {
 				requireOK(t, os.Symlink(t.TempDir(), filepath.Join(codex.LegacyDir, "unknown")))
 			case "unreadable nested skill":
 				big := filepath.Join(codex.LegacyDir, "unknown", skillFile)
-				writeFile(t, big, bytes.Repeat([]byte("x"), maxInstalled+1), 0600)
+				writeFile(t, big, bytes.Repeat([]byte("x"), maxPersonalSkillBytes+1), 0600)
 			case "unsafe personal directory":
 				requireOK(t, os.Chmod(codex.SkillsDir, 0777))
 			case "legacy read failure":
@@ -167,7 +172,7 @@ func TestUnreadableNamespacesFailClosedAndPreserveOtherTargets(t *testing.T) {
 				requireOK(t, os.Symlink(other, filepath.Join(codex.LegacyDir, "shipit-qa")))
 			case "unreadable linked file":
 				target := filepath.Join(t.TempDir(), "large")
-				writeFile(t, target, bytes.Repeat([]byte("x"), maxInstalled+1), 0600)
+				writeFile(t, target, bytes.Repeat([]byte("x"), maxPersonalSkillBytes+1), 0600)
 				dir := filepath.Join(codex.SkillsDir, "shipit-qa")
 				requireOK(t, os.MkdirAll(dir, 0700))
 				requireOK(t, os.Symlink(target, filepath.Join(dir, skillFile)))
@@ -301,6 +306,56 @@ func TestOversizedDestinationIsAnIndividualConflict(t *testing.T) {
 		skills["shipit-tad"].Status != Installed || string(readFile(t, foreign)) != "owned path" ||
 		!bytes.Equal(readFile(t, target), large) {
 		t.Fatalf("unsafe exact destination blocked or was overwritten: %+v", got)
+	}
+}
+
+func TestCodexIdentityBeyondInspectionLimitBlocksAmbiguousInstall(t *testing.T) {
+	opts := skillOptions(t)
+	opts.Targets = []Target{Codex}
+	root := opts.Overrides[Codex].SkillsDir
+	path := filepath.Join(root, "shipit-qa", skillFile)
+	data := []byte("---\n#" + strings.Repeat("x", 192<<10) +
+		"\nname: shipit-tad\ndescription: Personal verification\n---\nMy instructions.\n")
+	writeFile(t, path, data, 0600)
+
+	got, err := Install(t.Context(), opts)
+	requireOK(t, err)
+	if got[0].Status != Incomplete || !strings.Contains(got[0].Error, path) ||
+		!bytes.Equal(readFile(t, path), data) {
+		t.Fatalf("unverifiable namespace did not preserve the personal skill with a discovery gap: %+v", got[0])
+	}
+	assertAbsent(t, filepath.Join(root, "shipit-tad"))
+}
+
+func TestCodexPersonalHeaderInspection(t *testing.T) {
+	for _, scenario := range []struct {
+		name, content string
+		uncertain     bool
+	}{
+		{"unclosed frontmatter", "---\nname: shipit-tad\ndescription: Personal check\n", false},
+		{"provider scalar repair", "---\nname: shipit-tad\ndescription: Review release: inspect health\n---\nPersonal check\n", true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			opts := skillOptions(t)
+			opts.Targets = []Target{Codex}
+			root := opts.Overrides[Codex]
+			path := filepath.Join(root.LegacyDir, "my-check", skillFile)
+			writeFile(t, path, []byte(scenario.content), 0600)
+			got, err := Install(t.Context(), opts)
+			requireOK(t, err)
+			if scenario.uncertain {
+				if got[0].Status != Incomplete || !strings.Contains(got[0].Error, path) ||
+					strings.Contains(got[0].Error, "inspect health") {
+					t.Fatalf("expected a discovery gap without personal contents: %+v", got[0])
+				}
+				assertAbsent(t, filepath.Join(root.SkillsDir, "shipit-tad"))
+			} else if got[0].Status != Complete || bySkill(got[0])["shipit-tad"].Status != Installed {
+				t.Fatalf("unclosed frontmatter does not declare an active alias: %+v", got[0])
+			}
+			if string(readFile(t, path)) != scenario.content {
+				t.Fatal("personal content changed")
+			}
+		})
 	}
 }
 

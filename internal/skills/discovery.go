@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"gopkg.in/yaml.v3"
 )
 
 const maxDiscoveryEntries = 20000
@@ -34,10 +35,7 @@ func scanConflicts(root string, destination bool, target Target, known, conflict
 }
 
 func scanNamespace(root string, destination bool, target Target, known, conflicts map[string]string, followLink bool) error {
-	commands := target == Claude && !destination
-	if !followLink {
-		commands = false // The linked namespace consists of skill directories.
-	}
+	commands := target == Claude && !destination && followLink
 	count := 0
 	record := func(name, path string) bool {
 		name = strings.ToLower(name)
@@ -69,17 +67,27 @@ func scanNamespace(root string, destination bool, target Target, known, conflict
 		direct := parent == root
 		directDestination := destination && filepath.Dir(parent) == root && known[filepath.Base(parent)] != ""
 		linked := entry.Type()&fs.ModeSymlink != 0
+		// A Claude skill exposes one entrypoint. Its other child paths are
+		// support files, including links and directories.
+		claudeSkills := target == Claude && !commands
+		claudeChildren := claudeSkills && (!direct || !followLink)
+		skillEntry := base == skillFile && (!claudeSkills || claudeChildren)
 		if strings.HasPrefix(base, ".") && path != root ||
-			target == Claude && destination && !direct && filepath.Dir(parent) != root {
+			claudeChildren && (!skillEntry || entry.IsDir()) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if commands && strings.EqualFold(filepath.Ext(base), ".md") {
-			if record(strings.TrimSuffix(base, filepath.Ext(base)), path) {
-				return nil
+		if commands && path != root {
+			// Descendants of a command directory have colon-qualified names.
+			if entry.IsDir() {
+				return filepath.SkipDir
 			}
+			if ext := filepath.Ext(base); strings.EqualFold(ext, ".md") {
+				record(strings.TrimSuffix(base, ext), path)
+			}
+			return nil
 		}
 		if !commands && entry.IsDir() && (!destination || !direct || known[base] == "") {
 			if record(base, path) {
@@ -87,7 +95,7 @@ func scanNamespace(root string, destination bool, target Target, known, conflict
 			}
 		}
 		if linked {
-			if !commands && record(base, path) || directDestination && base == skillFile {
+			if !commands && record(base, path) || directDestination && skillEntry {
 				aliases, err := inspectConventionalLink(path, target, known, followLink)
 				for name := range aliases {
 					record(name, path)
@@ -95,24 +103,20 @@ func scanNamespace(root string, destination bool, target Target, known, conflict
 				return err
 			}
 			info, err := os.Stat(path)
-			if err != nil || info.IsDir() || base == skillFile {
+			if err != nil || info.IsDir() || skillEntry {
 				return fmt.Errorf("cannot establish skill names in %q: %w", path, errUnsafe)
 			}
 			return nil
 		}
-		if entry.IsDir() || commands || base != skillFile {
+		if entry.IsDir() || commands || !skillEntry {
 			return nil
 		}
-		data, err := readSkillAt(unix.AT_FDCWD, path, false)
+		name, err := personalSkillName(path, target)
 		if err != nil {
-			if directDestination {
-				return nil // The installer will report the unsafe destination.
-			}
-			return fmt.Errorf("cannot inspect skill %q: %w", path, err)
+			return fmt.Errorf("cannot establish skill name in %q: %w", path, err)
 		}
-		metadata, _, err := skillFrontmatter(data)
-		if err == nil && (!directDestination || metadata.Name != filepath.Base(parent)) {
-			record(metadata.Name, path)
+		if !directDestination || name != filepath.Base(parent) {
+			record(name, path)
 		}
 		return nil
 	})
@@ -138,14 +142,49 @@ func inspectConventionalLink(path string, target Target, known map[string]string
 		return aliases, scanNamespace(resolved, false, target, known, aliases, false)
 	}
 	if filepath.Base(path) == skillFile {
-		data, err := readSkillAt(unix.AT_FDCWD, resolved, false)
+		name, err := personalSkillName(resolved, target)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("cannot establish skill name in %q: %w", path, err)
 		}
-		metadata, _, err := skillFrontmatter(data)
-		if err == nil {
-			aliases[metadata.Name] = path
-		}
+		aliases[name] = path
 	}
 	return aliases, nil
+}
+
+func personalSkillName(path string, target Target) (string, error) {
+	data, err := readSkillAt(unix.AT_FDCWD, path, false)
+	if err != nil {
+		return "", err
+	}
+	if target == Codex {
+		return codexPersonalName(data)
+	}
+	metadata, _, err := skillFrontmatter(data)
+	if err != nil {
+		return "", nil
+	}
+	return metadata.Name, nil
+}
+
+// Codex accepts padded delimiters and normalizes whitespace in the name.
+// An unreadable YAML header may be accepted after native scalar repair.
+// Treat that identity as unknown instead of inferring absence.
+func codexPersonalName(data []byte) (string, error) {
+	lines := strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n")
+	if strings.TrimSpace(lines[0]) != "---" {
+		return "", nil
+	}
+	for i, line := range lines[1:] {
+		if strings.TrimSpace(line) == "---" {
+			var metadata struct {
+				Name string `yaml:"name"`
+			}
+			header := strings.Join(lines[1:i+1], "\n")
+			if err := yaml.Unmarshal([]byte(header), &metadata); err != nil {
+				return "", errors.New("cannot parse personal skill frontmatter")
+			}
+			return strings.Join(strings.Fields(metadata.Name), " "), nil
+		}
+	}
+	return "", nil
 }

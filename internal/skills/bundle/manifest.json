@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "skills": [
     {
       "name": "shipit-delegate",
@@ -11,7 +11,7 @@
     },
     {
       "name": "shipit-qa",
-      "sha256": "2afd53ef11a944a64957aa99d5239619b5c009fa1386c54608d1578911f518e0"
+      "sha256": "712fe22b83b8f402dbe231a078340919b211878fec327d1a1e199754b2fa7936"
     },
     {
       "name": "shipit-shape",
@@ -20,6 +20,33 @@
     {
       "name": "shipit-tad",
       "sha256": "2413919cfc0aecc99ff33690275ca5a6942b525afed1e800d276d00d0d0f9ec6"
+    }
+  ],
+  "previous": [
+    {
+      "version": 1,
+      "skills": [
+        {
+          "name": "shipit-delegate",
+          "sha256": "4e32538c3ee64d718f3e8b678e9630b1ea220a3774fdb403d9d4bfc18e0c07b0"
+        },
+        {
+          "name": "shipit-investigate",
+          "sha256": "fb56b899049d10212ae8b0c08d3927902c7d1f42e1f95eec41b3d9a7fc49ab32"
+        },
+        {
+          "name": "shipit-qa",
+          "sha256": "2afd53ef11a944a64957aa99d5239619b5c009fa1386c54608d1578911f518e0"
+        },
+        {
+          "name": "shipit-shape",
+          "sha256": "48e37a4d468060c4fe256236eb3585cd228533005ff6318c4c1b3bb74c6856c3"
+        },
+        {
+          "name": "shipit-tad",
+          "sha256": "2413919cfc0aecc99ff33690275ca5a6942b525afed1e800d276d00d0d0f9ec6"
+        }
+      ]
     }
   ]
 }

@@ -5,7 +5,9 @@ description: Independently verify one Shipit-linked PR revision and report PASS,
 
 # Review the recorded PR head
 
-Capture the task and PR IDs, full head and base revisions, and applicable requirements. Use the released plan for an internal change. For a contributor PR, derive intended behavior from the PR and linked context and record any missing requirements. Review in an isolated checkout at the recorded head and preserve contributor code.
+Capture the task and PR IDs, full head and base revisions, and applicable requirements. Use the released plan for an internal change. Review in an isolated checkout at the recorded head and preserve contributor code.
+
+For a contributor PR, derive intended behavior and post-deploy verification from the PR and linked context. Record the environment or service, check, and expected observation with their sources in the task's Shipit evidence as instructions for TAD. Record missing requirements and specific missing monitoring inputs for a user decision.
 
 Run a fresh repository baseline and check the acceptance criteria. Independently examine correctness and security. Add API, background, or UI checks where changed behavior calls for them. Assign UI scenario planning and execution separately. Use configured routing and record a material gap when an explicitly selected model is unavailable.
 

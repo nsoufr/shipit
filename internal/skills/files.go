@@ -107,18 +107,25 @@ func readSkillFile(file *os.File, managed bool) ([]byte, error) {
 		return nil, err
 	}
 	stat := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || info.Size() > maxInstalled ||
+	limit := int64(maxPersonalSkillBytes)
+	if managed {
+		limit = maxInstalled
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit ||
 		managed && (stat.Nlink != 1 || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0022 != 0) {
 		return nil, errUnsafe
 	}
-	return readSkillContent(file)
+	return readSkillContent(file, limit)
 }
 
-const maxInstalled = maxSkillBytes + 128
+const (
+	maxInstalled          = maxSkillBytes + 128
+	maxPersonalSkillBytes = 128 << 10
+)
 
-func readSkillContent(reader io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(reader, maxInstalled+1))
-	if len(data) > maxInstalled {
+func readSkillContent(reader io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if int64(len(data)) > limit {
 		return nil, errUnsafe
 	}
 	return data, err

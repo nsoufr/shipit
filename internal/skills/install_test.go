@@ -1,8 +1,10 @@
 package skills
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -164,6 +166,42 @@ func TestInstallerManagedUpdateAndBackup(t *testing.T) {
 	requireOK(t, err)
 	if got := downgrade[0].Skills[0]; got.Status != Conflict || got.ConflictPath != path {
 		t.Fatalf("downgrade: %+v", got)
+	}
+}
+
+func TestEmbeddedBundleUpgradesReviewedVersion(t *testing.T) {
+	const name = "shipit-qa"
+	const oldDigest = "2afd53ef11a944a64957aa99d5239619b5c009fa1386c54608d1578911f518e0"
+	oldSkill := readFile(t, filepath.Join("testdata", "shipit-qa-v1.md"))
+	if digest(oldSkill) != oldDigest {
+		t.Fatal("fixture differs from the reviewed v1 bundle")
+	}
+	old := fmt.Appendf(oldSkill, "%s1 %s%s", receiptPrefix, oldDigest, receiptSuffix)
+	edited := append(bytes.Clone(old), []byte("My QA instructions.\n")...)
+	opts := skillOptions(t)
+	intactPath := filepath.Join(opts.Overrides[Codex].SkillsDir, name, skillFile)
+	editedPath := filepath.Join(opts.Overrides[Claude].SkillsDir, name, skillFile)
+	writeFile(t, intactPath, old, 0600)
+	writeFile(t, editedPath, edited, 0600)
+
+	issued, err := Install(t.Context(), opts)
+	requireOK(t, err)
+	intact, private := bySkill(issued[0])[name], bySkill(issued[1])[name]
+	if issued[0].BundleVersion <= 1 || issued[0].Status != Complete || intact.Status != Updated ||
+		filepath.Dir(intact.BackupPath) != opts.BackupDir || !bytes.Equal(readFile(t, intact.BackupPath), old) {
+		t.Fatalf("reviewed v1 bytes did not update with an intact backup: %+v", issued)
+	}
+	if issued[1].Status != Incomplete || private.Status != Conflict || private.ConflictPath != editedPath ||
+		!bytes.Equal(readFile(t, editedPath), edited) {
+		t.Fatalf("locally edited v1 was overwritten or adopted: %+v", issued[1])
+	}
+	repeat, err := Install(t.Context(), opts)
+	requireOK(t, err)
+	backups, err := os.ReadDir(opts.BackupDir)
+	requireOK(t, err)
+	if bySkill(repeat[0])[name].Status != Unchanged || bySkill(repeat[1])[name].Status != Conflict ||
+		len(backups) != 1 || bytes.Equal(readFile(t, intactPath), old) {
+		t.Fatalf("upgrade did not publish stable new bytes and retain one backup: %+v", repeat)
 	}
 }
 

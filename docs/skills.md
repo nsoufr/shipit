@@ -16,13 +16,16 @@ access or run models.
 - Codex installs in `$HOME/.agents/skills`. It also inspects the deprecated
   `$CODEX_HOME/skills` root, which defaults to `$HOME/.codex/skills`.
   Personal Codex discovery includes nested skills and resolves directory
-  links. A linked namespace whose names Shipit cannot establish blocks the
-  target with the path to inspect. [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
+  links. Shipit reports the path and blocks the target when it cannot
+  establish a personal skill's identity, including files exceeding the
+  128 KiB discovery limit or frontmatter it cannot parse. [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
   [Codex 0.174.0 personal roots](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/ext/skills/src/host_roots.rs)
   [Codex 0.174.0 loader](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/ext/skills/src/loader/host.rs)
 - Claude Code installs in `$CLAUDE_CONFIG_DIR/skills`, defaulting to
-  `$HOME/.claude/skills`. It checks the corresponding personal `commands`
-  directory for legacy command filenames. [Claude Code personal directories](https://code.claude.com/docs/en/claude-directory)
+  `$HOME/.claude/skills`. It checks the direct skill entrypoints and
+  unqualified legacy commands in the corresponding `commands` directory.
+  Namespaced commands and skill support files can coexist with the bundle.
+  [Claude Code personal directories](https://code.claude.com/docs/en/claude-directory)
   [Claude Code skills and legacy commands](https://code.claude.com/docs/en/skills)
 
 Supply a trusted absolute backup directory in Shipit data and keep it separate

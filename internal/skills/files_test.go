@@ -68,7 +68,7 @@ func TestStageFailuresAndPublicationTruth(t *testing.T) {
 	if _, err := readSkillFile(dir, true); !errors.Is(err, fs.ErrClosed) {
 		t.Fatalf("closed skill read: %v", err)
 	}
-	if _, err := readSkillContent(bytes.NewReader(bytes.Repeat([]byte("x"), maxInstalled+1))); !errors.Is(err, errUnsafe) {
+	if _, err := readSkillContent(bytes.NewReader(bytes.Repeat([]byte("x"), maxInstalled+1)), maxInstalled); !errors.Is(err, errUnsafe) {
 		t.Fatalf("oversized read after stat: %v", err)
 	}
 }
