@@ -277,14 +277,14 @@ func TestClaudeLifecycleRejectsConflictingFrames(t *testing.T) {
 		{"result gap", [][]byte{init}, line(5, "result", "success", claudeSuccessFields(1))},
 		{"duplicate result index", [][]byte{init, success}, line(5, "result", "success", claudeSuccessFields(0))},
 		{"later result without task origin", [][]byte{init, success}, line(5, "result", "success", claudeFields{
-			"result_index": 1, "is_error": false, "num_turns": 1, "result": "unexpected", "permission_denials": []any{},
+			"result_index": 1, "is_error": false, "num_turns": 1, "result": "unexpected", "permission_denials": []any{}, "stop_reason": nil,
 		})},
 		{"task origin before primary result", [][]byte{init}, line(5, "result", "success", claudeFields{
-			"result_index": 0, "is_error": false, "num_turns": 1, "result": "unexpected", "permission_denials": []any{},
+			"result_index": 0, "is_error": false, "num_turns": 1, "result": "unexpected", "permission_denials": []any{}, "stop_reason": nil,
 			"origin": claudeFields{"kind": "task-notification"},
 		})},
 		{"subagent result masquerading as parent", [][]byte{init}, line(5, "result", "success", claudeFields{
-			"result_index": 0, "is_error": false, "num_turns": 1, "result": "unexpected", "permission_denials": []any{},
+			"result_index": 0, "is_error": false, "num_turns": 1, "result": "unexpected", "permission_denials": []any{}, "stop_reason": nil,
 			"parent_tool_use_id": "agent_tool",
 		})},
 		{"main message with agent ID", [][]byte{init}, line(5, "assistant", "", claudeFields{
@@ -299,6 +299,10 @@ func TestClaudeLifecycleRejectsConflictingFrames(t *testing.T) {
 		})},
 		{"bad notification payload", [][]byte{init}, line(5, "system", "informational", claudeFields{"content": 1})},
 		{"bad progress payload", [][]byte{init}, line(5, "rate_limit_event", "", claudeFields{"rate_limit_info": "allowed"})},
+		{"negative tool progress time", [][]byte{init, success}, line(5, "tool_progress", "", claudeFields{
+			"tool_name": "Bash", "tool_use_id": "toolu_bash", "elapsed_time_seconds": -1,
+			"parent_tool_use_id": nil, "heartbeat": true,
+		})},
 		{"task notification before init", nil, line(5, "system", "task_notification", claudeFields{"status": "completed", "task_id": "agent", "summary": "done"})},
 		{"unrecognized result subtype", [][]byte{init}, line(5, "result", "unrecognized", claudeSuccessFields(0))},
 		{"success missing text", [][]byte{init}, line(5, "result", "success", claudeResultOnly("result", nil))},
@@ -387,6 +391,95 @@ func TestClaudeProgressAndBackgroundTurns(t *testing.T) {
 	claudeRequireProgress(t, invocation, line(34, "assistant", "", claudeAssistantFields(claudeSonnet, nil)))
 	if got, complete := invocation.Finalize(); got != nil || complete {
 		t.Fatalf("unfinished later main turn preserved success: %+v, %v", got, complete)
+	}
+}
+
+func TestClaudePrimaryZeroTurnResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		followup      bool
+		want          ResultStatus
+	}{
+		{name: "unprocessed prompt", want: ResultFailure},
+		{name: "unprocessed prompt and follow-up", followup: true, want: ResultFailure},
+		{name: "blank command marker", command: " ", want: ResultFailure},
+		{name: "completed local command", command: "context", want: ResultSuccess},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invocation := testClaudeInvocation(t, claudeSonnet)
+			primary := claudeSuccessFields(0)
+			primary["num_turns"], primary["stop_reason"] = 0, nil
+			delete(primary, "terminal_reason")
+			if tc.command != "" {
+				primary["local_command"] = tc.command
+			}
+			claudeRequireProgress(t, invocation,
+				testClaudeLine(t, claudeSessionA, 1, "system", "init", claudeInitFields(claudeSonnet)),
+				testClaudeLine(t, claudeSessionA, 2, "result", "success", primary))
+			if tc.followup {
+				claudeRequireProgress(t, invocation,
+					testClaudeLine(t, claudeSessionA, 3, "result", "success", claudeSuccessFields(1)))
+			}
+			claudeRequireResult(t, invocation, tc.want, claudeSessionA)
+		})
+	}
+}
+
+func TestClaudeRequiredStopReason(t *testing.T) {
+	for _, tc := range []struct {
+		subtype string
+		fields  claudeFields
+	}{
+		{"success", claudeSuccessFields(0)},
+		{"error_during_execution", claudeStartupErrorFields()},
+	} {
+		t.Run(tc.subtype, func(t *testing.T) {
+			invocation := testClaudeInvocation(t, claudeSonnet)
+			if tc.subtype == "success" {
+				claudeRequireProgress(t, invocation,
+					testClaudeLine(t, claudeSessionA, 1, "system", "init", claudeInitFields(claudeSonnet)))
+			}
+			delete(tc.fields, "stop_reason")
+			if got := invocation.Decode(testClaudeLine(t, claudeSessionA, 2, "result", tc.subtype, tc.fields)); got.Kind != EventMalformed {
+				t.Errorf("result with no stop reason accepted: %+v", got)
+			}
+			if got, complete := invocation.Finalize(); got != nil || complete {
+				t.Fatalf("result with no stop reason finalized: %+v, %v", got, complete)
+			}
+		})
+	}
+}
+
+func TestClaudeToolHeartbeatAfterResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, toolID string
+		parent             any
+		heartbeat, opens   bool
+	}{
+		{"foreground tool heartbeat", "Bash", "toolu_bash", nil, true, true},
+		{"foreground Agent heartbeat", "Agent", "toolu_agent", nil, true, true},
+		{"subagent tool progress", "Bash", "toolu_bash", "toolu_agent", false, false},
+		{"attributed subagent heartbeat", "Bash", "toolu_bash", "toolu_agent", true, false},
+		{"teardown hook heartbeat", "SessionEnd", "hook-fixture", nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invocation := testClaudeInvocation(t, claudeSonnet)
+			claudeRequireProgress(t, invocation,
+				testClaudeLine(t, claudeSessionA, 1, "system", "init", claudeInitFields(claudeSonnet)),
+				testClaudeLine(t, claudeSessionA, 2, "result", "success", claudeSuccessFields(0)),
+				testClaudeLine(t, claudeSessionA, 3, "tool_progress", "", claudeFields{
+					"tool_name": tc.tool, "tool_use_id": tc.toolID, "elapsed_time_seconds": 30,
+					"parent_tool_use_id": tc.parent, "heartbeat": tc.heartbeat,
+				}))
+			if tc.opens {
+				if got, complete := invocation.Finalize(); got != nil || complete {
+					t.Errorf("unfinished foreground tool preserved success: %+v, %v", got, complete)
+				}
+				claudeRequireProgress(t, invocation,
+					testClaudeLine(t, claudeSessionA, 4, "result", "success", claudeSuccessFields(1)))
+			}
+			claudeRequireResult(t, invocation, ResultSuccess, claudeSessionA)
+		})
 	}
 }
 

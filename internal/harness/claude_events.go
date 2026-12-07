@@ -163,15 +163,16 @@ func (d *claudeDecoder) message(line []byte, kind string) bool {
 }
 
 type claudeResultFrame struct {
-	APIError      *int     `json:"api_error_status"`
-	IsError       *bool    `json:"is_error"`
-	Index         *int     `json:"result_index"`
-	Turns         *int     `json:"num_turns"`
-	Stop          *string  `json:"stop_reason"`
-	Terminal      string   `json:"terminal_reason"`
-	Text          *string  `json:"result"`
-	Errors        []string `json:"errors"`
-	StartupReason string   `json:"startup_failure_reason"`
+	APIError      *int           `json:"api_error_status"`
+	IsError       *bool          `json:"is_error"`
+	Index         *int           `json:"result_index"`
+	Turns         *int           `json:"num_turns"`
+	Stop          jsontext.Value `json:"stop_reason"`
+	Terminal      string         `json:"terminal_reason"`
+	LocalCommand  string         `json:"local_command"`
+	Text          *string        `json:"result"`
+	Errors        []string       `json:"errors"`
+	StartupReason string         `json:"startup_failure_reason"`
 	Denials       []struct {
 		ToolName string         `json:"tool_name"`
 		ToolID   string         `json:"tool_use_id"`
@@ -186,8 +187,11 @@ type claudeResultFrame struct {
 
 func (d *claudeDecoder) result(line []byte, subtype string) bool {
 	var body claudeResultFrame
+	var stop *string
+	// The result must carry stop_reason, including when its value is null.
 	if json.Unmarshal(line, &body) != nil || body.IsError == nil ||
 		body.Index == nil || *body.Index != d.results || body.Turns == nil || *body.Turns < 0 ||
+		len(body.Stop) == 0 || json.Unmarshal(body.Stop, &stop) != nil ||
 		body.Denials == nil || body.Agent != "" || len(body.Parent) != 0 && body.Parent.Kind() != 'n' {
 		return false
 	}
@@ -218,8 +222,11 @@ func (d *claudeDecoder) result(line []byte, subtype string) bool {
 		if body.Text == nil || len(body.Errors) != 0 || body.StartupReason != "" {
 			return false
 		}
+		// A UserPromptSubmit hook can skip the primary prompt and still emit
+		// this arm. A local command provides evidence of zero-turn completion.
 		failed = failed || body.Terminal != "" && body.Terminal != "completed" ||
-			body.Stop != nil && !oneOf(*body.Stop, "end_turn", "stop_sequence", "")
+			stop != nil && !oneOf(*stop, "end_turn", "stop_sequence", "") ||
+			d.results == 0 && *body.Turns == 0 && !validClaudeID(body.LocalCommand)
 	case "error_during_execution", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries":
 		if !*body.IsError || body.Text != nil || len(body.Errors) == 0 ||
 			body.StartupReason != "" && (d.initialized || origin != "") {

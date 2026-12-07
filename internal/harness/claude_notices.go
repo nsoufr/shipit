@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"slices"
+	"strings"
 )
 
 // Validate the parts of the notification envelope that distinguish lifecycle
@@ -106,13 +107,15 @@ func (d *claudeDecoder) notice(line []byte, subtype string) bool {
 
 func (d *claudeDecoder) progress(line []byte, kind string) bool {
 	var n struct {
-		Suggestion *string  `json:"suggestion"`
-		Summary    *string  `json:"summary"`
-		Tool       string   `json:"tool_name"`
-		ToolID     string   `json:"tool_use_id"`
-		Elapsed    *float64 `json:"elapsed_time_seconds"`
-		Output     []string `json:"output"`
-		Error      string   `json:"error"`
+		Suggestion *string        `json:"suggestion"`
+		Summary    *string        `json:"summary"`
+		Tool       string         `json:"tool_name"`
+		ToolID     string         `json:"tool_use_id"`
+		Elapsed    *float64       `json:"elapsed_time_seconds"`
+		Heartbeat  bool           `json:"heartbeat"`
+		Parent     jsontext.Value `json:"parent_tool_use_id"`
+		Output     []string       `json:"output"`
+		Error      string         `json:"error"`
 		Rate       struct {
 			Status string `json:"status"`
 		} `json:"rate_limit_info"`
@@ -130,7 +133,12 @@ func (d *claudeDecoder) progress(line []byte, kind string) bool {
 	case "prompt_suggestion":
 		return d.results > 0 && n.Suggestion != nil
 	case "tool_progress":
-		return d.initialized && validClaudeID(n.Tool) && validClaudeID(n.ToolID) && n.Elapsed != nil && *n.Elapsed >= 0
+		if !d.initialized || !validClaudeID(n.Tool) || !validClaudeID(n.ToolID) || n.Elapsed == nil || *n.Elapsed < 0 {
+			return false
+		}
+		// The SDK reserves hook- heartbeat IDs for hooks, including SessionEnd.
+		d.turnOpen = d.turnOpen || n.Heartbeat && n.Parent.Kind() == 'n' && !strings.HasPrefix(n.ToolID, "hook-")
+		return true
 	case "tool_use_summary":
 		return d.initialized && n.Summary != nil
 	default:

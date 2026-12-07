@@ -166,11 +166,15 @@ init version, working-directory shape and permission mode. It accepts
 documented startup and post-result progress. The first result answers stdin.
 Later results must have task-notification origin. Result indexes must
 increase from zero across the complete stream. A coalesced empty result
-leaves the follow-up turn open until its actual result arrives. Main
-assistant activity after a result can also open another turn. Subagent
-activity alone does not open a main turn. Errors and tool permission denials
-accumulate even after the first result. A known startup failure before init
-can yield a failure without a continuation.
+leaves the follow-up turn open until its actual result arrives. Each result
+must include `stop_reason`, which can be null. A success-shaped primary
+result with zero turns needs `local_command` evidence to count as success.
+A blocking prompt hook can produce a zero-turn result without that evidence.
+Main assistant activity or a foreground tool heartbeat after a result opens
+another turn. Subagent progress and hook heartbeats remain observations,
+including a `SessionEnd` hook heartbeat after completion. Errors and tool
+permission denials accumulate even after the first result. A known startup
+failure before init can yield a failure without a continuation.
 [Claude Agent SDK message and result reference](https://code.claude.com/docs/en/agent-sdk/typescript#message-types).
 
 After bounded stdout parsing, the adapter's optional finalizer emits the
