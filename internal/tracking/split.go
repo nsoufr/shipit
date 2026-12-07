@@ -1,6 +1,8 @@
 package tracking
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 
@@ -41,6 +43,30 @@ func (s SplitInput) Valid() bool {
 type SplitReceipt struct {
 	Task     Task   `json:"task"`
 	ParentID TaskID `json:"parent_id,omitempty"`
+}
+
+func splitNamespace(owner project.ID) string {
+	return "tracking.splits." + string(owner)
+}
+
+func splitPublication(task Task) []byte {
+	if task.Split == (SplitOrigin{}) {
+		return nil
+	}
+	intent := SplitInput{ChildID: task.ID, Scope: task.OriginalReport, SplitOrigin: task.Split}
+	row, _ := json.Marshal(intent)
+	return row
+}
+
+// The split row is write-once and published with the task. A missing task or
+// origin must not make a previously published split look like a legacy task.
+func validateSplitPublication(db recordGetter, owner project.ID, id TaskID, task Task) error {
+	raw, err := db.Get(splitNamespace(owner), string(id))
+	expected := splitPublication(task)
+	if err != nil || (raw == nil) != (expected == nil) || !bytes.Equal(raw, expected) {
+		return cmp.Or(err, store.ErrCorrupt)
+	}
+	return nil
 }
 
 // SplitTask creates one human-shaped child and its parent link atomically.
@@ -93,6 +119,7 @@ func (l *Local) SplitTask(owner project.ID, input SplitInput) (SplitReceipt, err
 		conditions = append(observed.conditions,
 			store.Condition{Namespace: taskNamespace(owner), Key: string(parent.ID), Expected: rawParent},
 			store.Condition{Namespace: taskNamespace(owner), Key: string(input.ChildID)},
+			store.Condition{Namespace: splitNamespace(owner), Key: string(input.ChildID)},
 			store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph})
 		return nil
 	})
@@ -121,6 +148,7 @@ func (l *Local) commitSplit(child Task, graph taskGraph, conditions []store.Cond
 		ParentID: parent, Revision: child.Revision, At: child.CreatedAt, Phase: child.Phase, Status: child.Status}
 	err := commitTracking(l.db, conditions, []store.Change{
 		{Namespace: taskNamespace(child.ProjectID), Key: string(child.ID), Value: taskRow},
+		{Namespace: splitNamespace(child.ProjectID), Key: string(child.ID), Value: splitPublication(child)},
 		{Namespace: relationshipNamespace, Key: string(child.ProjectID), Value: graphRow},
 	}, event)
 	if err != nil {

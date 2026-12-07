@@ -30,6 +30,25 @@ func TestSplitResultKeepsExactIntentAndReportsCurrentParent(t *testing.T) {
 	receipt.ParentID = ""
 	receipt.Task.Split.SharedPlan.Version++
 	workflowReply(t, taskSplit, receipt, false, true, call)
+
+	stopped := task
+	stopped.Stopped, stopped.Status, stopped.DecisionVersion = true, tracking.StatusBlocked, 1
+	stopped.Title, stopped.Revision = "Edited after stopping", 2
+	workflowReply(t, taskSplit, tracking.SplitReceipt{Task: stopped}, false, true, call)
+	stopped.Revision++
+	workflowReply(t, taskSplit, tracking.SplitReceipt{Task: stopped}, true, true, call)
+
+	retried := task
+	retried.LastInvestigationRetry = tracking.RunID("run_" + string(otherTaskID))
+	retried.Phase, retried.Status, retried.Plan = tracking.PhaseBuild, tracking.StatusQueued, workflowPlan
+	retried.DecisionVersion, retried.BuildDecisionVersion, retried.Revision = 1, 1, 2
+	workflowReply(t, taskSplit, tracking.SplitReceipt{Task: retried}, false, true, call)
+	// One release, two returns (one for the failed investigation), then the
+	// second release. The graph must include the investigation retry edge.
+	retried.DecisionVersion, retried.BuildDecisionVersion, retried.Revision = 4, 4, 7
+	workflowReply(t, taskSplit, tracking.SplitReceipt{Task: retried}, false, true, call)
+	retried.Revision++
+	workflowReply(t, taskSplit, tracking.SplitReceipt{Task: retried}, true, true, call)
 }
 
 func TestReleaseRepositoryRequiresBoundCanonicalSource(t *testing.T) {

@@ -49,7 +49,7 @@ func (d HumanDecision) ReachesResult(task Task) bool {
 	if d.investigationRetry() != task.LastInvestigationRetry || d.SplitChild != (task.origin() == splitOrigin) {
 		return false
 	}
-	return d.reachableFromCreation(task.origin(), task.Description != task.OriginalReport, func(result workflowState) bool {
+	return d.reachableFromCreation(task.origin(), task.needsWorkflowEdit(), func(result workflowState) bool {
 		return result.phase == task.Phase && result.status == task.Status
 	})
 }
@@ -98,9 +98,9 @@ func (d HumanDecision) reachesCurrentTaskWithReservation(task Task, claim Reserv
 		})
 	}
 
-	// A changed description requires an edit somewhere in the history.
+	// A known content change requires one edit somewhere in the history.
 	// It can account for an extra revision on either side of the decision.
-	needsEdit := task.Description != task.OriginalReport
+	needsEdit := task.needsWorkflowEdit()
 	return canReach(needsEdit, false) || needsEdit && remaining > 0 && canReach(false, true)
 }
 

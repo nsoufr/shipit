@@ -47,7 +47,19 @@ func (l *Local) ListTasks(owner project.ID, request PageRequest) (Page[Task], er
 	if _, err := l.GetProject(owner); err != nil {
 		return Page[Task]{}, err
 	}
-	return list(l.db, taskNamespace(owner), request, validID, decodeTask)
+	var page Page[Task]
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		var err error
+		page, err = list(view, taskNamespace(owner), request, validID, func(namespace, key string, raw []byte) (Task, error) {
+			task, err := decodeTask(namespace, key, raw)
+			if err != nil {
+				return task, err
+			}
+			return task, validateSplitPublication(view, owner, task.ID, task)
+		})
+		return err
+	})
+	return page, err
 }
 
 type recordScanner interface {

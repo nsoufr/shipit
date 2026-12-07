@@ -15,12 +15,16 @@ import (
 type workflowState struct {
 	workflowPosition
 	external, planned, linked, authorized bool
+	investigationRetried                  bool
 }
 
 func stateOf(task Task) workflowState {
 	return workflowState{
-		workflowPosition{task.Phase, task.Status}, task.ExternalReview,
-		task.Plan != (PlanVersion{}), task.PR != (PRRevision{}), task.BuildDecisionVersion != 0,
+		workflowPosition: workflowPosition{task.Phase, task.Status},
+		external:         task.ExternalReview,
+		planned:          task.Plan != (PlanVersion{}),
+		linked:           task.PR != (PRRevision{}),
+		authorized:       task.BuildDecisionVersion != 0,
 	}
 }
 
@@ -78,8 +82,7 @@ func (state workflowState) decide(action DecisionAction, planned bool) (workflow
 // scope, exact subjects and revision increment have already been checked.
 func (task Task) ReachesStepResult(revision uint64, step WorkflowStep) bool {
 	outcome := stateOf(task)
-	needsEdit := task.Description != task.OriginalReport
-	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.origin(), revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
+	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.origin(), revision, task.DecisionVersion, task.needsWorkflowEdit(), func(source workflowState) bool {
 		got, ok := source.step(step, outcome.linked)
 		return ok && got == outcome
 	})
@@ -87,12 +90,11 @@ func (task Task) ReachesStepResult(revision uint64, step WorkflowStep) bool {
 
 // ReachesPRObservationResult checks a linked receipt with the requested PR.
 func (task Task) ReachesPRObservationResult(revision uint64) bool {
-	if task.Stopped || (task.Revision != revision && task.Revision != revision+1) {
+	if task.Stopped || revision == math.MaxUint64 || (task.Revision != revision && task.Revision != revision+1) {
 		return false
 	}
 	outcome := stateOf(task)
-	needsEdit := task.Description != task.OriginalReport
-	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.origin(), revision, task.DecisionVersion, needsEdit, func(source workflowState) bool {
+	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.origin(), revision, task.DecisionVersion, task.needsWorkflowEdit(), func(source workflowState) bool {
 		if !source.linked {
 			return false
 		}
@@ -101,6 +103,27 @@ func (task Task) ReachesPRObservationResult(revision uint64) bool {
 		}
 		return source.changeHead() == outcome
 	})
+}
+
+// ReachesSplitResult checks the workflow revision budget of a validated
+// split receipt. The live parent can change without changing that budget.
+func (task Task) ReachesSplitResult() bool {
+	graph := graphForInvestigationRetry(task.LastInvestigationRetry)
+	retry := task.LastInvestigationRetry != ""
+	target := stateOf(task)
+	if task.Stopped {
+		return graph.reachesWithRetry(splitOrigin, task.Revision-1, task.DecisionVersion-1, task.needsWorkflowEdit(), retry, func(source workflowState) bool {
+			result, ok := source.decide(Stop, source.planned)
+			return ok && result == target
+		})
+	}
+	return graph.reachesWithRetry(splitOrigin, task.Revision, task.DecisionVersion, task.needsWorkflowEdit(), retry, func(reached workflowState) bool {
+		return reached == target
+	})
+}
+
+func (task Task) needsWorkflowEdit() bool {
+	return task.Description != task.OriginalReport || task.Split.Title != "" && task.Title != task.Split.Title
 }
 
 // A shortest path between decisions traverses only finitely many states.
@@ -112,6 +135,7 @@ func workflowDistances(start workflowState) map[workflowState]uint64 {
 	for i := 0; i < len(queue); i++ {
 		current := queue[i]
 		visit := func(next workflowState) {
+			next.investigationRetried = start.investigationRetried
 			if _, seen := costs[next]; !seen {
 				costs[next] = costs[current] + 1
 				queue = append(queue, next)
@@ -200,6 +224,7 @@ func newWorkflowHistory(investigationRetries bool) workflowHistory {
 				if !ok {
 					continue
 				}
+				target.investigationRetried = source.investigationRetried || action == ReturnToShaping && source.phase == PhaseShaping
 				j, known := indices[target]
 				if !known {
 					j = len(anchored)
@@ -257,7 +282,7 @@ func workflowCostsAfter(from []uint64, edges [][]uint64) []uint64 {
 // the shortest paths that never require a human decision.
 func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, reservedRevision uint64) bool {
 	target := stateOf(task)
-	needsEdit := task.Description != task.OriginalReport
+	needsEdit := task.needsWorkflowEdit()
 	if reservedRevision != 0 {
 		start := task.origin().task(task.PR)
 		return workflowReachesThroughReservation(start, task.PR, reservedRevision-1, task.Revision-reservedRevision, needsEdit, func(reached Task) bool {
@@ -265,7 +290,7 @@ func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, reser
 		})
 	}
 	steps, reachable := graph.withoutDecisions[task.origin()][target]
-	// Creation starts at revision one. A changed description needs an edit.
+	// Creation starts at revision one. A known content change needs an edit.
 	minimumRevision := steps + 1
 	if needsEdit {
 		minimumRevision++
@@ -274,12 +299,16 @@ func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, reser
 }
 
 func (graph *workflowHistory) reaches(origin workflowOrigin, revision, count uint64, needsEdit bool, accepts func(workflowState) bool) bool {
-	if count >= revision || revision == math.MaxUint64 {
+	return graph.reachesWithRetry(origin, revision, count, needsEdit, false, accepts)
+}
+
+func (graph *workflowHistory) reachesWithRetry(origin workflowOrigin, revision, count uint64, needsEdit, retryRequired bool, accepts func(workflowState) bool) bool {
+	if count >= revision {
 		return false
 	}
 	costs := unreachableCosts(len(graph.withoutDecisions))
 	costs[origin] = 0
-	// A task update can change the description before any workflow operation
+	// A task update can change both fields before any workflow operation
 	// without changing the workflow state. Reserve that revision if required.
 	if needsEdit {
 		costs[origin] = 1
@@ -295,6 +324,10 @@ func (graph *workflowHistory) reaches(origin workflowOrigin, revision, count uin
 			continue
 		}
 		for state, tail := range graph.withoutDecisions[i] {
+			if retryRequired && !state.investigationRetried {
+				continue
+			}
+			state.investigationRetried = false
 			if tail <= budget-cost && accepts(state) {
 				return true
 			}

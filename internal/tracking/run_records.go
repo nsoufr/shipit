@@ -142,6 +142,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		DecisionVersion: run.DecisionVersion, BuildDecisionVersion: run.BuildDecisionVersion,
 		LastInvestigationRetry: run.LastInvestigationRetry,
 		Split:                  current.Split,
+		Title:                  current.Split.Title, // The historical title is unknown.
 		CreatedAt:              current.CreatedAt, UpdatedAt: claim.ReservedAt,
 	}
 	if current.Revision == run.TaskRevision {

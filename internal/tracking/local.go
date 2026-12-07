@@ -112,14 +112,31 @@ func (l *Local) GetTask(owner project.ID, id TaskID) (Task, error) {
 }
 
 func (l *Local) readTask(owner project.ID, id TaskID) (Task, []byte, error) {
-	return readTask(l.db, owner, id)
+	var task Task
+	var raw []byte
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		var err error
+		task, raw, err = readTask(view, owner, id)
+		return err
+	})
+	return task, raw, err
 }
 
 func readTask(db recordGetter, owner project.ID, id TaskID) (Task, []byte, error) {
 	if !owner.Valid() || !id.Valid() {
 		return Task{}, nil, ErrInvalid
 	}
-	return read(db, taskNamespace(owner), string(id), decodeTask)
+	return readStoredTask(db, owner, id, decodeTask)
+}
+
+func readStoredTask(db recordGetter, owner project.ID, id TaskID, decode func(string, string, []byte) (Task, error)) (Task, []byte, error) {
+	task, raw, err := read(db, taskNamespace(owner), string(id), decode)
+	if err == nil || err == ErrNotFound {
+		if splitErr := validateSplitPublication(db, owner, id, task); splitErr != nil {
+			return Task{}, nil, splitErr
+		}
+	}
+	return task, raw, err
 }
 
 func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64, draft TaskDraft) (Task, error) {

@@ -23,6 +23,9 @@ type taskGraph struct {
 	Parents      map[TaskID]TaskID   `json:"parents"`
 	Dependencies map[TaskID][]TaskID `json:"dependencies"`
 	Generations  map[TaskID]uint64   `json:"review_generations,omitempty"`
+
+	// Derived from validated split publications on the current parent edges.
+	splitParents map[TaskID]bool
 }
 
 func (l *Local) AttachTask(owner project.ID, child, parent TaskID) error {
@@ -253,11 +256,18 @@ func readTaskGraph(db recordGetter, owner project.ID) (taskGraph, []byte, error)
 	// Task identities and ownership are immutable. Check that every persisted
 	// endpoint still resolves, including endpoints unrelated to this request.
 	for task := range edges {
-		if _, _, err := readTask(db, owner, task); err != nil {
+		node, _, err := readTask(db, owner, task)
+		if err != nil {
 			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalid) {
 				err = store.ErrCorrupt
 			}
 			return taskGraph{}, nil, err
+		}
+		if parent := graph.Parents[task]; parent != "" && node.Split != (SplitOrigin{}) {
+			if graph.splitParents == nil {
+				graph.splitParents = make(map[TaskID]bool)
+			}
+			graph.splitParents[parent] = true
 		}
 	}
 	return graph, value, nil

@@ -289,18 +289,7 @@ func repositoryHandoffFixture(t *testing.T) (*Local, *store.Store, *Artifacts, P
 	root := t.TempDir()
 	repo := filepath.Join(root, "source")
 	identity := onboardingGitSource(t, repo)
-	run := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		cmd.Dir = repo
-		cmd.Env = project.GitEnvironment(cmd.Environ())
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("Git fixture %v: %v (%s)", args, err, output)
-		}
-		return strings.TrimSpace(string(output))
-	}
-	run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture", "--allow-empty")
+	handoffGit(t, repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture", "--allow-empty")
 	db := openFixture(t, filepath.Join(root, "fixture.db"))
 	local := NewLocal(db, func() time.Time { return fixtureTime })
 	createProject(t, local, identity.ID)
@@ -308,7 +297,19 @@ func repositoryHandoffFixture(t *testing.T) (*Local, *store.Store, *Artifacts, P
 	require(t, err)
 	artifacts, err := OpenArtifacts(local, root)
 	require(t, err)
-	return local, db, artifacts, source, run("rev-parse", "HEAD"), shape(t, local, createTask(t, local, identity.ID))
+	return local, db, artifacts, source, handoffGit(t, repo, "rev-parse", "HEAD"), shape(t, local, createTask(t, local, identity.ID))
+}
+
+func handoffGit(t *testing.T, repo string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = repo
+	cmd.Env = project.GitEnvironment(cmd.Environ())
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Git fixture %v: %v (%s)", args, err, output)
+	}
+	return strings.TrimSpace(string(output))
 }
 
 func splitHandoffFixture(t *testing.T, local *Local, parent Task, plan PlanVersion) Task {
@@ -372,4 +373,190 @@ func TestSplitOriginDoesNotMakeLegacyCausalHistoryReachable(t *testing.T) {
 	if _, _, err := local.RecordHumanDecision(child.ProjectID, child.ID, child.Revision, input); !errors.Is(err, ErrConflict) {
 		t.Fatalf("relaying an already used review changed the result: %v", err)
 	}
+}
+
+func TestSplitOriginMustAgreeWithItsPublication(t *testing.T) {
+	local, db, artifacts, source, commit, parent := repositoryHandoffFixture(t)
+	owner := source.ProjectID
+	child := splitHandoffFixture(t, local, parent, planArtifact(t, artifacts, parent))
+	intent := SplitInput{ChildID: child.ID, Scope: child.OriginalReport, SplitOrigin: child.Split}
+	// The immutable split publication belongs to the child, independent of its live parent.
+	splitNS, key := "tracking.splits."+string(owner), string(child.ID)
+	splitRow, err := json.Marshal(intent)
+	require(t, err)
+	taskRow, err := db.Get(taskNamespace(owner), key)
+	require(t, err)
+	plan := planArtifact(t, artifacts, child)
+	release := releaseReviewFixture(t, local, child, commit, plan)
+	child, decision, err := local.RecordHumanDecisionWithSource(owner, child.ID, child.Revision, release, source)
+	require(t, err)
+	other := createTask(t, local, owner)
+	require(t, local.ReparentTask(owner, child.ID, parent.ID, other.ID))
+	child, err = local.UpdateTask(owner, child.ID, child.Revision, TaskDraft{Title: "Updated", Description: "New context"})
+	require(t, err)
+	replayed, err := local.SplitTask(owner, intent)
+	require(t, err)
+	assertEqual(t, replayed, SplitReceipt{Task: child, ParentID: other.ID})
+	require(t, local.DetachTask(owner, child.ID, other.ID))
+	replayed, err = local.SplitTask(owner, intent)
+	require(t, err)
+	assertEqual(t, replayed, SplitReceipt{Task: child})
+	_, err = local.GetTaskDecision(owner, child.ID, decision.Version)
+	require(t, err)
+	current, err := db.Get(taskNamespace(owner), key)
+	require(t, err)
+	enableEligibilityProject(t, local, owner)
+
+	for _, fault := range []struct {
+		name, namespace string
+		raw, restore    []byte
+	}{
+		{"missing publication", splitNS, nil, splitRow},
+		{"invalid publication", splitNS, []byte("invalid"), splitRow},
+		{"orphaned publication", taskNamespace(owner), nil, current},
+		{"erased task origin", taskNamespace(owner), clearSplitOrigin(t, taskRow), current},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			replaceEligibilityRow(t, db, fault.namespace, key, fault.raw)
+			defer replaceEligibilityRow(t, db, fault.namespace, key, fault.restore)
+			_, err := local.GetTask(owner, child.ID)
+			assertError(t, err, store.ErrCorrupt)
+			_, err = local.SplitTask(owner, intent)
+			assertError(t, err, store.ErrCorrupt)
+			_, err = local.GetTaskDecision(owner, child.ID, decision.Version)
+			assertError(t, err, store.ErrCorrupt)
+			_, err = local.Eligibility(nil).InspectTask(owner, child.ID)
+			assertError(t, err, store.ErrCorrupt)
+			_, _, err = local.Reservations(reservationSettings(t, "")).SelectAndReserve(owner, nil)
+			assertError(t, err, store.ErrCorrupt)
+			if fault.name != "orphaned publication" {
+				_, err = local.ListTasks(owner, PageRequest{})
+				assertError(t, err, store.ErrCorrupt)
+			}
+		})
+	}
+	t.Run("admission checks publications outside the graph", func(t *testing.T) {
+		ordinary := createTask(t, local, owner)
+		orphan := intent
+		orphan.ChildID = ordinary.ID
+		row, err := json.Marshal(orphan)
+		require(t, err)
+		replaceEligibilityRow(t, db, splitNS, string(ordinary.ID), row)
+		_, _, err = local.Reservations(reservationSettings(t, "")).SelectAndReserve(owner, nil)
+		assertError(t, err, store.ErrCorrupt)
+	})
+}
+
+func clearSplitOrigin(t *testing.T, row []byte) []byte {
+	t.Helper()
+	var task Task
+	require(t, json.Unmarshal(row, &task))
+	task.Split = SplitOrigin{}
+	row, err := json.Marshal(task)
+	require(t, err)
+	return row
+}
+
+func TestLegacyReleaseCannotStartBuildAfterASplitChildAttaches(t *testing.T) {
+	local, _, artifacts, owner, sharedParent := workflowFixture(t)
+	sharedParent = shape(t, local, sharedParent)
+	shared := planArtifact(t, artifacts, sharedParent)
+	child := splitHandoffFixture(t, local, sharedParent, shared)
+	_, _, err := local.RecordHumanDecision(owner, sharedParent.ID, sharedParent.Revision, DecisionInput{Action: Release, Actor: "Reviewer", Plan: shared})
+	assertError(t, err, ErrTransition)
+	parent, err := local.GetTask(owner, sharedParent.ID)
+	require(t, err)
+	assertEqual(t, parent, sharedParent)
+	history, err := local.ListTaskDecisions(owner, parent.ID, PageRequest{})
+	require(t, err)
+	assertEqual(t, len(history.Items), 0)
+	legacy := shape(t, local, createTask(t, local, owner))
+	plan := planArtifact(t, artifacts, legacy)
+	queued, decision := decide(t, local, legacy, Release, plan)
+	require(t, local.ReparentTask(owner, child.ID, sharedParent.ID, legacy.ID))
+	_, err = local.TransitionTask(owner, queued.ID, queued.Revision, StartBuild, queued.PR)
+	assertError(t, err, ErrTransition)
+	got, err := local.GetTask(owner, queued.ID)
+	require(t, err)
+	assertEqual(t, got, queued)
+	preserved, err := local.GetTaskDecision(owner, queued.ID, decision.Version)
+	require(t, err)
+	assertEqual(t, preserved, decision)
+}
+
+func TestCarriedBuildSourceRequiresItsOriginalReleaseAcrossQARetry(t *testing.T) {
+	local, db, artifacts, source, commit, task := repositoryHandoffFixture(t)
+	owner := source.ProjectID
+	plan := planArtifact(t, artifacts, task)
+	input := releaseReviewFixture(t, local, task, commit, plan)
+	queued, released, err := local.RecordHumanDecisionWithSource(owner, task.ID, task.Revision, input, source)
+	require(t, err)
+	started := advance(t, local, queued, StartBuild, queued.PR)
+	inQA := advance(t, local, started, ReportBuildReady, PRRevision{Identity: "repo#42", Revision: "head-a"})
+	failed := advance(t, local, advance(t, local, inQA, StartQA, inQA.PR), ReportQAFindings, inQA.PR)
+	retrying, retry := decide(t, local, failed, RetryQA, plan)
+	failed = advance(t, local, advance(t, local, retrying, StartQA, retrying.PR), ReportQAFindings, retrying.PR)
+	repaired, repair := decide(t, local, failed, Repair, plan)
+	enableEligibilityProject(t, local, owner)
+	expectEligibility(t, local.Eligibility(nil), repaired, EligibilityReady)
+	ns := decisionNamespace(owner, task.ID)
+	write := func(t *testing.T, d HumanDecision) {
+		t.Helper()
+		raw, err := json.Marshal(d)
+		require(t, err)
+		replaceEligibilityRow(t, db, ns, versionKey(d.Version), raw)
+	}
+	expectDenied := func(t *testing.T, version uint64) {
+		t.Helper()
+		_, err := local.GetTaskDecision(owner, task.ID, version)
+		assertError(t, err, store.ErrCorrupt)
+		_, err = local.ListTaskDecisions(owner, task.ID, PageRequest{})
+		assertError(t, err, store.ErrCorrupt)
+		_, err = local.Eligibility(nil).InspectTask(owner, task.ID)
+		assertError(t, err, store.ErrCorrupt)
+		claim, selected, err := local.Reservations(reservationSettings(t, "")).SelectAndReserve(owner, nil)
+		assertError(t, err, store.ErrCorrupt)
+		assertEqual(t, selected, false)
+		assertEqual(t, claim, Reservation{})
+	}
+	damagedRetry, damagedRepair := retry, repair
+	changed := *repair.Handoff
+	repo := filepath.Dir(source.CommonDir)
+	handoffGit(t, repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "new review starting point", "--allow-empty")
+	changed.SourceCommit = handoffGit(t, repo, "rev-parse", "HEAD")
+	if changed.SourceCommit == commit {
+		t.Fatal("fixture did not produce a new source")
+	}
+	damagedRetry.Handoff, damagedRepair.Handoff = &changed, &changed
+	t.Run("two matching carriers cannot replace the release", func(t *testing.T) {
+		write(t, damagedRetry)
+		write(t, damagedRepair)
+		defer write(t, retry)
+		defer write(t, repair)
+		expectDenied(t, repair.Version)
+	})
+	t.Run("omission cannot fall back to a legacy release", func(t *testing.T) {
+		omitted := repair
+		omitted.Handoff = nil
+		write(t, omitted)
+		defer write(t, repair)
+		expectDenied(t, repair.Version)
+	})
+	t.Run("the release must still exist", func(t *testing.T) {
+		eraseHandoffRow(t, db, ns, versionKey(released.Version))
+		defer write(t, released)
+		expectDenied(t, repair.Version)
+	})
+
+	reshaping, _ := decide(t, local, repaired, ReturnToShaping, plan)
+	waiting := advance(t, local, advance(t, local, reshaping, StartShaping, reshaping.PR), AwaitShapingDecision, reshaping.PR)
+	input = releaseReviewFixture(t, local, waiting, changed.SourceCommit, plan)
+	queued, rereleased, err := local.RecordHumanDecisionWithSource(owner, task.ID, waiting.Revision, input, source)
+	require(t, err)
+	started = advance(t, local, queued, StartBuild, queued.PR)
+	failed = advance(t, local, started, ReportBuildFailure, started.PR)
+	repaired, repair = decide(t, local, failed, Repair, plan)
+	assertEqual(t, repair.Handoff.SourceCommit, rereleased.Handoff.SourceCommit)
+	assertEqual(t, repair.Handoff.SourceCommit, changed.SourceCommit)
+	expectEligibility(t, local.Eligibility(nil), repaired, EligibilityReady)
 }

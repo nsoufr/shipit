@@ -64,15 +64,20 @@ func (l *Local) releaseHandoff(task Task, review ReleaseReview, verified Project
 		return nil, nil, err
 	}
 	conditions := []store.Condition{{Namespace: projectRepositoryNamespace, Key: key, Expected: rawRepo}}
-	if repository == (ProjectRepository{}) && review == (ReleaseReview{}) && task.Split == (SplitOrigin{}) {
-		return nil, conditions, nil
-	}
-	if review == (ReleaseReview{}) || repository == (ProjectRepository{}) || verified != repository {
+	legacy := repository == (ProjectRepository{}) && review == (ReleaseReview{}) && task.Split == (SplitOrigin{})
+	if !legacy && (review == (ReleaseReview{}) || repository == (ProjectRepository{}) || verified != repository) {
 		return nil, nil, ErrInvalid
 	}
 	graph, rawGraph, err := l.readTaskGraph(task.ProjectID)
 	if err != nil {
 		return nil, nil, err
+	}
+	conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: key, Expected: rawGraph})
+	if legacy {
+		if graph.splitParents[task.ID] {
+			return nil, nil, ErrTransition
+		}
+		return nil, conditions, nil
 	}
 	relations := graph.relationships(task.ID)
 	generation := graph.Generations[task.ID]
@@ -82,7 +87,6 @@ func (l *Local) releaseHandoff(task Task, review ReleaseReview, verified Project
 	if len(relations.ChildIDs) != 0 {
 		return nil, nil, ErrTransition
 	}
-	conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: key, Expected: rawGraph})
 	if task.Split != (SplitOrigin{}) {
 		parent := Task{ProjectID: task.ProjectID, ID: task.Split.ParentID}
 		if _, _, err := readCommittedPlanHead(l.db, parent, task.Split.SharedPlan); err != nil {
@@ -104,14 +108,14 @@ func (h ImplementationHandoff) matchesGraph(task Task, graph taskGraph) bool {
 }
 
 func (l *Local) currentHandoffGraph(task Task, handoff *ImplementationHandoff) ([]store.Condition, error) {
-	if handoff == nil {
-		return nil, nil
-	}
 	graph, raw, err := l.readTaskGraph(task.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	if !handoff.matchesGraph(task, graph) {
+	if handoff == nil && graph.splitParents[task.ID] {
+		return nil, ErrTransition
+	}
+	if handoff != nil && !handoff.matchesGraph(task, graph) {
 		return nil, ErrConflict
 	}
 	return []store.Condition{{Namespace: relationshipNamespace, Key: string(task.ProjectID), Expected: raw}}, nil

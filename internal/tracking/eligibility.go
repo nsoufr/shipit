@@ -76,7 +76,7 @@ func (e *ExecutionEligibility) InspectTask(owner project.ID, id TaskID) (Eligibi
 		if err != nil {
 			return err
 		}
-		task, rawTask, err := read(view, taskNamespace(owner), string(id), decodeReservationTask)
+		task, rawTask, err := readStoredTask(view, owner, id, decodeReservationTask)
 		if err != nil {
 			return err
 		}
@@ -184,6 +184,9 @@ func validClaimControl(control ExecutionControl, claim Reservation) bool {
 }
 
 func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (bool, *ImplementationHandoff, error) {
+	if err := validateSplitPublication(db, task.ProjectID, task.ID, task); err != nil {
+		return false, nil, err
+	}
 	var handoff *ImplementationHandoff
 	if task.DecisionVersion != 0 {
 		decision, err := readDecision(db, task, task.DecisionVersion)

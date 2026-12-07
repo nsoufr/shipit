@@ -178,7 +178,7 @@ func readClaimTask(view recordGetter, head reservationHead, claim Reservation) (
 	if _, _, err := readProject(view, claim.ProjectID); err != nil {
 		return Task{}, store.ErrCorrupt
 	}
-	task, _, err := read(view, taskNamespace(claim.ProjectID), string(claim.TaskID), decodeReservationTask)
+	task, _, err := readStoredTask(view, claim.ProjectID, claim.TaskID, decodeReservationTask)
 	if err != nil || task.Revision < claim.TaskRevision || claim.ReservedAt.Before(task.CreatedAt) {
 		return Task{}, store.ErrCorrupt
 	}

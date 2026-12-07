@@ -22,7 +22,8 @@ func (c Client) SplitTask(ctx context.Context, owner project.ID, input tracking.
 	return callTracking(ctx, c, taskSplit, splitParams{scope.projectScope, input}, func(receipt tracking.SplitReceipt) bool {
 		task := receipt.Task
 		return scope.matches(task) && task.Split == input.SplitOrigin && task.OriginalReport == input.Scope &&
-			(receipt.ParentID == "" || receipt.ParentID.Valid() && receipt.ParentID != task.ID)
+			(receipt.ParentID == "" || receipt.ParentID.Valid() && receipt.ParentID != task.ID) &&
+			task.ReachesSplitResult()
 	}, true)
 }
 

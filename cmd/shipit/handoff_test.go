@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -184,6 +185,47 @@ func testSplitShapingHandoff(t *testing.T) {
 		releasedB.Task.Split != second.Task.Split {
 		t.Fatalf("second release changed its independently reviewed context: %+v", releasedB)
 	}
+	t.Run("split replay checks workflow revision budget", func(t *testing.T) {
+		receipt := tracking.SplitReceipt{Task: releasedB.Task, ParentID: parent.ID}
+		replies := 0
+		reply := func(t *testing.T, returned tracking.SplitReceipt, valid bool) {
+			replies++
+			peer, listener := f.withPeer(t, "split-replay-"+strconv.Itoa(replies))
+			await := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
+				if req.Method != "task.split" {
+					t.Errorf("unexpected replay operation %s", req.Method)
+				}
+				raw, err := json.Marshal(map[string]any{"version": 1, "result": returned})
+				if err != nil {
+					return err
+				}
+				return replyFrame(conn, append(raw, '\n'))
+			})
+			if valid {
+				got := successJSON[tracking.SplitReceipt](t, peer, argsB...)
+				if !reflect.DeepEqual(got, returned) {
+					t.Fatalf("replayed child = %+v, want %+v", got, returned)
+				}
+			} else {
+				jsonError(t, peer.call(t, append([]string{"--json"}, argsB...)...), 7, "uncertain_write")
+			}
+			await()
+		}
+		t.Run("running needs a revision after release", func(t *testing.T) {
+			running := receipt
+			running.Task.Status = tracking.StatusRunning
+			reply(t, running, false)
+			running.Task.Revision++
+			reply(t, running, true)
+		})
+		t.Run("both edits can share one revision", func(t *testing.T) {
+			edited := receipt
+			edited.Task.Title, edited.Task.Description = "Edited title", "Edited description"
+			reply(t, edited, false)
+			edited.Task.Revision++
+			reply(t, edited, true)
+		})
+	})
 
 	// The lost split acknowledgement must never reattach a subsequently moved child.
 	_ = successJSON[daemon.RelationshipChange](t, f, scopedHandoff(scopeA, "task", "relationship", "detach", "--expected-parent-id", string(parent.ID))...)

@@ -60,16 +60,15 @@ func (r *Reservations) Reserve(owner project.ID, id TaskID, revision uint64) (Re
 		if err != nil {
 			return err
 		}
-		taskNS := taskNamespace(owner)
-		task, rawTask, err := read(view, taskNS, string(id), decodeReservationTask)
+		observed := eligibilityRecords{view: view, conditions: checked}
+		task, _, err := readStoredTask(&observed, owner, id, decodeReservationTask)
 		if err != nil {
 			return err
 		}
 		if control.State != ExecutionEnabled || task.Revision != revision || task.Status != StatusQueued || task.Stopped {
 			return ErrConflict
 		}
-		conditions := append(checked, store.Condition{Namespace: taskNS, Key: string(id), Expected: rawTask})
-		admission, err = readReservationAdmission(view, control, task, conditions, limits)
+		admission, err = readReservationAdmission(view, control, task, observed.conditions, limits)
 		return err
 	})
 	if err != nil {

@@ -325,6 +325,16 @@ func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (H
 		if err != nil {
 			return decision, err
 		}
+		// Carrying a handoff cannot replace the explicit release that selected
+		// it. Follow persisted predecessors, including legacy nil handoffs,
+		// until an explicit decision ends the carry. Decode each once here.
+		for carried := decision; carried.Version > 1 && (carried.Action == Repair || carried.Action == RetryQA); {
+			prior, _, err := read(db, namespace, versionKey(carried.Version-1), decode)
+			if err != nil || !carried.ReachableAfter(prior) {
+				return HumanDecision{}, store.ErrCorrupt
+			}
+			carried = prior
+		}
 		if decision.InvestigationFailure != "" {
 			row, _, err := readInvestigationFailure(db, task, decision.InvestigationFailure, decision.ReviewedRevision, decision.Version)
 			if err != nil || row.RetryVersion != decision.Version {
