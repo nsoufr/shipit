@@ -109,3 +109,76 @@ prevent acceptance. The runner's stdout and observation limits still apply.
 
 Session identity and result are evidence about the invocation. Native resume,
 session ownership and workflow decisions belong to later tasks.
+
+## Claude Code adapter
+
+`harness.DiscoverClaude` resolves `claude` on the daemon user's PATH or a
+trusted absolute executable override. Its only probes are `--version` and
+`--help`. Each has a three-second deadline, a 32 KiB stdout limit, a short
+pipe drain bound and sanitized errors. Discovery distinguishes executable
+availability from CLI compatibility. The supported reference is Claude Code
+2.1.337, whose local help was inspected. The required flags and the allowed
+values under each relevant option must appear in that help. Account access
+and model availability require a native session and are outside discovery.
+[CLI reference](https://code.claude.com/docs/en/cli-reference).
+
+The adapter runs print mode with text stdin, verbose `stream-json`, and
+`--permission-prompts=none` in the daemon's existing owned Git worktree.
+It defaults to `dontAsk`. A trusted caller may select `acceptEdits`.
+Claude applies its configured permission rules and denies actions that would
+require an unanswered prompt. These are native permission modes. OS
+isolation is a separate concern. Native print can activate project hooks and
+MCP servers without the interactive workspace trust dialog. Only use it
+with repositories trusted to load their native configuration. Ordinary
+native print preserves access to saved login and skills. Shipit supplies no
+trust, approval bypass or extra worktree flags.
+[Headless mode and permission prompts](https://code.claude.com/docs/en/headless).
+
+The child environment preserves `HOME`, `CLAUDE_CONFIG_DIR`, and the
+allowlisted path, locale, XDG and desktop session variables. Native
+configuration and session files stay with Claude. Token, API-key, provider
+routing and model environment forwarding are unsupported. Shipit passes at
+most 64 KiB of prompt text through stdin and excludes it from its argument,
+environment and execution metadata. Native sessions and provider output
+can retain conversation text. Known sensitive output literals and
+continuations use the runner's existing scrubber.
+
+An explicit model is passed as its exact `--model` value. The session's
+inline settings use an empty `fallbackModel` array and
+`switchModelsOnFlag: false`. Claude takes the entire fallback array from
+the highest-precedence source that defines it. Managed settings remain
+authoritative and may also govern model mappings. Shipit makes one
+invocation and performs no model or provider retry. The decoder checks
+concrete IDs against main-thread init and assistant records, treating the
+`[1m]` suffix as a context modifier. A supported alias can resolve to a
+provider ID, which must then stay consistent. The switching alias
+`opusplan` is unsupported. Subagent messages, client-generated assistant
+text and aggregate `modelUsage` do not identify the main-thread model.
+A reported fallback with an explicit model, skipped-settings warning or
+inconsistent main-thread model blocks success. These checks validate
+available CLI evidence, with full effective-model attestation outside the
+interface.
+[Model selection and fallback](https://code.claude.com/docs/en/model-config),
+[Settings precedence](https://code.claude.com/docs/en/settings#settings-precedence).
+
+The decoder handles one session, validates record identities and checks the
+init version, working-directory shape and permission mode. It accepts
+documented startup and post-result progress. The first result answers stdin.
+Later results must have task-notification origin. Result indexes must
+increase from zero across the complete stream. A coalesced empty result
+leaves the follow-up turn open until its actual result arrives. Main
+assistant activity after a result can also open another turn. Subagent
+activity alone does not open a main turn. Errors and tool permission denials
+accumulate even after the first result. A known startup failure before init
+can yield a failure without a continuation.
+[Claude Agent SDK message and result reference](https://code.claude.com/docs/en/agent-sdk/typescript#message-types).
+
+After bounded stdout parsing, the adapter's optional finalizer emits the
+single normalized result with the validated opaque session ID. Provider
+result frames are progress observations and remain available in raw stdout.
+The normalized result occupies one slot in the existing observation budget.
+If stdout is partial, malformed, oversized or truncated, the runner
+discards the result. Unknown or conflicting records and an unfinished
+Claude turn also prevent acceptance. Process proof and capacity release
+remain independent of the output. Native resume and workflow decisions
+are separate operations.

@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var codexSessionID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var cliUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type codexDecoder struct {
 	session       string
@@ -44,7 +44,7 @@ func (d *codexDecoder) observe(line []byte) Event {
 	switch kind {
 	case "thread.started":
 		var id string
-		if d.session != "" || json.Unmarshal(record["thread_id"], &id) != nil || !codexSessionID.MatchString(id) {
+		if d.session != "" || json.Unmarshal(record["thread_id"], &id) != nil || !cliUUID.MatchString(id) {
 			return Event{Kind: EventMalformed}
 		}
 		d.session = id

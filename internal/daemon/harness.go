@@ -214,6 +214,20 @@ func (r *Runner) wait(run tracking.Run, process *harnessProcess, invocation harn
 	if stdout.truncated {
 		result, invalid = nil, true
 	}
+	if !invalid && invocation.Finalize != nil {
+		final, complete := invocation.Finalize()
+		switch {
+		case !complete || result != nil || final != nil && !final.Valid():
+			result, invalid = nil, true
+		case final != nil && len(observations) == harness.MaxObservations:
+			observations = append(observations, harness.EventLimit)
+			invalid = true
+		case final != nil:
+			copy := *final
+			result = &copy
+			observations = append(observations, harness.EventResult)
+		}
+	}
 	if result != nil {
 		for _, value := range invocation.SensitiveValues {
 			if strings.Contains(result.Continuation.SessionID, value) || strings.Contains(result.Continuation.Context, value) {

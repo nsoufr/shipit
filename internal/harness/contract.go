@@ -40,6 +40,10 @@ type Invocation struct {
 	Stdin   string
 	Timeout time.Duration
 	Decode  func(line []byte) Event
+	// Finalize is optional for protocols with more than one provider result.
+	// Decode emits progress for those records. After complete bounded stdout,
+	// Finalize returns the sole normalized result, or false for an invalid stream.
+	Finalize func() (*Result, bool)
 	// SensitiveValues lists known credential bytes, including any encoded
 	// representations the adapter permits the harness to print. Adapters
 	// must avoid other secret-bearing output and never use it as authority.
@@ -84,7 +88,7 @@ func (i Invocation) Command(ctx context.Context) *exec.Cmd {
 }
 
 func localCommand(ctx context.Context, path string, args, env []string) *exec.Cmd {
-	// #nosec G204 -- The daemon validates trusted adapter invocations; Codex capability probes use a verified absolute executable and fixed read-only argv.
+	// #nosec G204 -- The daemon validates trusted adapter invocations; Codex and Claude probes require absolute paths from executable lookup and use fixed read-only argv.
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = append([]string{}, env...)
 	return cmd

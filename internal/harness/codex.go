@@ -22,8 +22,8 @@ var (
 )
 
 const (
-	codexProbeTimeout = 3 * time.Second
-	codexProbeLimit   = 32 << 10
+	cliProbeTimeout = 3 * time.Second
+	cliProbeLimit   = 32 << 10
 )
 
 var (
@@ -54,8 +54,8 @@ func DiscoverCodex(ctx context.Context, absoluteOverride string) (Codex, error) 
 		return Codex{}, ErrCodexUnavailable
 	}
 
-	env := codexEnvironment(os.Environ())
-	versionOutput, err := probeCodex(ctx, path, env, "--version")
+	env := nativeCLIEnvironment(os.Environ(), "CODEX_HOME")
+	versionOutput, err := probeCLI(ctx, path, env, ErrCodexUnavailable, ErrCodexIncompatible, "--version")
 	if err != nil {
 		return Codex{}, err
 	}
@@ -63,7 +63,7 @@ func DiscoverCodex(ctx context.Context, absoluteOverride string) (Codex, error) 
 	if version == nil {
 		return Codex{}, fmt.Errorf("%w: unrecognized codex --version", ErrCodexIncompatible)
 	}
-	help, err := probeCodex(ctx, path, env, "exec", "--help")
+	help, err := probeCLI(ctx, path, env, ErrCodexUnavailable, ErrCodexIncompatible, "exec", "--help")
 	if err != nil {
 		return Codex{}, err
 	}
@@ -73,8 +73,8 @@ func DiscoverCodex(ctx context.Context, absoluteOverride string) (Codex, error) 
 	return Codex{path: path, env: env, Version: version[1]}, nil
 }
 
-func supportsCodexExec(help string) bool {
-	matches := codexHelpOption.FindAllStringSubmatchIndex(help, -1)
+func cliHelpOptions(pattern *regexp.Regexp, help string) map[string]string {
+	matches := pattern.FindAllStringSubmatchIndex(help, -1)
 	options := make(map[string]string, len(matches))
 	for i, match := range matches {
 		end := len(help)
@@ -83,6 +83,11 @@ func supportsCodexExec(help string) bool {
 		}
 		options[help[match[2]:match[3]]] = help[match[1]:end]
 	}
+	return options
+}
+
+func supportsCodexExec(help string) bool {
+	options := cliHelpOptions(codexHelpOption, help)
 	for _, option := range []string{"--json", "--model", "--color", "--sandbox"} {
 		if _, ok := options[option]; !ok {
 			return false
@@ -114,41 +119,41 @@ func codexHelpHasChoices(option string, required ...string) bool {
 	return true
 }
 
-func probeCodex(ctx context.Context, path string, env []string, args ...string) (string, error) {
-	bounded, cancel := context.WithTimeout(ctx, codexProbeTimeout)
+func probeCLI(ctx context.Context, path string, env []string, unavailable, incompatible error, args ...string) (string, error) {
+	bounded, cancel := context.WithTimeout(ctx, cliProbeTimeout)
 	defer cancel()
 	cmd := localCommand(bounded, path, args, env)
 	cmd.WaitDelay = 250 * time.Millisecond
-	var output codexProbeOutput
+	var output cliProbeOutput
 	cmd.Stdout = &output
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		if cmd.Process == nil {
-			return "", ErrCodexUnavailable
+			return "", unavailable
 		}
 		// Do not expose subprocess diagnostics, which can contain native data.
-		return "", fmt.Errorf("%w: codex %s did not return bounded output", ErrCodexIncompatible, strings.Join(args, " "))
+		return "", fmt.Errorf("%w: %s did not return bounded output", incompatible, strings.Join(args, " "))
 	}
 	return output.data.String(), nil
 }
 
-type codexProbeOutput struct{ data bytes.Buffer }
+type cliProbeOutput struct{ data bytes.Buffer }
 
-func (o *codexProbeOutput) Write(p []byte) (int, error) {
-	if len(p) > codexProbeLimit-o.data.Len() {
-		return 0, ErrCodexIncompatible
+func (o *cliProbeOutput) Write(p []byte) (int, error) {
+	if len(p) > cliProbeLimit-o.data.Len() {
+		return 0, errors.New("probe output exceeds limit")
 	}
 	return o.data.Write(p)
 }
 
-func codexEnvironment(environ []string) []string {
+func nativeCLIEnvironment(environ []string, configKey string) []string {
 	var env []string
 	for _, variable := range environ {
 		key, _, _ := strings.Cut(variable, "=")
 		switch key {
-		case "HOME", "CODEX_HOME", "PATH", "TMPDIR", "SHELL", "USER", "LOGNAME",
+		case "HOME", configKey, "PATH", "TMPDIR", "SHELL", "USER", "LOGNAME",
 			"LANG", "LC_ALL", "LC_CTYPE", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
 			"XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS":
 			env = append(env, variable)
@@ -188,8 +193,7 @@ func (c Codex) Invocation(req CodexRequest) (Invocation, error) {
 	if access != CodexReadOnly && access != CodexWorkspaceWrite {
 		return Invocation{}, fmt.Errorf("%w: unsupported access mode", ErrCodexInvocation)
 	}
-	if len(req.Prompt) > MaxStdinBytes || strings.TrimSpace(req.Prompt) == "" ||
-		!utf8.ValidString(req.Prompt) || strings.ContainsRune(req.Prompt, 0) {
+	if !validPrompt(req.Prompt) {
 		return Invocation{}, fmt.Errorf("%w: prompt must be nonempty UTF-8 text within the stdin limit", ErrCodexInvocation)
 	}
 	args := []string{"exec", "--json", "--color=never", "--sandbox=" + string(access)}
@@ -206,4 +210,9 @@ func (c Codex) Invocation(req CodexRequest) (Invocation, error) {
 		return Invocation{}, ErrCodexInvocation
 	}
 	return invocation, nil
+}
+
+func validPrompt(prompt string) bool {
+	return len(prompt) <= MaxStdinBytes && strings.TrimSpace(prompt) != "" &&
+		utf8.ValidString(prompt) && !strings.ContainsRune(prompt, 0)
 }

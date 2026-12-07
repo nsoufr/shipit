@@ -362,7 +362,7 @@ func TestCodexEnvironmentSelectsOnlyNativeLocationAndRuntimeKeys(t *testing.T) {
 		"OPENAI_API_KEY=synthetic", "CODEX_API_KEY=synthetic", "CUSTOM_PROVIDER_SECRET=synthetic",
 		"OPENAI_BASE_URL=https://example.invalid", "LD_PRELOAD=/untrusted", "PWD=/unowned",
 	})
-	if got := codexEnvironment(input); !slices.Equal(got, native) {
+	if got := nativeCLIEnvironment(input, "CODEX_HOME"); !slices.Equal(got, native) {
 		t.Fatal("environment selection changed native settings or forwarded unowned inputs")
 	}
 }
