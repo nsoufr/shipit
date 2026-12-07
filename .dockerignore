@@ -1,5 +1,6 @@
 *
 !/.devcontainer/
 !/.devcontainer/Dockerfile
+!/.devcontainer/10-timeout-abort.conf
 !/go.mod
 !/go.sum

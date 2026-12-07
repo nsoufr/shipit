@@ -165,7 +165,7 @@ func readDefinition(path string, read func(*os.File) ([]byte, error)) ([]byte, e
 		}
 		return nil, errors.Join(ErrUnitFile, err)
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	file, err := openDefinition(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, nil
@@ -174,9 +174,16 @@ func readDefinition(path string, read func(*os.File) ([]byte, error)) ([]byte, e
 	case err != nil:
 		return nil, errors.Join(ErrUnitFile, err)
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	return read(file)
+}
+
+func openDefinition(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
 }
 
 func readManagedUnit(file *os.File) ([]byte, error) {

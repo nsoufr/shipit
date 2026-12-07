@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/service"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -88,8 +89,11 @@ type managerFixture struct {
 	loaded   bool
 	instance *managedProcess
 	failed   bool
+	dropIns  string
 	override func(http.ResponseWriter, []string) bool
 }
+
+const fedoraPolicyFixture = "/usr/lib/systemd/user/service.d/10-timeout-abort.conf"
 
 type managedProcess struct {
 	cmd  *exec.Cmd
@@ -121,6 +125,21 @@ func newManagerFixture(t *testing.T) *managerFixture {
 		}
 	})
 	m.endpoint = server.URL
+	return m
+}
+
+func newFedoraManagerFixture(t *testing.T) *managerFixture {
+	t.Helper()
+	if os.Getenv("SHIPIT_DEVCONTAINER") != "1" {
+		t.Fatal("Fedora policy fixture requires the Docker dev image")
+	}
+	if _, err := os.Stat(fedoraPolicyFixture); err != nil {
+		t.Fatalf("Fedora policy fixture requires the Docker dev image: %v", err)
+	}
+	m := newManagerFixture(t)
+	m.mu.Lock()
+	m.dropIns = fedoraPolicyFixture
+	m.mu.Unlock()
 	return m
 }
 
@@ -162,7 +181,7 @@ func (m *managerFixture) serve(w http.ResponseWriter, req *http.Request) {
 		_, err := os.Stat(m.unitPath())
 		m.loaded = err == nil
 	case "show":
-		if strings.Join(args[4:], " ") != "--all --property=Id,LoadState,ActiveState,SubState,FragmentPath,DropInPaths,NeedDaemonReload,Type,NotifyAccess,MainPID,Job shipit.service" {
+		if strings.Join(args[4:], " ") != "--all --property=Id,LoadState,ActiveState,SubState,FragmentPath,DropInPaths,NeedDaemonReload,Type,NotifyAccess,MainPID,Job,TimeoutStopFailureMode shipit.service" {
 			w.Header().Set("X-Exit-Code", "125")
 			return
 		}
@@ -183,16 +202,21 @@ func (m *managerFixture) serve(w http.ResponseWriter, req *http.Request) {
 
 func (m *managerFixture) properties() string {
 	load, active, sub, fragment, kind, notify, pid := "not-found", "inactive", "dead", "", "simple", "none", 0
+	dropIns, timeoutMode := "", ""
 	if m.loaded {
 		load, fragment, kind, notify = "loaded", m.unitPath(), "notify", "main"
+		dropIns = m.dropIns
+		if dropIns != "" {
+			timeoutMode = "TimeoutStopFailureMode=abort\n"
+		}
 	}
 	if m.instance != nil {
 		active, sub, pid = "active", "running", m.instance.cmd.Process.Pid
 	} else if m.failed {
 		active, sub = "failed", "failed"
 	}
-	return fmt.Sprintf("Id=shipit.service\nLoadState=%s\nActiveState=%s\nSubState=%s\nFragmentPath=%s\nDropInPaths=\nNeedDaemonReload=no\nType=%s\nNotifyAccess=%s\nMainPID=%d\nJob=\n",
-		load, active, sub, fragment, kind, notify, pid)
+	return fmt.Sprintf("Id=shipit.service\nLoadState=%s\nActiveState=%s\nSubState=%s\nFragmentPath=%s\nDropInPaths=%s\nNeedDaemonReload=no\nType=%s\nNotifyAccess=%s\nMainPID=%d\nJob=\n%s",
+		load, active, sub, fragment, dropIns, kind, notify, pid, timeoutMode)
 }
 
 func (m *managerFixture) change(action string) error {
@@ -303,17 +327,110 @@ func (m *managerFixture) unitPath() string {
 	return filepath.Join(m.unitDir, "shipit.service")
 }
 
-func assertServiceResult(t *testing.T, got cliResult, action, status string) {
+func assertServiceResult(t *testing.T, got cliResult, action, status string) service.Result {
 	t.Helper()
-	var result struct {
-		Action string `json:"action"`
-		Status string `json:"status"`
-		Unit   string `json:"unit"`
-	}
+	var result service.Result
 	if got.code != 0 || got.errOut != "" || json.Unmarshal([]byte(got.out), &result) != nil ||
 		result.Action != action || result.Status != status || result.Unit != "shipit.service" {
 		t.Fatalf("want action %s status %s, got %#v", action, status, got)
 	}
+	return result
+}
+
+func TestFedoraPolicyService(t *testing.T) {
+	m := newFedoraManagerFixture(t)
+	first := assertServiceResult(t, m.call(t, "install"), "install", "installed")
+	again := assertServiceResult(t, m.call(t, "install"), "install", "installed")
+	if first.UnitFile != "published" || again.UnitFile != "present" {
+		t.Fatalf("install file receipts: first %q, repeat %q", first.UnitFile, again.UnitFile)
+	}
+	assertServiceResult(t, m.call(t, "start"), "start", "running")
+	assertServiceResult(t, m.call(t, "status"), "status", "running")
+	if health := successJSON[daemon.Health](t, m.f, "health"); health.Status != "ready" {
+		t.Fatalf("managed daemon did not become ready: %+v", health)
+	}
+	assertServiceResult(t, m.call(t, "stop"), "stop", "stopped")
+}
+
+func TestFedoraPolicyServiceConflicts(t *testing.T) {
+	m := newFedoraManagerFixture(t)
+	assertServiceResult(t, m.call(t, "install"), "install", "installed")
+	original, err := os.Stat(m.unitPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(t.TempDir(), "10-timeout-abort.conf")
+	if err := os.WriteFile(extra, []byte("[Service]\nEnvironment=OVERRIDE=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, original, observed string }{
+		{"same name in user directory", fedoraPolicyFixture, extra},
+		{"additional policy", fedoraPolicyFixture, fedoraPolicyFixture + " " + extra},
+		{"duplicate policy", fedoraPolicyFixture, fedoraPolicyFixture + " " + fedoraPolicyFixture},
+		{"noncanonical path", fedoraPolicyFixture, "/usr/lib/systemd/user/service.d/../service.d/10-timeout-abort.conf"},
+		{"escaped path", fedoraPolicyFixture, `/usr/lib/systemd/user/service.d/10-timeout\x2dabort.conf`},
+		{"loaded mode differs", "TimeoutStopFailureMode=abort", "TimeoutStopFailureMode=terminate"},
+		{"loaded mode omitted", "TimeoutStopFailureMode=abort\n", ""},
+		{"loaded service type differs", "Type=notify", "Type=simple"},
+		{"loaded notify source differs", "NotifyAccess=main", "NotifyAccess=all"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.onCommand(func(w http.ResponseWriter, args []string) bool {
+				if args[0] != "show" {
+					t.Errorf("unexpected manager mutation: %v", args)
+					w.Header().Set("X-Exit-Code", "1")
+					return true
+				}
+				fmt.Fprint(w, strings.Replace(m.properties(), tc.original, tc.observed, 1))
+				return true
+			})
+			for _, action := range []string{"install", "start", "stop", "status"} {
+				got := m.call(t, action)
+				jsonError(t, got, 6, "service_conflict")
+				serviceDetail(t, got, "", "present")
+			}
+		})
+	}
+	after, err := os.Stat(m.unitPath())
+	if err != nil || !os.SameFile(original, after) {
+		t.Fatalf("conflicting definition changed managed file: %v", err)
+	}
+}
+
+func TestFedoraPolicyServiceStale(t *testing.T) {
+	m := newFedoraManagerFixture(t)
+	assertServiceResult(t, m.call(t, "install"), "install", "installed")
+	stale, reloads := true, 0
+	m.onCommand(func(w http.ResponseWriter, args []string) bool {
+		switch args[0] {
+		case "show":
+			properties := m.properties()
+			if stale {
+				properties = strings.Replace(properties, "NeedDaemonReload=no", "NeedDaemonReload=yes", 1)
+			}
+			fmt.Fprint(w, properties)
+		case "daemon-reload":
+			stale = false
+			reloads++
+		default:
+			t.Errorf("unexpected manager mutation: %v", args)
+			w.Header().Set("X-Exit-Code", "1")
+		}
+		return true
+	})
+	for _, action := range []string{"status", "start", "stop"} {
+		got := m.call(t, action)
+		jsonError(t, got, 1, "service_unregistered")
+		serviceDetail(t, got, "unregistered", "present")
+	}
+	result := assertServiceResult(t, m.call(t, "install"), "install", "installed")
+	m.mu.Lock()
+	count := reloads
+	m.mu.Unlock()
+	if result.UnitFile != "present" || count != 1 {
+		t.Fatalf("stale install result %+v after %d explicit reloads", result, count)
+	}
+	assertServiceResult(t, m.call(t, "status"), "status", "stopped")
 }
 
 func TestUserServiceCLISmoke(t *testing.T) {

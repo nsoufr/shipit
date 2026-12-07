@@ -196,6 +196,71 @@ func TestOnboardingRefusesForeignDaemonAndRepoWritePaths(t *testing.T) {
 
 func TestOnboardingFreshService(t *testing.T) {
 	m := newManagerFixture(t)
+	testOnboardingFreshService(t, m)
+}
+
+func TestFedoraPolicyOnboarding(t *testing.T) {
+	testOnboardingFreshService(t, newFedoraManagerFixture(t))
+}
+
+func TestFedoraPolicyOnboardingConflictAfterPublication(t *testing.T) {
+	m := newFedoraManagerFixture(t)
+	f := m.f
+	repo, _ := prepareOnboardingRepo(t, f)
+	extra := filepath.Join(t.TempDir(), "exec.conf")
+	if err := os.WriteFile(extra, []byte("[Service]\nExecStart=\nExecStart=/bin/false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.dropIns += " " + extra
+	m.mu.Unlock()
+	args := append([]string{"--json", "init", "--repo", repo, "--unit-dir", m.unitDir}, prepareOnboardingSkills(t, f)...)
+	call := func() cliResult {
+		t.Helper()
+		cmd := f.command(t, args...)
+		cmd.Env = append(cmd.Env, "PATH="+m.binDir+":"+os.Getenv("PATH"), "SHIPIT_TEST_SYSTEMCTL_URL="+m.endpoint,
+			"GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
+		return runCommand(t, cmd)
+	}
+	got := call()
+	jsonError(t, got, 6, "service_conflict")
+	receipt := partialInitReceipt(t, got)
+	expectInstall := service.Result{Action: "install", Unit: "shipit.service", UnitFile: "published"}
+	if receipt.Status != "partial" || receipt.Daemon.Status != "unavailable" ||
+		receipt.Daemon.Install == nil || *receipt.Daemon.Install != expectInstall || receipt.Daemon.Start != nil ||
+		receipt.Project != nil || receipt.Config != nil || len(receipt.Skills) != 0 {
+		t.Fatalf("conflicting onboarding receipt: %+v", receipt)
+	}
+	for _, path := range []string{f.config, f.data, f.run, filepath.Join(f.root, "codex-skills")} {
+		assertOnboardingAbsent(t, path)
+	}
+	published, err := os.Stat(m.unitPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	calls := append([]string(nil), m.seen...)
+	m.dropIns = fedoraPolicyFixture
+	m.mu.Unlock()
+	if !reflect.DeepEqual(calls, []string{"show", "daemon-reload", "show"}) {
+		t.Fatalf("manager calls before conflict: %v", calls)
+	}
+	got = call()
+	var result initResult
+	if got.code != 0 || json.Unmarshal([]byte(got.out), &result) != nil || result.Status != "complete" ||
+		result.Daemon.Install == nil || result.Daemon.Install.UnitFile != "present" ||
+		result.Daemon.Start == nil || result.Daemon.Start.Status != "running" || result.Project == nil {
+		t.Fatalf("onboarding retry: %#v, receipt %+v", got, result)
+	}
+	after, err := os.Stat(m.unitPath())
+	if err != nil || !os.SameFile(published, after) {
+		t.Fatalf("retry replaced published unit: %v", err)
+	}
+	assertServiceResult(t, m.call(t, "stop"), "stop", "stopped")
+}
+
+func testOnboardingFreshService(t *testing.T, m *managerFixture) {
+	t.Helper()
 	f := m.f
 	repo, _ := prepareOnboardingRepo(t, f)
 	args := append([]string{"--json", "init", "--repo", repo, "--unit-dir", m.unitDir}, prepareOnboardingSkills(t, f)...)

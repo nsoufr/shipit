@@ -7,6 +7,10 @@ WORKDIR /opt/shipit/modules
 COPY go.mod go.sum ./
 RUN go mod download all
 
+# Exercise the vendor-path check with the synthetic user manager inside Docker.
+RUN install -d -m 0755 /usr/lib/systemd/user/service.d
+COPY --chown=0:0 --chmod=0644 .devcontainer/10-timeout-abort.conf /usr/lib/systemd/user/service.d/10-timeout-abort.conf
+
 ARG USER_UID
 ARG USER_GID
 ARG SHIPIT_WORKSPACE

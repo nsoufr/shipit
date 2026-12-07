@@ -194,7 +194,9 @@ func managerChangeResult(result managerRun) (bool, error) {
 	return true, afterChange(result.err)
 }
 
-const stateFields = "Id,LoadState,ActiveState,SubState,FragmentPath,DropInPaths,NeedDaemonReload,Type,NotifyAccess,MainPID,Job"
+const requiredStateFields = "Id,LoadState,ActiveState,SubState,FragmentPath,DropInPaths,NeedDaemonReload,Type,NotifyAccess,MainPID,Job"
+const stopFailureModeField = "TimeoutStopFailureMode"
+const stateFields = requiredStateFields + "," + stopFailureModeField
 
 func (m manager) observe(ctx context.Context) (unitState, error) {
 	result := runManager(ctx, queryTimeout, showUnit, os.Pipe)
@@ -227,6 +229,7 @@ func validManagerVersion(out string) bool {
 
 type unitState struct {
 	load, active, sub, fragment, dropIns, kind, notifyAccess string
+	stopFailureMode                                          string
 	stale                                                    bool
 	pid, job                                                 uint64
 }
@@ -235,8 +238,8 @@ func parseState(out string) (unitState, error) {
 	if !utf8.ValidString(out) || strings.ContainsRune(out, '\x00') {
 		return unitState{}, ErrManagerOutput
 	}
-	fields := strings.Split(stateFields, ",")
-	values := make(map[string]string, len(fields))
+	fields := strings.Split(requiredStateFields, ",")
+	values := make(map[string]string, len(fields)+1)
 	for keyValue := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
 		key, value, ok := strings.Cut(keyValue, "=")
 		_, duplicate := values[key]
@@ -245,6 +248,8 @@ func parseState(out string) (unitState, error) {
 		}
 		values[key] = value
 	}
+	stopFailureMode := values[stopFailureModeField]
+	delete(values, stopFailureModeField)
 	if len(values) != len(fields) {
 		return unitState{}, ErrManagerOutput
 	}
@@ -268,7 +273,7 @@ func parseState(out string) (unitState, error) {
 	state := unitState{
 		load: values["LoadState"], active: values["ActiveState"], sub: values["SubState"],
 		fragment: values["FragmentPath"], dropIns: values["DropInPaths"], kind: values["Type"],
-		notifyAccess: values["NotifyAccess"], stale: stale == "yes", pid: pid, job: job,
+		notifyAccess: values["NotifyAccess"], stopFailureMode: stopFailureMode, stale: stale == "yes", pid: pid, job: job,
 	}
 	switch state.load {
 	case "loaded", "not-found", "masked", "error", "bad-setting":
@@ -323,8 +328,8 @@ func (s unitState) absent() bool {
 }
 
 func (s unitState) owned(path string) bool {
-	return s.load == "loaded" && s.fragment == path && s.dropIns == "" &&
-		s.kind == "notify" && s.notifyAccess == "main"
+	return s.load == "loaded" && s.fragment == path && s.kind == "notify" && s.notifyAccess == "main" &&
+		(s.dropIns == "" || s.dropIns == fedoraTimeoutPolicy && s.stopFailureMode == "abort" && trustedTimeoutPolicy(fedoraTimeoutPolicy))
 }
 
 func (s unitState) status() (string, error) {

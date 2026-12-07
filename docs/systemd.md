@@ -31,9 +31,24 @@ the same-user filesystem trust boundary. As for the daemon directories,
 the caller and root must keep the selected directories and files stable
 during operations. Installation preserves existing definitions with
 different contents and rejects conflicting units. Manager checks require
-the canonical unit ID and the matching fragment, with no drop-ins.
+the canonical unit ID and the matching fragment.
 Symlinks, hard links, edited units, masked units and alternate definitions
 are conflicts.
+
+Shipit accepts an empty manager drop-in list or Fedora's service-wide
+`/usr/lib/systemd/user/service.d/10-timeout-abort.conf` as its sole entry.
+For the Fedora policy, Shipit requires the manager to report
+`TimeoutStopFailureMode=abort` and verifies the file's contents. The file and
+its directories through `/` must be root-owned, with symlinks and group or
+other write access excluded. The policy file must be regular with one link
+and at most 32 KiB. It must contain only the `[Service]` section and the
+`TimeoutStopFailureMode=abort` assignment, with optional ASCII comments,
+blank lines, and spaces or tabs around those lines. Additional, missing or
+ambiguous drop-ins and other settings are conflicts, including overrides of
+commands, environment, and readiness. A stale definition still requires
+explicit install and reload before a lifecycle operation.
+[systemd.unit drop-in rules](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
+[systemd.service timeout failure modes](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#TimeoutStartFailureMode=)
 
 The unit passes the absolute Shipit executable and the resolved config,
 data and runtime paths as separate `ExecStart` words. The `:` prefix
@@ -88,7 +103,9 @@ See the [systemd 252 service states](https://github.com/systemd/systemd/blob/v25
 the [systemd 262 service states](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L75),
 and the [Linux PID limit](https://github.com/torvalds/linux/blob/v6.12/include/linux/threads.h#L30).
 
-Manager start and stop timeouts are 15 seconds. Shipit allows
+Manager start and stop timeouts are 15 seconds. Fedora's policy sends the
+watchdog signal when shutdown times out and systemd applies its abort
+timeout before the final kill signal. Shipit allows
 20 seconds for a job or reload, three seconds per property query and one
 second for the readiness datagram. Shipit retains up to 32 KiB per
 systemctl stream and discards excess output. After systemctl exits, the
