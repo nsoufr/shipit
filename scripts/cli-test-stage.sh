@@ -24,8 +24,24 @@ case "$action" in
             fi
             (
                 cd -- "${releases[0]}"
-                grep -Fx "commit=$5" RELEASE.txt
+                if ! LC_ALL=C awk '
+                    {
+                        digest = substr($0, 1, 64)
+                        separator = substr($0, 65, 2)
+                        subject = substr($0, 67)
+                        if (digest !~ /^[0-9a-fA-F]+$/ ||
+                            (separator != "  " && separator != " *") ||
+                            subject !~ /^(shipit-(linux|darwin)-(amd64|arm64)|RELEASE[.]txt)$/ ||
+                            seen[subject]++)
+                            exit 1
+                    }
+                    END { if (NR != 5) exit 1 }
+                ' SHA256SUMS; then
+                    printf '%s\n' 'Release checksum inventory must contain exactly one entry for each of the four executables and RELEASE.txt.' >&2
+                    exit 2
+                fi
                 sha256sum --strict --check SHA256SUMS
+                grep -Fx "commit=$5" RELEASE.txt
                 binary="shipit-$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
                 install -m 0700 -- "$binary" "$stage/shipit"
                 test "$("$stage/shipit" version)" = "shipit $(sed -n 's/^version=//p' RELEASE.txt)"

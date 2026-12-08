@@ -77,7 +77,7 @@ Daily reports are deterministic on-demand views and opt-in scheduled inbox repor
 
 All authored production Go packages, including main, require 100% executable statement coverage without exclusions or rounded-percentage loopholes. TDD and meaningful assertions are required. Instrument real CLI binaries in integration tests. Run formatting, go vet, gosec, race tests, all tests and synthetic smoke at every validation.
 
-Smoke uses real bbolt, synthetic harness subprocesses, synthetic GitHub server, a temporary repository, fake clock, and later Todoist/probe fixtures. No production resources, real user configuration or paid model calls. Preserve raw red/green results and review evidence. Native macOS/Linux service validation is required before claiming release support; cross-compilation is not native execution.
+Smoke uses real bbolt, synthetic harness subprocesses, synthetic GitHub server, a temporary repository, fake clock, and later Todoist/probe fixtures. No production resources, real user configuration or paid model calls. Preserve raw red/green results and review evidence. Task 44 release acceptance requires native Linux user-service validation. The user deferred native macOS verification for Tasks 44 and 45. Record Darwin cross-builds and native service validation separately.
 
 Finally migrate Kurumin once, retaining the existing Todoist board and IDs/comments/links. Review old-to-new mapping and preserve uncertain provenance rather than fabricate approval/timestamps. Do not ship a generic import feature. Enable scheduling only after migration reconciliation and probe/routing validation.
 

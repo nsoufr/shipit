@@ -17,6 +17,9 @@ commit, Git tree, compiler, pinned build base, and executable targets.
 with the artifacts and compare the recorded commit with the checkout you
 intend to install. The checksums establish byte integrity.
 
+Task 44 release verification covers Linux. The macOS executables are
+cross-built, and native launchd validation is deferred.
+
 | System | `uname -m` | Executable |
 | --- | --- | --- |
 | Linux | `x86_64` | `shipit-linux-amd64` |
@@ -27,7 +30,7 @@ intend to install. The checksums establish byte integrity.
 From the printed release directory, verify the checksums and inspect
 `RELEASE.txt`. On Linux use `sha256sum -c SHA256SUMS`. On macOS use
 `shasum -a 256 -c SHA256SUMS`. For a first installation, choose the executable
-from the table and run the following with its filename. If a Shipit binary
+for your Linux architecture and run the following with its filename. If a Shipit binary
 or service already exists, follow the update procedure below.
 
 ```sh
@@ -167,5 +170,5 @@ Run `make release-test` for the artifact contract. With a verified release
 for the current commit, run `make release-journey` to exercise the packaged
 Linux executable with isolated daemons, real bbolt stores, synthetic harness
 and SCM fixtures, terminal handoff/restoration, and workflow recovery.
-Cross-built binaries and synthetic managers do not establish native
-user-service support.
+The journey requires exactly one checksum for each of the five subjects in
+`SHA256SUMS` and verifies all five before staging the executable.
