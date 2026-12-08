@@ -417,3 +417,39 @@ func TestTADReleaseSourceDoesNotAuthorizeNewSubjectOrDecision(t *testing.T) {
 		assertEqual(t, historical.Schedule.Jobs[0].Due, job.Due)
 	})
 }
+
+func TestTADConfirmedDeliveryAfterReleaseWithdrawalHasSetupGap(t *testing.T) {
+	f := newTADFixture(t)
+	owner, id := f.task.ProjectID, f.task.ID
+	task, err := f.local.GetTask(owner, id)
+	require(t, err)
+	task, withdrawal := decide(t, f.local, task, ReturnToShaping, task.Plan)
+	assertEqual(t, task.Plan, PlanVersion{})
+
+	// The same deployed PR can be confirmed again for the new decision.
+	// Its previous monitoring authority is no longer current.
+	prior, err := readDeliveryAttempt(f.db, f.schedule.Attempt)
+	require(t, err)
+	*f.now = f.now.Add(time.Second)
+	launch, err := f.local.Reservations(reservationSettings(t, "")).BeginDelivery(owner, id, prior.Subject.Pull)
+	require(t, err)
+	assertEqual(t, launch.Attempt.Subject.Decision, withdrawal.Version)
+	require(t, f.local.StartDelivery(launch.Attempt))
+	require(t, f.local.FinishDelivery(launch.Attempt, true, "", prior.Result))
+	require(t, f.local.ReconcileTAD(t.Context(), time.Time{}, config.Config{}))
+
+	view, err := f.inspect()
+	require(t, err)
+	assertEqual(t, view.Source, TADSource{})
+	assertEqual(t, view.Schedule.Attempt, launch.Attempt.ID)
+	assertEqual(t, view.Schedule.PlanVersion, uint64(0))
+	assertEqual(t, view.Schedule.Jobs[0].State, TADSetupGap)
+	assertEqual(t, view.Schedule.Gaps, []string{
+		"A released shaping plan is unavailable.",
+		"Reviewed monitoring instructions are missing.",
+		"The monitoring environment is unspecified.",
+		"The required monitoring capability is unspecified.",
+	})
+	_, err = f.decide(1, TADDecisionInput{Action: TADRun, Actor: "Fixture", Revision: f.schedule.Jobs[0].Revision})
+	assertError(t, err, ErrConflict)
+}
