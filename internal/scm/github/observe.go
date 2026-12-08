@@ -87,7 +87,7 @@ func (r *read) metadata(subject scm.PullRequest, pull route, currentDraft bool) 
 	if len(headers.Values("Link")) != 0 || wire.ID <= 0 {
 		return scm.Observation{}, failure(scm.Protocol, op)
 	}
-	if currentDraft && (wire.MergedAt != nil || wire.MergedBy != nil) {
+	if (currentDraft || wire.Merged == nil) && (wire.MergedAt != nil || wire.MergedBy != nil) {
 		return scm.Observation{}, failure(scm.Incoherent, op)
 	}
 	head, headOK := parseRevision(wire.Head)

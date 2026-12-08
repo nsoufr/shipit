@@ -2,6 +2,7 @@ package tracking
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -458,4 +459,200 @@ func TestPRObservationPinnedSourceReadErrorCannotFallBack(t *testing.T) {
 		return err
 	})
 	assertError(t, err, store.ErrClosed)
+}
+
+func TestPRCorrectionClosedChangedHeadWaitsForOpenSource(t *testing.T) {
+	for _, reopenHead := range []string{"a", "b"} {
+		t.Run(reopenHead, func(t *testing.T) {
+			f := newQALedger(t)
+			task, verdict := f.verdictFixture(t)
+			owner, subject := task.ProjectID, verdict.Attempt.Baseline.Subject
+			require(t, f.local.RecordQAVerdict(task, verdict))
+			ship, err := f.local.GetTask(owner, task.ID)
+			require(t, err)
+			pending := pendingPull(subject)
+			require(t, f.local.RecordPRObservation(t.Context(), ship, PRObservation{}, pending, nil))
+			prior, err := f.local.GetPRObservation(owner, task.ID)
+			require(t, err)
+
+			closed := pending
+			closed.State, closed.Head = PRClosed, strings.Repeat("b", 40)
+			invalid := closed
+			invalid.DeferredHeadRevision = ship.Revision + 1
+			assertError(t, f.local.RecordPRObservation(t.Context(), ship, prior, invalid, nil), ErrInvalid)
+			require(t, f.local.RecordPRObservation(t.Context(), ship, prior, closed, nil))
+			fenced, err := f.local.GetTask(owner, task.ID)
+			require(t, err)
+			assertEqual(t, fenced.PR.Revision, closed.Head)
+			assertEqual(t, fenced.PRHeadRevision, fenced.Revision)
+			assertEqual(t, fenced.Phase, ship.Phase)
+			assertEqual(t, fenced.Status, ship.Status)
+			assertError(t, f.local.CommitQADispatch(verdict, verdict.Publication(scm.PublishReview), QADelivery{}, nil, nil, nil), ErrQADeliveryRevoked)
+			prior, err = f.local.GetPRObservation(owner, task.ID)
+			require(t, err)
+			assertEqual(t, prior.DeferredHeadRevision, fenced.PRHeadRevision)
+			require(t, f.local.RecordPRObservation(t.Context(), fenced, prior, closed, nil))
+			repeated, err := f.local.GetPRObservation(owner, task.ID)
+			require(t, err)
+			assertEqual(t, repeated, prior)
+			outage := PRObservation{Pull: pending.Pull, State: PRUnavailable}
+			require(t, f.local.RecordPRObservation(t.Context(), fenced, prior, outage, nil))
+
+			local := NewLocal(f.db, func() time.Time { return fixtureTime.Add(time.Minute) })
+			prior, err = local.GetPRObservation(owner, task.ID)
+			require(t, err)
+			assertEqual(t, prior.State, PRUnavailable)
+			assertEqual(t, prior.DeferredHeadRevision, fenced.PRHeadRevision)
+			source := PRSource{Subject: subject, Context: scm.PullContext{Body: "Requirements from the verified reopening."}}
+			source.Subject.Head.SHA = strings.Repeat(reopenHead, 40)
+			pending = pendingPull(source.Subject)
+			assertError(t, local.RecordPRObservation(t.Context(), fenced, prior, pending, nil), ErrConflict)
+			require(t, local.RecordPRObservation(t.Context(), fenced, prior, pending, &source))
+			fresh, err := local.GetTask(owner, task.ID)
+			require(t, err)
+			assertEqual(t, fresh.Phase, PhaseQA)
+			assertEqual(t, fresh.Status, StatusQueued)
+			assertEqual(t, fresh.PR.Revision, pending.Head)
+			assertEqual(t, fresh.DecisionVersion, ship.DecisionVersion)
+			assertEqual(t, fresh.PRHeadRevision, fresh.Revision)
+			assertEqual(t, fresh.Revision, fenced.Revision+1)
+			assertError(t, local.CommitQADispatch(verdict, verdict.Publication(scm.PublishReview), QADelivery{}, nil, nil, nil), ErrQADeliveryRevoked)
+			pinned, gaps, err := local.ExternalReviewSource(fresh, source.Subject)
+			require(t, err)
+			if pinned == nil || pinned.ID != source.key() || len(gaps) != 0 {
+				t.Fatalf("fresh QA lacks context from the verified reopening: %+v %q", pinned, gaps)
+			}
+			history, err := local.ListQAVerdicts(PageRequest{})
+			require(t, err)
+			assertEqual(t, len(history.Items), 1)
+			assertEqual(t, sameQAVerdict(history.Items[0], verdict), true)
+		})
+	}
+}
+
+func TestPRCorrectionMergeEnrichesFactsAcrossOutage(t *testing.T) {
+	f := newQALedger(t)
+	task := f.task
+	now := fixtureTime
+	local := NewLocal(f.db, func() time.Time { return now })
+	snapshot := func() PRObservation {
+		t.Helper()
+		got, err := local.GetPRObservation(task.ProjectID, task.ID)
+		require(t, err)
+		return got
+	}
+	merged := pendingPull(f.spec.Subject)
+	merged.State = PRMerged
+	merged.Head = strings.Repeat("b", 40)
+	merged.Merge.Revision = strings.Repeat("c", 40)
+	require(t, local.RecordPRObservation(t.Context(), task, PRObservation{}, merged, nil))
+	first := snapshot()
+	assertEqual(t, first.Merge, PRMergeReceipt{Revision: merged.Merge.Revision, ObservedAt: fixtureTime})
+	current, err := local.GetTask(task.ProjectID, task.ID)
+	require(t, err)
+	assertEqual(t, current.PRHeadRevision, current.Revision)
+	assertEqual(t, current.PR.Revision, merged.Head)
+	assertEqual(t, current.Status, task.Status)
+	assertEqual(t, current.Phase, task.Phase)
+
+	now = now.Add(time.Minute)
+	outage := PRObservation{Pull: merged.Pull, State: PRUnavailable}
+	require(t, local.RecordPRObservation(t.Context(), current, first, outage, nil))
+	assertEqual(t, snapshot().Merge, first.Merge)
+	known := merged
+	known.Merge.MergedAt = fixtureTime.Add(-time.Hour)
+	now = now.Add(time.Minute)
+	require(t, local.RecordPRObservation(t.Context(), current, snapshot(), known, nil))
+	enriched := snapshot()
+	assertEqual(t, enriched.Merge, PRMergeReceipt{Revision: merged.Merge.Revision, MergedAt: known.Merge.MergedAt, ObservedAt: fixtureTime})
+	assertEqual(t, enriched.ObservedAt, now)
+
+	now = now.Add(time.Minute)
+	require(t, local.RecordPRObservation(t.Context(), current, enriched, merged, nil))
+	assertEqual(t, snapshot(), enriched)
+	conflicting := known
+	conflicting.Merge.MergedAt = known.Merge.MergedAt.Add(time.Second)
+	assertError(t, local.RecordPRObservation(t.Context(), current, enriched, conflicting, nil), ErrConflict)
+	conflicting = known
+	conflicting.Merge.Revision = strings.Repeat("d", 40)
+	assertError(t, local.RecordPRObservation(t.Context(), current, enriched, conflicting, nil), ErrConflict)
+	assertEqual(t, snapshot(), enriched)
+}
+
+func TestPRCorrectionRejectsMalformedStoredReopenFence(t *testing.T) {
+	f := newQALedger(t)
+	task := f.task
+	open := pendingPull(f.spec.Subject)
+	require(t, f.local.RecordPRObservation(t.Context(), task, PRObservation{}, open, nil))
+	ordinary, err := f.local.GetPRObservation(task.ProjectID, task.ID)
+	require(t, err)
+	assertEqual(t, ordinary.DeferredHeadRevision, uint64(0))
+
+	closed := ordinary
+	closed.State = PRClosed
+	closed.DeferredHeadRevision = 1
+	unknownPull := ordinary
+	unknownPull.State, unknownPull.PullID, unknownPull.Head, unknownPull.Base = PRUnavailable, 0, "", ""
+	unknownPull.DeferredHeadRevision = 2
+	openFence := ordinary
+	openFence.DeferredHeadRevision = 2
+	mergedFence := unknownPull
+	mergedFence.PullID = ordinary.PullID
+	mergedFence.Merge = PRMergeReceipt{Revision: strings.Repeat("e", 40), ObservedAt: fixtureTime}
+	for _, bad := range []PRObservation{closed, unknownPull, openFence, mergedFence} {
+		data, err := json.Marshal(bad)
+		require(t, err)
+		require(t, f.db.Write([]store.Change{{Namespace: prObservationNamespace,
+			Key: buildIndexKey(task.ProjectID, task.ID), Value: data}}, []store.NewEvent{{Namespace: "fixture"}}))
+		_, err = f.local.GetPRObservation(task.ProjectID, task.ID)
+		assertError(t, err, store.ErrCorrupt)
+	}
+}
+
+func TestPRCorrectionReopenFenceMatchesOwningHeadGeneration(t *testing.T) {
+	f := newQALedger(t)
+	task := f.task
+	owner := task.ProjectID
+	closed := pendingPull(f.spec.Subject)
+	closed.State, closed.Head = PRClosed, strings.Repeat("b", 40)
+	require(t, f.local.RecordPRObservation(t.Context(), task, PRObservation{}, closed, nil))
+	fenced, err := f.local.GetTask(owner, task.ID)
+	require(t, err)
+	prior, err := f.local.GetPRObservation(owner, task.ID)
+	require(t, err)
+
+	writeObservation := func(obs PRObservation) {
+		t.Helper()
+		data, err := json.Marshal(obs)
+		require(t, err)
+		require(t, f.db.Write([]store.Change{{Namespace: prObservationNamespace,
+			Key: buildIndexKey(owner, task.ID), Value: data}}, []store.NewEvent{{Namespace: "fixture"}}))
+	}
+	future := prior
+	future.DeferredHeadRevision = fenced.PRHeadRevision + 1
+	writeObservation(future)
+	source := PRSource{Subject: f.spec.Subject}
+	open := pendingPull(source.Subject)
+	assertError(t, f.local.RecordPRObservation(t.Context(), fenced, future, open, &source), store.ErrCorrupt)
+	current, err := f.local.GetTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, current, fenced)
+	retained, err := f.local.GetPRObservation(owner, task.ID)
+	require(t, err)
+	assertEqual(t, retained, future)
+
+	writeObservation(prior)
+	manual, err := f.local.UpdatePRRevision(owner, task.ID, fenced.Revision, task.PR)
+	require(t, err)
+	if manual.PRHeadRevision <= prior.DeferredHeadRevision {
+		t.Fatalf("manual head update failed to supersede the prior closed generation: %+v %+v", manual, prior)
+	}
+	require(t, f.local.RecordPRObservation(t.Context(), manual, prior, open, &source))
+	current, err = f.local.GetTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, current, manual)
+	retained, err = f.local.GetPRObservation(owner, task.ID)
+	require(t, err)
+	assertEqual(t, retained.State, PRPending)
+	assertEqual(t, retained.DeferredHeadRevision, uint64(0))
 }

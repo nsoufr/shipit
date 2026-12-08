@@ -47,12 +47,20 @@ type PRObservation struct {
 	ProviderUpdatedAt time.Time       `json:"provider_updated_at,omitzero"`
 	ObservedAt        time.Time       `json:"observed_at"`
 	Merge             PRMergeReceipt  `json:"merge,omitzero"`
+
+	// DeferredHeadRevision identifies a closed head generation awaiting open review.
+	DeferredHeadRevision uint64 `json:"deferred_head_revision,omitempty"`
 }
 
 func (o PRObservation) valid() bool {
 	if !o.ProjectID.Valid() || !o.TaskID.Valid() || !o.Pull.Repository.ValidPublicationRepository() || o.Pull.Number <= 0 || o.ObservedAt.IsZero() || o.PullID < 0 ||
 		o.Merge != (PRMergeReceipt{}) && (o.PullID == 0 || !validBuildOID(o.Merge.Revision) || o.Merge.ObservedAt.IsZero() ||
 			o.State != PRMerged && o.State != PRUnavailable) {
+		return false
+	}
+	// A changed closed head can fence an attempt before open context is available.
+	if o.DeferredHeadRevision != 0 && (o.DeferredHeadRevision < 2 || o.PullID == 0 || o.Merge != (PRMergeReceipt{}) ||
+		o.State != PRClosed && o.State != PRUnavailable) {
 		return false
 	}
 	switch o.State {
@@ -91,7 +99,7 @@ func (l *Local) RecordPRObservation(ctx context.Context, expected Task, prior, n
 	if next.State == PRMerged {
 		next.Merge.ObservedAt = at
 	}
-	if !next.valid() || next.State != PRMerged && next.Merge != (PRMergeReceipt{}) || expected.PR.Identity != (BuildPull{Number: next.Pull.Number}).Revision(next.Pull.Repository).Identity ||
+	if !next.valid() || next.DeferredHeadRevision != 0 || next.State != PRMerged && next.Merge != (PRMergeReceipt{}) || expected.PR.Identity != (BuildPull{Number: next.Pull.Number}).Revision(next.Pull.Repository).Identity ||
 		source != nil && (next.State != PRPending || !source.Subject.valid() || !source.Context.Valid() ||
 			source.Subject.Pull != next.Pull || source.Subject.ID != next.PullID ||
 			source.Subject.Head.SHA != next.Head || source.Subject.Base.SHA != next.Base) {
@@ -118,6 +126,9 @@ func (l *Local) RecordPRObservation(ctx context.Context, expected Task, prior, n
 }
 
 func (l *Local) applyPRObservation(view store.RecordView, task Task, prior, next PRObservation, source *PRSource) ([]store.Change, []store.NewEvent, error) {
+	if prior.DeferredHeadRevision > task.PRHeadRevision {
+		return nil, nil, store.ErrCorrupt
+	}
 	if next.State != PRUnavailable && next.ProviderUpdatedAt.Before(prior.ProviderUpdatedAt) {
 		return nil, nil, ErrConflict
 	}
@@ -126,7 +137,14 @@ func (l *Local) applyPRObservation(view store.RecordView, task Task, prior, next
 			!prior.Merge.MergedAt.IsZero() && !next.Merge.MergedAt.IsZero() && !next.Merge.MergedAt.Equal(prior.Merge.MergedAt)) {
 			return nil, nil, ErrConflict
 		}
+		observedMergeTime := next.Merge.MergedAt
 		next.Merge = prior.Merge
+		if next.Merge.MergedAt.IsZero() {
+			next.Merge.MergedAt = observedMergeTime
+		}
+	}
+	if next.State == PRClosed || next.State == PRUnavailable {
+		next.DeferredHeadRevision = prior.DeferredHeadRevision
 	}
 	if next.State == PRUnavailable {
 		next.PullID = prior.PullID
@@ -148,12 +166,21 @@ func (l *Local) applyPRObservation(view store.RecordView, task Task, prior, next
 	}
 	var changes []store.Change
 	var events []store.NewEvent
-	if next.State == PRPending && next.Head != task.PR.Revision && !task.Stopped && (task.Phase == PhaseQA || task.Phase == PhaseShip) {
-		if task.Revision == math.MaxUint64 || task.ExternalReview && source == nil {
+	changedHead := next.State != PRUnavailable && next.Head != task.PR.Revision
+	reopening := next.State == PRPending && prior.DeferredHeadRevision != 0 && prior.DeferredHeadRevision == task.PRHeadRevision
+	if (changedHead || reopening) && !task.Stopped && (task.Phase == PhaseQA || task.Phase == PhaseShip) {
+		if task.Revision == math.MaxUint64 || next.State == PRPending && task.ExternalReview && source == nil {
 			return nil, nil, ErrConflict
 		}
 		event := workflowAudit(task, "workflow.pr_revision_changed")
 		task = prRevisionResult(task, PRRevision{Identity: task.PR.Identity, Revision: next.Head})
+		if next.State != PRPending {
+			// Fence the prior attempt now, with no execution until a verified open read.
+			task.Phase, task.Status = event.PreviousPhase, event.PreviousStatus
+			if next.State == PRClosed {
+				next.DeferredHeadRevision = task.PRHeadRevision
+			}
+		}
 		task.Revision++
 		task.UpdatedAt = l.updatedAt(task.UpdatedAt)
 		event.Revision, event.At, event.Phase, event.Status, event.PR = task.Revision, task.UpdatedAt, task.Phase, task.Status, task.PR

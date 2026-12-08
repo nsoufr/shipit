@@ -475,3 +475,51 @@ func TestPRObservationFencesSelectionDuringProviderRead(t *testing.T) {
 		})
 	}
 }
+
+func TestPRCorrectionConflictingMergeSignalsKeepTrackedHead(t *testing.T) {
+	f := newQADaemonFixture(t)
+	w := f.worker(t)
+	local := w.runner.resources.local
+	check(t, w.observePulls(t.Context()))
+	first, err := local.GetPRObservation(f.owner, f.task.ID)
+	check(t, err)
+	if first.State != tracking.PRPending || first.Head != f.head {
+		t.Fatalf("normal open pull was not observed: %+v", first)
+	}
+
+	var includeMergeTime atomic.Bool
+	includeMergeTime.Store(true)
+	f.publication.observePull = func(out http.ResponseWriter, request *http.Request) bool {
+		if request.Method != http.MethodGet {
+			t.Errorf("unexpected mutation %s %s", request.Method, request.URL.Path)
+			out.WriteHeader(http.StatusMethodNotAllowed)
+			return true
+		}
+		facts := map[string]any{"id": 42, "number": 1, "state": "open",
+			"head": map[string]any{"ref": "contributor", "sha": f.commit, "repo": map[string]any{"id": 25, "full_name": "fork/qa"}},
+			"base": map[string]any{"ref": "main", "sha": f.commit, "repo": map[string]any{"id": 24, "full_name": "fixture/qa"}}}
+		if includeMergeTime.Load() {
+			facts["merged_at"] = "2026-01-02T03:04:05Z"
+		}
+		fmt.Fprint(out, qaJSON(t, facts))
+		return true
+	}
+	check(t, w.observePulls(t.Context()))
+	unavailable, err := local.GetPRObservation(f.owner, f.task.ID)
+	check(t, err)
+	current, err := local.GetTask(f.owner, f.task.ID)
+	check(t, err)
+	if unavailable.State != tracking.PRUnavailable || unavailable.PullID != first.PullID ||
+		unavailable.Head != "" || unavailable.Merge != (tracking.PRMergeReceipt{}) ||
+		current.PR != f.task.PR || current.Revision != f.task.Revision {
+		t.Fatalf("contradictory lifecycle metadata changed tracked authority: %+v %+v", unavailable, current)
+	}
+
+	includeMergeTime.Store(false)
+	check(t, w.observePulls(t.Context()))
+	current, err = local.GetTask(f.owner, f.task.ID)
+	check(t, err)
+	if current.PR.Revision != f.commit || current.PRHeadRevision == 0 {
+		t.Fatalf("a coherent open read did not advance the tracked head: %+v", current)
+	}
+}
