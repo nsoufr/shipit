@@ -12,6 +12,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 	bolterr "go.etcd.io/bbolt/errors"
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -104,7 +105,10 @@ func Open(path string) (*Store, error) {
 // Close is idempotent.
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
-		s.closeErr = errors.Join(safeError(s.db.Close()), safeError(s.owner.Close()))
+		dbErr := safeError(s.db.Close())
+		// A fork can briefly retain a copy of the owner descriptor before exec.
+		unlockErr := unix.Flock(int(s.owner.Fd()), unix.LOCK_UN)
+		s.closeErr = errors.Join(dbErr, unlockErr, safeError(s.owner.Close()))
 	})
 	return s.closeErr
 }

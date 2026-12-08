@@ -370,3 +370,40 @@ func requireNoStages(t *testing.T, dir string) {
 		}
 	}
 }
+
+func TestStoreCloseReleasesOwnershipWithInheritedDescriptor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shipit.db")
+	owner := openStore(t, path)
+	write(t, owner, []Change{{Namespace: "fixture", Key: "value", Value: []byte("persisted")}},
+		[]NewEvent{{Namespace: "fixture"}})
+
+	// The duplicate shares the open file description as a forked child would
+	// before exec closes the inherited copy.
+	fd, err := unix.FcntlInt(owner.owner.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	must(t, err)
+	inherited := os.NewFile(uintptr(fd), "inherited ownership")
+	t.Cleanup(func() { _ = inherited.Close() })
+	assertExclusive := func() {
+		t.Helper()
+		other, err := Open(path)
+		if err == nil {
+			must(t, other.Close())
+			t.Fatal("an independent open acquired the live owner's database")
+		}
+		wantError(t, err, ErrLocked)
+	}
+	assertExclusive()
+	must(t, owner.Close())
+
+	successor, err := Open(path)
+	must(t, err)
+	t.Cleanup(func() { must(t, successor.Close()) })
+	requireRecord(t, successor, "fixture", "value", "persisted")
+	assertExclusive()
+
+	must(t, inherited.Close())
+	must(t, owner.Close()) // A repeated Close cannot unlock the successor.
+	assertExclusive()
+	must(t, successor.Close())
+	must(t, openStore(t, path).Close())
+}
