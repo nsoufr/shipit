@@ -27,10 +27,14 @@ func qaShellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func qaWrappedCommand(command, workspace, head string) string {
-	guard := "test \"$(git rev-parse HEAD)\" = " + qaShellQuote(head) + " && " +
+func qaWorkspaceGuard(head string) string {
+	return "test \"$(git rev-parse HEAD)\" = " + qaShellQuote(head) + " && " +
 		"qa_git_status=$(git -c core.fileMode=true status --porcelain=v1 --untracked-files=no --ignore-submodules=none) && " +
 		"test -z \"$qa_git_status\" || exit 1; "
+}
+
+func qaWrappedCommand(command, workspace, head string) string {
+	guard := qaWorkspaceGuard(head)
 	return "cd " + qaShellQuote(workspace) + " || exit 1; " + guard + "qa_output=$(mktemp) || exit 1; trap 'rm -f \"$qa_output\"' 0; sh -c " + qaShellQuote(command) +
 		" >\"$qa_output\" 2>&1; qa_exit=$?; qa_bytes=$(wc -c <\"$qa_output\" | tr -d ' '); " +
 		guard + "printf 'SHIPIT_QA_BEGIN %s %s\\n' \"$qa_exit\" \"$qa_bytes\"; cat \"$qa_output\"; " +
@@ -227,6 +231,11 @@ type claudeQAToolResult struct {
 	BackgroundOutputFile string  `json:"backgroundOutputFile"`
 }
 
+type claudeBashInput struct {
+	Command    jsontext.Value `json:"command"`
+	Background jsontext.Value `json:"run_in_background"`
+}
+
 func readClaudeQAReceipt(line []byte, commands map[string]string, receipts map[string]qaToolReceipt) {
 	var frame struct {
 		Type       string         `json:"type"`
@@ -236,13 +245,10 @@ func readClaudeQAReceipt(line []byte, commands map[string]string, receipts map[s
 		Message    struct {
 			Role    string `json:"role"`
 			Content []struct {
-				Type  string `json:"type"`
-				ID    string `json:"id"`
-				Name  string `json:"name"`
-				Input struct {
-					Command    string `json:"command"`
-					Background bool   `json:"run_in_background"`
-				} `json:"input"`
+				Type      string         `json:"type"`
+				ID        string         `json:"id"`
+				Name      string         `json:"name"`
+				Input     jsontext.Value `json:"input"`
 				ToolUseID string         `json:"tool_use_id"`
 				Content   jsontext.Value `json:"content"`
 				Error     bool           `json:"is_error"`
@@ -256,11 +262,15 @@ func readClaudeQAReceipt(line []byte, commands map[string]string, receipts map[s
 	for _, item := range frame.Message.Content {
 		switch {
 		case frame.Type == "assistant" && item.Type == "tool_use":
-			if _, seen := commands[item.ID]; seen || item.Name != "Bash" || item.Input.Background {
+			var input claudeBashInput
+			var command string
+			if _, seen := commands[item.ID]; seen || item.Name != "Bash" || item.Input.Kind() != '{' ||
+				json.Unmarshal(item.Input, &input) != nil || !claudeForeground(input.Background) ||
+				json.Unmarshal(input.Command, &command) != nil {
 				commands[item.ID], receipts[item.ID] = "", qaToolReceipt{}
 				continue
 			}
-			commands[item.ID] = item.Input.Command
+			commands[item.ID] = command
 		case frame.Type == "user" && item.Type == "tool_result":
 			id := item.ToolUseID
 			output := claudeQAOutput(item.Content)
@@ -297,20 +307,27 @@ func claudeQAOutput(content jsontext.Value) string {
 	return ""
 }
 
+func claudeForeground(mode jsontext.Value) bool {
+	return len(mode) == 0 || mode.Kind() == 'f'
+}
+
 func validQAReceiptCommand(completed string, observed []string, adapter, command, workspace, head string) bool {
-	if !validQACommand(completed, adapter, command, workspace, head) {
+	return validNativeReceiptCommand(completed, observed, adapter, qaWrappedCommand(command, workspace, head))
+}
+
+func validNativeReceiptCommand(completed string, observed []string, adapter, wrapper string) bool {
+	if !validNativeCommand(completed, adapter, wrapper) {
 		return false
 	}
 	for _, earlier := range observed {
-		if !validQACommand(earlier, adapter, command, workspace, head) {
+		if !validNativeCommand(earlier, adapter, wrapper) {
 			return false
 		}
 	}
 	return true
 }
 
-func validQACommand(reported, adapter, command, workspace, head string) bool {
-	wrapper := qaWrappedCommand(command, workspace, head)
+func validNativeCommand(reported, adapter, wrapper string) bool {
 	if reported == wrapper {
 		return true
 	}

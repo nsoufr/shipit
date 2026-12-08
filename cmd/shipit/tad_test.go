@@ -225,6 +225,19 @@ func TestTADSchedulingCLISmoke(t *testing.T) {
 		!strings.Contains(v2.ExecutionGap, "roles.tad") || len(v2.Attempts) != 0 {
 		t.Fatalf("unconfigured role did not show an actionable setup gap: %+v", v2)
 	}
+	for i, flag := range newPlanFlags {
+		if flag == "--plan-version" {
+			newPlanFlags[i+1] = "2"
+		}
+	}
+	sessionOK(t, os.WriteFile(checksPath, []byte(`[]`), 0600))
+	if bad := call("plan", append(newPlanFlags, "--checks-file", checksPath)...); bad.code == 0 {
+		t.Fatalf("an explicit empty checks file published a new plan: %+v", bad)
+	}
+	if current := show(); current.Schedule.ID != v2.Schedule.ID ||
+		current.Plan.Version != v2.Plan.Version || len(current.Plan.Checks) != 1 || current.Plan.Checks[0] != v2.Plan.Checks[0] {
+		t.Fatalf("invalid plan request changed the accepted monitoring plan: %+v", current)
+	}
 	request := call("run", "--schedule-id", v2.Schedule.ID, "--window", "1", "--revision",
 		strconv.FormatUint(v2.Schedule.Jobs[0].Revision, 10), "--actor", "Fixture operator")
 	if request.code != 0 {
@@ -234,6 +247,17 @@ func TestTADSchedulingCLISmoke(t *testing.T) {
 	restarted = nil
 	db, err = store.Open(filepath.Join(f.data, "shipit.db"))
 	sessionOK(t, err)
+	events, err := db.Events(0, 1000)
+	sessionOK(t, err)
+	planEvents := 0
+	for _, event := range events {
+		if strings.HasPrefix(event.Namespace, "tracking.tad_plans.") {
+			planEvents++
+		}
+	}
+	if planEvents != 2 {
+		t.Fatalf("expected exactly two authorized plan publications, got %d", planEvents)
+	}
 	local = tracking.NewLocal(db, nil)
 	pending, err := local.Reservations(settings).BeginTAD(owner, task.ID, v2.Schedule.ID, 1, config.Route{Harness: config.Codex})
 	sessionOK(t, err)

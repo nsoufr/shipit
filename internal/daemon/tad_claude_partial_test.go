@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,9 +31,9 @@ func TestTADClaudeMixedDenialRetainsIndependentDefect(t *testing.T) {
 		{ID: "edge", Service: "fixture", Command: "/bin/cat /unavailable-approved-fixture", Expected: "healthy", Defect: "regressed"},
 	}
 	const cwd = "SHIPIT_FIXTURE_WORKSPACE"
-	apiCommand := qaWrappedCommand(checks[0].Command, cwd, deployed)
-	edgeCommand := qaWrappedCommand(checks[1].Command, cwd, deployed)
-	receipt := fmt.Sprintf("%s0 %d\n%s%s", qaReceiptStart, len(payload), payload, qaReceiptEnd)
+	apiCommand := tadWrappedCommand(checks[0].Command, cwd, deployed)
+	edgeCommand := tadWrappedCommand(checks[1].Command, cwd, deployed)
+	receipt := tadFixtureReceipt(0, payload, "")
 	report := qaJSON(t, map[string]any{"checks": []tadToolIndex{{ID: "api", ToolID: "toolu_api"}, {ID: "edge", ToolID: "toolu_edge"}}})
 	stream := claudeInit(t, 1, cwd, claudeFixtureModel, "acceptEdits") +
 		claudeFrame(t, 2, "assistant", map[string]any{"parent_tool_use_id": nil, "message": map[string]any{
@@ -96,7 +95,7 @@ func TestTADClaudeDoesNotCertifyAmbiguousDeniedToolIDs(t *testing.T) {
 	revision := strings.Repeat("a", 40)
 	const cwd = "/owned"
 	check := tracking.TADCheck{ID: "api", Command: "approved command"}
-	wrapped := qaWrappedCommand(check.Command, cwd, revision)
+	wrapped := tadWrappedCommand(check.Command, cwd, revision)
 	assistant := func(command, tool string, frame int) string {
 		return claudeFrame(t, frame, "assistant", map[string]any{"parent_tool_use_id": nil, "message": map[string]any{
 			"id": "msg_tad", "type": "message", "role": "assistant", "model": claudeFixtureModel,
@@ -116,7 +115,7 @@ func TestTADClaudeDoesNotCertifyAmbiguousDeniedToolIDs(t *testing.T) {
 			"is_error": false, "content": qaReceiptStart + "0 2\n{}" + qaReceiptEnd}}}})
 	for _, scenario := range []string{
 		"bad json", "missing ID", "unsupported tool", "duplicate ID list", "reused use ID",
-		"different command", "denial without actual use", "contradictory receipt", "ambiguous notice",
+		"different command", "denial without actual use", "contradictory receipt", "ambiguous notice", "reused notice",
 	} {
 		var stream string
 		switch scenario {
@@ -136,6 +135,9 @@ func TestTADClaudeDoesNotCertifyAmbiguousDeniedToolIDs(t *testing.T) {
 			stream = terminal(okDenial)
 		case "contradictory receipt":
 			stream = good + fakeReceipt + terminal(okDenial)
+		case "reused notice":
+			notice := claudeFrame(t, 2, "system", map[string]any{"subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "toolu_fixture"})
+			stream = good + notice + notice
 		case "ambiguous notice":
 			stream = good + claudeFrame(t, 2, "system", map[string]any{"subtype": "permission_denied", "tool_name": "Bash"})
 		}

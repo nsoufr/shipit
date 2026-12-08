@@ -30,7 +30,7 @@ type TADCheck struct {
 }
 
 func validTADChecks(checks []TADCheck) bool {
-	if len(checks) > 8 {
+	if checks != nil && (len(checks) == 0 || len(checks) > 8) {
 		return false
 	}
 	seen := make(map[string]bool, len(checks))

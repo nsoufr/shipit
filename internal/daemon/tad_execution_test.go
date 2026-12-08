@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -234,6 +235,11 @@ func waitTADView(t *testing.T, client Client, f qaDaemonFixture, task tracking.T
 	}
 }
 
+func tadFixtureReceipt(exit int, stdout, stderr string) string {
+	payload := fmt.Sprintf("%s%d\n%s%s", tadStdoutMarker, len(stdout), stdout, stderr)
+	return fmt.Sprintf("%s%d %d\n%s%s", qaReceiptStart, exit, len(payload), payload, qaReceiptEnd)
+}
+
 func tadFixtureNative(t *testing.T, revision string, checks []tracking.TADCheck, healthy, defect tracking.TADReading) string {
 	t.Helper()
 	const cwd = "SHIPIT_FIXTURE_WORKSPACE"
@@ -246,20 +252,20 @@ test "$(git rev-parse HEAD)" = ` + codexShellLiteral(revision) + "\n")
 	for i, check := range checks {
 		id := fmt.Sprintf("check-%d", i)
 		indices = append(indices, tadToolIndex{ID: check.ID, ToolID: id})
-		wrapper := qaWrappedCommand(check.Command, cwd, revision)
+		wrapper := tadWrappedCommand(check.Command, cwd, revision)
 		frame := func(output string) string {
 			return qaJSON(t, map[string]any{"type": "item.completed", "item": map[string]any{
 				"type": "command_execution", "id": id, "command": wrapper, "aggregated_output": output, "exit_code": 0, "status": "completed",
 			}})
 		}
-		wrappedHealthy := fmt.Sprintf("%s0 %d\n%s%s", qaReceiptStart, len(qaJSON(t, healthy)), qaJSON(t, healthy), qaReceiptEnd)
-		wrappedDefect := fmt.Sprintf("%s0 %d\n%s%s", qaReceiptStart, len(qaJSON(t, defect)), qaJSON(t, defect), qaReceiptEnd)
+		wrappedHealthy := tadFixtureReceipt(0, qaJSON(t, healthy), "")
+		wrappedDefect := tadFixtureReceipt(0, qaJSON(t, defect), "")
 		fmt.Fprintf(&script, "wrapper=$(printf '%%s' %s | sed \"s|%s|$PWD|g\")\n", codexShellLiteral(wrapper), cwd)
 		script.WriteString("printf '%s\\n' \"$input\" | grep -Fx -- \"$wrapper\" >/dev/null\nactual=$(sh -c \"$wrapper\"; printf x)\n")
 		fmt.Fprintf(&script, "case \"$actual\" in\n%s) frame=%s ;;\n%s) frame=%s ;;\n*) frame=%s ;;\nesac\n",
 			codexShellLiteral(wrappedHealthy+"x"), codexShellLiteral(frame(wrappedHealthy)),
 			codexShellLiteral(wrappedDefect+"x"), codexShellLiteral(frame(wrappedDefect)),
-			codexShellLiteral(frame("SHIPIT_QA_BEGIN 1 0\n"+qaReceiptEnd)))
+			codexShellLiteral(frame(tadFixtureReceipt(1, "", ""))))
 		fmt.Fprintf(&script, "printf '%%s\\n' \"$frame\" | sed \"s|%s|$PWD|g\"\n", cwd)
 	}
 	answer := qaJSON(t, map[string]any{"type": "item.completed", "item": map[string]any{
@@ -277,8 +283,8 @@ func TestTADClaudeExecutionAndPermissionDenial(t *testing.T) {
 		Environment: "production", Service: "fixture", Value: "healthy"})
 	command := "printf '%s' " + qaShellQuote(payload)
 	const cwd = "SHIPIT_FIXTURE_WORKSPACE"
-	wrapper := qaWrappedCommand(command, cwd, deployed)
-	receipt := fmt.Sprintf("%s0 %d\n%s%s", qaReceiptStart, len(payload), payload, qaReceiptEnd)
+	wrapper := tadWrappedCommand(command, cwd, deployed)
+	receipt := tadFixtureReceipt(0, payload, "")
 	report := qaJSON(t, map[string]any{"checks": []tadToolIndex{{ID: "api", ToolID: "toolu_check"}}})
 	prefix := claudeInit(t, 1, cwd, claudeFixtureModel, "acceptEdits") +
 		claudeFrame(t, 2, "assistant", map[string]any{"parent_tool_use_id": nil, "message": map[string]any{
@@ -489,6 +495,43 @@ func tadFixtureAnswer(t *testing.T, answer string) string {
 	return "/bin/cat >/dev/null\nprintf '%s' " + codexShellLiteral(codexFixtureStart+frame+"\n"+codexFixtureComplete) + "\n"
 }
 
+func TestTADWrapperSeparatesAndBoundsStreams(t *testing.T) {
+	workspace := t.TempDir()
+	fixtureGit(t, workspace, "init")
+	fixtureGit(t, workspace, "commit", "--allow-empty", "-m", "fixture")
+	revision := fixtureGit(t, workspace, "rev-parse", "HEAD")
+	reading := tracking.TADReading{Deployment: "fixture", Revision: revision, Environment: "fixture", Service: "api", Value: "healthy"}
+	payload := qaJSON(t, reading)
+	for _, tc := range []struct {
+		name, stdout, stderr string
+		exit                 int
+		valid                bool
+	}{
+		{name: "stderr only", stderr: payload},
+		{name: "observation plus diagnostic", stdout: payload, stderr: "fixture diagnostic\n", valid: true},
+		{name: "diagnostic capped independently", stdout: payload, stderr: strings.Repeat("d", 3000), valid: true},
+		{name: "stdout at limit", stdout: payload + strings.Repeat(" ", tadOutputLimit-len(payload)), valid: true},
+		{name: "stdout over limit", stdout: payload + strings.Repeat(" ", tadOutputLimit-len(payload)+100)},
+		{name: "nonzero exit", stdout: payload, exit: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := fmt.Sprintf("printf '%%s' %s; printf '%%s' %s >&2; exit %d", qaShellQuote(tc.stdout), qaShellQuote(tc.stderr), tc.exit)
+			cmd := exec.CommandContext(t.Context(), "sh", "-c", tadWrappedCommand(command, workspace, revision))
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("wrapper output %q: %v", output, err)
+			}
+			if want := tadFixtureReceipt(tc.exit, tc.stdout[:min(len(tc.stdout), tadCapturedLimit)], tc.stderr[:min(len(tc.stderr), tadCapturedLimit)]); string(output) != want {
+				t.Fatalf("wrapper did not retain separate bounded evidence: got %q, want %q", output, want)
+			}
+			got, reason := tadReading(string(output))
+			if tc.valid && (got == nil || *got != reading || reason != "") || !tc.valid && (got != nil || reason == "") {
+				t.Fatalf("unexpected observation: %+v, reason %q, valid = %v", got, reason, tc.valid)
+			}
+		})
+	}
+}
+
 func TestTADRejectsUnsubstantiatedAndMalformedToolResults(t *testing.T) {
 	revision := strings.Repeat("a", 40)
 	check := tracking.TADCheck{ID: "health", Command: "read-production", Service: "api", Expected: "up", Defect: "down"}
@@ -509,7 +552,7 @@ func TestTADRejectsUnsubstantiatedAndMalformedToolResults(t *testing.T) {
 		{answer: `{"checks":[{"id":"unreviewed","tool_id":"fixture"}]}`, stream: ""},
 		{answer: report, stream: "", valid: true},
 		{answer: report, stream: completeFrame("printf claim", qaReceiptStart+"0 2\n{}"+qaReceiptEnd), valid: true},
-		{answer: report, stream: completeFrame(qaWrappedCommand(check.Command, workspace, revision), qaReceiptStart+"0 2\n{}"+qaReceiptEnd), valid: true},
+		{answer: report, stream: completeFrame(tadWrappedCommand(check.Command, workspace, revision), tadFixtureReceipt(0, "{}", "")), valid: true},
 	} {
 		readings, valid := parseTADReadings(scenario.answer, scenario.stream, "codex", workspace, revision, []tracking.TADCheck{check})
 		if valid != scenario.valid || valid && (readings[0].Reading != nil || readings[0].Reason == "") {

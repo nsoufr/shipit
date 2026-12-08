@@ -102,6 +102,17 @@ func TestTADSchedulingUsesOnlyVerifiedDeliveryAndPinnedPlan(t *testing.T) {
 	_, err = local.PublishTADPlan(owner, task.ID, task.Revision, 0, input, settings)
 	assertError(t, err, ErrConflict)
 
+	before, err := db.Events(0, 1000)
+	require(t, err)
+	invalid := input
+	invalid.Checks = []TADCheck{}
+	_, invalidErr := local.PublishTADPlan(owner, task.ID, task.Revision, plan.Version, invalid, settings)
+	after, err := db.Events(0, 1000)
+	require(t, err)
+	assertError(t, invalidErr, ErrInvalid)
+	assertEqual(t, after, before)
+	assertEqual(t, show("").Plan, &plan)
+
 	// The stored baseline is exact context and establishes no final QA verdict.
 	raw := tadRaw(t, baseline)
 	damageDeliveryFixture(t, db, baselineLatest, baselineKey, []byte(baseline.RunID))

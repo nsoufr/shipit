@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -249,7 +251,7 @@ func tadPrompt(view tracking.TADView, attempt tracking.TADAttempt, workspace str
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "%s\nReviewed monitoring input:\n%s\n\nUse these exact foreground wrappers for the named checks:\n", skills.TADGuide(), input)
 	for _, check := range view.Plan.Checks {
-		fmt.Fprintf(&prompt, "%q\n%s\n", check.ID, qaWrappedCommand(check.Command, workspace, s.Subject.MergedRevision))
+		fmt.Fprintf(&prompt, "%q\n%s\n", check.ID, tadWrappedCommand(check.Command, workspace, s.Subject.MergedRevision))
 	}
 	return prompt.String()
 }
@@ -289,7 +291,7 @@ func parseTADReadings(answer, stream, adapter, workspace, revision string, check
 		receipt, found := receipts[id]
 		if denied[id] {
 			reading.Reason = "The native provider denied this approved check."
-		} else if !found || !validQAReceiptCommand(receipt.Command, commands[id], adapter, check.Command, workspace, revision) {
+		} else if !found || !validNativeReceiptCommand(receipt.Command, commands[id], adapter, tadWrappedCommand(check.Command, workspace, revision)) {
 			reading.Reason = "The exact approved foreground tool execution could not be verified."
 		} else {
 			reading.ToolID = id
@@ -301,14 +303,46 @@ func parseTADReadings(answer, stream, adapter, workspace, revision string, check
 	return readings, len(reported) == 0
 }
 
+const tadOutputLimit = 2048
+
+// One extra captured stdout byte lets the reader detect over-limit output.
+const tadCapturedLimit = tadOutputLimit + 1
+const tadStdoutMarker = "SHIPIT_TAD_STDOUT "
+
+func tadWrappedCommand(command, workspace, revision string) string {
+	guard := qaWorkspaceGuard(revision)
+	limit := strconv.Itoa(tadCapturedLimit)
+	return "cd " + qaShellQuote(workspace) + " || exit 1; " + guard +
+		`tad_tmp=$(mktemp -d) || exit 1; trap 'rm -f "$tad_tmp/stdout" "$tad_tmp/stderr"; rmdir "$tad_tmp"' 0; sh -c ` + qaShellQuote(command) +
+		` >"$tad_tmp/stdout" 2>"$tad_tmp/stderr"; tad_exit=$?; ` + guard +
+		`tad_out=$(wc -c <"$tad_tmp/stdout") && tad_err=$(wc -c <"$tad_tmp/stderr") || exit 1; ` +
+		`if test "$tad_out" -gt ` + limit + `; then tad_out=` + limit + `; fi; ` +
+		`if test "$tad_err" -gt ` + limit + `; then tad_err=` + limit + `; fi; ` +
+		`tad_header=$(printf '` + tadStdoutMarker + `%d' "$((tad_out))") || exit 1; ` +
+		`tad_bytes=$((${#tad_header} + 1 + tad_out + tad_err)); ` +
+		`printf 'SHIPIT_QA_BEGIN %s %s\n%s\n' "$tad_exit" "$tad_bytes" "$tad_header"; ` +
+		`head -c "$((tad_out))" "$tad_tmp/stdout" && head -c "$((tad_err))" "$tad_tmp/stderr" || exit 1; ` +
+		`printf '\nSHIPIT_QA_END\n'`
+}
+
 func tadReading(output string) (*tracking.TADReading, string) {
+	const incomplete = "The tool did not return a complete bounded result with exit zero."
 	exit, size, ok := qaReceiptExit(output)
-	if !ok || exit != 0 || size > 2048 {
-		return nil, "The tool did not return a complete bounded result with exit zero."
+	if !ok || exit != 0 {
+		return nil, incomplete
 	}
 	_, payload, _ := strings.Cut(output, "\n")
+	header, streams, found := strings.Cut(payload[:size], "\n")
+	stdoutText, marked := strings.CutPrefix(header, tadStdoutMarker)
+	stdoutSize, err := strconv.Atoi(stdoutText)
+	if !found || !marked || err != nil || stdoutSize < 0 || stdoutSize > tadOutputLimit ||
+		stdoutSize > len(streams) || len(streams)-stdoutSize > tadCapturedLimit || strconv.Itoa(stdoutSize) != stdoutText {
+		return nil, incomplete
+	}
+	// Diagnostics follow exactly the declared stdout bytes in the retained
+	// native evidence. Only stdout can establish an observation.
 	var reading tracking.TADReading
-	if json.Unmarshal([]byte(payload[:size]), &reading, json.RejectUnknownMembers(true)) != nil || !reading.Valid() {
+	if json.Unmarshal([]byte(streams[:stdoutSize]), &reading, json.RejectUnknownMembers(true)) != nil || !reading.Valid() {
 		return nil, "The tool result did not identify the deployment, revision, environment, service and observed value."
 	}
 	return &reading, ""
@@ -322,16 +356,22 @@ func tadDeniedToolIDs(stream, adapter, workspace, revision string, checks []trac
 		return nil, true
 	}
 	type denial struct {
-		ID    string `json:"tool_use_id"`
-		Tool  string `json:"tool_name"`
-		Input struct {
-			Command string `json:"command"`
-		} `json:"tool_input"`
+		ID    string         `json:"tool_use_id"`
+		Tool  string         `json:"tool_name"`
+		Input jsontext.Value `json:"tool_input"`
 	}
+	notices := make(map[string]jsontext.Value)
+	terminal := make(map[string]jsontext.Value)
 	denied := make(map[string]bool)
-	claimedCommands := make(map[string]string)
 	uses := make(map[string]string)
 	receipts := make(map[string]qaToolReceipt)
+	record := func(items map[string]jsontext.Value, item denial) bool {
+		if _, duplicate := items[item.ID]; duplicate || item.ID == "" || len(item.ID) > 128 || item.Tool != "Bash" {
+			return false
+		}
+		items[item.ID], denied[item.ID] = item.Input, true
+		return true
+	}
 	for line := range strings.SplitSeq(stream, "\n") {
 		var frame struct {
 			Type    string `json:"type"`
@@ -351,32 +391,39 @@ func tadDeniedToolIDs(stream, adapter, workspace, revision string, checks []trac
 		switch {
 		case frame.Type == "result":
 			for _, item := range frame.Denials {
-				if item.ID == "" || item.Tool != "Bash" {
+				if !record(terminal, item) {
 					return nil, false
 				}
-				if _, duplicate := claimedCommands[item.ID]; duplicate {
-					return nil, false
-				}
-				claimedCommands[item.ID] = item.Input.Command
-				denied[item.ID] = true
 			}
 		case frame.Type == "system" && frame.Subtype == "permission_denied":
-			if frame.ID == "" || frame.Tool != "Bash" {
+			if !record(notices, frame.denial) {
 				return nil, false
 			}
-			denied[frame.ID] = true
 		}
 	}
 	for id := range denied {
 		command := uses[id]
-		if declared := claimedCommands[id]; declared != "" && declared != command {
-			return nil, false
-		}
-		if receipts[id].Output != "" || !slices.ContainsFunc(checks, func(check tracking.TADCheck) bool {
-			return validQACommand(command, adapter, check.Command, workspace, revision)
+		if !tadDenialMatches(notices[id], command) || !tadDenialMatches(terminal[id], command) ||
+			receipts[id].Output != "" || !slices.ContainsFunc(checks, func(check tracking.TADCheck) bool {
+			return command == tadWrappedCommand(check.Command, workspace, revision)
 		}) {
 			return nil, false
 		}
 	}
 	return denied, true
+}
+
+func tadDenialMatches(raw jsontext.Value, command string) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var input claudeBashInput
+	if raw.Kind() != '{' || json.Unmarshal(raw, &input) != nil || !claudeForeground(input.Background) {
+		return false
+	}
+	if len(input.Command) == 0 {
+		return true
+	}
+	var declared string
+	return input.Command.Kind() == '"' && json.Unmarshal(input.Command, &declared) == nil && declared == command
 }

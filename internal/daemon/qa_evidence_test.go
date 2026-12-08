@@ -35,7 +35,7 @@ func TestQANativeReceiptRequiresLiteralSubjectAndCompleteOutput(t *testing.T) {
 		{"codex", qaWrappedCommand(command, cwd, strings.Repeat("b", 40)), false},
 		{"codex", qaWrappedCommand("make other", cwd, head), false},
 	} {
-		if got := validQACommand(tc.reported, tc.adapter, command, cwd, head); got != tc.accepted {
+		if got := validNativeCommand(tc.reported, tc.adapter, wrapper); got != tc.accepted {
 			t.Fatalf("%s command %q accepted=%t, want %t", tc.adapter, tc.reported, got, tc.accepted)
 		}
 	}

@@ -32,7 +32,7 @@ type TADPlanInput struct {
 	Environment  string     `json:"environment"`
 	Capability   string     `json:"capability"`
 	Offsets      []int64    `json:"offsets_seconds,omitempty"`
-	Checks       []TADCheck `json:"checks,omitempty"`
+	Checks       []TADCheck `json:"checks,omitzero"`
 }
 
 func (p TADPlanInput) Valid() bool {
