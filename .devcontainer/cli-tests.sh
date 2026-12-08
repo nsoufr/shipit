@@ -30,6 +30,9 @@ case "$mode" in
     smoke-released-build)
         pattern='^TestReleasedBuildCLISmoke$'
         ;;
+    smoke-overview-interactions)
+        pattern='^TestOverview(Interaction|NativeAndRelease)CLISmoke$'
+        ;;
 esac
 
 mkdir -p .shipit-dev

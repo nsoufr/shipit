@@ -12,6 +12,7 @@ import (
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/overview"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
 	"golang.org/x/term"
 )
 
@@ -56,15 +57,28 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	if !tty || !term.IsTerminal(int(output.Fd())) {
 		return overviewTerminal
 	}
-	size, err := foregroundSize(int(os.Stdin.Fd()))
-	if err != nil {
-		return overviewTerminal
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	model := overview.New(ctx, session.client, session.owner, session.watchCurrent)
-	program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(output),
-		tea.WithWindowSize(int(size.Col), int(size.Row)), tea.WithoutSignalHandler())
-	_, err = program.Run()
-	return errors.Join(ctx.Err(), err)
+	for {
+		size, err := foregroundSize(int(os.Stdin.Fd()))
+		if err != nil {
+			return overviewTerminal
+		}
+		program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(output),
+			tea.WithWindowSize(int(size.Col), int(size.Row)), tea.WithoutSignalHandler())
+		_, err = program.Run()
+		request := model.Handoff()
+		if err != nil || ctx.Err() != nil || request.RunID == "" {
+			return errors.Join(ctx.Err(), err)
+		}
+		review := tracking.NativeOpenReview{TaskRevision: request.Revision, LastAttempt: request.Last}
+		_, err = runNativeTerminal(ctx, session.client, request.ProjectID, request.TaskID, request.RunID, &review)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var known problem
+		_ = errors.As(err, &known)
+		model.ReturnFromNative(err, known.Message)
+	}
 }

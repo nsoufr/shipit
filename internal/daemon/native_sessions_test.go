@@ -613,6 +613,12 @@ func TestNativeClientInputAndMissingDaemon(t *testing.T) {
 	resourceError(t, err, tracking.ErrInvalid)
 	_, err = nativeOpen(t.Context(), client, owner, task, "", noNativeInteraction)
 	resourceError(t, err, ErrUnavailable)
+	review := &tracking.NativeOpenReview{TaskRevision: 1, LastAttempt: "invalid/attempt"}
+	_, err = client.OpenReviewedNativeSession(t.Context(), owner, task, "exact", "xterm", 24, 80, noNativeInteraction, review)
+	resourceError(t, err, tracking.ErrInvalid)
+	review.LastAttempt = ""
+	_, err = client.OpenReviewedNativeSession(t.Context(), owner, task, "", "xterm", 24, 80, noNativeInteraction, review)
+	resourceError(t, err, tracking.ErrInvalid)
 	state, code := waitNativeChild(exec.Command("/bin/sh"))
 	if state != tracking.NativeUncertain || code != nil {
 		t.Fatalf("missing wait status became proof: %s %v", state, code)
@@ -678,7 +684,7 @@ func TestNativeLostTerminalTransferStillWaits(t *testing.T) {
 	resourceOK(t, err)
 	defer server.Close()
 	_ = peer.SetDeadline(time.Now().Add(5 * time.Second))
-	params := nativeSessionRequest{taskScope{projectScope{f.owner}, run.TaskID}, run.ID, "xterm", 24, 80}
+	params := nativeSessionRequest{taskScope{projectScope{f.owner}, run.TaskID}, run.ID, "xterm", 24, 80, nil}
 	message, err := json.Marshal(params)
 	resourceOK(t, err)
 	cfg := Config{
@@ -733,7 +739,7 @@ func TestNativeChildRechecksOwnershipBeforeStart(t *testing.T) {
 	resourceOK(t, err)
 	defer master.Close()
 	defer slave.Close()
-	_, startErr, err := f.resources.startNativeChild(t.Context(), target, bundle, run.ID, cmd, slave)
+	_, startErr, err := f.resources.startNativeChild(t.Context(), target, bundle, run.ID, cmd, slave, nil)
 	if startErr != nil || cmd.Process != nil {
 		t.Fatal("the provider started without the new launch grant")
 	}

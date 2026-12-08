@@ -1,0 +1,349 @@
+package overview
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+const detailTimeout = 4 * time.Second
+
+type intent struct {
+	label       string
+	subject     string
+	at          detailLocation
+	revision    uint64
+	decision    tracking.DecisionInput
+	resolution  tracking.InboxResolutionInput
+	read        bool
+	window      int
+	schedule    string
+	tad         tracking.TADDecisionInput
+	session     NativeHandoff
+	releaseFrom string
+}
+
+type confirmation struct {
+	items  []intent
+	index  int
+	scroll int
+	chosen bool
+	inputs []string
+	values []string
+	text   string
+	output string
+}
+
+type actionResult struct {
+	generation uint64
+	err        error
+}
+
+func (m *Model) actions(d *detailState) *confirmation {
+	c := &confirmation{}
+	t := d.data.task
+	base := intent{at: d.detailLocation, revision: t.Revision}
+	switch d.panel {
+	case inboxEntry:
+		e := d.data.entry
+		base.revision = e.Revision
+		base.subject = fmt.Sprintf("Inbox %s · revision %d · %s", e.ID, e.Revision, e.Kind)
+		if e.Read == nil {
+			read := base
+			read.label, read.read = "Acknowledge read", true
+			c.items = append(c.items, read)
+		}
+		if e.Resolution == nil && e.Kind != tracking.InboxMissedTAD {
+			for _, disposition := range []tracking.InboxDisposition{tracking.InboxAcknowledged, tracking.InboxDismissed} {
+				resolve := base
+				resolve.label = "Resolve · " + string(disposition)
+				resolve.resolution.Disposition = disposition
+				c.items = append(c.items, resolve)
+			}
+		}
+		if e.Kind == tracking.InboxMissedTAD {
+			c.output = "Use t to inspect this entry’s typed monitoring window."
+		}
+	case monitoring:
+		view := d.data.monitoring
+		schedule := view.Schedule
+		if d.selectedID() != "" && view.BlockedReason == "" && len(schedule.Gaps) == 0 && schedule.Jobs[d.index].State == tracking.TADMissed &&
+			(d.entry == "" || schedule.Jobs[d.index].Notice == d.entry) {
+			job := schedule.Jobs[d.index]
+			base.window, base.schedule = d.index+1, schedule.ID
+			base.subject = fmt.Sprintf("Task %s · schedule %s · plan %d · window %d revision %d · due %s",
+				t.ID, schedule.ID, schedule.PlanVersion, base.window, job.Revision, stamp(job.Due))
+			for _, action := range []tracking.TADAction{tracking.TADRun, tracking.TADSkip, tracking.TADReschedule} {
+				next := base
+				next.label = "Missed window · " + string(action)
+				next.tad = tracking.TADDecisionInput{Action: action, Revision: job.Revision}
+				c.items = append(c.items, next)
+			}
+		}
+		c.output = "Actions require a current missed window. See monitoring status and setup evidence."
+	case native:
+		status := d.data.native
+		if d.selectedID() != "" && (status.Last == nil || !status.Last.Held()) {
+			base.label = "Open native session"
+			base.session = NativeHandoff{ProjectID: d.owner, TaskID: t.ID, Revision: t.Revision, RunID: status.Candidates[d.index]}
+			if status.Last != nil {
+				base.session.Last = status.Last.AttemptID
+			}
+			base.subject = fmt.Sprintf("Task %s · revision %d · run %s · prior attempt %q",
+				t.ID, t.Revision, base.session.RunID, base.session.Last)
+			c.items = append(c.items, base)
+		}
+		c.output = "A verified run and available native ownership are required."
+	case summary, preview:
+		pr, complete := prSubject(t.PR)
+		if !complete {
+			c.output = pr
+			break
+		}
+		c.items = taskActions(d, base, pr)
+		c.output = "Release requires a reviewed plan preview. QA source/recovery decisions use the QA CLI."
+	default:
+		c.output = "Open the task summary or a specific evidence subject to choose an action."
+	}
+	return c
+}
+
+func taskActions(d *detailState, base intent, pr string) []intent {
+	t := d.data.task
+	if t.Stopped {
+		return nil
+	}
+	var actions []intent
+	makeAction := func(label string, action tracking.DecisionAction, plan tracking.PlanVersion) intent {
+		next := base
+		next.label = label
+		next.decision = tracking.DecisionInput{Action: action, Plan: plan, PR: t.PR}
+		next.subject = fmt.Sprintf("Task %s · revision %d · plan %s/%d · %s",
+			t.ID, t.Revision, plan.ArtifactID, plan.Version, pr)
+		return next
+	}
+	if d.panel == preview && d.data.artifact.Size <= previewLimit && d.graphReady() && !t.ExternalReview &&
+		len(d.data.graph.ChildIDs) == 0 && t.Phase == tracking.PhaseShaping && t.Status == tracking.StatusWaitingForUser {
+		next := makeAction("Release reviewed plan", tracking.Release, tracking.PlanVersion{ArtifactID: d.data.artifact.ID, Version: d.data.artifact.Version})
+		next.releaseFrom = d.data.graph.GraphRevision
+		next.subject += " · graph " + next.releaseFrom
+		actions = append(actions, next)
+	}
+	if !t.ExternalReview {
+		implementation := t.Phase == tracking.PhaseBuild || t.Phase == tracking.PhaseQA
+		if implementation && t.Status == tracking.StatusFailed {
+			actions = append(actions, makeAction("Request repair", tracking.Repair, t.Plan))
+		}
+		if implementation || t.Phase == tracking.PhaseShip || t.Phase == tracking.PhaseShaping && t.Status == tracking.StatusFailed {
+			actions = append(actions, makeAction("Return to shaping", tracking.ReturnToShaping, t.Plan))
+		}
+	}
+	return append(actions, makeAction("Stop", tracking.Stop, t.Plan))
+}
+
+func (d *detailState) graphReady() bool {
+	return d.data.graphErr == nil && d.data.graph.GraphRevision != ""
+}
+
+func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
+	key := msg.String()
+	if key == "ctrl+c" {
+		return tea.Quit
+	}
+	if len(m.details) == 0 {
+		return m.key(key)
+	}
+	if m.detail().inputText(msg.Text) {
+		return nil
+	}
+	if key == "q" {
+		return tea.Quit
+	}
+	return m.detailKey(key)
+}
+
+func (d *detailState) inputText(text string) bool {
+	c := d.confirmation
+	if c == nil || !c.chosen || len(c.values) >= len(c.inputs) || text == "" {
+		return false
+	}
+	c.addText(text)
+	return true
+}
+
+func (c *confirmation) addText(text string) {
+	for _, r := range text {
+		if len(c.text)+utf8.RuneLen(r) > 256 {
+			break
+		}
+		if unicode.IsPrint(r) {
+			c.text += string(r)
+		}
+	}
+}
+
+func (m *Model) confirmKey(key string) tea.Cmd {
+	d := m.detail()
+	c := d.confirmation
+	if key == "esc" {
+		d.confirmation = nil
+		return nil
+	}
+	if len(c.items) == 0 {
+		return nil
+	}
+	if !c.chosen {
+		switch key {
+		case "up", "down":
+			c.index = move(c.index, len(c.items), key)
+		case "enter":
+			c.chosen = true
+			c.inputs = c.items[c.index].fields()
+		}
+		return nil
+	}
+	switch key {
+	case "up", "down", "pgup", "pgdown":
+		step := 1
+		if key == "pgup" || key == "pgdown" {
+			step = max(1, m.height-5)
+		}
+		c.scroll = scrollBy(c.scroll, key, step)
+		return nil
+	}
+	if len(c.values) < len(c.inputs) {
+		switch key {
+		case "backspace":
+			_, n := utf8.DecodeLastRuneInString(c.text)
+			c.text = c.text[:len(c.text)-n]
+		case "ctrl+u":
+			c.text = ""
+		case "enter":
+			c.values, c.text = append(c.values, strings.TrimSpace(c.text)), ""
+		}
+		return nil
+	}
+	if key != "y" {
+		return nil
+	}
+	req, err := c.items[c.index].withInput(c.values)
+	if err != nil {
+		c.output, c.values = err.Error(), nil
+		return nil
+	}
+	d.confirmation = nil
+	if req.session.RunID != "" {
+		m.handoff = req.session
+		return tea.Quit
+	}
+	d.busy, d.output = true, "Submitting exact displayed subject…"
+	generation := m.generation
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, detailTimeout)
+		defer cancel()
+		return actionResult{generation: generation, err: req.submit(ctx, m.interactions)}
+	}
+}
+
+func (i intent) fields() []string {
+	if i.session.RunID != "" {
+		return nil
+	}
+	fields := []string{"Actor (audit label)"}
+	switch {
+	case i.decision.Action == tracking.Release:
+		return append(fields, "Reviewed source commit (blank only for legacy unbound projects)")
+	case i.resolution.Disposition != "":
+		return append(fields, "Resolution note (optional)")
+	case i.tad.Action == tracking.TADReschedule:
+		return append(fields, "New time (RFC3339 with timezone)")
+	default:
+		return fields
+	}
+}
+
+func (i intent) withInput(values []string) (intent, error) {
+	if i.session.RunID != "" {
+		return i, nil
+	}
+	actor := values[0]
+	if !tracking.ValidInboxActor(actor) {
+		return intent{}, errors.New("Enter a nonempty actor audit label")
+	}
+	switch {
+	case i.decision.Action != "":
+		i.decision.Actor = actor
+		if i.decision.Action == tracking.Release && values[1] != "" {
+			i.decision.Review = tracking.ReleaseReview{GraphRevision: i.releaseFrom, SourceCommit: values[1]}
+			if !i.decision.Review.Valid() {
+				return intent{}, errors.New("Enter the full reviewed source commit")
+			}
+		}
+	case i.resolution.Disposition != "":
+		i.resolution.Actor, i.resolution.Note = actor, values[1]
+	case i.read:
+		i.resolution.Actor = actor
+	default:
+		i.tad.Actor = actor
+		if i.tad.Action == tracking.TADReschedule {
+			at, err := time.Parse(time.RFC3339Nano, values[1])
+			if err != nil {
+				return intent{}, errors.New("Enter a date and time in RFC3339 format")
+			}
+			i.tad.At = at.UTC()
+		}
+	}
+	return i, nil
+}
+
+func (i intent) submit(ctx context.Context, client interactions) error {
+	switch {
+	case i.decision.Action != "":
+		_, err := client.RecordHumanDecision(ctx, i.at.owner, i.at.task, i.revision, i.decision)
+		return err
+	case i.read:
+		_, err := client.AcknowledgeInboxEntry(ctx, i.at.owner, i.at.entry, i.revision, i.resolution.Actor)
+		return err
+	case i.resolution.Disposition != "":
+		_, err := client.ResolveInboxEntry(ctx, i.at.owner, i.at.entry, i.revision, i.resolution)
+		return err
+	default:
+		_, err := client.DecideTAD(ctx, i.at.owner, i.at.task, i.schedule, i.window, i.tad)
+		return err
+	}
+}
+
+func (m *Model) acceptAction(msg actionResult) tea.Cmd {
+	if len(m.details) == 0 || msg.generation != m.generation || !m.detail().busy {
+		return nil
+	}
+	d := m.detail()
+	d.busy = false
+	d.output = actionOutcome(msg.err, "Decision recorded")
+	return m.loadDetail()
+}
+
+func actionOutcome(err error, success string) string {
+	switch {
+	case err == nil:
+		return success
+	case errors.Is(err, daemon.ErrUncertainWrite), errors.Is(err, daemon.ErrNativeReply), errors.Is(err, context.DeadlineExceeded):
+		return "Outcome uncertain. Inspect refreshed evidence or session status before choosing another action."
+	case errors.Is(err, tracking.ErrConflict), errors.Is(err, tracking.ErrNotFound):
+		return "Subject changed or was removed. Review refreshed evidence and choose again."
+	case errors.Is(err, tracking.ErrNativeBusy):
+		return "Native ownership is held. Inspect session status before reopening."
+	case errors.Is(err, daemon.ErrUnavailable):
+		return "Daemon disconnected. Reconnect and review current evidence."
+	default:
+		return "Action denied or failed. Review current evidence and CLI status."
+	}
+}

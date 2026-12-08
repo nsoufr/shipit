@@ -14,6 +14,7 @@ import (
 
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/harness"
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -62,6 +63,11 @@ func sessionCommand(ctx context.Context, global globalOptions, args []string) (a
 		return client.NativeStatus(ctx, owner, task)
 	}
 
+	return runNativeTerminal(ctx, client, owner, task, run, nil)
+}
+
+func runNativeTerminal(ctx context.Context, client daemon.Client, owner project.ID, task tracking.TaskID,
+	run tracking.RunID, review *tracking.NativeOpenReview) (any, error) {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTSTP)
 	defer stop()
 	terminal := os.Getenv("TERM")
@@ -73,14 +79,24 @@ func sessionCommand(ctx context.Context, global globalOptions, args []string) (a
 		return nil, daemon.ErrNativeTerminal
 	}
 	tty := os.NewFile(uintptr(fd), "/dev/tty")
-	defer tty.Close()
+	var inputDone <-chan struct{}
+	defer func() {
+		_ = tty.Close()
+		if inputDone != nil {
+			// The provider master is already closed by the client. Wait for
+			// the input bridge to leave before giving stdin back to the TUI.
+			<-inputDone
+		}
+	}()
 	size, err := foregroundSize(fd)
 	if err != nil {
 		return nil, err
 	}
-	got, err := client.OpenNativeSession(ctx, owner, task, run, terminal, size.Row, size.Col, func(master *os.File, done <-chan struct{}) error {
-		return attachNativeTerminal(ctx, tty, fd, master, done)
-	})
+	got, err := client.OpenReviewedNativeSession(ctx, owner, task, run, terminal, size.Row, size.Col, func(master *os.File, done <-chan struct{}) error {
+		var attachErr error
+		inputDone, attachErr = attachNativeTerminal(ctx, tty, fd, master, done)
+		return attachErr
+	}, review)
 	if err != nil {
 		return nil, err
 	}
@@ -108,10 +124,10 @@ func foregroundSize(fd int) (*unix.Winsize, error) {
 	return size, nil
 }
 
-func attachNativeTerminal(ctx context.Context, tty *os.File, fd int, master *os.File, done <-chan struct{}) (err error) {
+func attachNativeTerminal(ctx context.Context, tty *os.File, fd int, master *os.File, done <-chan struct{}) (inputDone <-chan struct{}, err error) {
 	state, err := term.MakeRaw(fd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { err = errors.Join(err, term.Restore(fd, state)) }()
 	changes := make(chan os.Signal, 1)
@@ -119,10 +135,14 @@ func attachNativeTerminal(ctx context.Context, tty *os.File, fd int, master *os.
 	defer signal.Stop(changes)
 
 	if err := resizeNativeTerminal(fd, master); err != nil {
-		return err
+		return nil, err
 	}
 
-	go func() { _, _ = io.Copy(master, tty) }()
+	input := make(chan struct{})
+	go func() {
+		defer close(input)
+		_, _ = io.Copy(master, tty)
+	}()
 	output := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(tty, master)
@@ -136,10 +156,10 @@ func attachNativeTerminal(ctx context.Context, tty *os.File, fd int, master *os.
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return input, ctx.Err()
 		case err := <-output:
 			if err != nil {
-				return err
+				return input, err
 			}
 			output = nil
 		case <-changes:
@@ -148,17 +168,17 @@ func attachNativeTerminal(ctx context.Context, tty *os.File, fd int, master *os.
 			_ = resizeNativeTerminal(fd, master)
 		case <-done:
 			if output == nil {
-				return nil
+				return input, nil
 			}
 			timer := time.NewTimer(250 * time.Millisecond)
 			defer timer.Stop()
 			select {
 			case err := <-output:
-				return err
+				return input, err
 			case <-timer.C:
-				return nil
+				return input, nil
 			case <-ctx.Done():
-				return ctx.Err()
+				return input, ctx.Err()
 			}
 		}
 	}

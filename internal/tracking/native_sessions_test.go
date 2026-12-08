@@ -326,3 +326,32 @@ func TestNativeSelectionIgnoresReleasedCandidateAndRejectsDamagedEvidence(t *tes
 	_, err = l.GetNativeStatus(task.ProjectID, task.ID)
 	assertError(t, err, store.ErrCorrupt)
 }
+
+func TestReviewedNativeLaunchFencesTaskAndPriorAttempt(t *testing.T) {
+	local, _, _, task, claim := runFixture(t)
+	target := finishNativeBatchFixture(t, local, claim)
+	current, err := local.GetTask(task.ProjectID, task.ID)
+	require(t, err)
+	stale := &NativeOpenReview{TaskRevision: current.Revision + 1}
+	_, _, err = local.FindReviewedNativeTarget(task.ProjectID, task.ID, target.RunID, stale)
+	assertError(t, err, ErrConflict)
+	_, err = local.RecordReviewedNativeLaunch(target, target.RunID, stale)
+	assertError(t, err, ErrConflict)
+
+	review := &NativeOpenReview{TaskRevision: current.Revision}
+	grant, err := local.RecordReviewedNativeLaunch(target, target.RunID, review)
+	require(t, err)
+	code := 0
+	ended, err := local.FinishNativeSession(grant, NativeExited, &code)
+	require(t, err)
+	_, err = local.RecordReviewedNativeLaunch(target, target.RunID, review)
+	assertError(t, err, ErrConflict)
+	review.LastAttempt = ended.AttemptID
+	next, err := local.RecordReviewedNativeLaunch(target, target.RunID, review)
+	require(t, err)
+	if next.session.AttemptID == ended.AttemptID || next.session.NativeTarget != ended.NativeTarget {
+		t.Fatalf("fresh review did not reserve a separate attempt for the exact run: %+v", next.session)
+	}
+	_, err = local.FinishNativeSession(next, NativeExited, &code)
+	require(t, err)
+}

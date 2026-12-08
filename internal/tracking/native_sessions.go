@@ -140,6 +140,24 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 	return status, err
 }
 
+// NativeOpenReview binds a foreground handoff to the displayed task and prior attempt.
+type NativeOpenReview struct {
+	TaskRevision uint64 `json:"task_revision"`
+	LastAttempt  string `json:"last_attempt,omitempty"`
+}
+
+func (r NativeOpenReview) Valid() bool {
+	return r.TaskRevision != 0 && (r.LastAttempt == "" || validID(r.LastAttempt))
+}
+
+func (r NativeOpenReview) matches(task Task, last *NativeSession) bool {
+	attempt := ""
+	if last != nil {
+		attempt = last.AttemptID
+	}
+	return r.TaskRevision == task.Revision && r.LastAttempt == attempt
+}
+
 type nativeSelection struct {
 	target NativeTarget
 	bundle RunResources
@@ -147,17 +165,22 @@ type nativeSelection struct {
 }
 
 func (l *Local) FindNativeTarget(owner project.ID, task TaskID, run RunID) (NativeTarget, RunResources, error) {
+	return l.FindReviewedNativeTarget(owner, task, run, nil)
+}
+
+func (l *Local) FindReviewedNativeTarget(owner project.ID, task TaskID, run RunID, review *NativeOpenReview) (NativeTarget, RunResources, error) {
 	var selection nativeSelection
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		var err error
-		selection, err = selectNativeTarget(&eligibilityRecords{view: view}, owner, task, run)
+		selection, err = selectNativeTarget(&eligibilityRecords{view: view}, owner, task, run, review)
 		return err
 	})
 	return selection.target, selection.bundle, err
 }
 
-func selectNativeTarget(records *eligibilityRecords, owner project.ID, task TaskID, run RunID) (nativeSelection, error) {
-	if _, _, err := readTask(records, owner, task); err != nil {
+func selectNativeTarget(records *eligibilityRecords, owner project.ID, task TaskID, run RunID, review *NativeOpenReview) (nativeSelection, error) {
+	current, _, err := readTask(records, owner, task)
+	if err != nil {
 		return nativeSelection{}, err
 	}
 	last, err := readNativeSession(records, owner, task)
@@ -166,6 +189,9 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	}
 	if last != nil && last.Held() {
 		return nativeSelection{}, ErrNativeBusy
+	}
+	if review != nil && !review.matches(current, last) {
+		return nativeSelection{}, ErrConflict
 	}
 	// The reservation observation fences new managed attempts and eligibility
 	// phantoms between this scan and the native launch commit.
@@ -186,8 +212,8 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	if err != nil || baseline.RunID != "" && baseline.Outcome == "" {
 		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
 	}
-	review, err := readLatestQAStage(records, owner, task, true)
-	if err != nil || review.RunID != "" && review.Outcome == "" {
+	qaReview, err := readLatestQAStage(records, owner, task, true)
+	if err != nil || qaReview.RunID != "" && qaReview.Outcome == "" {
 		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
 	}
 	pending, err := pendingSpecializedQA(records, owner, task)
@@ -334,6 +360,10 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID, requ
 type NativeLaunch struct{ session NativeSession }
 
 func (l *Local) RecordNativeLaunch(target NativeTarget, explicit RunID) (NativeLaunch, error) {
+	return l.RecordReviewedNativeLaunch(target, explicit, nil)
+}
+
+func (l *Local) RecordReviewedNativeLaunch(target NativeTarget, explicit RunID, review *NativeOpenReview) (NativeLaunch, error) {
 	if !target.Valid() || (explicit != "" && explicit != target.RunID) {
 		return NativeLaunch{}, ErrInvalid
 	}
@@ -341,7 +371,7 @@ func (l *Local) RecordNativeLaunch(target NativeTarget, explicit RunID) (NativeL
 	var previous *NativeSession
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		records.view = view
-		selection, err := selectNativeTarget(&records, target.ProjectID, target.TaskID, explicit)
+		selection, err := selectNativeTarget(&records, target.ProjectID, target.TaskID, explicit, review)
 		if err != nil {
 			return err
 		}

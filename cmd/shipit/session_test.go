@@ -470,7 +470,7 @@ func TestSessionCLITerminalFailures(t *testing.T) {
 	if err := resizeNativeTerminal(int(slave.Fd()), nil); err == nil {
 		t.Fatal("resized a missing terminal")
 	}
-	if err := attachNativeTerminal(t.Context(), slave, -1, p, nil); !errors.Is(err, unix.EBADF) {
+	if _, err := attachNativeTerminal(t.Context(), slave, -1, p, nil); !errors.Is(err, unix.EBADF) {
 		t.Fatalf("setup accepted a closed input terminal: %v", err)
 	}
 }
@@ -513,7 +513,7 @@ func TestSessionCLIAttachDrainAndOutputFailure(t *testing.T) {
 				_, err := io.WriteString(slave, "final provider text\n")
 				wrote <- errors.Join(err, slave.Close())
 			}()
-			err = attachNativeTerminal(ctx, output, int(tty.Fd()), provider, done)
+			_, err = attachNativeTerminal(ctx, output, int(tty.Fd()), provider, done)
 			sessionOK(t, <-wrote)
 			switch scenario {
 			case "attached output failure":

@@ -1,0 +1,386 @@
+package overview
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+type interactions interface {
+	GetTask(context.Context, project.ID, tracking.TaskID) (tracking.Task, error)
+	GetTaskRelationships(context.Context, project.ID, tracking.TaskID) (daemon.RelationshipSnapshot, error)
+	ListComments(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.Comment], error)
+	ListArtifacts(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error)
+	GetArtifactVersion(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, uint64) (tracking.ArtifactVersion, error)
+	ListArtifactVersions(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error)
+	ExportArtifact(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, uint64, io.Writer) (tracking.ArtifactVersion, error)
+	ListTaskDecisions(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.HumanDecision], error)
+	InspectTAD(context.Context, project.ID, tracking.TaskID, string) (tracking.TADView, error)
+	NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error)
+	ListInboxEntries(context.Context, project.ID, tracking.InboxFilter, tracking.PageRequest) (tracking.Page[tracking.InboxEntry], error)
+	GetInboxEntry(context.Context, project.ID, tracking.InboxID) (tracking.InboxEntry, error)
+	RecordHumanDecision(context.Context, project.ID, tracking.TaskID, uint64, tracking.DecisionInput) (daemon.DecisionReceipt, error)
+	AcknowledgeInboxEntry(context.Context, project.ID, tracking.InboxID, uint64, string) (tracking.InboxEntry, error)
+	ResolveInboxEntry(context.Context, project.ID, tracking.InboxID, uint64, tracking.InboxResolutionInput) (tracking.InboxEntry, error)
+	DecideTAD(context.Context, project.ID, tracking.TaskID, string, int, tracking.TADDecisionInput) (tracking.TADDecision, error)
+}
+
+type panel int
+
+const (
+	summary panel = iota
+	comments
+	artifacts
+	decisions
+	monitoring
+	native
+	versions
+	preview
+	inbox
+	inboxEntry
+)
+
+var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Monitoring", "Native"}
+
+type detailLocation struct {
+	owner    project.ID
+	task     tracking.TaskID
+	panel    panel
+	cursor   string
+	artifact tracking.ArtifactVersion
+	entry    tracking.InboxID
+}
+
+type detailPage struct {
+	task       tracking.Task
+	graph      daemon.RelationshipSnapshot
+	graphErr   error
+	comments   []tracking.Comment
+	artifacts  []tracking.ArtifactVersion
+	decisions  []tracking.HumanDecision
+	monitoring tracking.TADView
+	native     tracking.NativeStatus
+	inbox      []tracking.InboxEntry
+	entry      tracking.InboxEntry
+	body       string
+	artifact   tracking.ArtifactVersion
+	next       string
+	err        error
+}
+
+type detailLoaded struct {
+	generation uint64
+	detailPage
+}
+
+type detailState struct {
+	detailLocation
+	data         detailPage
+	pages        []string
+	index        int
+	scroll       int
+	loading      bool
+	confirmation *confirmation
+	busy         bool
+	output       string
+}
+
+const previewLimit = 32 * 1024
+
+func readDetail(ctx context.Context, client interactions, at detailLocation) (data detailPage) {
+	page := tracking.PageRequest{Cursor: at.cursor, Limit: 8}
+	switch at.panel {
+	case inbox:
+		result, err := client.ListInboxEntries(ctx, at.owner, tracking.InboxFilter{}, page)
+		data.inbox, data.next, data.err = result.Items, result.NextCursor, err
+	case inboxEntry:
+		data.entry, data.err = client.GetInboxEntry(ctx, at.owner, at.entry)
+	default:
+		data.task, data.err = client.GetTask(ctx, at.owner, at.task)
+		if data.err == nil {
+			data.readTaskSection(ctx, client, at, page)
+		}
+	}
+	return data
+}
+
+func (data *detailPage) readTaskSection(ctx context.Context, client interactions, at detailLocation, page tracking.PageRequest) {
+	switch at.panel {
+	case summary:
+		data.graph, data.graphErr = client.GetTaskRelationships(ctx, at.owner, at.task)
+	case comments:
+		result, err := client.ListComments(ctx, at.owner, at.task, page)
+		data.comments, data.next, data.err = result.Items, result.NextCursor, err
+	case artifacts:
+		result, err := client.ListArtifacts(ctx, at.owner, at.task, page)
+		data.artifacts, data.next, data.err = result.Items, result.NextCursor, err
+	case decisions:
+		result, err := client.ListTaskDecisions(ctx, at.owner, at.task, page)
+		data.decisions, data.next, data.err = result.Items, result.NextCursor, err
+	case monitoring:
+		data.monitoring, data.err = client.InspectTAD(ctx, at.owner, at.task, "")
+		if data.err == nil && data.task.Revision != data.monitoring.TaskRevision {
+			data.err = tracking.ErrConflict
+		}
+	case native:
+		data.native, data.err = client.NativeStatus(ctx, at.owner, at.task)
+	case versions:
+		result, err := client.ListArtifactVersions(ctx, at.owner, at.task, at.artifact.ID, page)
+		data.artifacts, data.next, data.err = result.Items, result.NextCursor, err
+	case preview:
+		artifact, err := client.GetArtifactVersion(ctx, at.owner, at.task, at.artifact.ID, at.artifact.Version)
+		data.artifact, data.err = artifact, err
+		if err != nil {
+			return
+		}
+		if artifact.Size > previewLimit {
+			data.body = "Preview exceeds 32 KiB. Export the exact version with shipit task artifact export."
+			return
+		}
+		var body previewBuffer
+		actual, err := client.ExportArtifact(ctx, at.owner, at.task, artifact.ID, artifact.Version, &body)
+		data.err = err
+		if err == nil && actual != artifact {
+			data.err = tracking.ErrConflict
+		}
+		if data.err == nil {
+			data.body = body.body.String()
+			data.graph, data.graphErr = client.GetTaskRelationships(ctx, at.owner, at.task)
+		}
+	}
+}
+
+type previewBuffer struct{ body bytes.Buffer }
+
+func (b *previewBuffer) Write(chunk []byte) (int, error) {
+	if b.body.Len()+len(chunk) > previewLimit {
+		return 0, errors.New("artifact exceeds preview limit")
+	}
+	return b.body.Write(chunk)
+}
+
+func (m *Model) openDetail(at detailLocation) tea.Cmd {
+	if m.interactions == nil {
+		return nil
+	}
+	m.details = append(m.details, detailState{detailLocation: at})
+	return m.loadDetail()
+}
+
+func (m *Model) detail() *detailState {
+	return &m.details[len(m.details)-1]
+}
+
+func (m *Model) loadDetail() tea.Cmd {
+	m.generation++
+	generation := m.generation
+	d := m.detail()
+	at := d.detailLocation
+	d.loading, d.confirmation = true, nil
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, detailTimeout)
+		defer cancel()
+		return detailLoaded{generation, readDetail(ctx, m.interactions, at)}
+	}
+}
+
+func (m *Model) acceptDetail(msg detailLoaded) {
+	if len(m.details) == 0 || msg.generation != m.generation {
+		return
+	}
+	d := m.detail()
+	old := d.selectedID()
+	d.data, d.loading, d.index = msg.detailPage, false, 0
+	if d.panel == monitoring && d.entry != "" && d.data.monitoring.Schedule != nil {
+		d.index = -1
+		for index, job := range d.data.monitoring.Schedule.Jobs {
+			if job.Notice == d.entry {
+				d.index = index
+				break
+			}
+		}
+	}
+	if old != "" {
+		d.index = -1
+		for index := range d.itemCount() {
+			if d.itemID(index) == old {
+				d.index = index
+				break
+			}
+		}
+	}
+}
+
+func (d *detailState) itemCount() int {
+	switch d.panel {
+	case inbox:
+		return len(d.data.inbox)
+	case inboxEntry:
+		return len(d.data.entry.Artifacts)
+	case artifacts, versions:
+		return len(d.data.artifacts)
+	case monitoring:
+		if schedule := d.data.monitoring.Schedule; schedule != nil {
+			return len(schedule.Jobs)
+		}
+	case native:
+		return len(d.data.native.Candidates)
+	}
+	return 0
+}
+
+func (d *detailState) selectedID() string {
+	if d.index < 0 || d.index >= d.itemCount() {
+		return ""
+	}
+	return d.itemID(d.index)
+}
+
+func (d *detailState) itemID(index int) string {
+	switch d.panel {
+	case inbox:
+		return string(d.data.inbox[index].ID)
+	case inboxEntry:
+		ref := d.data.entry.Artifacts[index]
+		return fmt.Sprintf("%s/%d", ref.ID, ref.Version)
+	case artifacts, versions:
+		item := d.data.artifacts[index]
+		return fmt.Sprintf("%s/%d", item.ID, item.Version)
+	case monitoring:
+		schedule := d.data.monitoring.Schedule
+		return fmt.Sprintf("%s/%d/%d", schedule.ID, index+1, schedule.Jobs[index].Revision)
+	default: // native
+		return string(d.data.native.Candidates[index])
+	}
+}
+
+func (m *Model) detailKey(key string) tea.Cmd {
+	d := m.detail()
+	if d.busy {
+		return nil
+	}
+	if d.confirmation != nil {
+		return m.confirmKey(key)
+	}
+	switch key {
+	case "esc":
+		m.generation++
+		m.details = m.details[:len(m.details)-1]
+	case "r":
+		return m.loadDetail()
+	case "tab", "shift+tab":
+		if d.panel <= native {
+			step := 1
+			if key == "shift+tab" {
+				step = -1
+			}
+			d.panel = panel((int(d.panel) + step + len(detailTabs)) % len(detailTabs))
+			d.cursor, d.pages, d.data, d.scroll, d.index = "", nil, detailPage{}, 0, 0
+			return m.loadDetail()
+		}
+	case "pgup", "pgdown":
+		return m.detailPageKey(key)
+	case "left", "right":
+		d.scroll = scrollBy(d.scroll, key, 1)
+	case "up", "down":
+		if d.itemCount() != 0 {
+			d.index = move(d.index, d.itemCount(), key)
+		} else {
+			d.scroll = scrollBy(d.scroll, key, 1)
+		}
+	case "a", "enter", "v", "t", "e":
+		if !d.loading && d.data.err == nil {
+			return m.openSelected(key)
+		}
+	}
+	return nil
+}
+
+func scrollBy(scroll int, key string, step int) int {
+	switch key {
+	case "up", "left", "pgup":
+		return max(0, scroll-step)
+	default:
+		return min(1<<16, scroll+step)
+	}
+}
+
+func (m *Model) detailPageKey(key string) tea.Cmd {
+	d := m.detail()
+	end := len(d.pages) - 1
+	switch {
+	case key == "pgup" && end >= 0:
+		d.cursor, d.pages = d.pages[end], d.pages[:end]
+	case key == "pgdown" && d.data.next != "" && !d.loading:
+		d.cursor, d.pages = d.data.next, append(d.pages, d.cursor)
+	default:
+		d.scroll = scrollBy(d.scroll, key, max(1, m.height-5))
+		return nil
+	}
+	d.data, d.scroll, d.index = detailPage{}, 0, 0
+	return m.loadDetail()
+}
+
+func (m *Model) openSelected(key string) tea.Cmd {
+	d := m.detail()
+	at := detailLocation{owner: d.owner, task: d.task}
+	if key == "a" {
+		d.confirmation = m.actions(d)
+		return nil
+	}
+	switch {
+	case d.panel == inbox && key == "enter" && d.selectedID() != "":
+		at.panel, at.entry = inboxEntry, d.data.inbox[d.index].ID
+	case d.panel == inboxEntry && key == "t" && d.data.entry.TaskID != "":
+		at.task = d.data.entry.TaskID
+		if d.data.entry.Kind == tracking.InboxMissedTAD {
+			at.panel, at.entry = monitoring, d.data.entry.ID
+		}
+	case d.panel == monitoring && key == "e" && d.data.monitoring.Source.QAReport.ID != "":
+		ref := d.data.monitoring.Source.QAReport
+		at.panel, at.artifact = preview, tracking.ArtifactVersion{ID: ref.ID, Version: ref.Version}
+	case d.panel == inboxEntry && key == "enter" && d.selectedID() != "":
+		ref := d.data.entry.Artifacts[d.index]
+		at.panel, at.task, at.artifact = preview, d.data.entry.TaskID, tracking.ArtifactVersion{ID: ref.ID, Version: ref.Version}
+	case d.selectedID() != "" && ((d.panel == artifacts || d.panel == versions) && key == "enter" || d.panel == artifacts && key == "v"):
+		at.panel, at.artifact = preview, d.data.artifacts[d.index]
+		if key == "v" {
+			at.panel = versions
+		}
+	default:
+		return nil
+	}
+	return m.openDetail(at)
+}
+
+// NativeHandoff is the immutable request emitted after explicit confirmation.
+type NativeHandoff struct {
+	ProjectID project.ID
+	TaskID    tracking.TaskID
+	Revision  uint64
+	RunID     tracking.RunID
+	Last      string
+}
+
+// Handoff is nonzero only after an explicit native-session confirmation.
+func (m *Model) Handoff() NativeHandoff { return m.handoff }
+
+// ReturnFromNative preserves the location and invalidates all previous evidence and inputs.
+func (m *Model) ReturnFromNative(err error, message string) {
+	m.handoff = NativeHandoff{}
+	m.inFlight = false
+	d := m.detail()
+	d.busy, d.data, d.index, d.scroll = false, detailPage{}, 0, 0
+	d.output = actionOutcome(err, "Native session returned")
+	if message != "" {
+		d.output = message
+	}
+	m.resume = m.loadDetail()
+}

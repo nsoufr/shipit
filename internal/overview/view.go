@@ -21,6 +21,8 @@ func (m *Model) View() tea.View {
 	switch {
 	case m.width < 20 || m.height < 8:
 		lines = []string{"Terminal too small", "q Quit"}
+	case len(m.details) != 0:
+		lines = m.detailView()
 	case m.selection.owner == "":
 		lines = m.projectView()
 	default:
@@ -32,6 +34,7 @@ func (m *Model) View() tea.View {
 	}
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
+	v.DisableBracketedPasteMode = len(m.details) == 0
 	return v
 }
 
@@ -99,9 +102,9 @@ func (m *Model) boardView() []string {
 			detail = safe(card.Summary) + "  ·  " + detail
 		}
 	}
-	controls := "Tab/Shift-Tab Phase · ←→ Column · ↑↓ Card · PgUp/PgDn Pages · p Projects · r Refresh · q Quit"
+	controls := "Tab/Shift-Tab Phase · ←→ Column · ↑↓ Card · Enter Details · i Inbox · PgUp/PgDn Pages · p Projects · r Refresh · q Quit"
 	if m.width < 92 {
-		controls = "Tab ←→ ↑↓ p r q"
+		controls = "Tab ←→ ↑↓ Enter Details · i Inbox · p r q"
 	}
 	return append(lines, detail, controls)
 }

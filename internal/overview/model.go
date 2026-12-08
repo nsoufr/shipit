@@ -48,13 +48,24 @@ type Model struct {
 	column        int
 	card          tracking.TaskID
 	project       project.ID
+	interactions  interactions
+	details       []detailState
+	generation    uint64
+	handoff       NativeHandoff
+	resume        tea.Cmd
 }
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {
-	return &Model{ctx: ctx, reader: reader, selection: location{owner: owner}, automatic: automatic, width: 80, height: 24}
+	client, _ := reader.(interactions)
+	return &Model{ctx: ctx, reader: reader, interactions: client, selection: location{owner: owner}, automatic: automatic, width: 80, height: 24}
 }
 
 func (m *Model) Init() tea.Cmd {
+	if m.resume != nil {
+		cmd := m.resume
+		m.resume = nil
+		return tea.Batch(cmd, tick())
+	}
 	return tea.Batch(m.load(), tick())
 }
 
@@ -98,12 +109,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.automatic = false
 		m.save(msg)
+	case detailLoaded:
+		m.acceptDetail(msg)
+	case actionResult:
+		return m, m.acceptAction(msg)
 	case tea.WindowSizeMsg:
 		m.width, m.height = clamp(msg.Width, 0, 190), clamp(msg.Height, 0, 70)
 	case refreshTick:
-		return m, tea.Batch(m.load(), tick())
+		if len(m.details) == 0 {
+			return m, tea.Batch(m.load(), tick())
+		}
+		return m, tick()
+	case tea.PasteMsg:
+		if len(m.details) != 0 {
+			m.detail().inputText(msg.Content)
+		}
 	case tea.KeyPressMsg:
-		return m, m.key(msg.String())
+		return m, m.keyPress(msg)
 	}
 	return m, nil
 }
@@ -198,6 +220,12 @@ func (m *Model) pickerKey(key string) tea.Cmd {
 
 func (m *Model) boardKey(key string) tea.Cmd {
 	switch key {
+	case "enter":
+		if m.hasData && m.loadErr == nil && m.card != "" {
+			return m.openDetail(detailLocation{owner: m.selection.owner, task: m.card})
+		}
+	case "i":
+		return m.openDetail(detailLocation{owner: m.selection.owner, panel: inbox})
 	case "tab", "shift+tab":
 		step := 1
 		if key == "shift+tab" {

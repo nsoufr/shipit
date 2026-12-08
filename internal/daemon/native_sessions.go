@@ -35,15 +35,17 @@ var (
 
 type nativeSessionRequest struct {
 	taskScope
-	RunID    tracking.RunID `json:"run_id,omitempty"`
-	Terminal string         `json:"terminal"`
-	Rows     uint16         `json:"rows"`
-	Cols     uint16         `json:"cols"`
+	RunID    tracking.RunID             `json:"run_id,omitempty"`
+	Terminal string                     `json:"terminal"`
+	Rows     uint16                     `json:"rows"`
+	Cols     uint16                     `json:"cols"`
+	Review   *tracking.NativeOpenReview `json:"review,omitempty"`
 }
 
 func (r nativeSessionRequest) validRequest() bool {
 	return r.valid() && (r.RunID == "" || r.RunID.Valid()) &&
-		harness.ValidTerminal(r.Terminal) && r.Rows != 0 && r.Cols != 0
+		harness.ValidTerminal(r.Terminal) && r.Rows != 0 && r.Cols != 0 &&
+		(r.Review == nil || r.RunID.Valid() && r.Review.Valid())
 }
 
 var nativeRemoteErrors = map[errorCode]error{
@@ -86,8 +88,14 @@ func (c Client) NativeStatus(ctx context.Context, owner project.ID, task trackin
 // closes when the final daemon frame arrives or the connection is interrupted.
 func (c Client) OpenNativeSession(ctx context.Context, owner project.ID, task tracking.TaskID, run tracking.RunID,
 	terminal string, rows, cols uint16, attach func(*os.File, <-chan struct{}) error) (tracking.NativeSession, error) {
+	return c.OpenReviewedNativeSession(ctx, owner, task, run, terminal, rows, cols, attach, nil)
+}
+
+// OpenReviewedNativeSession uses the same single-owner protocol with an optional displayed-subject fence.
+func (c Client) OpenReviewedNativeSession(ctx context.Context, owner project.ID, task tracking.TaskID, run tracking.RunID,
+	terminal string, rows, cols uint16, attach func(*os.File, <-chan struct{}) error, review *tracking.NativeOpenReview) (tracking.NativeSession, error) {
 	var zero tracking.NativeSession
-	p := nativeSessionRequest{taskScope{projectScope{owner}, task}, run, terminal, rows, cols}
+	p := nativeSessionRequest{taskScope{projectScope{owner}, task}, run, terminal, rows, cols, review}
 	if !p.validRequest() || attach == nil {
 		return zero, tracking.ErrInvalid
 	}
@@ -228,7 +236,7 @@ func serveNativeOpen(ctx context.Context, conn *net.UnixConn, reader *bufio.Read
 	_ = conn.SetWriteDeadline(time.Now().Add(sessionHandshakeTimeout))
 	override := cfg.nativeCodexPath
 	// The adapter is determined by the stored target, not the client.
-	target, bundle, err := resources.local.FindNativeTarget(params.ProjectID, params.TaskID, params.RunID)
+	target, bundle, err := resources.local.FindReviewedNativeTarget(params.ProjectID, params.TaskID, params.RunID, params.Review)
 	if err != nil {
 		reply(tracking.NativeSession{}, err)
 		return
@@ -249,7 +257,7 @@ func serveNativeOpen(ctx context.Context, conn *net.UnixConn, reader *bufio.Read
 	}
 	defer master.Close()
 	defer slave.Close()
-	grant, startErr, err := resources.startNativeChild(ctx, target, bundle, params.RunID, cmd, slave)
+	grant, startErr, err := resources.startNativeChild(ctx, target, bundle, params.RunID, cmd, slave, params.Review)
 	_ = slave.Close()
 	if err != nil {
 		reply(tracking.NativeSession{}, err)
@@ -289,7 +297,7 @@ func openNativePTY(open func() (*os.File, *os.File, error), rows, cols uint16) (
 }
 
 func (m *Resources) startNativeChild(ctx context.Context, target tracking.NativeTarget, bundle tracking.RunResources,
-	explicit tracking.RunID, cmd *exec.Cmd, slave *os.File) (tracking.NativeLaunch, error, error) {
+	explicit tracking.RunID, cmd *exec.Cmd, slave *os.File, review *tracking.NativeOpenReview) (tracking.NativeLaunch, error, error) {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	var grant tracking.NativeLaunch
@@ -299,7 +307,7 @@ func (m *Resources) startNativeChild(ctx context.Context, target tracking.Native
 			if _, err := m.prepareWorkspace(ctx, w); err != nil {
 				return w.owned, err
 			}
-			grant, launchErr = m.local.RecordNativeLaunch(target, explicit)
+			grant, launchErr = m.local.RecordReviewedNativeLaunch(target, explicit, review)
 			if launchErr == nil {
 				startErr = cmd.Start()
 			}
