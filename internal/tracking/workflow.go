@@ -60,6 +60,7 @@ const (
 	ReportQAIncomplete       WorkflowStep = "qa_incomplete"
 	ReportQAPass             WorkflowStep = "qa_passed"
 	failQABaseline           WorkflowStep = "qa_baseline_failed"
+	failQACorrectness        WorkflowStep = "qa_correctness_failed"
 	failQueuedInvestigation  WorkflowStep = "queued_investigation_failed"
 	failRunningInvestigation WorkflowStep = "running_investigation_failed"
 )
@@ -95,6 +96,7 @@ var workflowSteps = map[WorkflowStep]struct{ from, to workflowPosition }{
 	ReportQAFindings:         {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
 	ReportQAIncomplete:       {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
 	ReportQAPass:             {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseShip, StatusWaitingForUser}},
+	failQACorrectness:        {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
 	failQABaseline:           {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
 	failQueuedInvestigation:  {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusFailed}},
 	failRunningInvestigation: {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusFailed}},
@@ -107,7 +109,7 @@ func (s WorkflowStep) Destination() (Phase, Status, bool) {
 }
 
 func (s WorkflowStep) reportable() bool {
-	return s != failQueuedInvestigation && s != failRunningInvestigation && s != failQABaseline
+	return s != failQueuedInvestigation && s != failRunningInvestigation && s != failQABaseline && s != failQACorrectness
 }
 
 func (s WorkflowStep) reportsBuildResult() bool {

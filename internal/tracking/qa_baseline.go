@@ -13,20 +13,26 @@ import (
 )
 
 const (
-	qaBaselineNamespace = "execution.qa_baselines"
-	qaBaselineIndex     = "execution.qa_baselines.latest"
-	qaBaselineActor     = "Shipit QA baseline"
-	qaBaselineTitle     = "Repository QA baseline evidence"
+	qaCorrectnessNamespace = "execution.qa_correctness"
+	qaCorrectnessIndex     = "execution.qa_correctness.latest"
+	qaCorrectnessActor     = "Shipit QA correctness"
+	qaCorrectnessTitle     = "Independent QA correctness evidence"
+	qaBaselineNamespace    = "execution.qa_baselines"
+	qaBaselineIndex        = "execution.qa_baselines.latest"
+	qaBaselineActor        = "Shipit QA baseline"
+	qaBaselineTitle        = "Repository QA baseline evidence"
 )
 
 type QABaselineOutcome string
 
 const (
-	QABaselineSucceeded  QABaselineOutcome = "succeeded"
-	QABaselineFailed     QABaselineOutcome = "failed"
-	QABaselineIncomplete QABaselineOutcome = "incomplete"
-	QABaselineSuperseded QABaselineOutcome = "superseded"
-	QABaselineDeferred   QABaselineOutcome = "deferred"
+	QABaselineSucceeded   QABaselineOutcome = "succeeded"
+	QABaselineFailed      QABaselineOutcome = "failed"
+	QABaselineIncomplete  QABaselineOutcome = "incomplete"
+	QABaselineSuperseded  QABaselineOutcome = "superseded"
+	QABaselineDeferred    QABaselineOutcome = "deferred"
+	QACorrectnessPass     QABaselineOutcome = "pass"
+	QACorrectnessFindings QABaselineOutcome = "findings"
 )
 
 // QAPullSubject pins both sides of the upstream PR, including a fork's identity.
@@ -57,6 +63,17 @@ type QABaselineSpec struct {
 	Plan            PlanVersion
 	Split           SplitOrigin
 	DecisionVersion uint64
+	BaselineRun     RunID            `json:"baseline_run,omitempty"`
+	BaselineReport  InboxArtifactRef `json:"baseline_report,omitzero"`
+}
+
+func (s QABaselineSpec) correctness() bool { return s.BaselineRun != "" }
+
+func qaStageNamespace(correctness bool) (string, string) {
+	if correctness {
+		return qaCorrectnessNamespace, qaCorrectnessIndex
+	}
+	return qaBaselineNamespace, qaBaselineIndex
 }
 
 func (s QABaselineSpec) adapter() string {
@@ -80,6 +97,19 @@ func (b QABaseline) valid() bool {
 		b.Report != (InboxArtifactRef{}) && (!b.Report.ID.Valid() || b.Report.Version != 1) {
 		return false
 	}
+	if b.correctness() {
+		if !b.BaselineRun.Valid() || b.BaselineRun == b.RunID || !b.BaselineReport.ID.Valid() || b.BaselineReport.Version != 1 {
+			return false
+		}
+		switch b.Outcome {
+		case QACorrectnessPass, QACorrectnessFindings:
+			return b.Report != (InboxArtifactRef{})
+		case QABaselineSucceeded, QABaselineFailed:
+			return false
+		}
+	} else if b.BaselineReport != (InboxArtifactRef{}) {
+		return false
+	}
 	switch b.Outcome {
 	case "", QABaselineDeferred:
 		return b.Report == (InboxArtifactRef{})
@@ -91,16 +121,21 @@ func (b QABaseline) valid() bool {
 	return false
 }
 
-func decodeQABaseline(_ string, key string, raw []byte) (QABaseline, error) {
+func decodeQABaseline(namespace string, key string, raw []byte) (QABaseline, error) {
 	var row QABaseline
-	if json.Unmarshal(raw, &row, json.RejectUnknownMembers(true)) != nil || string(row.RunID) != key || !row.valid() {
+	if json.Unmarshal(raw, &row, json.RejectUnknownMembers(true)) != nil || string(row.RunID) != key || !row.valid() || row.correctness() != (namespace == qaCorrectnessNamespace) {
 		return QABaseline{}, store.ErrCorrupt
 	}
 	return row, nil
 }
 
 func readQABaseline(db recordGetter, owner project.ID, run RunID) (QABaseline, error) {
-	row, _, err := read(db, qaBaselineNamespace, string(run), decodeQABaseline)
+	return readQAStage(db, owner, run, false)
+}
+
+func readQAStage(db recordGetter, owner project.ID, run RunID, correctness bool) (QABaseline, error) {
+	namespace, _ := qaStageNamespace(correctness)
+	row, _, err := read(db, namespace, string(run), decodeQABaseline)
 	if err == nil && row.ProjectID != owner {
 		return QABaseline{}, store.ErrCorrupt
 	}
@@ -111,12 +146,25 @@ func (l *Local) ListQABaselines(page PageRequest) (Page[QABaseline], error) {
 	return list(l.db, qaBaselineNamespace, page, func(key string) bool { return RunID(key).Valid() }, decodeQABaseline)
 }
 
+func (l *Local) ListQACorrectness(page PageRequest) (Page[QABaseline], error) {
+	return list(l.db, qaCorrectnessNamespace, page, func(key string) bool { return RunID(key).Valid() }, decodeQABaseline)
+}
+
+func (l *Local) LatestQABaseline(owner project.ID, task TaskID) (QABaseline, error) {
+	return readLatestQABaseline(l.db, owner, task)
+}
+
 func readLatestQABaseline(db recordGetter, owner project.ID, task TaskID) (QABaseline, error) {
-	raw, err := db.Get(qaBaselineIndex, buildIndexKey(owner, task))
+	return readLatestQAStage(db, owner, task, false)
+}
+
+func readLatestQAStage(db recordGetter, owner project.ID, task TaskID, correctness bool) (QABaseline, error) {
+	_, index := qaStageNamespace(correctness)
+	raw, err := db.Get(index, buildIndexKey(owner, task))
 	if err != nil || raw == nil {
 		return QABaseline{}, err
 	}
-	row, err := readQABaseline(db, owner, RunID(raw))
+	row, err := readQAStage(db, owner, RunID(raw), correctness)
 	if err != nil || row.TaskID != task {
 		return QABaseline{}, store.ErrCorrupt
 	}
@@ -124,7 +172,7 @@ func readLatestQABaseline(db recordGetter, owner project.ID, task TaskID) (QABas
 }
 
 func (b QABaseline) matches(task Task) bool {
-	return b.Subject.revision() == task.PR && b.Plan == task.Plan && b.DecisionVersion == task.DecisionVersion
+	return b.Subject.revision() == task.PR && b.Plan == task.Plan && b.Split == task.Split && b.DecisionVersion == task.DecisionVersion
 }
 
 func (b QABaseline) blocks(task Task) bool {
@@ -137,20 +185,31 @@ func (l *Local) BindQABaseline(claim Reservation, spec QABaselineSpec) (Run, err
 
 func bindQABaseline(db *eligibilityRecords, run Run, task Task, spec QABaselineSpec) ([]store.Change, store.NewEvent, error) {
 	row := QABaseline{QABaselineSpec: spec, ProjectID: run.ProjectID, TaskID: run.TaskID, RunID: run.ID}
-	if !row.valid() || task.Phase != PhaseQA || !row.matches(task) || row.Split != task.Split {
+	if !row.valid() || task.Phase != PhaseQA || !eligibilityStatus(task, row.correctness()) || !row.matches(task) {
 		return nil, store.NewEvent{}, ErrConflict
 	}
-	previous, err := readLatestQABaseline(db, task.ProjectID, task.ID)
-	if err != nil || previous.blocks(task) {
-		return nil, store.NewEvent{}, errors.Join(ErrConflict, err)
+	if row.correctness() {
+		if err := bindCorrectnessBaseline(db, task, spec); err != nil {
+			return nil, store.NewEvent{}, err
+		}
+	} else {
+		previous, err := readLatestQABaseline(db, task.ProjectID, task.ID)
+		if err != nil || previous.blocks(task) {
+			return nil, store.NewEvent{}, errors.Join(ErrConflict, err)
+		}
+		review, err := readLatestQAStage(db, task.ProjectID, task.ID, true)
+		if err != nil || review.RunID != "" && review.Outcome == "" {
+			return nil, store.NewEvent{}, errors.Join(ErrConflict, err)
+		}
 	}
 	repository, _, err := read(db, projectRepositoryNamespace, string(run.ProjectID), decodeProjectRepository)
 	if err != nil || repository != row.Repository {
 		return nil, store.NewEvent{}, errors.Join(ErrConflict, err)
 	}
 	change, event, err := writeQABaseline(row)
-	db.conditions = append(db.conditions, store.Condition{Namespace: qaBaselineNamespace, Key: string(run.ID)})
-	index := store.Change{Namespace: qaBaselineIndex, Key: buildIndexKey(run.ProjectID, run.TaskID), Value: []byte(run.ID)}
+	namespace, indexName := qaStageNamespace(row.correctness())
+	db.conditions = append(db.conditions, store.Condition{Namespace: namespace, Key: string(run.ID)})
+	index := store.Change{Namespace: indexName, Key: buildIndexKey(run.ProjectID, run.TaskID), Value: []byte(run.ID)}
 	return []store.Change{change, index}, event, err
 }
 
@@ -159,12 +218,20 @@ func writeQABaseline(row QABaseline) (store.Change, store.NewEvent, error) {
 		return store.Change{}, store.NewEvent{}, ErrInvalid
 	}
 	raw, err := json.Marshal(row)
-	return store.Change{Namespace: qaBaselineNamespace, Key: string(row.RunID), Value: raw},
-		store.NewEvent{Namespace: qaBaselineNamespace, Data: raw}, err
+	namespace, _ := qaStageNamespace(row.correctness())
+	return store.Change{Namespace: namespace, Key: string(row.RunID), Value: raw},
+		store.NewEvent{Namespace: namespace, Data: raw}, err
 }
 
 func (a *Artifacts) WriteQABaselineEvidence(run Run, body []byte) (ArtifactVersion, error) {
-	return a.writeBuildArtifact(run, ArtifactID(run.ClaimID), qaBaselineTitle, buildEvidenceProvenance(run), body)
+	return a.writeBuildArtifact(run, ArtifactID(run.ClaimID), qaEvidenceTitle(run), buildEvidenceProvenance(run), body)
+}
+
+func qaEvidenceTitle(run Run) string {
+	if run.QACorrectness {
+		return qaCorrectnessTitle
+	}
+	return qaBaselineTitle
 }
 
 func (a *Artifacts) OpenQABaselineEvidence(ctx context.Context, run Run) (io.ReadCloser, error) {
@@ -173,7 +240,7 @@ func (a *Artifacts) OpenQABaselineEvidence(ctx context.Context, run Run) (io.Rea
 	if err != nil {
 		return nil, err
 	}
-	if artifact.Title != qaBaselineTitle || artifact.Provenance != buildEvidenceProvenance(run) {
+	if artifact.Title != qaEvidenceTitle(run) || artifact.Provenance != buildEvidenceProvenance(run) {
 		return nil, store.ErrCorrupt
 	}
 	return a.OpenArtifactContentContext(ctx, run.ProjectID, run.TaskID, id, 1)
@@ -206,14 +273,25 @@ func (l *Local) finishQABaseline(owner project.ID, id RunID, result QABaselineRe
 		if err != nil {
 			return err
 		}
-		row, err := readQABaseline(&observed, owner, id)
+		row, err := readQAStage(&observed, owner, id, run.QACorrectness)
 		if err != nil || row.Outcome != "" {
 			return err
 		}
+		actor := qaBaselineActor
+		if run.QACorrectness {
+			actor = qaCorrectnessActor
+		}
+		requiresSuccess := result.Outcome == QABaselineSucceeded || result.Outcome == QACorrectnessPass || result.Outcome == QACorrectnessFindings
 		var evidence []InboxArtifactRef
 		if result.Report != (InboxArtifactRef{}) {
 			if result.Report != (InboxArtifactRef{ID: ArtifactID(run.ClaimID), Version: 1}) {
 				return ErrConflict
+			}
+			if run.QACorrectness {
+				artifact, _, err := readArtifactVersion(&observed, run.ProjectID, run.TaskID, result.Report.ID, result.Report.Version)
+				if err != nil || artifact.Title != qaCorrectnessTitle || artifact.Provenance != buildEvidenceProvenance(run) {
+					return errors.Join(ErrConflict, err)
+				}
 			}
 			evidence = append(evidence, result.Report)
 		}
@@ -230,14 +308,14 @@ func (l *Local) finishQABaseline(owner project.ID, id RunID, result QABaselineRe
 				}
 			}
 			if !execution.CapacityReleased {
-				return l.managedRunInbox(&observed, &changes, &events, run, qaBaselineActor, InboxInterruptedRun, evidence,
-					"Shipit cannot verify that this QA baseline process stopped. Its capacity and workspace remain held.",
+				return l.managedRunInbox(&observed, &changes, &events, run, actor, InboxInterruptedRun, evidence,
+					"Shipit cannot verify that this QA process stopped. Its capacity and workspace remain held.",
 					"Inspect the recorded QA run and its process.")
 			}
-			if result.Outcome == QABaselineDeferred || result.Outcome == QABaselineSucceeded && execution.Completion.Outcome != HarnessSucceeded {
+			if result.Outcome == QABaselineDeferred || requiresSuccess && execution.Completion.Outcome != HarnessSucceeded {
 				return ErrConflict
 			}
-		} else if result.Outcome == QABaselineSucceeded || result.Report != (InboxArtifactRef{}) {
+		} else if requiresSuccess || result.Report != (InboxArtifactRef{}) {
 			return ErrConflict
 		}
 		if err := checkInvestigationEvidenceRefs(&observed, run, evidence); err != nil {
@@ -247,17 +325,32 @@ func (l *Local) finishQABaseline(owner project.ID, id RunID, result QABaselineRe
 			return ErrInvalid
 		}
 		row.Outcome, row.Report = result.Outcome, result.Report
+		if !row.valid() {
+			return ErrInvalid
+		}
 		task := binding.task
 		owns := task.Phase == PhaseQA && row.matches(task) && !task.Stopped &&
-			(task.Status == StatusRunning && run.State == RunLaunchIntended || task.Status == StatusQueued && run.State == RunPrepared)
+			(task.Status == StatusRunning && run.State == RunLaunchIntended || run.State == RunPrepared && eligibilityStatus(task, run.QACorrectness))
+		if owns && run.QACorrectness {
+			current, _, err := readEligibilitySubjects(&observed, task, binding.claim)
+			if err == nil && current && requiresSuccess {
+				err = checkCorrectnessBaseline(&observed, task, row.QABaselineSpec)
+			}
+			if err != nil {
+				return err
+			}
+			owns = current
+		}
 		if !owns {
 			row.Outcome = QABaselineSuperseded
 			result.Message = "The recorded QA subject or task changed. Inspect this attempt's retained evidence."
 		}
-		if row.Outcome != QABaselineSucceeded && row.Outcome != QABaselineDeferred {
+		if row.Outcome != QABaselineSucceeded && row.Outcome != QACorrectnessPass && row.Outcome != QABaselineDeferred {
 			if owns {
 				steps := []WorkflowStep{failQABaseline}
-				if run.State == RunPrepared {
+				if run.QACorrectness {
+					steps = []WorkflowStep{failQACorrectness}
+				} else if run.State == RunPrepared {
 					steps = []WorkflowStep{StartQA, failQABaseline}
 				}
 				change, audit, err := l.buildTaskWrite(task, steps, task.PR)
@@ -266,12 +359,16 @@ func (l *Local) finishQABaseline(owner project.ID, id RunID, result QABaselineRe
 				}
 				changes, events = append(changes, change), append(events, audit...)
 			}
-			if err := l.managedRunInbox(&observed, &changes, &events, run, qaBaselineActor, InboxIntegrationFailure, evidence, result.Message,
-				"Review the exact QA baseline run and evidence before deciding whether to retry QA."); err != nil {
+			kind := InboxIntegrationFailure
+			if row.Outcome == QACorrectnessFindings {
+				kind = InboxFindings
+			}
+			if err := l.managedRunInbox(&observed, &changes, &events, run, actor, kind, evidence, result.Message,
+				"Review the exact QA run and evidence before deciding whether to retry QA."); err != nil {
 				return err
 			}
 		}
-		if err := l.releasePreparedManagedRun(run, binding, qaBaselineActor, &changes, &events); err != nil {
+		if err := l.releasePreparedManagedRun(run, binding, actor, &changes, &events); err != nil {
 			return err
 		}
 		change, event, err := writeQABaseline(row)

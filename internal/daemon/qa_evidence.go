@@ -35,22 +35,22 @@ func qaWrappedCommand(command, workspace, head string) string {
 		"printf '\\nSHIPIT_QA_END\\n'"
 }
 
-func (w qaBaselineWorker) qaPrompt(ctx context.Context, task tracking.Task, spec tracking.QABaselineSpec, token string) (string, error) {
+func (w qaBaselineWorker) qaRequirements(ctx context.Context, task tracking.Task, spec tracking.QABaselineSpec) ([]byte, error) {
 	var plan, parent string
 	var err error
 	if task.Plan != (tracking.PlanVersion{}) {
 		plan, err = w.readBuildArtifact(ctx, task, task.ID, task.Plan, harness.MaxStdinBytes)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	if task.Split != (tracking.SplitOrigin{}) {
 		parent, err = w.readBuildArtifact(ctx, task, task.Split.ParentID, task.Split.SharedPlan, harness.MaxStdinBytes)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
-	input, err := json.Marshal(struct {
+	return json.Marshal(struct {
 		Task             tracking.TaskID
 		Subject          tracking.QAPullSubject
 		DecisionVersion  uint64
@@ -58,6 +58,10 @@ func (w qaBaselineWorker) qaPrompt(ctx context.Context, task tracking.Task, spec
 		Plan             string
 		PinnedParentPlan string
 	}{task.ID, spec.Subject, task.DecisionVersion, task.OriginalReport, plan, parent})
+}
+
+func (w qaBaselineWorker) qaPrompt(ctx context.Context, task tracking.Task, spec tracking.QABaselineSpec, token string) (string, error) {
+	input, err := w.qaRequirements(ctx, task, spec)
 	if err != nil {
 		return "", err
 	}
@@ -385,20 +389,27 @@ func (g buildGit) qaSourceExists(ctx context.Context, head string, source qaSour
 	return false
 }
 
-func (w qaBaselineWorker) reviewQAChecks(ctx context.Context, run tracking.Run, workspace string, git buildGit,
-	completion tracking.HarnessCompletion, evidence *qaBaselineEvidence) {
+func (w qaBaselineWorker) qaNativeStream(ctx context.Context, run tracking.Run, completion tracking.HarnessCompletion) (string, *tracking.InboxArtifactRef, string) {
 	output := completion.Stdout
-	if output.Artifact == nil || output.Truncated || output.Redacted || output.Artifact.Size > harness.MaxCaptureBytes ||
-		completion.Result == nil {
-		evidence.Gaps = append(evidence.Gaps, "Native stdout evidence is missing, truncated, or redacted.")
-		return
+	if output.Artifact == nil || output.Truncated || output.Redacted || output.Artifact.Size > harness.MaxCaptureBytes || completion.Result == nil {
+		return "", nil, "Native stdout evidence is missing, truncated, or redacted."
 	}
 	ref := output.Artifact
-	evidence.Raw = &tracking.InboxArtifactRef{ID: ref.ID, Version: ref.Version}
+	raw := &tracking.InboxArtifactRef{ID: ref.ID, Version: ref.Version}
 	stream, err := w.readBuildArtifact(ctx, tracking.Task{ProjectID: run.ProjectID}, run.TaskID,
 		tracking.PlanVersion{ArtifactID: ref.ID, Version: ref.Version}, harness.MaxCaptureBytes)
 	if err != nil || int64(len(stream)) != ref.Size {
-		evidence.Gaps = append(evidence.Gaps, "Native stdout could not be verified against its artifact.")
+		return "", raw, "Native stdout could not be verified against its artifact."
+	}
+	return stream, raw, ""
+}
+
+func (w qaBaselineWorker) reviewQAChecks(ctx context.Context, run tracking.Run, workspace string, git buildGit,
+	completion tracking.HarnessCompletion, evidence *qaBaselineEvidence) {
+	stream, ref, gap := w.qaNativeStream(ctx, run, completion)
+	evidence.Raw = ref
+	if gap != "" {
+		evidence.Gaps = append(evidence.Gaps, gap)
 		return
 	}
 	answer, err := primaryInvestigationText([]byte(stream), run.HarnessAdapter,
@@ -498,18 +509,28 @@ func (w qaBaselineWorker) reconcileBaseline(ctx context.Context, row tracking.QA
 		return err
 	}
 	result := tracking.QABaselineResult{Outcome: tracking.QABaselineIncomplete,
-		Message: "Shipit stopped before recording the final QA baseline. Review the recorded evidence before retrying."}
+		Message: "Shipit stopped before recording the final QA stage result. Review the recorded evidence before retrying."}
 	if run.State == tracking.RunLaunchIntended {
 		content, err := w.runner.artifacts.OpenQABaselineEvidence(ctx, run)
 		switch {
 		case err == nil:
-			var evidence qaBaselineEvidence
 			body, err := boundedArtifactText(content, harness.MaxCaptureBytes)
-			if err != nil || json.Unmarshal([]byte(body), &evidence, json.RejectUnknownMembers(true)) != nil ||
-				evidence.Subject != row.Subject || evidence.Outcome != evidence.observedOutcome() {
+			if err != nil {
 				return errors.Join(errQAEvidence, err)
 			}
-			result = qaEvidenceResult(run, evidence)
+			if run.QACorrectness {
+				result, err = reconcileCorrectness(run, row, body)
+				if err != nil {
+					return err
+				}
+			} else {
+				var evidence qaBaselineEvidence
+				if json.Unmarshal([]byte(body), &evidence, json.RejectUnknownMembers(true)) != nil ||
+					evidence.Subject != row.Subject || evidence.Outcome != evidence.observedOutcome() {
+					return errQAEvidence
+				}
+				result = qaEvidenceResult(run, evidence)
+			}
 		case !errors.Is(err, tracking.ErrNotFound):
 			return err
 		}

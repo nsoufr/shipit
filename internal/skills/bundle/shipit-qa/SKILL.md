@@ -1,6 +1,6 @@
 ---
 name: shipit-qa
-description: Run a fresh repository QA baseline for an exact Shipit PR revision, or use that baseline as evidence in an explicitly requested independent review.
+description: Run a fresh repository QA baseline for an exact Shipit PR revision, or perform the separately assigned independent correctness and security stage.
 ---
 
 # Run a repository baseline
@@ -11,8 +11,8 @@ Identify the full baseline from repository instructions, build and test definiti
 
 Run each required local command in the foreground in the assigned checkout using the native command tool and the receipt format in the runtime prompt. Preserve actual failures, including subprocess errors and failed dependencies. Expose unavailable checks, blocked permissions, missing receipts and incomplete output as gaps. Reused Build logs and prose summaries provide context only. Do not repair failures, change configuration, publish results, approve a PR or run a deployment as part of the baseline.
 
-# Use baseline evidence in a separate review
+# Review correctness and security independently
 
-A baseline is one input to independent correctness and security review. Add API, background and UI checks where changed behavior calls for them. Keep UI scenario planning and execution separate. Capture exact requirements, head and base, provider check states and review scope. For each finding record the trigger, expected and observed behavior, impact, location and reproducible evidence. Keep hypotheses and gaps explicit.
+Use the assigned head, base, pinned requirements and successful baseline run. Read the actual diff, applicable plans and original reports, then trace changed behavior through its normal callers and failure paths. Include adjacent repository context where needed to evaluate a change. For a contributor PR, use the supplied task and PR context and call out material missing requirements. Preserve any available split-parent requirements and avoid assuming an internal Build or shaping run occurred.
 
-For contributor PR review, derive intended behavior and any post-deploy verification instructions from the PR and linked context. Record the environment or service, check and expected observation with their sources for TAD. Leave missing requirements and monitoring inputs for a user decision. A combined PASS requires all applicable evidence at the current head. Provider rules govern approval, and incomplete evidence or verified findings require a user decision.
+Keep source reasoning and dynamically reproduced behavior distinct. Record the trigger, expected and observed behavior, impact, exact source location and supporting evidence for each finding. Match claimed check executions to primary native receipts using the runtime prompt. Keep hypotheses and material verification gaps separate from findings. Treat incomplete results, missing access and conflicting evidence as gaps. Leave tracked code and the Git index, HEAD, refs and worktree registration unchanged while investigating. A correctness stage result is one input to later QA. Use the assigned report protocol and leave publication, approval, specialized reviews and combined QA decisions to their own procedures.

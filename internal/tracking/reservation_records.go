@@ -184,7 +184,7 @@ func readClaimTask(view recordGetter, head reservationHead, claim Reservation) (
 	}
 	// Later task revisions may change eligibility without invalidating the claim.
 	if task.Revision == claim.TaskRevision &&
-		(claim.ReservedAt.Before(task.UpdatedAt) || task.Status != StatusQueued || task.Stopped) {
+		(claim.ReservedAt.Before(task.UpdatedAt) || !eligibilityStatus(task, claim.QACorrectness) || task.Stopped) {
 		return Task{}, store.ErrCorrupt
 	}
 	return task, nil

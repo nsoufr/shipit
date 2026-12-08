@@ -280,12 +280,12 @@ func workflowCostsAfter(from []uint64, edges [][]uint64) []uint64 {
 
 // reachesFromOriginWithoutDecisions checks a validated current task against
 // the shortest paths that never require a human decision.
-func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, reservedRevision uint64) bool {
+func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, claim Reservation) bool {
 	target := stateOf(task)
 	needsEdit := task.needsWorkflowEdit()
-	if reservedRevision != 0 {
+	if reservedRevision := claim.TaskRevision; reservedRevision != 0 {
 		start := task.origin().task(task.PR)
-		return workflowReachesThroughReservation(start, task.PR, reservedRevision-1, task.Revision-reservedRevision, needsEdit, func(reached Task) bool {
+		return workflowReachesThroughReservation(start, task.PR, reservedRevision-1, task.Revision-reservedRevision, needsEdit, claim.QACorrectness, func(reached Task) bool {
 			return stateOf(reached) == target
 		})
 	}

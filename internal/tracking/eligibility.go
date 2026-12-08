@@ -85,24 +85,24 @@ func (e *ExecutionEligibility) InspectTask(owner project.ID, id TaskID) (Eligibi
 			return err
 		}
 		conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph})
-		snapshot, _, err = e.inspect(view, control, graph, task, rawTask, conditions)
+		snapshot, _, err = e.inspect(view, control, graph, task, rawTask, conditions, false)
 		return err
 	})
 	return snapshot, err
 }
 
 // inspect checks task-specific eligibility within the caller's coherent view.
-func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionControl, graph taskGraph, task Task, rawTask []byte, shared []store.Condition) (EligibilitySnapshot, activeReservationObservation, error) {
+func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionControl, graph taskGraph, task Task, rawTask []byte, shared []store.Condition, correctness bool) (EligibilitySnapshot, activeReservationObservation, error) {
 	taskCondition := store.Condition{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Expected: rawTask}
 	// Force append to use an independent slice. A later candidate may use
 	// the same shared observations while the winner's conditions are retained.
 	observed := eligibilityRecords{view: view, conditions: append(shared[:len(shared):len(shared)], taskCondition)}
-	return e.inspectObserved(&observed, control, graph, task, Reservation{})
+	return e.inspectObserved(&observed, control, graph, task, Reservation{}, correctness)
 }
 
 // A nonzero own claim is supplied only by the launch barrier after it reads
 // its persisted binding. Eligibility then requires that exact active claim.
-func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, control ExecutionControl, graph taskGraph, task Task, own Reservation) (EligibilitySnapshot, activeReservationObservation, error) {
+func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, control ExecutionControl, graph taskGraph, task Task, own Reservation, correctness bool) (EligibilitySnapshot, activeReservationObservation, error) {
 	owner, id := task.ProjectID, task.ID
 	active, err := readEligibilityReservation(observed, control, id)
 	if err != nil {
@@ -114,7 +114,7 @@ func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, con
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 
-	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim != own, planCurrent)}
+	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim != own, planCurrent, correctness)}
 	if result.Eligible() && task.Phase == PhaseBuild && handoff != nil && !handoff.matchesGraph(task, graph) {
 		result.Reason = EligibilityGraphSuperseded
 	}
@@ -133,7 +133,7 @@ func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, con
 	return result, active, nil
 }
 
-func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, reserved, planCurrent bool) EligibilityReason {
+func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, reserved, planCurrent, correctness bool) EligibilityReason {
 	switch {
 	case control.State != ExecutionEnabled:
 		return EligibilityProjectPaused
@@ -141,7 +141,7 @@ func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, r
 		return EligibilityTaskStopped
 	case task.Phase != PhaseBacklog && task.Phase != PhaseShaping && task.Phase != PhaseBuild && task.Phase != PhaseQA:
 		return EligibilityUnsupportedPhase
-	case task.Status != StatusQueued:
+	case !eligibilityStatus(task, correctness):
 		return EligibilityNotQueued
 	case reserved:
 		return EligibilityReserved
@@ -163,6 +163,13 @@ func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, r
 	default:
 		return EligibilityReady
 	}
+}
+
+func eligibilityStatus(task Task, correctness bool) bool {
+	if correctness {
+		return task.Phase == PhaseQA && task.Status == StatusRunning
+	}
+	return task.Status == StatusQueued
 }
 
 func readEligibilityReservation(db recordGetter, control ExecutionControl, id TaskID) (activeReservationObservation, error) {
@@ -198,7 +205,7 @@ func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (boo
 			return false, nil, store.ErrCorrupt
 		}
 		handoff = decision.Handoff
-	} else if !history.reachesFromOriginWithoutDecisions(task, claim.TaskRevision) {
+	} else if !history.reachesFromOriginWithoutDecisions(task, claim) {
 		return false, nil, store.ErrCorrupt
 	}
 	if task.Plan == (PlanVersion{}) {

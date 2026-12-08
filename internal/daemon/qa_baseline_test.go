@@ -67,6 +67,11 @@ type qaDaemonFixture struct {
 
 func newQADaemonFixture(t *testing.T) qaDaemonFixture {
 	t.Helper()
+	return newQADaemonFixtureWithReport(t, "")
+}
+
+func newQADaemonFixtureWithReport(t *testing.T, originalReport string) qaDaemonFixture {
+	t.Helper()
 	f := newResourceFixture(t)
 	remote := filepath.Join(t.TempDir(), "upstream.git")
 	contributor := filepath.Join(t.TempDir(), "contributor")
@@ -104,15 +109,19 @@ func newQADaemonFixture(t *testing.T) qaDaemonFixture {
 		case "/repos/fixture/qa/git/ref/heads/main":
 			fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, f.commit)
 		case "/repos/fixture/qa/pulls/1":
-			current := head
+			current, base := head, f.commit
 			if status, err := os.ReadFile(changed); err == nil {
 				if string(status) == "unavailable" {
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
-				current = f.commit
+				if string(status) == "base" {
+					base = head
+				} else {
+					current = f.commit
+				}
 			}
-			fmt.Fprintf(w, `{"id":42,"number":1,"state":"open","merged":false,"draft":false,"head":{"ref":"contributor","sha":%q,"repo":{"id":25,"full_name":"fork/qa"}},"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, current, f.commit)
+			fmt.Fprintf(w, `{"id":42,"number":1,"state":"open","merged":false,"draft":false,"head":{"ref":"contributor","sha":%q,"repo":{"id":25,"full_name":"fork/qa"}},"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, current, base)
 		default:
 			fmt.Fprint(w, `[]`)
 		}
@@ -131,7 +140,7 @@ func newQADaemonFixture(t *testing.T) qaDaemonFixture {
 	check(t, err)
 	_, err = local.EnableProjectExecution(f.owner, 0, "operator")
 	check(t, err)
-	task, err := local.CreateExternalReview(f.owner, tracking.NewTask{Title: "QA fixture"},
+	task, err := local.CreateExternalReview(f.owner, tracking.NewTask{Title: "QA fixture", OriginalReport: originalReport},
 		tracking.PRRevision{Identity: "fixture/qa#1", Revision: head})
 	check(t, err)
 	check(t, db.Close())

@@ -125,7 +125,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	claim, current := binding.claim, binding.task
-	if run.TaskID != claim.TaskID || run.TaskRevision != claim.TaskRevision || run.CreatedAt.Before(claim.ReservedAt) ||
+	if run.QACorrectness != claim.QACorrectness || run.TaskID != claim.TaskID || run.TaskRevision != claim.TaskRevision || run.CreatedAt.Before(claim.ReservedAt) ||
 		run.DecisionVersion > current.DecisionVersion || run.PR.Identity != "" && run.PR.Identity != current.PR.Identity {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
@@ -145,6 +145,9 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		Title:                  current.Split.Title, // The historical title is unknown.
 		CreatedAt:              current.CreatedAt, UpdatedAt: claim.ReservedAt,
 	}
+	if run.QACorrectness {
+		subject.Status = StatusRunning
+	}
 	if current.Revision == run.TaskRevision {
 		if run.Phase != current.Phase || run.Plan != current.Plan || run.PR != current.PR ||
 			run.DecisionVersion != current.DecisionVersion || run.BuildDecisionVersion != current.BuildDecisionVersion ||
@@ -157,7 +160,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	if run.DecisionVersion == 0 {
-		if !history.reachesFromOriginWithoutDecisions(subject, claim.TaskRevision) {
+		if !history.reachesFromOriginWithoutDecisions(subject, claim) {
 			return runClaimObservation{}, store.ErrCorrupt
 		}
 	} else {
@@ -203,6 +206,19 @@ func validateRunPurpose(db recordGetter, run Run) error {
 		run.HarnessAdapter != "" && run.HarnessAdapter != qa.adapter()) ||
 		!run.QABaseline && !errors.Is(err, ErrNotFound) {
 		return store.ErrCorrupt
+	}
+	review, err := readQAStage(db, run.ProjectID, run.ID, true)
+	if run.QACorrectness && (run.QABaseline || err != nil || run.Phase != PhaseQA || review.TaskID != run.TaskID ||
+		review.Subject.revision() != run.PR || review.Plan != run.Plan || review.DecisionVersion != run.DecisionVersion ||
+		run.HarnessAdapter != "" && run.HarnessAdapter != review.adapter()) ||
+		!run.QACorrectness && !errors.Is(err, ErrNotFound) {
+		return store.ErrCorrupt
+	}
+	if run.QACorrectness {
+		baseline, err := readQABaseline(db, run.ProjectID, review.BaselineRun)
+		if err != nil || !review.usesBaseline(baseline) {
+			return store.ErrCorrupt
+		}
 	}
 	return nil
 }

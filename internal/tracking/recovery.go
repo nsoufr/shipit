@@ -129,7 +129,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		if _, _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
 			return inboxReferenceError(err)
 		}
-		if (run.Build || run.QABaseline) && run.State == RunLaunchIntended {
+		if preserveManagedRecovery(run) {
 			// The managed stage retains its exact process and evidence.
 			// Only its dedicated recovery path may report this interruption.
 			return nil
@@ -147,7 +147,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		}
 		return nil
 	})
-	if err != nil || stored.ClaimID != "" || (run.Build || run.QABaseline) && run.State == RunLaunchIntended {
+	if err != nil || stored.ClaimID != "" || preserveManagedRecovery(run) {
 		return head, err
 	}
 
@@ -282,4 +282,8 @@ func validateRecoveryReceipt(db recordGetter, receipt RecoveryReceipt, claim Res
 		return store.ErrCorrupt
 	}
 	return nil
+}
+
+func preserveManagedRecovery(run Run) bool {
+	return run.QACorrectness || (run.Build || run.QABaseline) && run.State == RunLaunchIntended
 }

@@ -47,11 +47,14 @@ type Run struct {
 	CreatedAt              time.Time   `json:"created_at"`
 	LaunchIntentAt         time.Time   `json:"launch_intent_at,omitzero"`
 	HarnessAdapter         string      `json:"harness_adapter,omitempty"`
+	QACorrectness          bool        `json:"qa_correctness,omitempty"`
 	QABaseline             bool        `json:"qa_baseline,omitempty"`
 	Build                  bool        `json:"build,omitempty"`
 	Investigation          bool        `json:"investigation,omitempty"`
 	LastInvestigationRetry RunID       `json:"last_investigation_retry,omitempty"`
 }
+
+func (run Run) qaStage() bool { return run.QABaseline || run.QACorrectness }
 
 // BindRun records a prepared run for an intact active claim (revision one)
 // at its exact queued task revision. Replaying the original request returns
@@ -84,7 +87,7 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 			return err
 		}
 		if run.ID != "" {
-			if run.Investigation != (investigation != nil) || run.Build != (build != nil) || run.QABaseline != (qa != nil) {
+			if run.Investigation != (investigation != nil) || run.Build != (build != nil) || run.qaStage() != (qa != nil) {
 				return ErrConflict
 			}
 			if investigation != nil {
@@ -94,7 +97,7 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 				}
 			}
 			if qa != nil {
-				row, err := readQABaseline(&observed, owner, run.ID)
+				row, err := readQAStage(&observed, owner, run.ID, run.QACorrectness)
 				if err != nil || row.QABaselineSpec != *qa {
 					return errors.Join(ErrConflict, err)
 				}
@@ -107,7 +110,8 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 			}
 			return nil
 		}
-		if binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision {
+		if binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision ||
+			binding.claim.QACorrectness != (qa != nil && qa.correctness()) {
 			return ErrConflict
 		}
 		_, _, err = readEligibilitySubjects(&observed, binding.task, binding.claim)
@@ -140,7 +144,8 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 		Revision: 1, State: RunPrepared, CreatedAt: at,
 		Investigation:          investigation != nil,
 		Build:                  build != nil,
-		QABaseline:             qa != nil,
+		QABaseline:             qa != nil && !qa.correctness(),
+		QACorrectness:          binding.claim.QACorrectness,
 		LastInvestigationRetry: task.LastInvestigationRetry,
 	}
 	index := store.Change{Namespace: runBindingNamespace(owner), Key: string(id), Value: []byte(run.ID)}
@@ -216,7 +221,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		if err != nil {
 			return err
 		}
-		snapshot, _, err := l.Eligibility(proofs).inspectObserved(&observed, binding.control, graph, binding.task, binding.claim)
+		snapshot, _, err := l.Eligibility(proofs).inspectObserved(&observed, binding.control, graph, binding.task, binding.claim, run.QACorrectness)
 		if err != nil {
 			return err
 		}
@@ -235,14 +240,23 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 				return errors.Join(ErrConflict, err)
 			}
 		}
-		if run.QABaseline {
-			qa, err = readQABaseline(&observed, owner, id)
+		if run.qaStage() {
+			qa, err = readQAStage(&observed, owner, id, run.QACorrectness)
 			if err != nil || resources.CommonDir != qa.Repository.CommonDir || resources.Commit != qa.Subject.Head.SHA {
 				return errors.Join(ErrConflict, err)
 			}
 			held, err := readNativeSession(&observed, owner, binding.task.ID)
 			if err != nil || held != nil && held.Held() {
 				return errors.Join(ErrConflict, err)
+			}
+			if run.QACorrectness {
+				latest, err := readLatestQAStage(&observed, owner, run.TaskID, true)
+				if err != nil || latest.RunID != run.ID {
+					return errors.Join(ErrConflict, err)
+				}
+				if err := checkCorrectnessBaseline(&observed, binding.task, qa.QABaselineSpec); err != nil {
+					return err
+				}
 			}
 		}
 		task = binding.task
@@ -278,15 +292,17 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		}
 		changes, events = append(changes, change), append(events, event...)
 	}
-	if run.QABaseline {
+	if run.qaStage() {
 		if launch == nil || qa.adapter() != launch.adapter || qa.Outcome != "" {
 			return Run{}, false, ErrConflict
 		}
-		change, event, err := l.buildTaskWrite(task, []WorkflowStep{StartQA}, task.PR)
-		if err != nil {
-			return Run{}, false, err
+		if run.QABaseline {
+			change, event, err := l.buildTaskWrite(task, []WorkflowStep{StartQA}, task.PR)
+			if err != nil {
+				return Run{}, false, err
+			}
+			changes, events = append(changes, change), append(events, event...)
 		}
-		changes, events = append(changes, change), append(events, event...)
 	}
 	result, err := l.publishRun(run, observed.conditions, changes, launch, events...)
 	return result, err == nil, err

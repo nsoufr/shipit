@@ -11,13 +11,14 @@ func (d HumanDecision) input() DecisionInput {
 }
 
 func (d HumanDecision) reachableFromCreation(origin workflowOrigin, needsEdit bool, accepts func(workflowState) bool) bool {
-	return d.reachableFromCreationWithReservation(origin, needsEdit, 0, accepts)
+	return d.reachableFromCreationWithReservation(origin, needsEdit, Reservation{}, accepts)
 }
 
-func (d HumanDecision) reachableFromCreationWithReservation(origin workflowOrigin, needsEdit bool, reservedRevision uint64, accepts func(workflowState) bool) bool {
+func (d HumanDecision) reachableFromCreationWithReservation(origin workflowOrigin, needsEdit bool, claim Reservation, accepts func(workflowState) bool) bool {
+	reservedRevision := claim.TaskRevision
 	canDecide := func(source workflowState) bool {
 		if source.linked != (d.PR != (PRRevision{})) ||
-			reservedRevision == d.ReviewedRevision && source.status != StatusQueued {
+			reservedRevision == d.ReviewedRevision && !eligibilityStatus(source.task(), claim.QACorrectness) {
 			return false
 		}
 		if d.Action == ReturnToShaping && (source.phase == PhaseShaping) != (d.InvestigationFailure != "") {
@@ -30,7 +31,7 @@ func (d HumanDecision) reachableFromCreationWithReservation(origin workflowOrigi
 	// Earlier positions remain unknown when other decisions preceded this one.
 	if d.Version == 1 && reservedRevision != 0 && reservedRevision < d.ReviewedRevision {
 		start := origin.task(d.PR)
-		return workflowReachesThroughReservation(start, d.PR, reservedRevision-1, d.ReviewedRevision-reservedRevision, needsEdit, func(source Task) bool {
+		return workflowReachesThroughReservation(start, d.PR, reservedRevision-1, d.ReviewedRevision-reservedRevision, needsEdit, claim.QACorrectness, func(source Task) bool {
 			return canDecide(stateOf(source))
 		})
 	}
@@ -75,7 +76,7 @@ func (d HumanDecision) reachesCurrentTaskWithReservation(task Task, claim Reserv
 			reached.BuildDecisionVersion == task.BuildDecisionVersion
 	}
 	canReach := func(editBefore, editAfter bool) bool {
-		return d.reachableFromCreationWithReservation(task.origin(), editBefore, claim.TaskRevision, func(result workflowState) bool {
+		return d.reachableFromCreationWithReservation(task.origin(), editBefore, claim, func(result workflowState) bool {
 			start := result.task()
 			start.PR, start.Stopped = d.PR, d.Action == Stop
 			if result.planned {
@@ -88,7 +89,7 @@ func (d HumanDecision) reachesCurrentTaskWithReservation(task Task, claim Reserv
 				return false
 			}
 			if claim.TaskRevision >= resultRevision {
-				return workflowReachesThroughReservation(start, task.PR, claim.TaskRevision-resultRevision, task.Revision-claim.TaskRevision, editAfter, matches)
+				return workflowReachesThroughReservation(start, task.PR, claim.TaskRevision-resultRevision, task.Revision-claim.TaskRevision, editAfter, claim.QACorrectness, matches)
 			}
 			budget := remaining
 			if editAfter {
@@ -131,11 +132,11 @@ func workflowReachesWithoutDecision(start Task, targetPR PRRevision, budget uint
 	})
 }
 
-// The claim must name a queued state compatible with both ends of the path.
+// The claim must name an admissible state compatible with both ends of the path.
 // Edits can fill unused revisions without affecting the workflow position.
-func workflowReachesThroughReservation(start Task, targetPR PRRevision, before, after uint64, needsEdit bool, accepts func(Task) bool) bool {
+func workflowReachesThroughReservation(start Task, targetPR PRRevision, before, after uint64, needsEdit, correctness bool, accepts func(Task) bool) bool {
 	return visitWorkflowWithoutDecisions(start, targetPR, before, func(task Task, steps uint64) bool {
-		if task.Stopped || task.Status != StatusQueued {
+		if task.Stopped || !eligibilityStatus(task, correctness) {
 			return false
 		}
 		var editCost uint64
