@@ -451,3 +451,78 @@ func TestProbeAdmissionFencesTaskSnapshotAcrossAbsentHeads(t *testing.T) {
 	require(t, err)
 	_ = startFixtureProbe(t, ledger, owner)
 }
+
+func TestProbeAcceptanceTokenBindsReviewedProvenance(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+		edit func(*ProbeRun)
+	}{
+		{name: "new run at same revision"},
+		{name: "different project"},
+		{name: "changed pinned commit", edit: func(run *ProbeRun) {
+			run.Commit = strings.Repeat("d", 40)
+		}},
+		{name: "changed harness", edit: func(run *ProbeRun) {
+			run.Route.Harness = config.ClaudeCode
+		}},
+		{name: "changed model", edit: func(run *ProbeRun) {
+			run.Route.Model = "other-fixture"
+		}},
+		{name: "changed evidence with matching digest", edit: func(run *ProbeRun) {
+			run.Candidate.Observations[0] = "Different evidence for the same script bytes"
+			run.Digest = run.candidateDigest()
+		}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			local, db := backendFixture(t)
+			owner, target := projectID(1), projectID(1)
+			createProject(t, local, owner)
+			if scenario.name == "different project" {
+				target = projectID(2)
+				createProject(t, local, target)
+			}
+			ledger := local.Reservations(reservationSettings(t, ""))
+			const script = "#!/bin/sh\n# exact reviewed bytes\n"
+			reviewed := finishFixtureProbe(t, local, startFixtureProbe(t, ledger, owner), script)
+			current := reviewed
+			if scenario.edit == nil {
+				current = finishFixtureProbe(t, local, startFixtureProbe(t, ledger, target), script)
+			} else {
+				edited := fixtureProbeCandidate(script)
+				run := reviewed.ProbeRun
+				run.Candidate = edited
+				scenario.edit(&run)
+				raw, err := json.Marshal(run)
+				require(t, err)
+				require(t, db.Write([]store.Change{{Namespace: probeRuns + string(target), Key: string(run.ID), Value: raw}},
+					[]store.NewEvent{{Namespace: "fixture", Data: []byte("replace reviewable provenance")}}))
+				current, err = local.ShowProbe(target, run.ID)
+				require(t, err)
+			}
+			before, err := db.Events(0, 100)
+			require(t, err)
+			_, err = local.AcceptProbe(target, current.ID, reviewed.Token)
+			assertError(t, err, ErrConflict)
+			after, err := db.Events(0, 100)
+			require(t, err)
+			stillReviewable, err := local.ShowProbe(target, current.ID)
+			require(t, err)
+			if len(after) != len(before) || stillReviewable.Accepted != nil || stillReviewable.Current != nil ||
+				stillReviewable.Token == "" || stillReviewable.Token != current.Token {
+				t.Fatalf("rejected decision changed acceptance state: %+v, events %d -> %d", stillReviewable, len(before), len(after))
+			}
+
+			accepted, err := local.AcceptProbe(target, current.ID, current.Token)
+			require(t, err)
+			retry, err := local.AcceptProbe(target, current.ID, current.Token)
+			require(t, err)
+			events, err := db.Events(0, 100)
+			require(t, err)
+			if accepted.Accepted == nil || retry.Accepted == nil || *accepted.Accepted != *retry.Accepted ||
+				accepted.Accepted.Version != 1 || accepted.Accepted.RunID != current.ID ||
+				len(events) != len(before)+1 || events[len(before)].Namespace != "deployment.probe.accepted" {
+				t.Fatalf("current review and same-run retry failed to commit exactly one decision: %+v, %+v", accepted, retry)
+			}
+		})
+	}
+}

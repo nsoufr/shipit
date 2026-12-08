@@ -157,7 +157,14 @@ func (run ProbeRun) candidateDigest() string {
 }
 
 func probeToken(run ProbeRun, version uint64) string {
-	return strconv.FormatUint(version, 10) + ":" + run.Digest
+	// Identical candidate evidence can come from independent native runs.
+	// Bind the decision to the run and its pinned provenance as well as the bytes.
+	raw, _ := json.Marshal([]string{
+		string(run.ProjectID), string(run.ID), run.Commit,
+		string(run.Route.Harness), run.Route.Model, run.Digest,
+	})
+	sum := sha256.Sum256(raw)
+	return strconv.FormatUint(version, 10) + ":" + hex.EncodeToString(sum[:])
 }
 
 func readProbeRun(db recordGetter, owner project.ID, id RunID) (ProbeRun, []byte, error) {
