@@ -80,7 +80,13 @@ func (w qaBaselineWorker) schedule(ctx context.Context, attempts *sync.WaitGroup
 				var err error
 				offer, err = w.prepare(ctx, settings, selection.Roles["qa"], task)
 				if errors.As(err, &unmet) {
-					return qaPrerequisiteNotice(local, task, unmet)
+					if noticeErr := local.NoticeQABaselinePrerequisite(task.ProjectID, task.ID, unmet.reason, unmet.message, unmet.action); noticeErr != nil {
+						return noticeErr
+					}
+					if errors.Is(err, tracking.ErrQATaskPrerequisite) {
+						return tracking.ErrQATaskPrerequisite
+					}
+					return tracking.ErrConflict
 				}
 				return err
 			})
@@ -97,13 +103,6 @@ func (w qaBaselineWorker) schedule(ctx context.Context, attempts *sync.WaitGroup
 		cursor = page.NextCursor
 	}
 	return ctx.Err()
-}
-
-func qaPrerequisiteNotice(local *tracking.Local, task tracking.Task, unmet buildPrerequisite) error {
-	if err := local.NoticeQABaselinePrerequisite(task.ProjectID, task.ID, unmet.reason, unmet.message, unmet.action); err != nil {
-		return err
-	}
-	return tracking.ErrConflict
 }
 
 func qaPullNumber(link tracking.PRRevision, repo scm.Repository) (int, bool) {
@@ -136,8 +135,9 @@ func (w qaBaselineWorker) prepare(ctx context.Context, settings config.Config, r
 	}
 	number, ok := qaPullNumber(task.PR, binding.Repository)
 	if !ok {
-		return qaBaselineOffer{}, buildPrerequisite{"subject", "The tracked PR identity or revision does not match the bound QA repository.",
-			"Verify the upstream PR identity and record an exact full head SHA."}
+		return qaBaselineOffer{}, errors.Join(tracking.ErrQATaskPrerequisite,
+			buildPrerequisite{"subject", "The tracked PR identity or revision does not match the bound QA repository.",
+				"Verify the upstream PR identity and record an exact full head SHA."})
 	}
 	local := w.runner.resources.local
 	repository, err := local.GetProjectRepository(task.ProjectID)
@@ -153,8 +153,15 @@ func (w qaBaselineWorker) prepare(ctx context.Context, settings config.Config, r
 	pull := scm.PullRequest{Repository: binding.Repository, Number: number}
 	subject, err := observeQASubject(ctx, connection.publisher, pull)
 	if err != nil || subject.Head.SHA != task.PR.Revision {
-		return qaBaselineOffer{}, buildPrerequisite{"revision", "QA could not confirm the tracked head of the open upstream PR.",
+		gap := buildPrerequisite{"revision", "QA could not confirm the tracked head of the open upstream PR.",
 			"Check the upstream PR and daemon read access. A changed head must be recorded explicitly."}
+		var observed *scm.Error
+		// A missing pull after successful authentication and repository verification
+		// is specific to this task. Other provider failures may affect the project.
+		if err == nil || errors.As(err, &observed) && observed.Kind == scm.Unavailable && observed.Operation == "pull request" {
+			return qaBaselineOffer{}, errors.Join(gap, tracking.ErrQATaskPrerequisite)
+		}
+		return qaBaselineOffer{}, gap
 	}
 	spec := tracking.QABaselineSpec{Route: route, Repository: repository, Subject: subject,
 		Plan: task.Plan, Split: task.Split, DecisionVersion: task.DecisionVersion}

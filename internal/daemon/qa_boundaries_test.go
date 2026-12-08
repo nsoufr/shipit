@@ -5,10 +5,13 @@ import (
 	"errors"
 
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,7 +54,7 @@ func qaDamage(t *testing.T, w qaBaselineWorker, ns, key string, value []byte) {
 }
 
 func TestQAWorkerPrerequisitesAndSchedulingFaults(t *testing.T) {
-	for _, scenario := range []string{"config", "no binding", "wrong subject", "missing source", "missing credential", "shifted head", "unsupported native", "bad notice",
+	for _, scenario := range []string{"config", "no binding", "wrong subject", "missing source", "missing credential", "shifted head", "upstream access", "unsupported native", "bad notice",
 		"corrupt confirmed notice", "paused", "other backend", "closed store", "cancellation", "pages", "failed bind", "control corrupt", "config control corrupt", "config notice clock", "corrupt config notice"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newQADaemonFixture(t)
@@ -82,6 +85,29 @@ func TestQAWorkerPrerequisitesAndSchedulingFaults(t *testing.T) {
 			case "shifted head":
 				check(t, os.WriteFile(f.changed, nil, 0600))
 				notice = "changed head"
+			case "upstream access":
+				// A missing shared endpoint must not be treated as a missing pull.
+				var count atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, request *http.Request) {
+					if request.URL.Path != "/user" {
+						t.Errorf("unexpected upstream probe %s", request.URL.Path)
+					}
+					count.Add(1)
+					http.NotFound(out, request)
+				}))
+				defer upstream.Close()
+				w.cfg.BuildTransport.API = upstream.URL
+				preferred, err := local.CreateExternalReview(f.owner, tracking.NewTask{Title: "Another PR", Priority: tracking.P1},
+					tracking.PRRevision{Identity: "fixture/qa#2", Revision: f.head})
+				check(t, err)
+				check(t, w.schedule(ctx, &group))
+				group.Wait()
+				entries, err := local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+				check(t, err)
+				if count.Load() != 1 || len(entries.Items) != 1 || entries.Items[0].TaskID != preferred.ID {
+					t.Fatalf("shared upstream outage probed for %d tasks with notices %+v", count.Load(), entries.Items)
+				}
+				return
 			case "unsupported native":
 				w.cfg.nativeCodexPath = filepath.Join(t.TempDir(), "missing")
 				notice = "native CLI"

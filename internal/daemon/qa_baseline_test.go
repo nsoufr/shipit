@@ -201,6 +201,26 @@ func qaCodexCheck(t *testing.T, head, command, outcome string, before, after str
 	case "spoofed":
 		wireCommand = "printf " + qaShellQuote(published)
 	}
+	var lifecycle string
+	switch outcome {
+	case "stable lifecycle", "equivalent rendering", "conflicting start", "conflicting update":
+		startCommand, updatedCommand := wrapper, wrapper
+		switch outcome {
+		case "equivalent rendering":
+			updatedCommand = "/bin/bash -lc " + qaShellQuote(wrapper)
+		case "conflicting start":
+			startCommand = qaWrappedCommand("make different", workspace, head)
+		case "conflicting update":
+			updatedCommand = qaWrappedCommand(command, workspace, strings.Repeat("b", 40))
+		}
+		for _, frame := range []struct{ event, command string }{
+			{"item.started", startCommand}, {"item.updated", updatedCommand},
+		} {
+			lifecycle += qaJSON(t, map[string]any{"type": frame.event, "item": map[string]any{
+				"type": "command_execution", "id": "test-check", "command": frame.command, "status": "in_progress",
+			}}) + "\n"
+		}
+	}
 	item := qaJSON(t, map[string]any{"type": "item.completed", "item": map[string]any{
 		"type": "command_execution", "id": "test-check", "command": wireCommand,
 		"aggregated_output": published, "exit_code": 0, "status": "completed",
@@ -213,7 +233,7 @@ func qaCodexCheck(t *testing.T, head, command, outcome string, before, after str
 		"actual=$(sh -c \"$command\"; printf x)\n" +
 		"test \"$actual\" = " + codexShellLiteral(receipt+"x") + "\n" +
 		after + "\n" +
-		"printf '%s' " + codexShellLiteral(codexFixtureStart+item+"\n"+answer+"\n"+codexFixtureComplete) +
+		"printf '%s' " + codexShellLiteral(codexFixtureStart+lifecycle+item+"\n"+answer+"\n"+codexFixtureComplete) +
 		" | sed \"s|" + workspace + "|$PWD|g\"\n"
 }
 
@@ -325,6 +345,42 @@ func TestQABaselineSmoke(t *testing.T) {
 			check(t, err)
 			if !proof.CapacityReleased {
 				t.Fatal("stopped baseline did not release capacity")
+			}
+		})
+	}
+}
+
+func TestQABaselineCodexCommandLifecycle(t *testing.T) {
+	for _, scenario := range []struct {
+		name string
+		want tracking.QABaselineOutcome
+	}{
+		{"conflicting start", tracking.QABaselineIncomplete},
+		{"conflicting update", tracking.QABaselineIncomplete},
+		{"stable lifecycle", tracking.QABaselineSucceeded},
+		{"equivalent rendering", tracking.QABaselineSucceeded},
+		{"completion only", tracking.QABaselineSucceeded},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newQADaemonFixture(t)
+			script := qaCodexCheck(t, f.head, "make check", scenario.name, "", "")
+			f.cfg.nativeCodexPath = nativeFixturePath(t, investigationCodexProbe+script)
+			cancel, done := start(t, f.cfg)
+			defer func() {
+				cancel()
+				stopped(t, done)
+			}()
+			evidence := waitQAEvidence(t, f, Client{RuntimeDir: f.cfg.RuntimeDir})
+			if evidence.Outcome != scenario.want || evidence.Raw == nil || len(evidence.Checks) != 1 {
+				t.Fatalf("expected %s with retained native evidence: %+v", scenario.want, evidence)
+			}
+			receipt := evidence.Checks[0]
+			if scenario.want == tracking.QABaselineIncomplete {
+				if receipt.ExitCode != nil || receipt.Gap == "" {
+					t.Fatalf("conflicting command lost its verification gap: %+v", receipt)
+				}
+			} else if receipt.ExitCode == nil || *receipt.ExitCode != 0 || receipt.OutputBytes != len("contributor payload\n") {
+				t.Fatalf("consistent command lost its actual check receipt: %+v", receipt)
 			}
 		})
 	}

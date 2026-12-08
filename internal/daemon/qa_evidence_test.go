@@ -98,7 +98,8 @@ func TestQANativeReceiptsClaudeAndCodexBoundaries(t *testing.T) {
 		{"missing call", reply(output, nil, false, nil), false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			got := qaToolReceipts([]byte(scenario.trace), "claude")["id"]
+			receipts, _ := qaToolReceipts([]byte(scenario.trace), "claude")
+			got := receipts["id"]
 			if scenario.valid && got != (qaToolReceipt{Command: "command", Output: output}) ||
 				!scenario.valid && got != (qaToolReceipt{}) {
 				t.Fatalf("unexpected tool receipt: %+v", got)
@@ -113,7 +114,8 @@ func TestQANativeReceiptsClaudeAndCodexBoundaries(t *testing.T) {
 		codex("failed", 7, output), codex("completed", nil, output), codex("completed", 0, nil),
 		codex("completed", 0, output) + codex("completed", 0, output),
 	} {
-		if got := qaToolReceipts([]byte(trace), "codex")["id"]; got != (qaToolReceipt{}) {
+		receipts, _ := qaToolReceipts([]byte(trace), "codex")
+		if got := receipts["id"]; got != (qaToolReceipt{}) {
 			t.Fatalf("ambiguous or incomplete Codex receipt accepted: %+v", got)
 		}
 	}

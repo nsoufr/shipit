@@ -2,6 +2,7 @@ package tracking
 
 import (
 	"cmp"
+	"errors"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
@@ -27,6 +28,10 @@ func (r *Reservations) SelectBuild(owner project.ID, proofs DependencyProofReade
 	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseBuild }, prepare, false)
 }
 
+// ErrQATaskPrerequisite identifies a verified task-specific gap recorded
+// during preparation. QA considers the next task in the current pass.
+var ErrQATaskPrerequisite = errors.New("QA task prerequisite unavailable")
+
 func (r *Reservations) SelectQABaseline(owner project.ID, proofs DependencyProofReader, prepare func(Task) error) (Reservation, bool, error) {
 	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseQA }, prepare, true)
 }
@@ -37,32 +42,39 @@ func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProof
 		return Reservation{}, false, err
 	}
 	eligibility := r.local.Eligibility(proofs)
-	var admission reservationAdmission
-	err = r.local.db.ReadRecords(func(view store.RecordView) error {
-		control, conditions, err := readProjectExecution(view, owner)
-		if err != nil || control.State != ExecutionEnabled {
+	skipped := make(map[TaskID]bool)
+	for {
+		var admission reservationAdmission
+		err = r.local.db.ReadRecords(func(view store.RecordView) error {
+			control, conditions, err := readProjectExecution(view, owner)
+			if err != nil || control.State != ExecutionEnabled {
+				return err
+			}
+			winner, err := eligibility.selectTask(view, control, conditions, accepts, qa, skipped)
+			if err != nil || !winner.Eligible() {
+				return err
+			}
+			admission, err = readReservationAdmission(view, control, winner.Task, winner.conditions, limits)
 			return err
-		}
-		winner, err := eligibility.selectTask(view, control, conditions, accepts, qa)
-		if err != nil || !winner.Eligible() {
-			return err
-		}
-		admission, err = readReservationAdmission(view, control, winner.Task, winner.conditions, limits)
-		return err
-	})
-	if err != nil || admission.task.ID == "" {
-		return Reservation{}, false, err
-	}
-	if prepare != nil {
-		if err := prepare(admission.task); err != nil {
+		})
+		if err != nil || admission.task.ID == "" {
 			return Reservation{}, false, err
 		}
+		if prepare != nil {
+			if err := prepare(admission.task); err != nil {
+				if qa && errors.Is(err, ErrQATaskPrerequisite) {
+					skipped[admission.task.ID] = true
+					continue
+				}
+				return Reservation{}, false, err
+			}
+		}
+		claim, err := r.publishAdmission(admission)
+		return claim, err == nil, err
 	}
-	claim, err := r.publishAdmission(admission)
-	return claim, err == nil, err
 }
 
-func (e *ExecutionEligibility) selectTask(view store.RecordView, control ExecutionControl, conditions []store.Condition, accepts func(Phase) bool, qa bool) (EligibilitySnapshot, error) {
+func (e *ExecutionEligibility) selectTask(view store.RecordView, control ExecutionControl, conditions []store.Condition, accepts func(Phase) bool, qa bool, skipped map[TaskID]bool) (EligibilitySnapshot, error) {
 	owner := control.ProjectID
 	graph, rawGraph, err := readTaskGraph(view, owner)
 	if err != nil {
@@ -91,7 +103,7 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 				seen.active++
 				seen.noteMutation(active.claim.ReservedAt)
 			}
-			if candidate.Eligible() && (accepts == nil || accepts(task.Phase)) &&
+			if !skipped[task.ID] && candidate.Eligible() && (accepts == nil || accepts(task.Phase)) &&
 				(!winner.Eligible() || precedesForAdmission(task, winner.Task)) {
 				if qa {
 					observed := eligibilityRecords{view: view, conditions: candidate.conditions}

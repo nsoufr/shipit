@@ -328,3 +328,82 @@ func bindQABaselineForFault(f qaLedger, run Run, task Task) ([]store.Change, err
 	})
 	return changes, err
 }
+
+func TestQABaselineReadmitsRecoveredPrerequisiteAndPreservesPriority(t *testing.T) {
+	f := newQALedger(t)
+	owner := f.task.ProjectID
+	add := func(title, identity string, priority Priority) Task {
+		t.Helper()
+		task, err := f.local.CreateExternalReview(owner, NewTask{Title: title, Priority: priority},
+			PRRevision{Identity: identity, Revision: f.task.PR.Revision})
+		require(t, err)
+		return task
+	}
+	blocked := add("Temporary outage", "fixture/qa#2", P1)
+	peer := add("Ready", "fixture/qa#3", P2)
+	var prepared []TaskID
+	claim, ok, err := f.ledger.SelectQABaseline(owner, nil, func(task Task) error {
+		prepared = append(prepared, task.ID)
+		if task.ID == blocked.ID {
+			return ErrQATaskPrerequisite
+		}
+		return nil
+	})
+	require(t, err)
+	assertEqual(t, ok, true)
+	assertEqual(t, claim.TaskID, peer.ID)
+	if len(prepared) != 2 || prepared[0] != blocked.ID || prepared[1] != peer.ID {
+		t.Fatalf("preparation lost priority among runnable tasks: %v", prepared)
+	}
+	claim, ok, err = f.ledger.SelectQABaseline(owner, nil, nil)
+	require(t, err)
+	assertEqual(t, ok, true)
+	assertEqual(t, claim.TaskID, blocked.ID)
+}
+
+func TestQABaselinePeerSkipRespectsPauseAndTaskRevision(t *testing.T) {
+	for _, scenario := range []string{"pause while skipping", "subject changed during preparation", "unknown error"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newQALedger(t)
+			owner := f.task.ProjectID
+			blocked, err := f.local.CreateExternalReview(owner, NewTask{Title: "Temporary PR outage", Priority: P1},
+				PRRevision{Identity: "fixture/qa#2", Revision: f.task.PR.Revision})
+			require(t, err)
+			var seen []TaskID
+			_, ok, err := f.ledger.SelectQABaseline(owner, nil, func(task Task) error {
+				seen = append(seen, task.ID)
+				if task.ID == blocked.ID {
+					if scenario == "pause while skipping" {
+						_, err := f.local.PauseProjectExecution(owner, 1, "Human")
+						require(t, err)
+					}
+					if scenario == "unknown error" {
+						return store.ErrCorrupt
+					}
+					return ErrQATaskPrerequisite
+				}
+				revision := task.PR
+				revision.Revision = strings.Repeat("b", 40)
+				_, err := f.local.UpdatePRRevision(owner, task.ID, task.Revision, revision)
+				require(t, err)
+				return nil
+			})
+			assertEqual(t, ok, false)
+			switch scenario {
+			case "pause while skipping":
+				require(t, err)
+			case "unknown error":
+				assertError(t, err, store.ErrCorrupt)
+			case "subject changed during preparation":
+				assertError(t, err, ErrConflict)
+				if len(seen) != 2 || seen[1] != f.task.ID {
+					t.Fatalf("ready peer was not prepared: %v", seen)
+				}
+				return
+			}
+			if len(seen) != 1 || seen[0] != blocked.ID {
+				t.Fatalf("admission prepared a peer despite a project or storage failure: %v", seen)
+			}
+		})
+	}
+}

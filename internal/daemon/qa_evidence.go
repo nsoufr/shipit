@@ -133,40 +133,55 @@ type qaToolReceipt struct {
 	Output  string
 }
 
-func qaToolReceipts(stream []byte, adapter string) map[string]qaToolReceipt {
+func qaToolReceipts(stream []byte, adapter string) (map[string]qaToolReceipt, map[string][]string) {
 	receipts := make(map[string]qaToolReceipt)
-	commands := make(map[string]string)
+	codexCommands := make(map[string][]string)
+	claudeCommands := make(map[string]string)
 	for line := range bytes.SplitSeq(bytes.TrimSuffix(stream, []byte("\n")), []byte("\n")) {
 		if adapter == "codex" {
-			readCodexQAReceipt(line, receipts)
+			readCodexQAReceipt(line, codexCommands, receipts)
 		} else {
-			readClaudeQAReceipt(line, commands, receipts)
+			readClaudeQAReceipt(line, claudeCommands, receipts)
 		}
 	}
-	return receipts
+	return receipts, codexCommands
 }
 
-func readCodexQAReceipt(line []byte, receipts map[string]qaToolReceipt) {
+func readCodexQAReceipt(line []byte, commands map[string][]string, receipts map[string]qaToolReceipt) {
 	var frame struct {
 		Type string `json:"type"`
 		Item struct {
-			Type    string  `json:"type"`
-			ID      string  `json:"id"`
-			Command string  `json:"command"`
-			Output  *string `json:"aggregated_output"`
-			Exit    *int    `json:"exit_code"`
-			Status  string  `json:"status"`
+			Type    string         `json:"type"`
+			ID      string         `json:"id"`
+			Command jsontext.Value `json:"command"`
+			Output  jsontext.Value `json:"aggregated_output"`
+			Exit    jsontext.Value `json:"exit_code"`
+			Status  string         `json:"status"`
 		} `json:"item"`
 	}
-	if json.Unmarshal(line, &frame) != nil || frame.Type != "item.completed" || frame.Item.Type != "command_execution" {
+	if json.Unmarshal(line, &frame) != nil || frame.Item.Type != "command_execution" {
 		return
 	}
-	if _, seen := receipts[frame.Item.ID]; seen || frame.Item.Status != "completed" ||
-		frame.Item.Exit == nil || *frame.Item.Exit != 0 || frame.Item.Output == nil {
-		receipts[frame.Item.ID] = qaToolReceipt{}
-		return
+	id := frame.Item.ID
+	var command string
+	commandErr := json.Unmarshal(frame.Item.Command, &command)
+	switch frame.Type {
+	case "item.started", "item.updated":
+		if len(frame.Item.Command) != 0 {
+			// A present but invalid command cannot match the canonical wrapper.
+			commands[id] = append(commands[id], command)
+		}
+	case "item.completed":
+		var output *string
+		var exit *int
+		if _, seen := receipts[id]; seen || frame.Item.Status != "completed" || commandErr != nil ||
+			json.Unmarshal(frame.Item.Exit, &exit) != nil || exit == nil || *exit != 0 ||
+			json.Unmarshal(frame.Item.Output, &output) != nil || output == nil {
+			receipts[id] = qaToolReceipt{}
+			return
+		}
+		receipts[id] = qaToolReceipt{command, *output}
 	}
-	receipts[frame.Item.ID] = qaToolReceipt{frame.Item.Command, *frame.Item.Output}
 }
 
 type claudeQAToolResult struct {
@@ -246,6 +261,18 @@ func claudeQAOutput(content jsontext.Value) string {
 		return blocks[0].Text
 	}
 	return ""
+}
+
+func validQAReceiptCommand(completed string, observed []string, adapter, command, workspace, head string) bool {
+	if !validQACommand(completed, adapter, command, workspace, head) {
+		return false
+	}
+	for _, earlier := range observed {
+		if !validQACommand(earlier, adapter, command, workspace, head) {
+			return false
+		}
+	}
+	return true
 }
 
 func validQACommand(reported, adapter, command, workspace, head string) bool {
@@ -387,7 +414,7 @@ func (w qaBaselineWorker) reviewQAChecks(ctx context.Context, run tracking.Run, 
 			evidence.Gaps = append(evidence.Gaps, "An omitted requirement did not have a verifiable Git source citation.")
 		}
 	}
-	receipts := qaToolReceipts([]byte(stream), run.HarnessAdapter)
+	receipts, observedCommands := qaToolReceipts([]byte(stream), run.HarnessAdapter)
 	for _, check := range report.Checks {
 		verified := qaCheckEvidence{qaCheck: check}
 		receipt := receipts[check.ToolID]
@@ -395,7 +422,7 @@ func (w qaBaselineWorker) reviewQAChecks(ctx context.Context, run tracking.Run, 
 		switch {
 		case !git.qaSourceExists(ctx, report.Head, check.qaSource):
 			verified.Gap = "The repository requirement citation is unavailable at the tested head."
-		case !valid || !validQACommand(receipt.Command, run.HarnessAdapter, check.Command, workspace, report.Head):
+		case !valid || !validQAReceiptCommand(receipt.Command, observedCommands[check.ToolID], run.HarnessAdapter, check.Command, workspace, report.Head):
 			verified.Gap = "The exact native command and complete exit/output receipt could not be verified."
 		default:
 			verified.ExitCode, verified.OutputBytes = &exit, size
