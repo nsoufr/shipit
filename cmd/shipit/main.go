@@ -110,6 +110,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return daemonCommand(ctx, *opts, host.platform, commandName, rest)
 	case "service":
 		return serviceCommand(ctx, *opts, host, rest)
+	case "tad":
+		return tadCommand(ctx, *opts, rest)
 	case "merge":
 		return mergeCommand(ctx, *opts, rest)
 	case "pr-review":

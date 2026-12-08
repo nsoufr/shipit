@@ -169,7 +169,7 @@ func trackingPrefix(prefix []byte) bool {
 				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
 				return true
 			default:
-				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String())
+				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String()) || isTADMethod(method.String())
 			}
 		}
 		if _, err := decoder.ReadValue(); err != nil {
@@ -249,6 +249,12 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchProjectExecution(ctx, local, req)
 	}
 	switch req.Method {
+	case tadInspect, tadPublish, tadDecide, tadHistory:
+		var cfg Config
+		if len(configs) != 0 {
+			cfg = configs[0]
+		}
+		return dispatchTAD(ctx, local, cfg, req)
 	case prReviewMethod, prMergeMethod:
 		var cfg Config
 		if len(configs) != 0 {
@@ -318,7 +324,8 @@ func track[P, R any](ctx context.Context, raw jsontext.Value, execute func(P) (R
 	return resultOrError(result, err)
 }
 
-var paramDecoders = json.JoinUnmarshalers(json.UnmarshalFunc(decodeEvidenceProvenance), workflowSubjectDecoders)
+var paramDecoders = json.JoinUnmarshalers(json.UnmarshalFunc(decodeEvidenceProvenance),
+	json.UnmarshalFunc(decodeTADDecisionRequest), workflowSubjectDecoders)
 
 func decodeParams(raw jsontext.Value, params any) bool {
 	return validParams(raw) && json.Unmarshal(raw, params, json.RejectUnknownMembers(true), json.WithUnmarshalers(paramDecoders)) == nil
@@ -410,6 +417,10 @@ var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodePageResult[tracking.ArtifactVersion]),
 	json.UnmarshalFunc(decodePageResult[tracking.HumanDecision]),
 	json.UnmarshalFunc(decodePageResult[tracking.InboxEntry]),
+	json.UnmarshalFunc(decodeTADResult[tracking.TADView]),
+	json.UnmarshalFunc(decodeTADResult[tracking.TADPlan]),
+	json.UnmarshalFunc(decodeTADResult[tracking.TADDecision]),
+	json.UnmarshalFunc(decodeTADResult[tracking.Page[tracking.TADDecision]]),
 ))
 
 func decodeProjectResult(data []byte, project *tracking.Project) error {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"sync"
@@ -112,6 +113,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		stop()
 		requests.Wait()
 	}()
+	tad := tadWorker{local: resources.local, configFile: cfg.ConfigFile, startup: time.Now().UTC()}
 	var worker investigator
 	var buildWorker builder
 	var baselineWorker qaBaselineWorker
@@ -149,6 +151,10 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	if err := resources.local.RecoverDelivery(ctx); err != nil && ctx.Err() == nil {
 		return fmt.Errorf("reconcile deployment observation: %w", err)
 	}
+	if err := tad.sweep(ctx); err != nil && ctx.Err() == nil {
+		log.Print("shipit: startup TAD recovery is pending")
+	}
+	requests.Go(func() { tad.loop(ctx) })
 	if cfg.OnReady != nil {
 		if ctx.Err() != nil {
 			return nil

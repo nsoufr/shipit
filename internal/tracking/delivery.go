@@ -86,35 +86,48 @@ func readLeafDelivery(db recordGetter, subject DeliverySubject) (DeliveryOutcome
 	if err != nil || receipt.Subject != subject {
 		return DeliveryOutcome{}, err
 	}
+	proof, err := readDeliveryReceipt(db, receipt)
+	return proof.DeliveryOutcome, err
+}
+
+type deliveryProof struct {
+	DeliveryOutcome
+	environments []string
+}
+
+// readDeliveryReceipt validates the immutable attempt and historical accepted
+// script for a particular receipt, including when it is no longer current.
+func readDeliveryReceipt(db recordGetter, receipt deliveryReceipt) (deliveryProof, error) {
+	subject := receipt.Subject
 	fact, err := readDeployment(db, subject.Owner, receipt.DeploymentID)
 	if err != nil {
-		return DeliveryOutcome{}, err
+		return deliveryProof{}, err
 	}
 	run, err := readDeliveryAttempt(db, receipt.Attempt)
 	if err != nil {
-		return DeliveryOutcome{}, err
+		return deliveryProof{}, err
 	}
 	if run.Subject != subject || run.Lifecycle != "finished" || run.StopProof != "child-reaped-group-absent" || run.Reason != "" || run.Result == nil ||
 		run.Result.State != DeliveryDeployed || run.Result.Revision != subject.MergedRevision ||
 		run.Result.DeploymentID != fact.ID || fact.Revision != subject.MergedRevision ||
 		!validInboxTime(receipt.ObservedAt) || !run.FinishedAt.Equal(receipt.ObservedAt) ||
 		receipt.ObservedAt.Before(fact.ObservedAt) {
-		return DeliveryOutcome{}, store.ErrCorrupt
+		return deliveryProof{}, store.ErrCorrupt
 	}
 	candidate, err := historicalDeliveryCandidate(db, run)
 	if err != nil {
-		return DeliveryOutcome{}, err
+		return deliveryProof{}, err
 	}
 	if !run.Result.confirmsScope(candidate.Services, candidate.Environments) || !run.Result.confirmsGaps(candidate) {
-		return DeliveryOutcome{}, nil
+		return deliveryProof{}, nil
 	}
 	source := "first_confirmed_observation"
 	if !fact.ActualAt.IsZero() {
 		source = "actual_deployment"
 	}
-	return DeliveryOutcome{State: DeliveryDeployed, Attempt: run.ID, DeploymentID: fact.ID,
+	return deliveryProof{DeliveryOutcome: DeliveryOutcome{State: DeliveryDeployed, Attempt: run.ID, DeploymentID: fact.ID,
 		Revision: fact.Revision, ObservedAt: fact.ObservedAt, ActualAt: fact.ActualAt, TimeSource: source,
-		Evidence: run.Result.Evidence[0]}, nil
+		Evidence: run.Result.Evidence[0]}, environments: candidate.Environments}, nil
 }
 
 func deliveryChildren(graph taskGraph, parent TaskID) []TaskID {

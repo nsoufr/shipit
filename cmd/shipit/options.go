@@ -27,6 +27,7 @@ Commands
   inbox        Create, view, read or resolve local inbox entries
   session      Open or inspect a native task session
   help         Show this help
+  tad          Inspect monitoring and decide missed windows
   version      Print the Shipit version
 
 Global options (before the command)

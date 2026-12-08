@@ -203,6 +203,14 @@ func humanResult(value any) string {
 		return formatProject(result)
 	case tracking.Task:
 		return formatTask(result)
+	case tracking.TADView:
+		return formatTAD(result)
+	case tracking.TADPlan:
+		return formatTADPlan(result)
+	case tracking.TADDecision:
+		return formatTADDecision(result)
+	case tracking.Page[tracking.TADDecision]:
+		return formatPage(result, formatTADDecision)
 	case tracking.MergeReceipt:
 		return formatMerge(result)
 	case tracking.ProbeView:
