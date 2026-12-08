@@ -4,7 +4,7 @@ Each task follows Sol implementation with TDD → one fresh Astra adversarial re
 
 States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence and accepted commit are recorded below each task as work proceeds.
 
-Native validation runner: the user selected an existing Mac via SSH for Task 44. Host alias/address is pending; no native execution is claimed from the current Linux-hosted synthetic tests or Darwin cross-compilation.
+Native validation runner: the user selected an existing Mac via SSH for Task 44. The Mac has been found on the local network and SSH is enabled; temporary key authorization is being established. Native execution is not yet verified. Synthetic launchd tests and Darwin cross-compilation do not establish native support.
 
 | ID | State | Atomic outcome |
 |---|---|---|
@@ -52,8 +52,8 @@ Native validation runner: the user selected an existing Mac via SSH for Task 44.
 | 41 | accepted | Daily on-demand and scheduled inbox reports |
 | 42 | accepted | Phase-tab kanban TUI, metrics, keyboard and resizing |
 | 43 | accepted | TUI evidence, inbox actions and native-session return |
-| 43a | implementing | User-requested Todoist OAuth2 browser login, secure credential lifecycle and renewal |
-| 44 | pending | Packaging, native-platform validation and full workflow recovery |
+| 43a | accepted | User-requested Todoist OAuth2 browser login, secure credential lifecycle and renewal |
+| 44 | implementing | Packaging, native-platform validation and full workflow recovery |
 | 45 | pending | One-time Kurumin Todoist cutover and reconciliation |
 
 ## Task 01
@@ -1096,3 +1096,20 @@ Respect actual granted scopes, expiry and refresh-token rotation. Persist replac
 Use TDD with an isolated synthetic OAuth provider, actual daemon/CLI and real bbolt, plus the native synthetic harness/SCM foundation at each validation. Cover successful browser/callback and headless guidance, wrong/replayed state and PKCE, malformed/oversized responses, denial/cancellation, reduced scopes, safe storage failures, concurrent renewal, rotation response loss/restart, account mismatch, disconnect and compatibility. Add one independent authentication smoke and preserve all 46 prior smokes. No live registration, user credentials, provider account mutation or browser consent in validation. Live user consent is a separate normal-use step after implementation validation.
 
 Follow AGENTS: fresh Sol implementation, one fresh Astra adversarial review, at most one separate Sol correction; exact 100% authored production including actual main, compatible whole-file preflight coverage, race/vet/format/gosec/HOST fixture, one full host Make→Docker gate per distinct clean candidate, raw/source/scanner/platform/owned-resource and digest audits. Native platform/release validation remains44; real Kurumin migration remains45. Read ignored43a/oauth-preparation.md for current source integration points and primary references.
+
+
+- Task43a accepted at `00b8162e27de4dcb5a22906d603e99e2e6f497cc`: explicit browser OAuth2 login/status/local disconnect with private credential storage, own public-client identity/state/PKCE, actual grants/account/expiry and serialized durable renewal. Personal-token use is explicit compatibility; the earlier manual-token onboarding request is superseded. Authentication does not bind/migrate or enable execution.
+- One Astra review and one separate Sol correction fixed canceled reconnect publication and expired connected/writable replies after account proof. All three unchanged original probes pass on exact final; five inputs,446 tracked pre/post hashes,two foundations and four replay containers independently verified. Completed replacement refresh remains recoverable after expiry and restart; successful begin outlives the request.
+- Root verified20,925/20,925 statements,15,006 blocks,805,352,796 hits,199 sources,1,173 actual-main entries,47 smokes,gosec zero/four inherited annotations,four platform inventories,two Darwin headers and91 absent containers. All112 frozen helpers,446 sources and227 final evidence digests verified; finalmanifest573672011fc00d34035b55dd0dcc3b172c0e5f3cb0ef45acfa95f79def756ec7. See ignored43a/coordinator-acceptance.md. Original6349925 gate separately passed but remains ineligible; preserved failures include the corrected preflight's package-only coverage gap. No second review, live OAuth consent or native Mac claim.
+
+## Task 44
+
+Prepare reproducible local release artifacts, practical install/update/rollback documentation and native-platform/full-workflow validation. Read the ignored44/release-preparation.md and implementation-handoff-draft.md, including recorded capacity and delivery/TAD integration questions. Before production, propose the smallest artifact/version/source/checksum contract, Make targets and user journey, native isolation strategy and integrated recovery tests. Reuse the pinned Docker environment and embedded skills. No publication, remote repository creation, signing service, hosted infrastructure or unrelated installer framework.
+
+Provide a usable root README covering setup, service diagnostics, task/inbox/overview/report commands and normal Todoist OAuth. Distinguish login, verified binding, migration and enabling execution. Preserve existing edited skills and conflicting service definitions. Installation and upgrade instructions must identify exact artifacts and source, preserve user data and explain service restart/backup/rollback boundaries. Validation must not update the real user's installed binary, configuration, service or skills.
+
+Run actual Linux user-systemd and native macOS launchd lifecycle checks with isolated owned resources, real bbolt and synthetic harness/SCM. Verify executable/platform identity, install/start/readiness/idempotence/conflict preservation, restart/persistence/stop and cleanup. --unit-dir changes a file location, not the fixed manager identity; establish actual isolation before lifecycle changes. Inspect the Mac's legitimate Aqua session context rather than weakening checks to accommodate SSH. Record tested OS/architecture/manager and required native gaps honestly; cross-compilation is not native execution. User has authorized use of the existing Mac over SSH; coordinator handles connection setup and temporary key cleanup.
+
+Select a bounded integrated installed-artifact journey covering accepted setup/workflow/recovery, TUI terminal handoff/restoration and delivery/TAD/metrics/report/inbox semantics. Reuse existing deterministic fixtures rather than rerunning every old task as a separate gate. Resolve the recorded harness/nested-capacity documentation and Todoist delivery/TAD representation questions against the actual supported model and PRODUCT; do not invent provider quotas or historical authority. Propose any concrete missing behavior before changing production, and report material unresolved contract gaps instead of declaring release support.
+
+Use TDD, exact100 all authored production Go including actualmain, source-compatible preflight/race/vet/format/gosec/HOST recursive fixture and all47 existing smokes. Add meaningful release/integration validation where it proves new behavior. One fresh Sol implementation, one fresh Astra adversarial review, at most one separate Sol correction and one full HOST Make→Docker gate per clean candidate. Preserve the12-minute full CLI race budget and10-minute other modes, raw failures, frozen helpers, source/security/platform/resource/digest audits. No real Todoist consent/account migration or paid model calls as validation; cutover remains45. Native-platform requirements must pass before44 is marked accepted.
