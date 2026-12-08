@@ -12,7 +12,10 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
-const TodoistReadyNamespace = "todoist.ready"
+const (
+	TodoistReadyNamespace         = "todoist.ready"
+	TodoistPlacementHoldNamespace = "todoist.placement-hold"
+)
 
 // EffectiveTrackingBackend resolves the daemon-owned transport override.
 // The same materialized workflow is used for both verified transports.

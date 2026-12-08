@@ -362,7 +362,7 @@ func (b *Backend) observeTask(row connection, info resourceIdentity, raw jsontex
 	}
 	if *info.Deleted || info.Project != row.RemoteProject {
 		if link.Local != "" {
-			err := b.taskIssue(row, link.Local, info.ID, "remote lifecycle or project change", raw, &write)
+			err := b.taskIssue(row, link.Local, info.ID, conflictLifecycle, raw, &write)
 			return write, err
 		}
 		if !*info.Deleted {
@@ -379,7 +379,8 @@ func (b *Backend) observeTask(row connection, info resourceIdentity, raw jsontex
 		return b.intakeTask(row, remote, draft, position, raw)
 	}
 	task, _, taskChecks, err := b.local.TodoistTaskSource(row.Project, link.Local)
-	if err != nil {
+	hold, holdErr := b.db.Get(tracking.TodoistPlacementHoldNamespace, string(link.Local))
+	if err := errors.Join(err, holdErr); err != nil {
 		return write, err
 	}
 	write.Conditions = append(write.Conditions, taskChecks...)
@@ -390,7 +391,11 @@ func (b *Backend) observeTask(row connection, info resourceIdentity, raw jsontex
 			return write, err
 		}
 	}
-	if position != link.Position && (link.Prewrite == nil || *link.Prewrite != position) {
+	if hold != nil {
+		write.Conditions = append(write.Conditions, store.Condition{
+			Namespace: tracking.TodoistPlacementHoldNamespace, Key: string(task.ID), Expected: hold})
+		write.Changes = append(write.Changes, placementHold(row, task.ID))
+	} else if position != link.Position && (link.Prewrite == nil || *link.Prewrite != position) {
 		if err := b.issue(row, task, link.Remote, conflictWorkflow, raw, &write); err != nil {
 			return write, err
 		}
@@ -439,6 +444,7 @@ func (b *Backend) intakeTask(row connection, remote Task, draft tracking.TaskDra
 		return write, err
 	}
 	var parent tracking.TaskID
+	section := position.Section
 	if remote.ParentID != "" {
 		link, _, err := b.taskByRemote(row, remote.ParentID)
 		if err != nil {
@@ -449,14 +455,62 @@ func (b *Backend) intakeTask(row connection, remote Task, draft tracking.TaskDra
 			return write, err
 		}
 		parent = link.Local
+		if section == "" {
+			section, err = b.nativeIntakeSection(row, link)
+			if err != nil {
+				return write, err
+			}
+		}
 	}
 	task, write, err := b.local.PrepareTodoistTask(row.Project, "", 0, draft, parent)
 	if err != nil {
 		return write, err
 	}
+	if section != "" && section != row.Sections[tracking.PhaseBacklog] {
+		// Record the eligibility gate in the same transaction as the task.
+		// The first export presents the issue once the task and graph exist.
+		write.Changes = append(write.Changes, placementHold(row, task.ID))
+	}
 	link := taskBinding{Local: task.ID, Remote: remote.ID, First: raw, Latest: raw, Base: draft, Position: position}
 	err = b.bindIdentity(row, "task", string(task.ID), remote.ID, link, nil, &write)
 	return write, err
+}
+
+// A rebind must observe the held task under its newly verified generation
+// before an old item can be reconciled against that connection.
+func placementHold(row connection, task tracking.TaskID) store.Change {
+	return store.Change{Namespace: tracking.TodoistPlacementHoldNamespace, Key: string(task), Value: []byte(row.Generation)}
+}
+
+// Only provider-native placement can supply an inherited section. Local
+// relationships may have been independently edited since the original intake.
+func (b *Backend) nativeIntakeSection(row connection, link taskBinding) (ResourceID, error) {
+	seen := make(map[ResourceID]bool)
+	for link.Local != "" && link.Position.Project == row.RemoteProject {
+		if link.Latest != nil {
+			var observed Task
+			if json.Unmarshal(link.Latest, &observed) != nil || !observed.valid() ||
+				observed.ID != link.Remote || observed.ProjectID != row.RemoteProject || observed.ParentID != link.Position.Parent {
+				return "", ErrProtocol
+			}
+			if observed.SectionID != "" && observed.SectionID != row.Sections[tracking.PhaseBacklog] {
+				return observed.SectionID, nil
+			}
+		}
+		if link.Position.Section != "" || link.Position.Parent == "" {
+			return link.Position.Section, nil
+		}
+		if seen[link.Remote] {
+			return "", ErrProtocol
+		}
+		seen[link.Remote] = true
+		next, _, err := b.taskByRemote(row, link.Position.Parent)
+		if err != nil {
+			return "", err
+		}
+		link = next
+	}
+	return "", ErrProtocol
 }
 
 func (b *Backend) observeNote(row connection, info resourceIdentity, raw jsontext.Value) (tracking.TodoistReplicaChange, error) {

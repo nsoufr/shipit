@@ -96,3 +96,44 @@ Every attempted command has a prior durable journal record with its original UUI
 The provider has no conditional writes. The daemon compares observations before sending writes and later reads back provider changes. Another writer can still modify a field between those steps. In particular, updating a label list can race another label edit. [Todoist concurrent edits](https://developer.todoist.com/api/v1/)
 
 Each project starts with a full Sync read and then uses its opaque incremental token. Sync reads cover the requested resource types for the account, with a 2 MiB response ceiling before filtering to the project. An oversized response leaves the existing token in place and reports the provider limit. The daemon scans at most 16 bindings per worker pass and normally waits 30 seconds between completed project scans. It honors provider retry delays and reuses an in-memory actor proof for at most two minutes while the protected credential and exact endpoint still match. Todoist documents 100 full and 1,000 partial Sync requests per user over 15 minutes. [Todoist request limits](https://developer.todoist.com/api/v1/request-limits.md)
+
+### Cut over an existing board
+
+Keep execution paused while preparing and reconciling the binding. A verified
+binding starts synchronization on its own. Capture the provider's project,
+section and task IDs, native parent IDs, and comments before binding. Recheck
+the inventory just before cutover because collaborators can still edit the
+board. Keep a private offline backup of the Linux installation and local
+Shipit state before changing the live binding.
+
+Map existing sections only when they already have the exact canonical names.
+For the Kurumin board, use the existing Backlog and Shaping sections. Add
+empty Build, QA, Ship and TAD sections for future projection and leave
+Ready to delegate, Needs a human, In progress, QA review, Deployed,
+Test after deploys and Done in place. Those legacy sections describe where
+items were tracked. Treat historical approvals, delivery, deployment times
+and TAD observations as unknown until verified independently.
+
+A newly imported item first seen in a non-Backlog section is held for
+reconciliation. A native child with a null section inherits this protection
+from its known provider ancestry. Ordinary Backlog and unsectioned root
+items enter through the usual intake. A held item retains its Todoist
+placement and local original report, comments and native hierarchy. Its
+local Backlog entry is ineligible for scheduling even if the project is
+enabled. Synchronization skips provider writes for the held item. This protection
+also applies to advanced items added to Todoist after the cutover.
+
+The first export scan lists these tasks under `initial Todoist placement
+needs reconciliation` in `project todoist issues`. Compare the current
+version, task and provider placement with the cutover inventory.
+`acknowledge` preserves the hold. To explicitly accept the current local
+workflow as a replacement, use `project-local` with the current issue
+version. This can lead to a provider section or status change through the
+normal journal, subject to the existing lifecycle and hierarchy safeguards.
+Unbinding preserves the hold, and a rebind must observe the same item before
+its new issue can authorize local projection.
+
+Keep unreconciled historical items on hold and keep the project paused
+until the cutover has been checked, role routes are verified, and the
+deployment probe has been tested and accepted. Verify execution settings
+separately before enabling scheduling.

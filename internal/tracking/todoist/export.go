@@ -87,6 +87,20 @@ func base32ID(id ResourceID) string {
 
 func (b *Backend) exportTask(ctx context.Context, client *Client, row connection, raw []byte, task tracking.Task,
 	graph tracking.TaskRelationships, binding taskBinding, checks []store.Condition) (bool, error) {
+	hold, err := b.db.Get(tracking.TodoistPlacementHoldNamespace, string(task.ID))
+	if err != nil {
+		return false, err
+	}
+	if hold != nil {
+		write := tracking.TodoistReplicaChange{Conditions: append(checks, connectionCheck(row.Project, raw))}
+		if err := b.issue(row, task, binding.Remote, conflictInitialPlacement, binding.Latest, &write); err != nil {
+			return false, err
+		}
+		if len(write.Changes) == 0 {
+			return false, nil
+		}
+		return true, b.commit(row, "initial-placement-held", write)
+	}
 	blocked, err := b.taskBlocked(row, task.ID, binding.Local == "")
 	if err != nil || blocked {
 		return false, err
@@ -130,7 +144,7 @@ func (b *Backend) exportTask(ctx context.Context, client *Client, row connection
 		desired.ManagedParent = binding.Position.ManagedParent
 	}
 	if binding.Position.Completed || binding.Position.Deleted {
-		return true, b.markTaskGap(row, raw, task, binding, "remote lifecycle or project change", checks)
+		return true, b.markTaskGap(row, raw, task, binding, conflictLifecycle, checks)
 	}
 	if errors.Is(err, ErrUnsupported) {
 		return true, b.markTaskGap(row, raw, task, binding, "native hierarchy blocks phase projection", checks)

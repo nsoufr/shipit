@@ -25,7 +25,12 @@ import (
 
 func backendFixture(t *testing.T) (*Backend, connection, []byte) {
 	t.Helper()
-	db, err := store.Open(filepath.Join(t.TempDir(), "tracking.db"))
+	return backendFixtureAt(t, filepath.Join(t.TempDir(), "tracking.db"))
+}
+
+func backendFixtureAt(t *testing.T, path string) (*Backend, connection, []byte) {
+	t.Helper()
+	db, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +113,7 @@ func TestTodoistBackendAgedCreateAndExplicitMapping(t *testing.T) {
 	write.Put(row.unresolvedNamespace(), op.ID, row.Generation)
 	checkBackend(t, b.commit(row, "persisted-fixture-attempt", write))
 
-	checkBackend(t, b.dispatchOperation(t.Context(), nil, row, raw))
+	checkBackend(t, b.reconcile(t.Context(), nil, row, raw))
 
 	current, _, err := b.readConnection(row.Project)
 	checkBackend(t, err)
@@ -121,11 +126,12 @@ func TestTodoistBackendAgedCreateAndExplicitMapping(t *testing.T) {
 	checkBackend(t, b.MapCreation(row.Project, row.Generation, op.ID, "opaque-map"))
 	current, raw, err = b.readConnection(row.Project)
 	checkBackend(t, err)
+	observed := fixtureRemote("opaque-map", row.RemoteProject, "", false)
 	provider := backendProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tasks/opaque-map" {
 			t.Error("unexpected mapping request", r.Method, r.URL.Path)
 		}
-		_, _ = io.WriteString(w, string(fixtureRemote("opaque-map", row.RemoteProject, "", false)))
+		_, _ = w.Write(observed)
 	})
 	checkBackend(t, b.mapCreation(t.Context(), provider, current, raw))
 	link, _, err := b.taskByLocal(row, task.ID)
@@ -135,6 +141,12 @@ func TestTodoistBackendAgedCreateAndExplicitMapping(t *testing.T) {
 	if link.Remote != "opaque-map" || history.State != "observed" || history.Mapped != link.Remote ||
 		history.Attempts != 1 || history.Entries[0].UUID != op.Entries[0].UUID || history.Entries[0].Receipt.Outcome != "" {
 		t.Fatalf("mapping altered history: %+v %+v", link, history)
+	}
+	commitTaskDelta(t, b, row.Project, observed)
+	readback, _, err := b.taskByLocal(row, task.ID)
+	checkBackend(t, err)
+	if readback.Remote != link.Remote || !readback.Managed || string(readback.First) != string(observed) || string(readback.Latest) != string(observed) {
+		t.Fatalf("first provider readback replaced the mapped identity: %+v", readback)
 	}
 }
 

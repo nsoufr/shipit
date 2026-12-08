@@ -15,6 +15,7 @@ const (
 	EligibilityReady             EligibilityReason = "ready"
 	EligibilityProjectPaused     EligibilityReason = "project_paused"
 	EligibilityTaskStopped       EligibilityReason = "task_stopped"
+	EligibilityTodoistPlacement  EligibilityReason = "todoist_placement_unreconciled"
 	EligibilityNotQueued         EligibilityReason = "not_queued"
 	EligibilityUnsupportedPhase  EligibilityReason = "unsupported_phase"
 	EligibilityReserved          EligibilityReason = "reserved"
@@ -111,11 +112,15 @@ func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, con
 	}
 	claim := active.claim
 	planCurrent, handoff, err := readEligibilitySubjects(observed, task, claim)
-	if err != nil {
+	hold, holdErr := observed.Get(TodoistPlacementHoldNamespace, string(id))
+	if err := errors.Join(err, holdErr); err != nil {
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 
 	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim != own, planCurrent, correctness)}
+	if result.Eligible() && hold != nil {
+		result.Reason = EligibilityTodoistPlacement
+	}
 	if result.Eligible() && task.Phase == PhaseBuild && handoff != nil && !handoff.matchesGraph(task, graph) {
 		result.Reason = EligibilityGraphSuperseded
 	}

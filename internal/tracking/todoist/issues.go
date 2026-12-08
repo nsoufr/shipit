@@ -32,8 +32,10 @@ type syncIssue struct {
 }
 
 const (
-	conflictContent  = "concurrent task content edits"
-	conflictWorkflow = "remote workflow change"
+	conflictContent          = "concurrent task content edits"
+	conflictWorkflow         = "remote workflow change"
+	conflictInitialPlacement = "initial Todoist placement needs reconciliation"
+	conflictLifecycle        = "remote lifecycle or project change"
 )
 
 func (row connection) openIssueNamespace() string {
@@ -117,7 +119,7 @@ func (b *Backend) taskBlocked(row connection, task tracking.TaskID, creation boo
 				return err
 			}
 		}
-		for _, reason := range []string{conflictContent, conflictWorkflow, "remote lifecycle or project change", "native hierarchy blocks phase projection", "remote task visibility is unresolved"} {
+		for _, reason := range []string{conflictContent, conflictWorkflow, conflictInitialPlacement, conflictLifecycle, "native hierarchy blocks phase projection", "remote task visibility is unresolved"} {
 			key := taskIssueID(row, task, reason)
 			issue, raw, err := readRow[syncIssue](view, row.issueNamespace(), key)
 			if err != nil {
@@ -162,7 +164,7 @@ func (b *Backend) Issues(owner project.ID, after string) ([]Issue, string, error
 		if json.Unmarshal(item.Value, &issue, json.RejectUnknownMembers(true)) != nil || issue.ID != item.Key {
 			return nil, "", store.ErrCorrupt
 		}
-		if issue.Reason == conflictContent || issue.Reason == conflictWorkflow {
+		if issue.Reason == conflictContent || issue.Reason == conflictWorkflow || issue.Reason == conflictInitialPlacement {
 			var remote Task
 			if json.Unmarshal(issue.Observation, &remote) != nil || !remote.valid() {
 				return nil, "", store.ErrCorrupt
@@ -195,7 +197,8 @@ func (b *Backend) Resolve(owner project.ID, key string, version uint64, decision
 	if raw == nil {
 		return tracking.ErrNotFound
 	}
-	if issue.Version != version || issue.Decision != "" || issue.Generation != row.Generation || version == math.MaxUint64 {
+	pending := issue.Decision == "" || issue.Reason == conflictInitialPlacement && issue.Decision == "acknowledge" && decision == "project-local"
+	if issue.Version != version || !pending || issue.Generation != row.Generation || version == math.MaxUint64 {
 		return tracking.ErrConflict
 	}
 	write := tracking.TodoistReplicaChange{Conditions: []store.Condition{connectionCheck(owner, head),
@@ -236,7 +239,8 @@ func (b *Backend) Resolve(owner project.ID, key string, version uint64, decision
 }
 
 func (b *Backend) resolveTask(row connection, issue syncIssue, task tracking.Task, decision string, write tracking.TodoistReplicaChange) (tracking.TodoistReplicaChange, error) {
-	if issue.Reason != conflictContent && issue.Reason != conflictWorkflow || decision == "adopt-content" && issue.Reason != conflictContent {
+	if issue.Reason != conflictContent && issue.Reason != conflictWorkflow && issue.Reason != conflictInitialPlacement ||
+		decision == "adopt-content" && issue.Reason != conflictContent {
 		return write, tracking.ErrInvalid
 	}
 	link, before, err := b.taskByLocal(row, task.ID)
@@ -262,10 +266,20 @@ func (b *Backend) resolveTask(row connection, issue syncIssue, task tracking.Tas
 		link.Base = draft
 	} else {
 		observed := remotePosition(remote)
-		if remote.completed() || remote.Deleted || observed.Parent != link.Position.Parent {
+		if remote.completed() || remote.Deleted || remote.ProjectID != row.RemoteProject || observed.Parent != link.Position.Parent {
 			return write, tracking.ErrInvalid
 		}
 		link.Position = observed
+	}
+	if issue.Reason == conflictInitialPlacement {
+		if !row.Ready || row.Invalid || row.Pending != "" {
+			return write, tracking.ErrConflict
+		}
+		holdKey := string(task.ID)
+		write.Conditions = append(write.Conditions,
+			store.Condition{Namespace: tracking.TodoistPlacementHoldNamespace, Key: holdKey, Expected: []byte(row.Generation)},
+			store.Condition{Namespace: row.openIssueNamespace(), Key: taskIssueID(row, task.ID, conflictLifecycle)})
+		write.Changes = append(write.Changes, store.Change{Namespace: tracking.TodoistPlacementHoldNamespace, Key: holdKey, Delete: true})
 	}
 	err = b.bindIdentity(row, "task", string(task.ID), link.Remote, link, before, &write)
 	return write, err
