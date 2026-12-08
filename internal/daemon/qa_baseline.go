@@ -77,7 +77,7 @@ func (w qaBaselineWorker) schedule(ctx context.Context, attempts *sync.WaitGroup
 				return err
 			}
 			selection, _ := settings.Project(owner.ID)
-			if selection.Backend != config.Local {
+			if local.EffectiveTrackingBackend(owner.ID, selection.Backend) == "" {
 				continue
 			}
 			reservations := local.Reservations(settings)

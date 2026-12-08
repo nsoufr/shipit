@@ -9,6 +9,7 @@ import (
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
+	"github.com/contribyard/shipit/internal/tracking/todoist"
 )
 
 var (
@@ -40,6 +41,7 @@ type OwnedResources struct {
 // durable journal transitions. No call grants permission to launch a run.
 type Resources struct {
 	local   *tracking.Local
+	todoist *todoist.Backend
 	dataDir string
 	mu      sync.Mutex
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/contribyard/shipit/internal/service"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
+	"github.com/contribyard/shipit/internal/tracking/todoist"
 )
 
 const version = "0.1.0-dev"
@@ -44,7 +45,7 @@ func (p problem) Error() string {
 
 var (
 	argumentError = problem{"invalid_arguments", "Invalid arguments. Run shipit help or use --help on the command.", 2}
-	backendError  = problem{"unsupported_backend", "The configured tracking backend is unavailable in this version.", 1}
+	backendError  = problem{"unsupported_backend", "Todoist tracking requires a verified binding. Initialize the local project and run shipit project todoist bind.", 1}
 	outputError   = problem{"output_error", "Unable to write the command result. Check current state before retrying a write.", 1}
 )
 
@@ -199,6 +200,12 @@ func humanResult(value any) string {
 		return fmt.Sprintf("Daemon %s (protocol %d)\n", result.Status, result.Version)
 	case service.Result:
 		return fmt.Sprintf("User service %s is %s\n", result.Unit, result.Status)
+	case todoist.SyncStatus:
+		return formatTodoist(result)
+	case todoist.IssuePage:
+		return formatPage(tracking.Page[todoist.Issue]{Items: result.Issues, NextCursor: result.Next}, formatTodoistIssue)
+	case todoist.OperationPage:
+		return formatPage(tracking.Page[todoist.OperationStatus]{Items: result.Operations, NextCursor: result.Next}, formatTodoistOperation)
 	case tracking.Project:
 		return formatProject(result)
 	case tracking.Task:

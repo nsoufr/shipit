@@ -4,6 +4,7 @@ package todoist
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -62,6 +63,7 @@ type Client struct {
 	origin    url.URL
 	http      http.Client
 	authorize func(*http.Request)
+	authKey   [sha256.Size]byte
 }
 
 // NewClient uses Todoist's API origin when origin is empty. An explicit origin
@@ -87,6 +89,7 @@ func NewClient(token, origin string) (*Client, error) {
 			Timeout:       requestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		authKey:   sha256.Sum256([]byte(token)),
 		authorize: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) },
 	}, nil
 }

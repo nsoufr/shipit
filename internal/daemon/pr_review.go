@@ -115,7 +115,7 @@ func intakeBinding(local *tracking.Local, settings config.Config, selected proje
 	if owner == "" {
 		return "", config.BuildSCM{}, ErrPRBinding
 	}
-	if projectSettings, _ := settings.Project(owner); projectSettings.Backend != config.Local {
+	if projectSettings, _ := settings.Project(owner); local.EffectiveTrackingBackend(owner, projectSettings.Backend) == "" {
 		return "", config.BuildSCM{}, ErrPRBinding
 	}
 	return owner, binding, nil

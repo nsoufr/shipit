@@ -26,7 +26,7 @@ func tadRoute(local *tracking.Local, settings config.Config, owner project.ID, s
 	route := selected.Roles["tad"]
 	binding, ok := settings.BuildBinding(owner)
 	switch {
-	case selected.Backend != config.Local || route.Harness == "":
+	case local.EffectiveTrackingBackend(owner, selected.Backend) == "" || route.Harness == "":
 		return route, binding, "Configure an explicit roles.tad harness for this local project."
 	case !ok || binding.Repository != schedule.Subject.Pull.Repository:
 		return route, binding, "Restore the trusted SCM binding for the exact delivered repository."

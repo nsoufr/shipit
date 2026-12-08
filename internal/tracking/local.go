@@ -163,13 +163,7 @@ func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64,
 	if record.Revision != expectedRevision || record.Revision == math.MaxUint64 {
 		return Task{}, ErrConflict
 	}
-	record.Title = draft.Title
-	record.Description = draft.Description
-	record.Priority = withDefaultPriority(draft.Priority)
-	record.Labels = slices.Clone(draft.Labels)
-	record.Revision++
-	record.UpdatedAt = l.updatedAt(record.UpdatedAt)
-	event := AuditEvent{Kind: "task.updated", ProjectID: owner, TaskID: id, Revision: record.Revision, At: record.UpdatedAt}
+	record, event := l.editTaskContent(record, draft, "task.updated")
 	return commit(l.db, taskNamespace(owner), string(id), previous, record, event)
 }
 

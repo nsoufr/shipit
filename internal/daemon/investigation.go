@@ -70,7 +70,7 @@ func (w investigator) schedule(ctx context.Context, attempts *sync.WaitGroup) er
 					"Correct the daemon's Shipit configuration. Enabled local projects will be reconsidered when the configuration can be read.")
 			} else {
 				err = local.ConfirmInvestigationPrerequisite(p.ID, "configuration")
-				if err == nil && selection.Backend == config.Local {
+				if err == nil && local.EffectiveTrackingBackend(p.ID, selection.Backend) != "" {
 					err = w.offer(ctx, attempts, settings, p.ID, selection.Roles[investigationRole])
 				}
 			}

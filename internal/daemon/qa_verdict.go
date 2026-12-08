@@ -38,7 +38,7 @@ func (w qaBaselineWorker) finalizeQA(ctx context.Context) error {
 		}
 		for _, owner := range projects.Items {
 			selection, _ := settings.Project(owner.ID)
-			if selection.Backend != config.Local {
+			if local.EffectiveTrackingBackend(owner.ID, selection.Backend) == "" {
 				continue
 			}
 			for after := ""; ctx.Err() == nil; {

@@ -67,7 +67,7 @@ func (w *deliveryWorker) scan(ctx context.Context, attempts *sync.WaitGroup) err
 				}
 				selection, _ := settings.Project(owner.ID)
 				binding, ok := settings.BuildBinding(owner.ID)
-				if selection.Backend != config.Local || !ok {
+				if w.local.EffectiveTrackingBackend(owner.ID, selection.Backend) == "" || !ok {
 					continue
 				}
 				if err := w.scanProject(ctx, attempts, settings, owner.ID, binding); err != nil {

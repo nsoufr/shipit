@@ -117,7 +117,7 @@ func workflowCommand(ctx context.Context, global globalOptions, group string, ar
 	if err != nil {
 		return nil, err
 	}
-	owner, err := opts.localProject(ctx, cfg)
+	owner, err := opts.localProject(ctx, cfg, daemon.Client{RuntimeDir: settings.RuntimeDir})
 	if err != nil {
 		return nil, err
 	}

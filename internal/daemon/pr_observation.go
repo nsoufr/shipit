@@ -24,7 +24,7 @@ func (w qaBaselineWorker) observePulls(ctx context.Context) error {
 		}
 		for _, owner := range page.Items {
 			selection, _ := settings.Project(owner.ID)
-			if binding, ok := settings.BuildBinding(owner.ID); ok && selection.Backend == config.Local {
+			if binding, ok := settings.BuildBinding(owner.ID); ok && local.EffectiveTrackingBackend(owner.ID, selection.Backend) != "" {
 				if err := w.observeProjectPulls(ctx, owner.ID, binding); err != nil {
 					return err
 				}

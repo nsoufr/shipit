@@ -62,6 +62,14 @@ type trackingOptions struct {
 }
 
 func trackingCommand(ctx context.Context, global globalOptions, group string, args []string) (any, error) {
+	if group == "project" && len(args) != 0 {
+		switch args[0] {
+		case "settings":
+			return todoistCommand(ctx, global, append([]string{"status"}, args[1:]...))
+		case "todoist":
+			return todoistCommand(ctx, global, args[1:])
+		}
+	}
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		help := "Usage: shipit [global options] " + group + " <create|get|update|list>\n" +
 			"Run shipit " + group + " <action> --help for arguments.\n"
@@ -70,7 +78,8 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 				"Run shipit task relationship, workflow, decision, or split with --help for those commands.\n"
 		} else {
 			help += "Run shipit project execution --help for execution control.\n" +
-				"Run shipit project probe --help for deployment-probe setup.\n"
+				"Run shipit project probe --help for deployment-probe setup.\n" +
+				"Run shipit project settings to inspect tracking, or project todoist --help to configure synchronization.\n"
 		}
 		return helpText(help), nil
 	}
@@ -101,7 +110,7 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 	if action == projectList {
 		return client.ListProjects(ctx, opts.page)
 	}
-	owner, err := opts.localProject(ctx, cfg)
+	owner, err := opts.localProject(ctx, cfg, daemon.Client{RuntimeDir: settings.RuntimeDir})
 	if err != nil {
 		return nil, err
 	}
@@ -235,13 +244,16 @@ func (opts trackingOptions) project(ctx context.Context) (project.ID, error) {
 	return identity.ID, err
 }
 
-func (opts trackingOptions) localProject(ctx context.Context, cfg config.Config) (project.ID, error) {
+func (opts trackingOptions) localProject(ctx context.Context, cfg config.Config, client daemon.Client) (project.ID, error) {
 	owner, err := opts.project(ctx)
 	if err != nil {
 		return "", err
 	}
 	if projectSettings, _ := cfg.Project(owner); projectSettings.Backend != config.Local {
-		return "", backendError
+		status, err := client.TodoistStatus(ctx, owner)
+		if err != nil || status.Effective != "todoist" {
+			return "", backendError
+		}
 	}
 	return owner, nil
 }

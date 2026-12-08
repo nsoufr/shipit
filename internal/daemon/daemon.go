@@ -13,6 +13,7 @@ import (
 
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
+	"github.com/contribyard/shipit/internal/tracking/todoist"
 )
 
 const (
@@ -142,6 +143,9 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			return fmt.Errorf("reconcile daemon QA baseline: %w", err)
 		}
 	}
+	resources.todoist = todoist.NewBackend(db, resources.local, func(origin string) (*todoist.Client, error) {
+		return todoistClient(cfg.ConfigFile, origin)
+	}, time.Now)
 	probes := &probeWorker{cfg: cfg, resources: resources, ctx: ctx, requests: &requests, active: make(map[tracking.RunID]context.CancelFunc)}
 	if err := resources.local.RecoverProbes(ctx, probes.cleanup); err != nil {
 		if ctx.Err() != nil {
@@ -167,6 +171,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			return err
 		}
 	}
+	requests.Go(func() { loopTodoist(ctx, resources.todoist) })
 	if worker.runner != nil {
 		requests.Go(func() { worker.loop(ctx) })
 		requests.Go(func() { buildWorker.loop(ctx) })

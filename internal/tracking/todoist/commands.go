@@ -48,6 +48,7 @@ type commandWire struct {
 // Command owns its serialized arguments at construction. Callers assign a
 // fresh UUID to each new intent and preserve these exact bytes for any retry.
 type Command struct {
+	kind       string
 	wire       string
 	uuid       OperationID
 	temp       TempID
@@ -79,7 +80,7 @@ func command(kind string, id OperationID, temp TempID, creates resourceKind, arg
 	if err != nil {
 		return Command{}, ErrInvalid
 	}
-	return Command{wire: string(wire), uuid: id, temp: temp, creates: creates, references: refs}, nil
+	return Command{kind: kind, wire: string(wire), uuid: id, temp: temp, creates: creates, references: refs}, nil
 }
 
 type ProjectFields struct {

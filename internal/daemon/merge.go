@@ -97,7 +97,7 @@ func mergePR(ctx context.Context, local *tracking.Local, cfg Config, p mergeRequ
 	latest, err := config.Load(cfg.ConfigFile)
 	current, bound := latest.BuildBinding(owner)
 	selection, _ := latest.Project(owner)
-	if err != nil || !bound || current != binding || selection.Backend != config.Local {
+	if err != nil || !bound || current != binding || local.EffectiveTrackingBackend(owner, selection.Backend) == "" {
 		return empty, ErrPRBinding
 	}
 	receipt, dispatch, err := local.BeginMerge(ctx, intent, subject, source, expected, observed, merger, send == nil)
@@ -123,7 +123,7 @@ func resolveMerge(local *tracking.Local, settings config.Config, selected projec
 	selection, _ := settings.Project(selected)
 	binding, bound := settings.BuildBinding(selected)
 	number, linked := qaPullNumber(task.PR, binding.Repository)
-	if !bound || !linked || selection.Backend != config.Local {
+	if !bound || !linked || local.EffectiveTrackingBackend(selected, selection.Backend) == "" {
 		return "", config.BuildSCM{}, scm.PullRequest{}, ErrPRBinding
 	}
 	return selected, binding, scm.PullRequest{Repository: binding.Repository, Number: number}, nil

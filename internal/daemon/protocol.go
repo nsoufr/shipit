@@ -197,6 +197,10 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		reply.Result, reply.Error = probes.dispatch(ctx, r)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return
+	case isTodoistMethod(r.Method) && resources.todoist != nil:
+		reply.Result, reply.Error = dispatchTodoist(ctx, resources.todoist, cfg, r)
+		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
+		return
 	case r.Method == projectOnboard:
 		reply.Result, reply.Error = dispatchOnboarding(ctx, resources.local, cfg, r)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))

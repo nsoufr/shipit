@@ -85,7 +85,7 @@ func (w builder) schedule(ctx context.Context, attempts *sync.WaitGroup) error {
 				continue
 			}
 			selection, _ := settings.Project(owner.ID)
-			if selection.Backend != config.Local {
+			if local.EffectiveTrackingBackend(owner.ID, selection.Backend) == "" {
 				continue
 			}
 			reservations := local.Reservations(settings)
