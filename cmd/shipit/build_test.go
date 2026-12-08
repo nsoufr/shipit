@@ -58,12 +58,27 @@ func TestBuildCLIMissingRoute(t *testing.T) {
 const buildFixtureToken = "fixture-github-token-no-real-credentials"
 
 func TestReleasedBuildCLISmoke(t *testing.T) {
-	t.Run("codex repair", func(t *testing.T) { testReleasedBuild(t, "codex", true, false, false) })
-	t.Run("claude restart", func(t *testing.T) { testReleasedBuild(t, "claude-code", false, true, true) })
-	t.Run("codex response loss with retained cache", func(t *testing.T) { testReleasedBuild(t, "codex", false, true, false) })
+	t.Run("codex repair", func(t *testing.T) {
+		testReleasedBuild(t, buildFixtureOptions{adapter: "codex", repair: true})
+	})
+	t.Run("claude restart", func(t *testing.T) {
+		testReleasedBuild(t, buildFixtureOptions{adapter: "claude-code", dropResponse: true, restartDuringPost: true})
+	})
+	t.Run("codex response loss with retained cache", func(t *testing.T) {
+		testReleasedBuild(t, buildFixtureOptions{adapter: "codex", dropResponse: true})
+	})
 }
 
-func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse, restartDuringPost bool) {
+func TestReleasedBuildPreservesStagingAfterInterruptedCleanup(t *testing.T) {
+	testReleasedBuild(t, buildFixtureOptions{adapter: "codex", dropResponse: true, interruptCleanup: true})
+}
+
+type buildFixtureOptions struct {
+	adapter                                                   string
+	repair, dropResponse, restartDuringPost, interruptCleanup bool
+}
+
+func testReleasedBuild(t *testing.T, options buildFixtureOptions) {
 	f := newCLIFixture(t)
 	repo, linked := prepareOnboardingRepo(t, f)
 	source := buildFixtureGit(t, repo, "rev-parse", "HEAD")
@@ -92,7 +107,7 @@ func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse
 	sessionOK(t, db.Close())
 
 	configFile := filepath.Join(f.config, "config.json")
-	settings := fmt.Sprintf(`{"version":1,"roles":{"build":{"harness":"claude-code","model":"wrong-global-model"}},"projects":{%q:{"roles":{"build":{"harness":%q,"model":"models-fixture"}},"build_scm":{"repository":{"owner":"fixture","name":"shipit","id":6},"base_branch":"main","author_id":17,"token_env":"SHIPIT_BUILD_TOKEN_FIXTURE"}}}}`, identity.ID, adapter)
+	settings := fmt.Sprintf(`{"version":1,"roles":{"build":{"harness":"claude-code","model":"wrong-global-model"}},"projects":{%q:{"roles":{"build":{"harness":%q,"model":"models-fixture"}},"build_scm":{"repository":{"owner":"fixture","name":"shipit","id":6},"base_branch":"main","author_id":17,"token_env":"SHIPIT_BUILD_TOKEN_FIXTURE"}}}}`, identity.ID, options.adapter)
 	sessionOK(t, os.WriteFile(configFile, []byte(settings), 0600))
 	t.Setenv("SHIPIT_BUILD_TOKEN_FIXTURE", buildFixtureToken)
 	bin := filepath.Join(f.root, "providers")
@@ -101,14 +116,18 @@ func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse
 	marker := filepath.Join(f.root, "build-launches")
 	promptFile := filepath.Join(f.root, "provider-prompt")
 	priorFixture := filepath.Join(f.root, "prior-head")
-	retainCache := dropResponse && !restartDuringPost
+	retainCache := options.dropResponse && !options.restartDuringPost
+	var checkoutMarker string
+	var before, staged buildFixtureIndex
 	if retainCache {
+		checkoutMarker = filepath.Join(f.root, "cleanup-index-boundary")
+		watchBuildFixtureIndex(t, bin, checkoutMarker, options.interruptCleanup)
 		common := buildFixtureGit(t, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 		sessionOK(t, os.WriteFile(filepath.Join(common, "info", "exclude"), []byte("fixture-cache\n"), 0600))
 	}
-	writeBuildFixtureProvider(t, bin, adapter, source, marker, promptFile, priorFixture, retainCache)
-	api := &buildFixtureAPI{t: t, remote: remote, dropResponse: dropResponse}
-	if restartDuringPost {
+	writeBuildFixtureProvider(t, bin, options.adapter, source, marker, promptFile, priorFixture, retainCache)
+	api := &buildFixtureAPI{t: t, remote: remote, dropResponse: options.dropResponse}
+	if options.restartDuringPost {
 		api.posted = make(chan struct{})
 		api.disconnect = make(chan struct{})
 	}
@@ -185,10 +204,13 @@ func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse
 					cache := filepath.Join(f.data, "workspaces", string(row.ProjectID), string(row.RunID), "checkout-"+string(row.RunID), "fixture-cache")
 					content, err := os.ReadFile(cache)
 					sessionOK(t, err)
-					if resources.State != tracking.ResourcesReady || string(content) != "retained worktree cache\n" ||
-						buildFixtureGit(t, filepath.Dir(cache), "diff", "--cached", "--name-only") != "fixture-stage" {
+					if resources.State != tracking.ResourcesReady || string(content) != "retained worktree cache\n" {
 						t.Fatalf("Build cleanup removed dirty resource: %+v, cache %q", resources, content)
 					}
+					if actual := snapshotBuildFixtureIndex(t, filepath.Dir(cache)); actual != staged {
+						t.Fatalf("restart changed the exact staged Git state: before %+v after %+v", staged, actual)
+					}
+					t.Logf("restart preserved HEAD %s, index tree %s, staged status %q and the retained cache", staged.Head, staged.Tree, staged.Status)
 					continue
 				}
 				if resources.State != tracking.ResourcesReleased {
@@ -240,7 +262,7 @@ func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse
 		t.Fatal("credential reached provider input")
 	}
 	wantLaunches := "launch\n"
-	if repairEnabled {
+	if options.repair {
 		subject := []string{"--plan-artifact-id", string(plan.ID), "--plan-version", "1", "--pr-id", current.PR.Identity, "--pr-head", current.PR.Revision}
 		step := func(task tracking.Task, step tracking.WorkflowStep) tracking.Task {
 			args := scopedHandoff(scope, "task", "workflow", "step", "--revision", strconv.FormatUint(task.Revision, 10), "--step", string(step))
@@ -260,10 +282,26 @@ func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse
 		}
 		wantLaunches += "launch\n"
 	}
+	var workspace string
+	if retainCache {
+		workspace = waitBuildFixtureIndex(t, checkoutMarker)
+		publishedTree := buildFixtureGit(t, workspace, "rev-parse", current.PR.Revision+"^{tree}")
+		before = snapshotBuildFixtureIndex(t, workspace)
+		if before.Head != current.PR.Revision {
+			t.Fatalf("cleanup did not reach the exact published private HEAD: %+v", before)
+		}
+		if options.interruptCleanup {
+			if before.Tree == publishedTree || before.Names != "build.txt" || before.Status != "D\tbuild.txt" {
+				t.Fatalf("cleanup did not pause before resetting the private index: %+v", before)
+			}
+		} else if before.Tree != publishedTree || before.Names != "" || before.Status != "" {
+			t.Fatalf("ordinary cleanup did not normalize the index to the published tree: %+v", before)
+		}
+	}
 	stop()
 	rows := readBuilds(false)
 	wantRows := 1
-	if repairEnabled {
+	if options.repair {
 		wantRows = 2
 	}
 	if len(rows) != wantRows {
@@ -273,18 +311,32 @@ func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse
 		if row.Outcome != tracking.BuildReady || row.BranchHead != row.Candidate.Head || row.CurrentPull.Head != row.Candidate.Head {
 			t.Fatalf("durable Build subjects disagree: %+v", row)
 		}
-		if dropResponse && row.Publication.Status != publication.Observed {
+		if options.dropResponse && row.Publication.Status != publication.Observed {
 			t.Fatalf("lost creation response mislabeled as confirmation: %+v", row.Publication)
 		}
-		if !dropResponse && row.Prior == (tracking.BuildPull{}) && row.Publication.Status != publication.Confirmed {
+		if !options.dropResponse && row.Prior == (tracking.BuildPull{}) && row.Publication.Status != publication.Confirmed {
 			t.Fatalf("draft creation receipt = %+v", row.Publication)
 		}
 	}
 	if retainCache {
 		row := rows[0]
 		checkout := filepath.Join(f.data, "workspaces", string(row.ProjectID), string(row.RunID), "checkout-"+string(row.RunID))
+		if workspace != checkout {
+			t.Fatalf("cleanup indexed %q, want the owned checkout %q", workspace, checkout)
+		}
+		if stopped := snapshotBuildFixtureIndex(t, checkout); stopped != before {
+			t.Fatalf("cleanup cancellation changed index before staging: before %+v after %+v", before, stopped)
+		}
 		sessionOK(t, os.WriteFile(filepath.Join(checkout, "fixture-stage"), []byte("staged separately\n"), 0600))
 		buildFixtureGit(t, checkout, "add", "--", "fixture-stage")
+		staged = snapshotBuildFixtureIndex(t, checkout)
+		wantNames, wantStatus := "fixture-stage", "A\tfixture-stage"
+		if options.interruptCleanup {
+			wantNames, wantStatus = "build.txt\nfixture-stage", "D\tbuild.txt\nA\tfixture-stage"
+		}
+		if staged.Head != row.Candidate.Head || staged.Tree == before.Tree || staged.Names != wantNames || staged.Status != wantStatus {
+			t.Fatalf("unexpected staged Git state before restart: %+v", staged)
+		}
 	}
 	stop = start()
 	if again := wait(); again.Revision != current.Revision || again.PR != current.PR {
@@ -303,7 +355,7 @@ func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse
 		sessionOK(t, err)
 		if strings.Contains(string(data), current.PR.Revision) {
 			receiptFound = true
-			if strings.Contains(string(data), buildFixtureToken) || dropResponse && !strings.Contains(string(data), "reconciled observation") {
+			if strings.Contains(string(data), buildFixtureToken) || options.dropResponse && !strings.Contains(string(data), "reconciled observation") {
 				t.Fatalf("publication receipt did not preserve safe exact provenance: %s", data)
 			}
 		}
@@ -320,6 +372,53 @@ func testReleasedBuild(t *testing.T, adapter string, repairEnabled, dropResponse
 	if api.posts != 1 || string(launches) != wantLaunches {
 		t.Fatalf("expected one model launch and one POST, saw %q and %d", launches, api.posts)
 	}
+}
+
+type buildFixtureIndex struct {
+	Head, Tree, Names, Status string
+}
+
+func snapshotBuildFixtureIndex(t *testing.T, checkout string) buildFixtureIndex {
+	t.Helper()
+	return buildFixtureIndex{
+		Head:   buildFixtureGit(t, checkout, "rev-parse", "HEAD"),
+		Tree:   buildFixtureGit(t, checkout, "write-tree"),
+		Names:  buildFixtureGit(t, checkout, "diff", "--cached", "--name-only"),
+		Status: buildFixtureGit(t, checkout, "diff", "--cached", "--name-status"),
+	}
+}
+
+func watchBuildFixtureIndex(t *testing.T, bin, marker string, interrupt bool) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	sessionOK(t, err)
+	git = quoteBuildFixtureArg(git)
+	publish := "printf '%s\n' \"$PWD\" > " + quoteBuildFixtureArg(marker+".tmp") +
+		"\n/bin/mv " + quoteBuildFixtureArg(marker+".tmp") + " " + quoteBuildFixtureArg(marker)
+	script := git + " \"$@\"\n" + publish + "\nexit 0"
+	if interrupt {
+		script = publish + "\nexec /bin/sleep 8"
+	}
+	wrapper := "#!/bin/sh\nset -eu\ncase \" $* \" in\n*' read-tree --reset '*)\n" +
+		script + "\n;;\nesac\nexec " + git + " \"$@\"\n"
+	sessionOK(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0700))
+}
+
+func waitBuildFixtureIndex(t *testing.T, marker string) string {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(marker)
+		if err == nil {
+			return strings.TrimSpace(string(data))
+		}
+		if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("cleanup did not reach the private index boundary")
+	return ""
 }
 
 func buildFixtureGit(t *testing.T, dir string, args ...string) string {
@@ -410,9 +509,13 @@ func (api *buildFixtureAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func quoteBuildFixtureArg(arg string) string {
+	return "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
+}
+
 func writeBuildFixtureProvider(t *testing.T, bin, adapter, source, marker, promptFile, priorFixture string, retainCache bool) {
 	t.Helper()
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+	quote := quoteBuildFixtureArg
 	const model = "models-fixture"
 	report := fmt.Sprintf(`{"status":"success","workspace_head":%q,"paths":["build.txt"],"summary":"Added tested file","checks":[{"command":"verify fixture contents","exit_code":0}],"gaps":[],"title":"Build fixture","body":"Verified in the assigned checkout"}`, source)
 	encoded, err := json.Marshal(report)

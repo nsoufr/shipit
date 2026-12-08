@@ -68,7 +68,7 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if err != nil {
 		return fmt.Errorf("daemon runtime lock: %w", err)
 	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
+	defer func() { err = errors.Join(err, releaseRuntimeLock(lock)) }()
 
 	if err := ownedDirectory(cfg.DataDir, true, false); err != nil {
 		return fmt.Errorf("daemon data directory: %w", err)

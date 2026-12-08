@@ -110,6 +110,11 @@ func lockRuntime(dir string) (*os.File, error) {
 	return file, nil
 }
 
+func releaseRuntimeLock(lock *os.File) error {
+	// A fork can briefly retain a copy of the descriptor before exec.
+	return errors.Join(unix.Flock(int(lock.Fd()), unix.LOCK_UN), lock.Close())
+}
+
 func acquireRuntimeLock(file *os.File) error {
 	info, err := file.Stat()
 	switch {

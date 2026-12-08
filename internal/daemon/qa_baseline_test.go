@@ -284,7 +284,8 @@ test "$5" = --model=qa-model
 /bin/cat >/dev/null
 test "$(git rev-parse HEAD)" = `+codexShellLiteral(f.head)+`
 test "$(cat payload)" = "contributor payload"
-printf '%s\n' "$PWD" > `+codexShellLiteral(marker)+`
+printf '%s\n' "$PWD" > `+codexShellLiteral(marker+".tmp")+`
+/bin/mv `+codexShellLiteral(marker+".tmp")+` `+codexShellLiteral(marker)+`
 printf '%s' `+codexShellLiteral(codexFixtureStart+codexFixtureComplete)+`
 `)
 	cancel, done := start(t, f.cfg)
