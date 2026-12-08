@@ -3,13 +3,34 @@ package tracking
 import (
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"time"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
 
-const maxMetricsWindow = 366 * 24 * time.Hour
+const (
+	maxMetricsWindow     = 366 * 24 * time.Hour
+	maxMetricReplayRows  = 250_000
+	maxMetricReplayBytes = 64 << 20
+)
+
+var ErrMetricsEvidenceLimit = errors.New("project metrics evidence exceeds the replay limit")
+
+type metricReplayBudget struct {
+	rows  int
+	bytes int
+}
+
+func (b *metricReplayBudget) consume(raw []byte) error {
+	b.rows--
+	b.bytes -= len(raw)
+	if b.rows < 0 || b.bytes < 0 {
+		return ErrMetricsEvidenceLimit
+	}
+	return nil
+}
 
 type MetricsQuery struct {
 	ProjectID project.ID `json:"project_id"`
@@ -114,13 +135,15 @@ func (l *Local) QueryMetrics(ctx context.Context, q MetricsQuery) (MetricsReport
 			return ErrInvalid
 		}
 		var err error
-		result.EvidenceWatermark, err = readMetricCheckpoint(view)
-		result.SourceWatermark = view.EventHead(metricCheckpoint)
-		result.CaughtUp = err == nil && result.EvidenceWatermark == result.SourceWatermark
-		if !result.CaughtUp {
+		result.EvidenceWatermark, result.SourceWatermark, err = metricWatermarks(view)
+		if err != nil {
 			return err
 		}
+		if result.EvidenceWatermark != result.SourceWatermark {
+			return ctx.Err()
+		}
 		result.MetricsValues, err = projectMetricValues(ctx, view, q, result.AsOf)
+		result.CaughtUp = err == nil
 		return err
 	})
 	return result, err
@@ -137,12 +160,13 @@ type metricReplay struct {
 	parents     map[TaskID]TaskID
 	deliveries  map[TaskID]metricDelivery
 	aggregates  map[TaskID]metricDelivery
+	legacy      map[TaskID]metricDelivery
 	deployments map[string]deploymentFact
 	schedules   map[string]metricSchedule
 	attempts    []metricAttempt
 }
 
-func projectMetricValues(ctx context.Context, view store.RecordView, q MetricsQuery, asOf time.Time) (*MetricsValues, error) {
+func newMetricReplay(q MetricsQuery) metricReplay {
 	m := metricReplay{MetricsQuery: q, tasks: make(map[TaskID]*metricTask), parents: make(map[TaskID]TaskID),
 		deliveries: make(map[TaskID]metricDelivery), aggregates: make(map[TaskID]metricDelivery),
 		deployments: make(map[string]deploymentFact), schedules: make(map[string]metricSchedule)}
@@ -150,29 +174,59 @@ func projectMetricValues(ctx context.Context, view store.RecordView, q MetricsQu
 		flow.PhaseSeconds = make(map[Phase]float64)
 		flow.Rework = make(map[DecisionAction]uint64)
 	}
-	for after := ""; ; {
-		if err := ctx.Err(); err != nil {
+	return m
+}
+
+func projectMetricValues(ctx context.Context, view store.RecordView, q MetricsQuery, asOf time.Time) (*MetricsValues, error) {
+	budget := metricReplayBudget{rows: maxMetricReplayRows, bytes: maxMetricReplayBytes}
+	m := newMetricReplay(q)
+	if err := m.readFacts(ctx, view, &budget); err != nil {
+		return nil, err
+	}
+	legacy, err := m.legacyAggregates(ctx, view, &budget)
+	if err != nil {
+		return nil, err
+	}
+	if len(legacy) != 0 {
+		// Scoped event order is authoritative. Only rows without a scoped
+		// event fall back to timestamp order during the second replay.
+		m = newMetricReplay(q)
+		m.legacy = legacy
+		m.values.History.LegacyAggregateReceipts = uint64(len(legacy))
+		if err := m.readFacts(ctx, view, &budget); err != nil {
 			return nil, err
 		}
-		rows, _ := view.Scan(metricNamespace(q.ProjectID), after, metricBatchSize)
+	}
+	if err := m.finishFlow(ctx); err != nil {
+		return nil, err
+	}
+	if err := m.finishMonitoring(ctx, asOf); err != nil {
+		return nil, err
+	}
+	return &m.values, nil
+}
+
+func (m *metricReplay) readFacts(ctx context.Context, view store.RecordView, budget *metricReplayBudget) error {
+	for after := ""; ; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rows, _ := view.Scan(metricNamespace(m.ProjectID), after, metricBatchSize)
 		for _, row := range rows {
+			if err := budget.consume(row.Value); err != nil {
+				return err
+			}
 			var fact metricFact
 			if err := json.Unmarshal(row.Value, &fact, json.RejectUnknownMembers(true)); err != nil {
-				return nil, store.ErrCorrupt
+				return store.ErrCorrupt
 			}
 			m.apply(fact)
 			after = row.Key
 		}
 		if len(rows) < metricBatchSize {
-			break
+			return nil
 		}
 	}
-	if err := m.legacyAggregates(ctx, view); err != nil {
-		return nil, err
-	}
-	m.finishFlow()
-	m.finishMonitoring(asOf)
-	return &m.values, ctx.Err()
 }
 
 func (m *metricReplay) apply(f metricFact) {

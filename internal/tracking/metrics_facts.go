@@ -78,20 +78,37 @@ func readMetricCheckpoint(view store.RecordView) (uint64, error) {
 	return deliveryRecord[uint64](view, metricCheckpoint, "source")
 }
 
+func metricWatermarks(view store.RecordView) (checkpoint, head uint64, err error) {
+	checkpoint, err = readMetricCheckpoint(view)
+	head = view.EventHead(metricCheckpoint)
+	if err == nil && checkpoint > head {
+		err = store.ErrCorrupt
+	}
+	return checkpoint, head, err
+}
+
 func (l *Local) catchUpMetrics(ctx context.Context) error {
+	var needsCatchUp bool
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		checkpoint, head, err := metricWatermarks(view)
+		needsCatchUp = checkpoint < head
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if !needsCatchUp {
+		return ctx.Err()
+	}
 	for range metricPasses {
 		var finished bool
-		err := l.db.WriteFromView(func(view store.RecordView) ([]store.Change, []store.NewEvent, error) {
+		err := l.db.WriteFromViewContext(ctx, func(view store.RecordView) ([]store.Change, []store.NewEvent, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			checkpoint, err := readMetricCheckpoint(view)
+			checkpoint, head, err := metricWatermarks(view)
 			if err != nil {
 				return nil, nil, err
-			}
-			head := view.EventHead(metricCheckpoint)
-			if checkpoint > head {
-				return nil, nil, store.ErrCorrupt
 			}
 			finished = checkpoint == head
 			if finished {

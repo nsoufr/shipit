@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -163,4 +164,46 @@ func TestMetricsEventHeadIgnoresDerivedTailAndPreservesSnapshot(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRecordViewCancellationDuringPreparationRollsBack(t *testing.T) {
+	db := openStore(t, filepath.Join(t.TempDir(), "canceled-writer.db"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := db.WriteFromViewContext(ctx, func(RecordView) ([]Change, []NewEvent, error) {
+		cancel()
+		return []Change{{Namespace: "fixture", Key: "must-not-commit", Value: []byte("value")}},
+			[]NewEvent{{Namespace: "fixture"}}, nil
+	})
+	wantError(t, err, context.Canceled)
+	got, err := db.Get("fixture", "must-not-commit")
+	must(t, err)
+	if got != nil {
+		t.Fatalf("canceled write stored %q", got)
+	}
+	requireEvents(t, db, 0, 10)
+	must(t, db.Write(nil, []NewEvent{{Namespace: "fixture", Data: []byte("next")}}))
+	requireEvents(t, db, 0, 10, Event{ID: 1, Namespace: "fixture", Data: []byte("next")})
+}
+
+type cancelWhenWriterAdmitted struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (ctx cancelWhenWriterAdmitted) Err() error {
+	ctx.cancel()
+	return ctx.Context.Err()
+}
+
+func TestRecordViewCancellationBeforePreparationSkipsWriter(t *testing.T) {
+	db := openStore(t, filepath.Join(t.TempDir(), "preparation.db"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := db.WriteFromViewContext(cancelWhenWriterAdmitted{ctx, cancel}, func(RecordView) ([]Change, []NewEvent, error) {
+		t.Fatal("canceled writer entered preparation")
+		return nil, nil, nil
+	})
+	wantError(t, err, context.Canceled)
+	requireEvents(t, db, 0, 10)
 }

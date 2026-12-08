@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 
 	bolt "go.etcd.io/bbolt"
@@ -118,8 +119,14 @@ func (v RecordView) EventHead(derived string) uint64 {
 // WriteFromView commits an event batch computed from the current writable
 // snapshot. The callback must not perform I/O or use the Store directly.
 func (s *Store) WriteFromView(prepare func(RecordView) ([]Change, []NewEvent, error)) error {
+	return s.WriteFromViewContext(context.Background(), prepare)
+}
+
+// WriteFromViewContext can stop waiting for another Store writer. Cancellation
+// before the batch is applied aborts the transaction.
+func (s *Store) WriteFromViewContext(ctx context.Context, prepare func(RecordView) ([]Change, []NewEvent, error)) error {
 	var rejected error
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.write(ctx, func(tx *bolt.Tx) error {
 		records := tx.Bucket([]byte(recordBucket))
 		changes, events, err := prepare(RecordView{records: records, events: tx.Bucket([]byte(eventBucket))})
 		if err != nil {
@@ -129,10 +136,16 @@ func (s *Store) WriteFromView(prepare func(RecordView) ([]Change, []NewEvent, er
 		if len(changes) != 0 && len(events) == 0 {
 			return ErrInvalid
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return applyBatch(tx, records, changes, events)
 	})
 	if rejected != nil {
 		return rejected
+	}
+	if err != nil && err == ctx.Err() {
+		return err
 	}
 	return transactionError(err)
 }

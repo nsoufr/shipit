@@ -3,6 +3,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io/fs"
@@ -40,6 +41,7 @@ const (
 // called concurrently. Close releases ownership after in-flight transactions finish.
 type Store struct {
 	db        *bolt.DB
+	writer    chan struct{}
 	owner     *os.File
 	closeOnce sync.Once
 	closeErr  error
@@ -99,7 +101,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, safeError(owner.Close()))
 	}
-	return &Store{db: db, owner: owner}, nil
+	return &Store{db: db, owner: owner, writer: make(chan struct{}, 1)}, nil
 }
 
 // Close is idempotent.
@@ -147,7 +149,7 @@ func (s *Store) WriteIf(conditions []Condition, changes []Change, events []NewEv
 	if len(changes) != 0 && len(events) == 0 {
 		return ErrInvalid
 	}
-	return transactionError(s.db.Update(func(tx *bolt.Tx) error {
+	return transactionError(s.write(context.Background(), func(tx *bolt.Tx) error {
 		records := tx.Bucket([]byte(recordBucket))
 		for _, condition := range conditions {
 			if !validKey(condition.Namespace) || !validKey(condition.Key) {
@@ -160,6 +162,21 @@ func (s *Store) WriteIf(conditions []Condition, changes []Change, events []NewEv
 		}
 		return applyBatch(tx, records, changes, events)
 	}))
+}
+
+// write admits at most one Store writer to bbolt. Transactions already
+// admitted to bbolt retain its normal commit and durability guarantees.
+func (s *Store) write(ctx context.Context, update func(*bolt.Tx) error) error {
+	select {
+	case s.writer <- struct{}{}:
+		defer func() { <-s.writer }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.db.Update(update)
 }
 
 func applyBatch(tx *bolt.Tx, records *bolt.Bucket, changes []Change, events []NewEvent) error {

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,4 +89,18 @@ func TestMetricsHumanDistinguishesLagAndKnownTiming(t *testing.T) {
 	if !strings.Contains(report, "4.500s mean (2 measured, 1 unknown)") {
 		t.Fatalf("human report hid denominator: %q", report)
 	}
+}
+
+func TestMetricsCLIEvidenceLimit(t *testing.T) {
+	f, listener := newCLIFixture(t).withPeer(t, "metrics-limit")
+	done := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
+		if req.Method != "metrics.query" {
+			return fmt.Errorf("unexpected method %q", req.Method)
+		}
+		return json.NewEncoder(conn).Encode(map[string]any{"version": 1, "error": "metrics_evidence_limit"})
+	})
+	result := f.call(t, "--json", "metrics", "--project-id", strings.Repeat("a", 64),
+		"--from", "2026-01-01T00:00:00Z", "--to", "2026-01-02T00:00:00Z")
+	done()
+	jsonError(t, result, 1, "metrics_evidence_limit")
 }

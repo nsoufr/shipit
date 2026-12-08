@@ -229,7 +229,7 @@ func TestMetricsTADWindowEligibilityAndSourcePopulation(t *testing.T) {
 			{Run: "r3", Schedule: "legacy", Window: 3, Finished: at(5), Observed: at(5), Outcome: TADPassed,
 				Checks: []metricCheck{{Scope: "different", Outcome: TADPassed}}},
 		}}
-	replay.finishMonitoring(at(12))
+	require(t, replay.finishMonitoring(t.Context(), at(12)))
 	assertEqual(t, replay.values.Monitoring.Due, uint64(3))
 	assertEqual(t, replay.values.ExternalPRReviews.TAD.Due, uint64(2))
 	assertEqual(t, replay.values.ExternalPRReviews.TAD.UnknownWindowEligibility, uint64(1))

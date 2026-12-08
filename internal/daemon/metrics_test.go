@@ -124,3 +124,18 @@ func TestMetricsClientRejectsInvalidWindowBeforeDial(t *testing.T) {
 		t.Fatalf("invalid window reached the socket: %v", err)
 	}
 }
+
+func TestMetricsEvidenceLimitPropagatesOnWire(t *testing.T) {
+	value, code := resultOrError(tracking.MetricsReport{}, tracking.ErrMetricsEvidenceLimit)
+	if value != nil || code != "metrics_evidence_limit" {
+		t.Fatalf("metrics limit returned %#v, %q", value, code)
+	}
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	query := tracking.MetricsQuery{ProjectID: projectOne, From: day, To: day.Add(time.Hour)}
+	client, finish := trackingReplyPeer(t, metricsQueryMethod, []byte("{\"version\":1,\"error\":\"metrics_evidence_limit\"}\n"))
+	report, err := client.QueryMetrics(t.Context(), query)
+	finish()
+	if !errors.Is(err, tracking.ErrMetricsEvidenceLimit) || report.MetricsValues != nil {
+		t.Fatalf("client returned %#v, %v", report, err)
+	}
+}

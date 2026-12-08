@@ -77,6 +77,7 @@ func (t *metricTask) wip() bool {
 func (m *metricReplay) changeParent(child, next TaskID, at time.Time) {
 	prior := m.parents[child]
 	if prior != "" {
+		m.closeLegacyBefore(prior, at)
 		p := m.task(prior)
 		m.interval(p, at)
 		if !p.since.IsZero() {
@@ -85,6 +86,7 @@ func (m *metricReplay) changeParent(child, next TaskID, at time.Time) {
 		p.children--
 	}
 	if next != "" {
+		m.closeLegacyBefore(next, at)
 		p := m.task(next)
 		m.interval(p, at)
 		if !p.since.IsZero() {
@@ -96,6 +98,7 @@ func (m *metricReplay) changeParent(child, next TaskID, at time.Time) {
 }
 
 func (m *metricReplay) workflow(e metricWorkflow) {
+	m.closeLegacyBefore(e.Task, e.At)
 	t := m.task(e.Task)
 	if metricCreation(e.Kind) {
 		t.created = e.At
@@ -126,19 +129,27 @@ func (m *metricReplay) workflow(e metricWorkflow) {
 	}
 	switch e.Decision {
 	case Repair, RetryQA, ReturnToShaping:
+		m.markLegacyOrderGap(e.Task, t, e.At)
+		if t.done {
+			t.since = laterTime(e.At, t.since)
+		}
 		t.done = false
 		if m.contains(e.At) {
 			m.population(t).Rework[e.Decision]++
 		}
 	default:
-		if t.done && e.Kind == "workflow.pr_revision_changed" && e.Position == PhaseQA {
-			t.done = false
-			t.since = laterTime(e.At, t.since)
+		if e.Kind == "workflow.pr_revision_changed" && e.Position == PhaseQA {
+			m.markLegacyOrderGap(e.Task, t, e.At)
+			if t.done {
+				t.done = false
+				t.since = laterTime(e.At, t.since)
+			}
 		}
 	}
 }
 
 func (m *metricReplay) deliver(d metricDelivery) {
+	m.closeLegacyBefore(d.Task, d.Confirmed)
 	cohort := m.deliveries
 	if d.Deployment == "" {
 		cohort = m.aggregates
@@ -153,8 +164,42 @@ func (m *metricReplay) deliver(d metricDelivery) {
 	}
 }
 
-func (m *metricReplay) finishFlow() {
+func (m *metricReplay) markLegacyOrderGap(id TaskID, task *metricTask, at time.Time) {
+	if d, ok := m.legacy[id]; ok && d.Confirmed.Equal(at) {
+		task.gap = true
+	}
+}
+
+func (m *metricReplay) closeLegacyBefore(id TaskID, at time.Time) {
+	if d, ok := m.legacy[id]; ok && d.Confirmed.Before(at) {
+		m.closeLegacy(d)
+	}
+}
+
+func (m *metricReplay) closeLegacy(d metricDelivery) {
+	delete(m.legacy, d.Task)
+	m.aggregates[d.Task] = d
+	if t := m.tasks[d.Task]; t != nil && !t.since.IsZero() && d.Confirmed.Before(m.To) {
+		if d.Confirmed.Before(t.since) {
+			t.gap = true
+			return
+		}
+		m.interval(t, d.Confirmed)
+		t.done = true
+	}
+}
+
+func (m *metricReplay) finishFlow(ctx context.Context) error {
+	for _, d := range m.legacy {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		m.closeLegacy(d)
+	}
 	for _, t := range m.tasks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		m.interval(t, m.To)
 		if t.wip() {
 			m.population(t).WIPAtEnd++
@@ -167,6 +212,9 @@ func (m *metricReplay) finishFlow() {
 		}
 	}
 	for id, d := range m.deliveries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		t := m.task(id)
 		flow := &m.values.Implementation
 		if t.external {
@@ -199,12 +247,18 @@ func (m *metricReplay) finishFlow() {
 		}
 	}
 	for _, d := range m.aggregates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if m.contains(d.Confirmed) {
 			m.values.AggregateParents.Delivered++
 			m.values.AggregateParents.ConfirmationTime++
 		}
 	}
 	for _, d := range m.deployments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if m.contains(d.ActualAt) {
 			m.values.Deployments.Actual++
 		}
@@ -215,33 +269,37 @@ func (m *metricReplay) finishFlow() {
 			}
 		}
 	}
+	return ctx.Err()
 }
 
-func (m *metricReplay) legacyAggregates(ctx context.Context, view store.RecordView) error {
+func (m *metricReplay) legacyAggregates(ctx context.Context, view store.RecordView, budget *metricReplayBudget) (map[TaskID]metricDelivery, error) {
+	legacy := make(map[TaskID]metricDelivery)
 	prefix := string(m.ProjectID) + "/"
 	for after := prefix; ; {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		rows, _ := view.Scan(aggregateDelivery, after, metricBatchSize)
 		for _, row := range rows {
 			key, ok := strings.CutPrefix(row.Key, prefix)
 			if !ok {
-				return nil
+				return legacy, nil
+			}
+			if err := budget.consume(row.Value); err != nil {
+				return nil, err
 			}
 			id := TaskID(key)
 			if _, present := m.aggregates[id]; !present {
 				var receipt aggregateReceipt
 				if !id.Valid() || json.Unmarshal(row.Value, &receipt, json.RejectUnknownMembers(true)) != nil || !validTADTime(receipt.ObservedAt) {
-					return store.ErrCorrupt
+					return nil, store.ErrCorrupt
 				}
-				m.values.History.LegacyAggregateReceipts++
-				m.aggregates[id] = metricDelivery{Task: id, Confirmed: receipt.ObservedAt}
+				legacy[id] = metricDelivery{Task: id, Confirmed: receipt.ObservedAt}
 			}
 			after = row.Key
 		}
 		if len(rows) < metricBatchSize {
-			return nil
+			return legacy, nil
 		}
 	}
 }

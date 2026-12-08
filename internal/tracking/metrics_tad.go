@@ -1,6 +1,11 @@
 package tracking
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/contribyard/shipit/internal/store"
+)
 
 type metricWindowID struct {
 	schedule string
@@ -25,7 +30,7 @@ func (m *metricReplay) monitoringPopulation(monitored TaskID) *MonitorMetrics {
 	}
 }
 
-func (m *metricReplay) finishMonitoring(asOf time.Time) {
+func (m *metricReplay) finishMonitoring(ctx context.Context, asOf time.Time) error {
 	out := &m.values.Monitoring
 	for _, totals := range []*MonitorMetrics{out, &m.values.Implementation.TAD, &m.values.ExternalPRReviews.TAD,
 		&m.values.AggregateParents.TAD, &m.values.UnclassifiedTAD} {
@@ -36,6 +41,9 @@ func (m *metricReplay) finishMonitoring(asOf time.Time) {
 	links := make(map[string]TaskID)
 	seen := make(map[RunID]bool)
 	for _, attempt := range m.attempts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if seen[attempt.Run] || attempt.Finished.After(asOf) {
 			continue
 		}
@@ -68,12 +76,15 @@ func (m *metricReplay) finishMonitoring(asOf time.Time) {
 		}
 	}
 	for id, schedule := range m.schedules {
-		if schedule.Created.After(asOf) {
-			continue
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		population := m.monitoringPopulation(schedule.Task)
 		for i, window := range schedule.Windows {
-			if !m.contains(window.Due) || !window.CanceledAt.IsZero() && window.CanceledAt.Before(window.Due) {
+			if !validTADSupersession(window.Superseded, window.CanceledAt, schedule.Created) {
+				return store.ErrCorrupt
+			}
+			if schedule.Created.After(asOf) || !m.contains(window.Due) || !window.CanceledAt.IsZero() && window.CanceledAt.Before(window.Due) {
 				continue
 			}
 			covered := completed[metricWindowID{id, i + 1}]
@@ -83,6 +94,9 @@ func (m *metricReplay) finishMonitoring(asOf time.Time) {
 		}
 	}
 	for _, incident := range incidents {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if m.contains(incident.first) {
 			for _, totals := range []*MonitorMetrics{out, m.monitoringPopulation(incident.monitored)} {
 				totals.ProductionDefects++
@@ -90,6 +104,7 @@ func (m *metricReplay) finishMonitoring(asOf time.Time) {
 			}
 		}
 	}
+	return ctx.Err()
 }
 
 func (m *MonitorMetrics) recordWindow(setupGap bool, window metricWindow, covered bool) {

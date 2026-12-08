@@ -46,7 +46,11 @@ func metricsCommand(ctx context.Context, global globalOptions, args []string) (a
 		return nil, err
 	}
 	client := daemon.Client{RuntimeDir: runtime}
-	return client.QueryMetrics(ctx, tracking.MetricsQuery{ProjectID: owner, From: start, To: end})
+	report, err := client.QueryMetrics(ctx, tracking.MetricsQuery{ProjectID: owner, From: start, To: end})
+	if errors.Is(err, tracking.ErrMetricsEvidenceLimit) {
+		return nil, problem{"metrics_evidence_limit", "The retained project history exceeds the metrics replay limit.", 1}
+	}
+	return report, err
 }
 
 func formatMetrics(r tracking.MetricsReport) string {

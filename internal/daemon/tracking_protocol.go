@@ -54,6 +54,7 @@ const (
 	codeCycle              errorCode = "cycle"
 	codeTransition         errorCode = "transition"
 	codeCorruptStore       errorCode = "corrupt_store"
+	codeMetricsLimit       errorCode = "metrics_evidence_limit"
 	codeInvalidTransfer    errorCode = "invalid_transfer"
 	codeArtifactTooLarge   errorCode = "artifact_too_large"
 	codeArtifactContent    errorCode = "artifact_content"
@@ -72,6 +73,7 @@ var remoteErrors = map[errorCode]error{
 	codeCycle:              tracking.ErrCycle,
 	codeTransition:         tracking.ErrTransition,
 	codeCorruptStore:       store.ErrCorrupt,
+	codeMetricsLimit:       tracking.ErrMetricsEvidenceLimit,
 	codeInvalidTransfer:    ErrInvalidTransfer,
 	codeArtifactTooLarge:   ErrArtifactTooLarge,
 	codeArtifactContent:    tracking.ErrArtifactContent,
@@ -359,6 +361,8 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeTransition
 	case errors.Is(err, store.ErrCorrupt):
 		return nil, codeCorruptStore
+	case errors.Is(err, tracking.ErrMetricsEvidenceLimit):
+		return nil, codeMetricsLimit
 	case errors.Is(err, ErrInvalidTransfer):
 		return nil, codeInvalidTransfer
 	case errors.Is(err, ErrArtifactTooLarge):

@@ -124,8 +124,13 @@ type TADJob struct {
 	SupersededAt time.Time `json:"superseded_at,omitzero"`
 }
 
-func (j TADJob) valid() bool {
+func validTADSupersession(superseded bool, at, created time.Time) bool {
+	return at.IsZero() || superseded && validTADTime(at) && !at.Before(created)
+}
+
+func (j TADJob) valid(created time.Time) bool {
 	if !validTADTime(j.Due) || !validTADTime(j.Intent) || j.Revision == 0 ||
+		!validTADSupersession(j.State == TADSuperseded, j.SupersededAt, created) ||
 		j.Decision >= j.Revision || (j.Run != "") != (j.State == TADAttempted) || j.Notice != "" && !j.Notice.Valid() {
 		return false
 	}
@@ -172,7 +177,7 @@ func (s TADSchedule) Valid() bool {
 		return false
 	}
 	for i, job := range s.Jobs {
-		if !job.valid() || !job.Due.Equal(s.Anchor.Add(time.Duration(s.Offsets[i])*time.Second)) ||
+		if !job.valid(s.CreatedAt) || !job.Due.Equal(s.Anchor.Add(time.Duration(s.Offsets[i])*time.Second)) ||
 			len(s.Gaps) != 0 && job.State != TADSetupGap && job.State != TADSuperseded {
 			return false
 		}
