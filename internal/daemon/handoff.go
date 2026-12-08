@@ -31,7 +31,7 @@ func verifiedReleaseRepository(ctx context.Context, local *tracking.Local, owner
 	if !input.Valid() {
 		return tracking.ProjectRepository{}, tracking.ErrInvalid
 	}
-	if input.Review == (tracking.ReleaseReview{}) {
+	if input.Review.SourceCommit == "" {
 		return tracking.ProjectRepository{}, nil
 	}
 	repository, err := local.GetProjectRepository(owner)
@@ -57,7 +57,7 @@ func matchesReleaseReview(decision tracking.HumanDecision, review tracking.Relea
 		return true
 	}
 	if decision.Handoff == nil {
-		return review == (tracking.ReleaseReview{})
+		return review.SourceCommit == ""
 	}
 	return decision.Handoff.ReleaseReview == review
 }

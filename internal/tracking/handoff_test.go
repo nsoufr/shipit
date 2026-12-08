@@ -15,6 +15,36 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
+func TestLegacyGraphReviewFencesRelease(t *testing.T) {
+	local, db, artifacts, owner, original := workflowFixture(t)
+	task := shape(t, local, original)
+	peer := createTask(t, local, owner)
+	plan := planArtifact(t, artifacts, task)
+	review := releaseReviewFixture(t, local, task, "", plan)
+	require(t, local.AddDependency(owner, task.ID, peer.ID))
+	_, _, err := local.RecordHumanDecision(owner, task.ID, task.Revision, review)
+	assertError(t, err, ErrConflict)
+
+	review = releaseReviewFixture(t, local, task, "", plan)
+	concurrent := NewLocal(db, func() time.Time {
+		require(t, local.RemoveDependency(owner, task.ID, peer.ID))
+		return fixtureTime
+	})
+	_, _, err = concurrent.RecordHumanDecision(owner, task.ID, task.Revision, review)
+	assertError(t, err, ErrConflict)
+	got, err := local.GetTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, got, task)
+
+	review = releaseReviewFixture(t, local, task, "", plan)
+	next, decision, err := local.RecordHumanDecision(owner, task.ID, task.Revision, review)
+	require(t, err)
+	assertEqual(t, next.Phase, PhaseBuild)
+	assertEqual(t, next.Status, StatusQueued)
+	assertEqual(t, decision.Version, uint64(1))
+	assertEqual(t, decision.Handoff, (*ImplementationHandoff)(nil))
+}
+
 func TestSplitPublicationKeepsParentGraphPlanAndIDAtomic(t *testing.T) {
 	for _, race := range []string{"parent edit", "plan append", "other graph edit", "same child"} {
 		t.Run(race, func(t *testing.T) {
@@ -215,6 +245,10 @@ func TestReleaseFencesConcurrentGraphChange(t *testing.T) {
 	local, db, artifacts, source, commit, task := repositoryHandoffFixture(t)
 	plan := planArtifact(t, artifacts, task)
 	input := releaseReviewFixture(t, local, task, commit, plan)
+	graphOnly := input
+	graphOnly.Review.SourceCommit = ""
+	_, _, err := local.RecordHumanDecision(task.ProjectID, task.ID, task.Revision, graphOnly)
+	assertError(t, err, ErrInvalid)
 	entered, resume := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(resume) })
 	defer unblock()

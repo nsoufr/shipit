@@ -532,6 +532,23 @@ func TestDetailFailuresAndMissingSelectionRemainReadOnly(t *testing.T) {
 	if m.detail().index != -1 || key(m, tea.KeyEnter, 0) != nil {
 		t.Fatal("refresh silently selected another entry")
 	}
+	f.noEntries = true
+	apply(m, key(m, 'r', 0))
+	f.noEntries, f.err = false, daemon.ErrUnavailable
+	apply(m, key(m, 'r', 0))
+	f.err = nil
+	for range 2 {
+		apply(m, key(m, 'r', 0))
+		if m.detail().selectedID() != "" || key(m, tea.KeyEnter, 0) != nil {
+			t.Fatal("refresh silently selected another entry after removal")
+		}
+	}
+	key(m, tea.KeyDown, 0)
+	apply(m, key(m, 'r', 0))
+	if m.detail().selectedID() != "replacement" || key(m, tea.KeyEnter, 0) == nil {
+		t.Fatal("explicitly selected replacement did not remain selected")
+	}
+	key(m, tea.KeyEscape, 0)
 	key(m, tea.KeyEscape, 0)
 	f.err = daemon.ErrUnavailable
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))

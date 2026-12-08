@@ -197,7 +197,12 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 	}
 	d := m.detail()
 	old := d.selectedID()
-	d.data, d.loading, d.index = msg.detailPage, false, 0
+	d.data, d.loading = msg.detailPage, false
+	// A removed selection stays empty until the operator moves the cursor.
+	if d.index < 0 {
+		return
+	}
+	d.index = 0
 	if d.panel == monitoring && d.entry != "" && d.data.monitoring.Schedule != nil {
 		d.index = -1
 		for index, job := range d.data.monitoring.Schedule.Jobs {

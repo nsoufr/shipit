@@ -17,18 +17,17 @@ import (
 const detailTimeout = 4 * time.Second
 
 type intent struct {
-	label       string
-	subject     string
-	at          detailLocation
-	revision    uint64
-	decision    tracking.DecisionInput
-	resolution  tracking.InboxResolutionInput
-	read        bool
-	window      int
-	schedule    string
-	tad         tracking.TADDecisionInput
-	session     NativeHandoff
-	releaseFrom string
+	label      string
+	subject    string
+	at         detailLocation
+	revision   uint64
+	decision   tracking.DecisionInput
+	resolution tracking.InboxResolutionInput
+	read       bool
+	window     int
+	schedule   string
+	tad        tracking.TADDecisionInput
+	session    NativeHandoff
 }
 
 type confirmation struct {
@@ -133,8 +132,8 @@ func taskActions(d *detailState, base intent, pr string) []intent {
 	if d.panel == preview && d.data.artifact.Size <= previewLimit && d.graphReady() && !t.ExternalReview &&
 		len(d.data.graph.ChildIDs) == 0 && t.Phase == tracking.PhaseShaping && t.Status == tracking.StatusWaitingForUser {
 		next := makeAction("Release reviewed plan", tracking.Release, tracking.PlanVersion{ArtifactID: d.data.artifact.ID, Version: d.data.artifact.Version})
-		next.releaseFrom = d.data.graph.GraphRevision
-		next.subject += " · graph " + next.releaseFrom
+		next.decision.Review.GraphRevision = d.data.graph.GraphRevision
+		next.subject += " · graph " + next.decision.Review.GraphRevision
 		actions = append(actions, next)
 	}
 	if !t.ExternalReview {
@@ -282,7 +281,7 @@ func (i intent) withInput(values []string) (intent, error) {
 	case i.decision.Action != "":
 		i.decision.Actor = actor
 		if i.decision.Action == tracking.Release && values[1] != "" {
-			i.decision.Review = tracking.ReleaseReview{GraphRevision: i.releaseFrom, SourceCommit: values[1]}
+			i.decision.Review.SourceCommit = values[1]
 			if !i.decision.Review.Valid() {
 				return intent{}, errors.New("Enter the full reviewed source commit")
 			}

@@ -8,12 +8,13 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
-// ReleaseReview names the Git commit and graph revision presented to the user.
+// ReleaseReview names the graph revision and any Git commit presented to the user.
 type ReleaseReview struct {
 	SourceCommit  string `json:"source_commit"`
 	GraphRevision string `json:"graph_revision"`
 }
 
+// Valid reports whether the review identifies both a source commit and a graph revision.
 func (r ReleaseReview) Valid() bool {
 	return ValidResourceCommit(r.SourceCommit) && project.ID(r.GraphRevision).Valid()
 }
@@ -64,8 +65,8 @@ func (l *Local) releaseHandoff(task Task, review ReleaseReview, verified Project
 		return nil, nil, err
 	}
 	conditions := []store.Condition{{Namespace: projectRepositoryNamespace, Key: key, Expected: rawRepo}}
-	legacy := repository == (ProjectRepository{}) && review == (ReleaseReview{}) && task.Split == (SplitOrigin{})
-	if !legacy && (review == (ReleaseReview{}) || repository == (ProjectRepository{}) || verified != repository) {
+	legacy := repository == (ProjectRepository{}) && review.SourceCommit == "" && task.Split == (SplitOrigin{})
+	if !legacy && (review.SourceCommit == "" || repository == (ProjectRepository{}) || verified != repository) {
 		return nil, nil, ErrInvalid
 	}
 	graph, rawGraph, err := l.readTaskGraph(task.ProjectID)
@@ -73,16 +74,16 @@ func (l *Local) releaseHandoff(task Task, review ReleaseReview, verified Project
 		return nil, nil, err
 	}
 	conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: key, Expected: rawGraph})
+	relations := graph.relationships(task.ID)
+	generation := graph.Generations[task.ID]
+	if review.GraphRevision != "" && relations.ReviewRevision(task.ProjectID, task.ID, generation) != review.GraphRevision {
+		return nil, nil, ErrConflict
+	}
 	if legacy {
 		if graph.splitParents[task.ID] {
 			return nil, nil, ErrTransition
 		}
 		return nil, conditions, nil
-	}
-	relations := graph.relationships(task.ID)
-	generation := graph.Generations[task.ID]
-	if relations.ReviewRevision(task.ProjectID, task.ID, generation) != review.GraphRevision {
-		return nil, nil, ErrConflict
 	}
 	if len(relations.ChildIDs) != 0 {
 		return nil, nil, ErrTransition

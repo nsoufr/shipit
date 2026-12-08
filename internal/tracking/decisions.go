@@ -32,7 +32,8 @@ type DecisionInput struct {
 // Valid reports whether the decision input fields are well formed.
 func (input DecisionInput) Valid() bool {
 	return input.Action.valid() && validText(input.Actor, "") && input.Plan.Valid() && input.PR.Valid() &&
-		(input.Review == (ReleaseReview{}) || input.Action == Release && input.Review.Valid()) &&
+		(input.Review == (ReleaseReview{}) || input.Action == Release && project.ID(input.Review.GraphRevision).Valid() &&
+			(input.Review.SourceCommit == "" || ValidResourceCommit(input.Review.SourceCommit))) &&
 		validDecisionPRSource(input.Action, input.Plan, input.PR, input.PRSource)
 }
 

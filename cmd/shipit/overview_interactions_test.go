@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -69,6 +70,53 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	if resolved.Revision != 3 || resolved.Resolution == nil || resolved.Resolution.Actor != "other actor" ||
 		resolved.Resolution.Disposition != tracking.InboxDismissed || resolved.Read == nil || *resolved.Read != *read.Read {
 		t.Fatalf("stale resolution modified current entry: %+v", resolved)
+	}
+	send("q")
+	wait(0)
+}
+
+func TestOverviewLegacyReleaseKeepsCurrentGraph(t *testing.T) {
+	f := newCLIFixture(t)
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
+	owner := strings.Repeat("a", 64)
+	successJSON[tracking.Project](t, f, "project", "create", "--project-id", owner, "--name", "Legacy project")
+	task := successJSON[tracking.Task](t, f, "task", "create", "--project-id", owner, "--title", "Legacy task",
+		"--original-report", "Original scope")
+	scope := func(args ...string) []string {
+		return append(args, "--project-id", owner, "--task-id", string(task.ID))
+	}
+	for _, step := range []tracking.WorkflowStep{tracking.QueueShaping, tracking.StartShaping, tracking.AwaitShapingDecision} {
+		task = successJSON[tracking.Task](t, f, scope("task", "workflow", "step",
+			"--revision", strconv.FormatUint(task.Revision, 10), "--step", string(step))...)
+	}
+	planFile := filepath.Join(t.TempDir(), "plan.md")
+	sessionOK(t, os.WriteFile(planFile, []byte("Legacy reviewed plan contents"), 0600))
+	plan := successJSON[tracking.ArtifactVersion](t, f, scope("task", "artifact", "create",
+		"--title", "Legacy plan", "--input", planFile)...)
+	expect, send, _, wait := runOverviewTTY(t, f.command(t, "overview", "--project-id", owner))
+	expect("[Backlog]")
+	send("\t")
+	expect(task.Title)
+	send("\r")
+	expect("Original report")
+	send("\t\t")
+	expect(plan.Title)
+	send("\r")
+	expect("Legacy reviewed plan contents")
+	send("a")
+	expect("Release reviewed plan")
+	send("\r")
+	expect("Actor (audit label)")
+	send("legacy reviewer\r")
+	expect("Reviewed source commit")
+	send("\r")
+	expect("y Confirm")
+	send("y")
+	expect("Decision recorded")
+	got := successJSON[tracking.Task](t, f, scope("task", "get")...)
+	if got.Phase != tracking.PhaseBuild || got.Status != tracking.StatusQueued || got.DecisionVersion != 1 {
+		t.Fatalf("reviewed legacy task did not enter Build: %+v", got)
 	}
 	send("q")
 	wait(0)
