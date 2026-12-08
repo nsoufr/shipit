@@ -172,6 +172,9 @@ func (b *tadBatch) supersede(view store.RecordView, schedule TADSchedule, now ti
 			return err
 		}
 		job.State, job.Notice, job.Revision = TADSuperseded, "", job.Revision+1
+		if validTADTime(now) && !now.Before(schedule.CreatedAt) {
+			job.SupersededAt = now
+		}
 		schedule.Jobs[i], changed = job, true
 	}
 	if changed {

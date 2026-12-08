@@ -114,13 +114,14 @@ const (
 )
 
 type TADJob struct {
-	Due      time.Time `json:"due_at"`
-	Intent   time.Time `json:"intent_at"`
-	State    TADState  `json:"state"`
-	Revision uint64    `json:"revision"`
-	Decision uint64    `json:"decision_version"`
-	Run      RunID     `json:"run_id,omitempty"`
-	Notice   InboxID   `json:"inbox_id,omitempty"`
+	Due          time.Time `json:"due_at"`
+	Intent       time.Time `json:"intent_at"`
+	State        TADState  `json:"state"`
+	Revision     uint64    `json:"revision"`
+	Decision     uint64    `json:"decision_version"`
+	Run          RunID     `json:"run_id,omitempty"`
+	Notice       InboxID   `json:"inbox_id,omitempty"`
+	SupersededAt time.Time `json:"superseded_at,omitzero"`
 }
 
 func (j TADJob) valid() bool {

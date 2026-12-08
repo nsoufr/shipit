@@ -132,3 +132,35 @@ func TestWriteFromViewUsesTheWriterSnapshotAndRollsBack(t *testing.T) {
 	requireRecord(t, db, ns, "pull", "one task")
 	requireEvents(t, db, 0, 10, Event{1, ns, []byte("created")})
 }
+
+func TestMetricsEventHeadIgnoresDerivedTailAndPreservesSnapshot(t *testing.T) {
+	db := openStore(t, filepath.Join(t.TempDir(), "event-head.db"))
+	const derived = "metrics.checkpoint"
+	if err := db.WriteIf(nil, nil, []NewEvent{{Namespace: derived, Data: []byte("first")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReadRecords(func(view RecordView) error {
+		if got := view.EventHead(derived); got != 0 {
+			t.Fatalf("derived-only log is its own source: %d", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteIf(nil, nil, []NewEvent{{Namespace: "source", Data: []byte("fact")}, {Namespace: derived, Data: []byte("second")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReadRecords(func(view RecordView) error {
+		ev := view.Events(1, 1)
+		if got := view.EventHead(derived); got != 2 || len(ev) != 1 || ev[0].ID != got || ev[0].Namespace != "source" {
+			t.Fatalf("incorrect event head or page: %d %+v", got, ev)
+		}
+		ev[0].Data[0] = 'x'
+		if string(view.Events(1, 1)[0].Data) != "fact" {
+			t.Fatal("event page exposed memory owned by bbolt")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

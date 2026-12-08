@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"encoding/binary"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -16,13 +17,14 @@ type Record struct {
 // within its ReadRecords callback. Record values returned by the view are copies.
 type RecordView struct {
 	records *bolt.Bucket
+	events  *bolt.Bucket
 }
 
 // ReadRecords runs read in a read-only transaction and returns its error.
 // The callback must finish before starting a store mutation.
 func (s *Store) ReadRecords(read func(RecordView) error) error {
 	return safeError(s.db.View(func(tx *bolt.Tx) error {
-		return read(RecordView{records: tx.Bucket([]byte(recordBucket))})
+		return read(RecordView{records: tx.Bucket([]byte(recordBucket)), events: tx.Bucket([]byte(eventBucket))})
 	}))
 }
 
@@ -87,13 +89,39 @@ func (v RecordView) scan(namespace, after string, limit int) []Record {
 	return result
 }
 
+// Events returns ordered event copies from the same snapshot as the records.
+func (v RecordView) Events(after uint64, limit int) []Event {
+	cursor := v.events.Cursor()
+	var result []Event
+	for key, value := cursor.Seek(encodeNumber(after)); key != nil && len(result) < limit; key, value = cursor.Next() {
+		id := binary.BigEndian.Uint64(key)
+		if id > after {
+			size := int(binary.BigEndian.Uint16(value))
+			result = append(result, Event{id, string(value[2 : 2+size]), bytes.Clone(value[2+size:])})
+		}
+	}
+	return result
+}
+
+// EventHead returns the latest ID ignoring derived events in the named namespace.
+func (v RecordView) EventHead(derived string) uint64 {
+	cursor := v.events.Cursor()
+	for key, value := cursor.Last(); key != nil; key, value = cursor.Prev() {
+		size := int(binary.BigEndian.Uint16(value))
+		if string(value[2:2+size]) != derived {
+			return binary.BigEndian.Uint64(key)
+		}
+	}
+	return 0
+}
+
 // WriteFromView commits an event batch computed from the current writable
 // snapshot. The callback must not perform I/O or use the Store directly.
 func (s *Store) WriteFromView(prepare func(RecordView) ([]Change, []NewEvent, error)) error {
 	var rejected error
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		records := tx.Bucket([]byte(recordBucket))
-		changes, events, err := prepare(RecordView{records: records})
+		changes, events, err := prepare(RecordView{records: records, events: tx.Bucket([]byte(eventBucket))})
 		if err != nil {
 			rejected = err
 			return err

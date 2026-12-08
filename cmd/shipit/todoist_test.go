@@ -169,6 +169,19 @@ func TestTodoistReconciliationCLIRecovery(t *testing.T) {
 		inbound.Delivery.State != "" {
 		t.Fatalf("remote intake granted workflow authority: %+v", inbound)
 	}
+	metricsTo := time.Now().UTC()
+	metricsArgs := []string{"metrics", "--project-id", string(owner), "--from", metricsTo.Add(-time.Hour).Format(time.RFC3339Nano),
+		"--to", metricsTo.Format(time.RFC3339Nano)}
+	readMetrics := func() tracking.MetricsReport {
+		t.Helper()
+		value := successJSON[tracking.MetricsReport](t, f, metricsArgs...)
+		if !value.CaughtUp || value.History.ImportedTasks != 1 || value.Implementation.Delivered != 0 ||
+			value.Implementation.QueueSeconds <= 0 || value.ExternalPRReviews.Delivered != 0 {
+			t.Fatalf("metrics inferred remote workflow or hid local evidence: %+v", value.MetricsValues)
+		}
+		return value
+	}
+	verifiedMetrics := readMetrics()
 	comments := func() tracking.Page[tracking.Comment] {
 		return successJSON[tracking.Page[tracking.Comment]](t, f, "task", "comment", "list", "--project-id", string(owner), "--task-id", string(inbound.ID))
 	}
@@ -243,6 +256,10 @@ func TestTodoistReconciliationCLIRecovery(t *testing.T) {
 		t.Fatalf("unbinding activated implicit local execution: %+v", unbound)
 	}
 	jsonError(t, f.call(t, "--json", "task", "list", "--project-id", string(owner)), 1, "unsupported_backend")
+	offlineMetrics := readMetrics()
+	if offlineMetrics.Implementation.QueueSeconds != verifiedMetrics.Implementation.QueueSeconds {
+		t.Fatalf("transport setup changed persisted metrics: verified=%+v offline=%+v", verifiedMetrics, offlineMetrics)
+	}
 	boundAgain := successJSON[todoist.SyncStatus](t, f, todoistCall("bind", "--remote-project", "test-project", "--origin", p.server.URL,
 		"--section", "backlog=test-backlog", "--section", "shaping=test-shaping", "--section", "build=test-build",
 		"--section", "qa=test-qa", "--section", "ship=test-ship", "--section", "tad=test-tad")...)

@@ -249,6 +249,8 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchProjectExecution(ctx, local, req)
 	}
 	switch req.Method {
+	case metricsQueryMethod:
+		return dispatchMetrics(ctx, local, req)
 	case tadInspect, tadPublish, tadDecide, tadHistory:
 		var cfg Config
 		if len(configs) != 0 {

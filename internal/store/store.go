@@ -237,19 +237,11 @@ func (s *Store) Events(after uint64, limit int) ([]Event, error) {
 		return nil, ErrInvalid
 	}
 	var result []Event
-	err := s.db.View(func(tx *bolt.Tx) error {
-		cursor := tx.Bucket([]byte(eventBucket)).Cursor()
-		for key, value := cursor.Seek(encodeNumber(after)); key != nil && len(result) < limit; key, value = cursor.Next() {
-			id := binary.BigEndian.Uint64(key)
-			if id <= after {
-				continue
-			}
-			size := int(binary.BigEndian.Uint16(value))
-			result = append(result, Event{id, string(value[2 : 2+size]), bytes.Clone(value[2+size:])})
-		}
+	err := s.ReadRecords(func(view RecordView) error {
+		result = view.Events(after, limit)
 		return nil
 	})
-	return result, safeError(err)
+	return result, err
 }
 
 func validKey(name string) bool {

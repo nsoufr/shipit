@@ -53,6 +53,12 @@ type aggregateReceipt struct {
 	ObservedAt time.Time `json:"observed_at"`
 }
 
+type scopedAggregateReceipt struct {
+	Owner project.ID `json:"project_id,omitzero"`
+	Task  TaskID     `json:"task_id,omitzero"`
+	aggregateReceipt
+}
+
 func deploymentKey(owner project.ID, id string) string {
 	hash := sha256.Sum256([]byte(id))
 	return string(owner) + "/" + hex.EncodeToString(hash[:])
@@ -413,6 +419,7 @@ func aggregateAncestors(view recordGetter, subject DeliverySubject, at time.Time
 		}
 		receipt := aggregateReceipt{Decision: parent.DecisionVersion, Children: children, ObservedAt: at}
 		change, event := deliveryWrite(aggregateDelivery, buildIndexKey(owner, id), receipt)
+		event.Data, _ = json.Marshal(scopedAggregateReceipt{Owner: owner, Task: id, aggregateReceipt: receipt})
 		changes, events = append(changes, change), append(events, event)
 	}
 	return changes, events, nil

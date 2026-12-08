@@ -1,0 +1,89 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+func TestMetricsCLISmoke(t *testing.T) {
+	f := newCLIFixture(t)
+	repo, _ := prepareOnboardingRepo(t, f)
+	owner, err := project.Discover(t.Context(), repo)
+	sessionOK(t, err)
+	sessionOK(t, os.MkdirAll(f.data, 0700))
+	path := filepath.Join(f.data, "shipit.db")
+	db, err := store.Open(path)
+	sessionOK(t, err)
+	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	local := tracking.NewLocal(db, func() time.Time { return clock })
+	_, err = local.CreateProject(owner.ID, tracking.ProjectDraft{Name: "Metrics"})
+	sessionOK(t, err)
+	_, err = local.CreateTask(owner.ID, tracking.NewTask{Title: "Queued fixture"})
+	sessionOK(t, err)
+	sessionOK(t, db.Close())
+
+	query := []string{"metrics", "--repo", repo, "--from", "2026-01-01T00:00:00Z", "--to", "2026-01-01T01:00:00Z"}
+	type report struct {
+		ProjectID         project.ID `json:"project_id"`
+		EvidenceWatermark uint64     `json:"evidence_watermark"`
+		Implementation    struct {
+			QueueSeconds float64 `json:"queue_seconds"`
+		} `json:"implementation"`
+	}
+	read := func() report {
+		stop := f.startDaemon(t, "daemon")
+		defer stop(syscall.SIGTERM)
+		value := successJSON[report](t, f, query...)
+		human := f.call(t, query...)
+		if human.code != 0 || !strings.Contains(human.out, "Queue 3600.000s") || !strings.Contains(human.out, "Evidence watermark") {
+			t.Fatalf("human metrics lost the queue or snapshot: %+v", human)
+		}
+		if value.ProjectID != owner.ID || value.EvidenceWatermark == 0 || value.Implementation.QueueSeconds != 3600 {
+			t.Fatalf("metrics lost persisted queue time: %+v", value)
+		}
+		return value
+	}
+	before, after := read(), read()
+	if before != after {
+		t.Fatalf("restart changed evidence-only report: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestMetricsCLIArguments(t *testing.T) {
+	f := newCLIFixture(t)
+	times := []string{"--from", "2026-01-01T00:00:00Z", "--to", "2026-01-02T00:00:00Z"}
+	if help := f.call(t, "metrics", "--help"); help.code != 0 || !strings.Contains(help.out, "--from RFC3339 --to RFC3339") {
+		t.Fatalf("metrics help did not show the window: %+v", help)
+	}
+	for _, args := range [][]string{
+		{"--bogus"}, {"extra"}, {"--repo", "/tmp", "--project-id", "other"},
+		{"--from", "bad", "--to", times[3]}, {"--from", times[1], "--to", "bad"},
+	} {
+		jsonError(t, f.call(t, append([]string{"--json", "metrics"}, args...)...), 2, "invalid_arguments")
+	}
+	notProject := append([]string{"--json", "metrics", "--project-id", "bad"}, times...)
+	jsonError(t, f.call(t, notProject...), 4, "invalid_input")
+	if broken := f.call(t, append([]string{"--runtime-dir", "relative", "metrics"}, times...)...); broken.code == 0 || broken.errOut == "" {
+		t.Fatalf("relative daemon runtime directory was accepted: %+v", broken)
+	}
+}
+
+func TestMetricsHumanDistinguishesLagAndKnownTiming(t *testing.T) {
+	lag := formatMetrics(tracking.MetricsReport{EvidenceWatermark: 5, SourceWatermark: 8})
+	if !strings.Contains(lag, "5 of 8") || !strings.Contains(lag, "catching up") || strings.Contains(lag, "Implementation") {
+		t.Fatalf("reported partial statistics: %q", lag)
+	}
+	report := formatMetrics(tracking.MetricsReport{CaughtUp: true, MetricsValues: &tracking.MetricsValues{
+		Implementation: tracking.FlowMetrics{LeadTime: tracking.DurationMetrics{Samples: 2, TotalSeconds: 9, Unknown: 1}}}})
+	if !strings.Contains(report, "4.500s mean (2 measured, 1 unknown)") {
+		t.Fatalf("human report hid denominator: %q", report)
+	}
+}
