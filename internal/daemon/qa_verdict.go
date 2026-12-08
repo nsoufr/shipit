@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/contribyard/shipit/internal/config"
@@ -75,6 +76,15 @@ func (w qaBaselineWorker) finalizeQATask(ctx context.Context, settings config.Co
 	summary, err := w.summarizeQA(ctx, task, attempt)
 	if err != nil {
 		return err
+	}
+	_, sourceGaps, err := local.ExternalReviewSource(task, attempt.Baseline.Subject)
+	if err != nil {
+		return err
+	}
+	for _, gap := range sourceGaps {
+		if !slices.Contains(summary.gaps, gap) {
+			summary.gaps = append(summary.gaps, gap)
+		}
 	}
 	verdict := tracking.QAVerdict{Attempt: attempt}
 	binding, bound := settings.BuildBinding(task.ProjectID)

@@ -95,15 +95,19 @@ func (l *Local) createTask(owner project.ID, draft NewTask, record Task, kind st
 	if _, err := l.GetProject(owner); err != nil {
 		return Task{}, err
 	}
+	record, event := newTaskRecord(owner, draft, record, kind, l.now().UTC())
+	return commit(l.db, taskNamespace(owner), string(record.ID), nil, record, event)
+}
+
+func newTaskRecord(owner project.ID, draft NewTask, record Task, kind string, at time.Time) (Task, AuditEvent) {
 	id := TaskID(newID())
-	at := l.now().UTC()
 	record.ID, record.ProjectID, record.Title = id, owner, draft.Title
 	record.Description, record.OriginalReport = draft.OriginalReport, draft.OriginalReport
 	record.Priority, record.Labels = withDefaultPriority(draft.Priority), slices.Clone(draft.Labels)
 	record.Revision, record.CreatedAt, record.UpdatedAt = 1, at, at
 	event := AuditEvent{Kind: kind, ProjectID: owner, TaskID: id, Revision: record.Revision, At: at,
 		Phase: record.Phase, Status: record.Status, PR: record.PR}
-	return commit(l.db, taskNamespace(owner), string(id), nil, record, event)
+	return record, event
 }
 
 func (l *Local) GetTask(owner project.ID, id TaskID) (Task, error) {

@@ -106,6 +106,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return daemonCommand(ctx, *opts, host.platform, commandName, rest)
 	case "service":
 		return serviceCommand(ctx, *opts, host, rest)
+	case "pr-review":
+		return prReviewCommand(ctx, *opts, rest)
 	case "task":
 		if len(rest) != 0 && (rest[0] == "comment" || rest[0] == "artifact") {
 			return evidenceCommand(ctx, *opts, rest[0], rest[1:])

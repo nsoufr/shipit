@@ -178,6 +178,9 @@ func (l *Local) NoticeQADelivery(verdict QAVerdict, intent scm.Publication, deli
 	}
 	baseline := verdict.Attempt.Baseline
 	action := "Inspect the publication evidence and verify the upstream repository, current PR and actor permissions."
+	if delivery.Reason == QASourceChangedReason {
+		action = "The earlier local PASS remains recorded. Inspect the current PR and source receipts. RetryQA does not reopen tasks already in Ship."
+	}
 	if !delivery.Blocked && !delivery.Dispatched {
 		action = "Restore the configured upstream or actor access. Shipit can safely resume this operation before dispatch."
 	}

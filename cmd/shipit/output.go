@@ -95,6 +95,10 @@ func diagnose(err error) problem {
 		return problem{"artifact_content", "The daemon could not store or verify the artifact content.", 1}
 	case errors.Is(err, daemon.ErrResponseTooLarge):
 		return problem{"response_too_large", "The result exceeds the local daemon's size limit. For a list, use a smaller --limit.", 1}
+	case errors.Is(err, daemon.ErrPRBinding):
+		return problem{"pr_review_binding", "No usable registered GitHub project binding and daemon credential matched this request.", 4}
+	case errors.Is(err, daemon.ErrPRProvider):
+		return problem{"pr_review_provider", "Could not verify the exact open GitHub pull. Check provider access and the configured repository identity.", 4}
 	case errors.Is(err, tracking.ErrInvalid):
 		return problem{"invalid_input", "The tracking operation contains invalid input.", 4}
 	case errors.Is(err, tracking.ErrCycle):
@@ -193,6 +197,8 @@ func humanResult(value any) string {
 		return formatProject(result)
 	case tracking.Task:
 		return formatTask(result)
+	case tracking.PRIntakeReceipt:
+		return formatPRReview(result)
 	case tracking.ExecutionControl:
 		return formatExecutionControl(result)
 	case tracking.NativeStatus:
@@ -310,6 +316,9 @@ func formatDecision(d tracking.HumanDecision) string {
 	if recovery := d.QABaseRecovery; recovery != nil {
 		text += fmt.Sprintf("  Invalidated QA baseline: %s\n  Previous base: %s\n  Current base: %s\n  A fresh QA baseline is queued.\n",
 			recovery.Baseline.Run, recovery.Previous.Base.SHA, recovery.Current.Base.SHA)
+	}
+	if d.PRSource != "" {
+		text += fmt.Sprintf("  Pinned PR source: %s\n", d.PRSource)
 	}
 	if d.Handoff != nil {
 		text += fmt.Sprintf("  Source: %s in %q\n  Graph revision: %s\n  Prerequisites: %v\n", d.Handoff.SourceCommit,

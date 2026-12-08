@@ -163,6 +163,7 @@ func (c Client) RecordHumanDecision(ctx context.Context, owner project.ID, task 
 		return scope.matches(t) && updatedRevision(reviewed, t.Revision) &&
 			scope.matchesDecision(d) && d.Version == t.DecisionVersion && d.ReviewedRevision == reviewed &&
 			d.Action == input.Action && d.Actor == input.Actor && d.Plan == input.Plan &&
+			(input.PRSource == "" || d.PRSource == input.PRSource) &&
 			d.PR == input.PR && t.PR == d.PR && t.UpdatedAt.Equal(d.RecordedAt) && matchesDecisionState(t, d) && matchesReleaseReview(d, input.Review) &&
 			d.ReachesResult(t)
 	}

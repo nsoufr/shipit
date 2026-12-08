@@ -74,6 +74,11 @@ func newQADaemonFixture(t *testing.T) qaDaemonFixture {
 
 func newQADaemonFixtureWithReport(t *testing.T, originalReport string) qaDaemonFixture {
 	t.Helper()
+	return prepareQADaemonFixture(t, originalReport, false)
+}
+
+func prepareQADaemonFixture(t *testing.T, originalReport string, intake bool) qaDaemonFixture {
+	t.Helper()
 	f := newResourceFixture(t)
 	remote := filepath.Join(t.TempDir(), "upstream.git")
 	contributor := filepath.Join(t.TempDir(), "contributor")
@@ -148,7 +153,9 @@ func newQADaemonFixtureWithReport(t *testing.T, originalReport string) qaDaemonF
 					current = f.commit
 				}
 			}
-			fmt.Fprintf(w, `{"id":42,"number":1,"user":{"id":%d},"state":"open","merged":false,"draft":false,"head":{"ref":"contributor","sha":%q,"repo":{"id":25,"full_name":"fork/qa"}},"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, prAuthor, current, base)
+			fmt.Fprintf(w, `{"id":42,"number":1,"title":"Contributed change","body":%q,"user":{"id":%d,"login":"contributor"},"state":"open","merged":false,"draft":false,"head":{"ref":"contributor","sha":%q,"repo":{"id":25,"full_name":"fork/qa"}},"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, originalReport, prAuthor, current, base)
+		case "/repos/fixture/qa/issues/26":
+			w.WriteHeader(http.StatusNotFound)
 		default:
 			fmt.Fprint(w, `[]`)
 		}
@@ -165,11 +172,14 @@ func newQADaemonFixtureWithReport(t *testing.T, originalReport string) qaDaemonF
 	check(t, err)
 	_, err = local.EnsureProjectRepository(identity)
 	check(t, err)
-	_, err = local.EnableProjectExecution(f.owner, 0, "operator")
-	check(t, err)
-	task, err := local.CreateExternalReview(f.owner, tracking.NewTask{Title: "QA fixture", OriginalReport: originalReport},
-		tracking.PRRevision{Identity: "fixture/qa#1", Revision: head})
-	check(t, err)
+	var task tracking.Task
+	if !intake {
+		_, err = local.EnableProjectExecution(f.owner, 0, "operator")
+		check(t, err)
+		task, err = local.CreateExternalReview(f.owner, tracking.NewTask{Title: "QA fixture", OriginalReport: originalReport},
+			tracking.PRRevision{Identity: "fixture/qa#1", Revision: head})
+		check(t, err)
+	}
 	check(t, db.Close())
 	return qaDaemonFixture{resourceFixture: f, cfg: cfg, task: task, head: head, remote: remote, changed: changed, publication: publication}
 }

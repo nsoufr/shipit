@@ -86,3 +86,25 @@ func (v RecordView) scan(namespace, after string, limit int) []Record {
 	}
 	return result
 }
+
+// WriteFromView commits an event batch computed from the current writable
+// snapshot. The callback must not perform I/O or use the Store directly.
+func (s *Store) WriteFromView(prepare func(RecordView) ([]Change, []NewEvent, error)) error {
+	var rejected error
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		records := tx.Bucket([]byte(recordBucket))
+		changes, events, err := prepare(RecordView{records: records})
+		if err != nil {
+			rejected = err
+			return err
+		}
+		if len(changes) != 0 && len(events) == 0 {
+			return ErrInvalid
+		}
+		return applyBatch(tx, records, changes, events)
+	})
+	if rejected != nil {
+		return rejected
+	}
+	return transactionError(err)
+}

@@ -127,10 +127,14 @@ func observeQASubject(ctx context.Context, upstream *github.Publisher, pull scm.
 	if err != nil {
 		return tracking.QAPullSubject{}, err
 	}
+	return qaPullSubject(seen), nil
+}
+
+func qaPullSubject(seen scm.Observation) tracking.QAPullSubject {
 	return tracking.QAPullSubject{Pull: seen.PullRequest, ID: seen.ID,
 		Head: scm.PublicationRevision{Repository: *seen.Head.Repository, Branch: seen.Head.Ref, SHA: seen.Head.SHA},
 		Base: scm.PublicationRevision{Repository: *seen.Base.Repository, Branch: seen.Base.Ref, SHA: seen.Base.SHA},
-	}, nil
+	}
 }
 
 func (w qaBaselineWorker) prepare(ctx context.Context, settings config.Config, route config.Route, task tracking.Task) (qaBaselineOffer, error) {

@@ -22,6 +22,7 @@ Commands
   service      Install, start, stop or inspect the user service
   project      Manage local projects and execution control
   task         Manage local tasks, evidence and workflow
+  pr-review    Verify and intake an open GitHub pull for QA
   inbox        Create, view, read or resolve local inbox entries
   session      Open or inspect a native task session
   help         Show this help

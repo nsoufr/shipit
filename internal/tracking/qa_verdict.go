@@ -3,6 +3,7 @@ package tracking
 import (
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/scm"
@@ -10,6 +11,10 @@ import (
 )
 
 const qaVerdictNamespace = "execution.qa_verdict"
+
+const QASourceChangedReason = "The recorded external PR context changed before dispatch."
+
+var ErrQASourceChanged = fmt.Errorf("%w: %s", ErrConflict, QASourceChangedReason)
 
 type QAVerdictOutcome string
 
@@ -238,7 +243,37 @@ func checkVerdictAuthority(db *eligibilityRecords, task Task, verdict QAVerdict)
 	if attempt != verdict.Attempt {
 		return ErrConflict
 	}
+	return checkQAIntakeAuthority(db, task, verdict)
+}
+
+func checkQAIntakeAuthority(db recordGetter, task Task, verdict QAVerdict) error {
+	if verdict.Outcome != QAVerdictPass {
+		return nil
+	}
+	_, gaps, err := externalReviewSource(db, task, verdict.Attempt.Baseline.Subject)
+	if err != nil {
+		return err
+	}
+	if len(gaps) != 0 {
+		return ErrQASourceChanged
+	}
 	return nil
+}
+
+// CheckQAIntakeDelivery avoids a provider preflight for a known change to
+// external requirements. The dispatch transaction rechecks the same fact.
+func (l *Local) CheckQAIntakeDelivery(verdict QAVerdict) error {
+	return l.db.ReadRecords(func(view store.RecordView) error {
+		baseline := verdict.Attempt.Baseline
+		task, _, err := readTask(view, baseline.ProjectID, baseline.TaskID)
+		if err != nil {
+			return err
+		}
+		if !qaVerdictPosition(task, true, verdict.Outcome) || !baseline.matches(task) {
+			return nil
+		}
+		return checkQAIntakeAuthority(view, task, verdict)
+	})
 }
 
 func (l *Local) qaVerdictInbox(task Task, verdict QAVerdict) (store.Change, store.NewEvent, error) {

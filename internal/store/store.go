@@ -154,18 +154,22 @@ func (s *Store) WriteIf(conditions []Condition, changes []Change, events []NewEv
 				return ErrConflict
 			}
 		}
-		for _, entry := range events {
-			if err := appendEvent(tx.Bucket([]byte(eventBucket)), entry); err != nil {
-				return err
-			}
-		}
-		for _, change := range changes {
-			if err := applyChange(records, change); err != nil {
-				return err
-			}
-		}
-		return nil
+		return applyBatch(tx, records, changes, events)
 	}))
+}
+
+func applyBatch(tx *bolt.Tx, records *bolt.Bucket, changes []Change, events []NewEvent) error {
+	for _, entry := range events {
+		if err := appendEvent(tx.Bucket([]byte(eventBucket)), entry); err != nil {
+			return err
+		}
+	}
+	for _, change := range changes {
+		if err := applyChange(records, change); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func transactionError(err error) error {

@@ -54,16 +54,25 @@ func (w qaBaselineWorker) deliverQAAt(ctx context.Context, settings config.Confi
 	if prior.Blocked || now.Before(prior.RetryAt) || prior.Result.Status == publication.Confirmed {
 		return local.NoticeQADelivery(verdict, intent, prior)
 	}
+	var intakeAuthority error
 	if !prior.Dispatched {
 		control, err := local.GetProjectExecution(intent.Project)
 		if err != nil || control.State != tracking.ExecutionEnabled {
 			return err
+		}
+		if verdict.Outcome == tracking.QAVerdictPass {
+			intakeAuthority = local.CheckQAIntakeDelivery(verdict)
+			if intakeAuthority != nil && !errors.Is(intakeAuthority, tracking.ErrQASourceChanged) {
+				return intakeAuthority
+			}
 		}
 	}
 	binding, bound := settings.BuildBinding(intent.Project)
 	upstream, connectionErr := w.connectBuild(binding)
 	var next tracking.QADelivery
 	switch {
+	case intakeAuthority != nil:
+		next = qaUndispatchedDelivery(intakeAuthority, now)
 	case verdict.Scope == (scm.PublicationScope{}):
 		next = tracking.QADelivery{Blocked: true, Reason: "No trusted upstream credentials were pinned for the original verdict."}
 	case !bound || binding.Repository != intent.Pull.Repository || binding.TokenEnv != verdict.TokenEnv ||
@@ -101,6 +110,8 @@ func (w qaBaselineWorker) sendQAVerdict(ctx context.Context, verdict tracking.QA
 		prior = current
 		if !prior.Dispatched {
 			switch {
+			case errors.Is(remoteErr, tracking.ErrQASourceChanged):
+				return qaUndispatchedDelivery(remoteErr, now), prior, nil
 			case errors.Is(remoteErr, tracking.ErrQADeliveryPaused), errors.Is(remoteErr, store.ErrConflict),
 				errors.Is(remoteErr, tracking.ErrConflict):
 				return prior, prior, nil
@@ -129,6 +140,9 @@ func (w qaBaselineWorker) sendQAVerdict(ctx context.Context, verdict tracking.QA
 func qaUndispatchedDelivery(err error, now time.Time) tracking.QADelivery {
 	reason := qaPublicationReason(err)
 	var provider *scm.Error
+	if errors.Is(err, tracking.ErrQASourceChanged) {
+		return tracking.QADelivery{Blocked: true, Reason: tracking.QASourceChangedReason}
+	}
 	if errors.Is(err, tracking.ErrQADeliveryRevoked) {
 		return tracking.QADelivery{Blocked: true, Reason: "Local task or review authority changed before dispatch."}
 	}

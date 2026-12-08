@@ -54,7 +54,7 @@ var workflowUsage = map[string]string{
 
 	releaseTask:     decisionHelp + " " + planHelp + " [" + prHelp + "] [" + reviewHelp + "]",
 	repairTask:      decisionHelp + subjectHelp,
-	retryQA:         decisionHelp + subjectHelp,
+	retryQA:         decisionHelp + subjectHelp + " [--pr-source ID]",
 	returnToShaping: decisionHelp + subjectHelp,
 	stopTask:        decisionHelp + subjectHelp,
 	getDecision:     evidenceScopeHelp + " --version N",
@@ -84,6 +84,7 @@ type workflowOptions struct {
 	actor          string
 	planID         string
 	planVersion    string
+	prSource       string
 	pr             tracking.PRRevision
 	plan           tracking.PlanVersion
 	review         tracking.ReleaseReview
@@ -162,6 +163,9 @@ func (opts *workflowOptions) workflowFlags(action string) flags {
 		f.text("plan-artifact-id", &opts.planID)
 		f.text("plan-version", &opts.planVersion)
 	}
+	if action == retryQA {
+		f.text("pr-source", &opts.prSource)
+	}
 	if action == releaseTask {
 		f.text("source-commit", &opts.review.SourceCommit)
 		f.text("graph-revision", &opts.review.GraphRevision)
@@ -175,7 +179,7 @@ func (opts *workflowOptions) prFlags(f flags) {
 }
 
 func (opts *workflowOptions) validateWorkflow(action string, f flags) (tracking.Priority, error) {
-	if !opts.validScopeOptions(f) || action != externalReview && opts.taskID == "" ||
+	if !opts.validScopeOptions(f) || f.emptyValue("pr-source", opts.prSource) || action != externalReview && opts.taskID == "" ||
 		f.Lookup("expected-parent-id") != nil && opts.expectedParent == "" ||
 		f.Lookup("parent-id") != nil && opts.parentID == "" ||
 		f.Lookup("prerequisite-id") != nil && opts.prerequisiteID == "" ||
@@ -251,7 +255,7 @@ func (opts workflowOptions) callWorkflow(ctx context.Context, client daemon.Clie
 	case listDecisions:
 		return client.ListTaskDecisions(ctx, owner, task, opts.page)
 	default:
-		input := tracking.DecisionInput{Action: humanActions[action], Actor: opts.actor, Plan: opts.plan, PR: opts.pr, Review: opts.review}
+		input := tracking.DecisionInput{Action: humanActions[action], Actor: opts.actor, Plan: opts.plan, PR: opts.pr, Review: opts.review, PRSource: opts.prSource}
 		return client.RecordHumanDecision(ctx, owner, task, opts.number, input)
 	}
 }

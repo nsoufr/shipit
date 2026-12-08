@@ -76,6 +76,8 @@ var remoteErrors = map[errorCode]error{
 	codeArtifactTooLarge:   ErrArtifactTooLarge,
 	codeArtifactContent:    tracking.ErrArtifactContent,
 	codeInternal:           ErrServer,
+	codePRBinding:          ErrPRBinding,
+	codePRProvider:         ErrPRProvider,
 }
 
 func localMetadataErrorAllowed(code errorCode, mutates bool) bool {
@@ -244,6 +246,12 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchProjectExecution(ctx, local, req)
 	}
 	switch req.Method {
+	case prReviewMethod:
+		var cfg Config
+		if len(configs) != 0 {
+			cfg = configs[0]
+		}
+		return dispatchPRReview(ctx, local, cfg, req)
 	case sessionStatus:
 		return track(ctx, req.Params, func(p taskScope) (tracking.NativeStatus, error) {
 			return local.GetNativeStatus(p.ProjectID, p.TaskID)
@@ -314,6 +322,10 @@ func resultOrError(result any, err error) (any, errorCode) {
 	switch {
 	case err == nil:
 		return result, ""
+	case errors.Is(err, ErrPRBinding):
+		return nil, codePRBinding
+	case errors.Is(err, ErrPRProvider):
+		return nil, codePRProvider
 	case errors.Is(err, tracking.ErrInvalid):
 		return nil, codeInvalidInput
 	case errors.Is(err, tracking.ErrNotFound):

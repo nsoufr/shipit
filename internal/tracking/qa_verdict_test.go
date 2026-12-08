@@ -89,6 +89,7 @@ func TestQAVerdictStoreFencesAndRetainsReceipts(t *testing.T) {
 			case "missing task":
 				require(t, f.db.Write([]store.Change{{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Delete: true}}, []store.NewEvent{{Namespace: "fixture"}}))
 				assertError(t, commit(verdict, intent, QADelivery{}), ErrNotFound)
+				assertError(t, f.local.CheckQAIntakeDelivery(verdict), ErrNotFound)
 			case "paused":
 				_, err := f.local.PauseProjectExecution(task.ProjectID, 1, "Human")
 				require(t, err)

@@ -21,17 +21,19 @@ const (
 
 // DecisionInput carries the exact subjects the caller presented for review.
 type DecisionInput struct {
-	Action DecisionAction `json:"action"`
-	Actor  string         `json:"actor"`
-	Plan   PlanVersion    `json:"plan,omitzero"`
-	PR     PRRevision     `json:"pr,omitzero"`
-	Review ReleaseReview  `json:"review,omitzero"`
+	Action   DecisionAction `json:"action"`
+	Actor    string         `json:"actor"`
+	Plan     PlanVersion    `json:"plan,omitzero"`
+	PR       PRRevision     `json:"pr,omitzero"`
+	Review   ReleaseReview  `json:"review,omitzero"`
+	PRSource string         `json:"pr_source,omitempty"`
 }
 
 // Valid reports whether the decision input fields are well formed.
 func (input DecisionInput) Valid() bool {
 	return input.Action.valid() && validText(input.Actor, "") && input.Plan.Valid() && input.PR.Valid() &&
-		(input.Review == (ReleaseReview{}) || input.Action == Release && input.Review.Valid())
+		(input.Review == (ReleaseReview{}) || input.Action == Release && input.Review.Valid()) &&
+		validDecisionPRSource(input.Action, input.Plan, input.PR, input.PRSource)
 }
 
 type HumanDecision struct {
@@ -49,6 +51,7 @@ type HumanDecision struct {
 	SplitChild              bool                   `json:"split_child,omitempty"`
 	Handoff                 *ImplementationHandoff `json:"handoff,omitempty"`
 	QABaseRecovery          *QABaseRecovery        `json:"qa_base_recovery,omitempty"`
+	PRSource                string                 `json:"pr_source,omitempty"`
 }
 
 // RecordHumanDecision is the only operation that releases or authorizes Build.
@@ -127,6 +130,14 @@ func (l *Local) recordDecision(owner project.ID, taskID TaskID, expectedRevision
 		PriorInvestigationRetry: task.LastInvestigationRetry,
 		SplitChild:              task.Split != (SplitOrigin{}),
 		QABaseRecovery:          recovery,
+		PRSource:                input.PRSource,
+	}
+	if input.PRSource != "" {
+		condition, err := l.selectPRIntakeSource(task, input.PRSource, recovery)
+		if err != nil {
+			return Task{}, HumanDecision{}, err
+		}
+		conditions = append(conditions, condition)
 	}
 	var handoffConditions []store.Condition
 	switch input.Action {
@@ -141,6 +152,9 @@ func (l *Local) recordDecision(owner project.ID, taskID TaskID, expectedRevision
 			return Task{}, HumanDecision{}, priorErr
 		}
 		decision.Handoff = prior.Handoff
+		if input.Action == RetryQA && decision.PRSource == "" {
+			decision.PRSource = prior.PRSource
+		}
 		if input.Action == Repair {
 			handoffConditions, err = l.currentHandoffGraph(task, decision.Handoff)
 		}
@@ -316,7 +330,8 @@ func decisionNamespace(owner project.ID, task TaskID) string {
 func (d HumanDecision) Valid() bool {
 	if !d.ProjectID.Valid() || !d.TaskID.Valid() || d.Version == 0 ||
 		d.ReviewedRevision < d.Version || d.ReviewedRevision == math.MaxUint64 ||
-		!d.Action.valid() || !validText(d.Actor, "") || !d.Plan.Valid() || !d.PR.Valid() || d.RecordedAt.IsZero() {
+		!d.Action.valid() || !validText(d.Actor, "") || !d.Plan.Valid() || !d.PR.Valid() || d.RecordedAt.IsZero() ||
+		!validDecisionPRSource(d.Action, d.Plan, d.PR, d.PRSource) {
 		return false
 	}
 	if (d.InvestigationFailure != "") != (d.Action == ReturnToShaping && d.Plan == (PlanVersion{})) ||
@@ -337,6 +352,10 @@ func (d HumanDecision) Valid() bool {
 			d.reachableFromCreation(splitOrigin, false, nil)
 	}
 	return d.reachableFromCreation(internalOrigin, false, nil) || d.reachableFromCreation(externalOrigin, false, nil)
+}
+
+func validDecisionPRSource(action DecisionAction, plan PlanVersion, pr PRRevision, source string) bool {
+	return source == "" || action == RetryQA && plan == (PlanVersion{}) && pr != (PRRevision{}) && project.ID(source).Valid()
 }
 
 var decisionDecodeOptions = jsonv2.JoinOptions(

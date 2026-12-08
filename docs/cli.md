@@ -472,3 +472,46 @@ commands accept `--project-id ID` or `--repo DIR` before the task ID.
 The native UI uses the controlling terminal. `--json` returns a structured
 status or exit receipt on stdout. If an opening loses its reply, check status
 before trying again. [Native execution and ownership](harness-execution.md#native-continuation)
+
+## Review an outside GitHub pull request
+
+Run `shipit pr-review https://github.com/OWNER/REPO/pull/NUMBER`. Use
+`--repo DIR` or `--project-id ID` before the URL to select a registered
+project explicitly. Without those options, Shipit uses the current Git
+worktree's project. Outside a worktree, exactly one registered project
+must match the URL and have a trusted `build_scm` binding. Intake
+deduplicates by stable PR within the selected registered project. The daemon
+verifies that binding and the exact open PR subject with its configured
+credential. Intake does not enable project execution.
+
+The JSON receipt identifies the task, its workflow state, its original
+intake snapshot if available, and the current provider observation. A
+subject mismatch leaves the task and its QA evidence intact. For an
+existing task, intake keeps its origin, report, plan and decisions. New
+intake tasks are queued directly for QA.
+
+Source snapshots preserve the PR description and author identity when
+available. Intake records up to four distinct same-repository issue
+references from explicit closing directives such as `Fixes #12`,
+`Closes owner/repo#12` or `Resolves https://github.com/OWNER/REPO/issues/12`.
+This discovery covers the bounded PR description and does not enumerate all
+provider relationships, comments, or discussion. Stored text is limited to
+256 UTF-8 bytes per title, 2048 for the PR description and 768 per issue
+description. Missing, inaccessible, withheld and truncated evidence stays
+visible in the receipt. A PR and its issue reads have independent provider
+timing. Requirements and possible TAD instructions in that text are
+source evidence for QA.
+
+If intake recorded updated context for a failed external QA attempt at
+the same head, use `task decision retry-qa` with the current task revision,
+PR identity and head, and `--pr-source ID` from the new observation. This
+pins that source to the new decision and keeps the original report and prior
+snapshots. A later intake alone never selects a replacement for an active
+attempt.
+
+A same-head context update after a local PASS keeps the task in Ship
+and retains the earlier verdict. Shipit holds any publication from that
+verdict which has yet to dispatch. Already-dispatched operations keep
+their receipts and continue read-only reconciliation. This RetryQA
+option applies to the existing QA recovery workflow and does not reopen
+a task in Ship.

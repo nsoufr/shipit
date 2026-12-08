@@ -1,9 +1,11 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -96,4 +98,37 @@ func TestRecordViewCopiesAndValidatesInputs(t *testing.T) {
 	wantError(t, err, ErrConflict)
 	viewValue[0] = 'y'
 	requireRecord(t, db, "fixture", "a", "one")
+}
+
+func TestWriteFromViewUsesTheWriterSnapshotAndRollsBack(t *testing.T) {
+	db := openStore(t, filepath.Join(t.TempDir(), "writer-view.db"))
+	const ns = "intake"
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			err := db.WriteFromView(func(view RecordView) ([]Change, []NewEvent, error) {
+				data, err := view.Get(ns, "pull")
+				if err != nil || data != nil {
+					return nil, nil, err
+				}
+				return []Change{{Namespace: ns, Key: "pull", Value: []byte("one task")}},
+					[]NewEvent{{Namespace: ns, Data: []byte("created")}}, nil
+			})
+			must(t, err)
+		})
+	}
+	wg.Wait()
+	requireRecord(t, db, ns, "pull", "one task")
+	custom := errors.New("rejected")
+	wantError(t, db.WriteFromView(func(RecordView) ([]Change, []NewEvent, error) {
+		return nil, nil, custom
+	}), custom)
+	wantError(t, db.WriteFromView(func(RecordView) ([]Change, []NewEvent, error) {
+		return []Change{{Namespace: ns, Key: "pull", Delete: true}}, nil, nil
+	}), ErrInvalid)
+	wantError(t, db.WriteFromView(func(RecordView) ([]Change, []NewEvent, error) {
+		return []Change{{Namespace: ns, Key: "pull", Delete: true}, {}}, []NewEvent{{Namespace: ns}}, nil
+	}), ErrInvalid)
+	requireRecord(t, db, ns, "pull", "one task")
+	requireEvents(t, db, 0, 10, Event{1, ns, []byte("created")})
 }

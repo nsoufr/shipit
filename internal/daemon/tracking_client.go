@@ -97,7 +97,11 @@ func callTracking[P, R any](ctx context.Context, c Client, method string, params
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
+	timeout := ioTimeout
+	if method == prReviewMethod {
+		timeout = prReviewTimeout
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 	return exchangeTracking(ctx, conn, frame, method, validResult, mutates)
 }
 

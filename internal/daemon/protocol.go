@@ -201,6 +201,9 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		serveArtifact(ctx, conn, reader, resources.local, cfg.DataDir, r)
 		return
 	default:
+		if r.Method == prReviewMethod {
+			_ = conn.SetWriteDeadline(time.Now().Add(prReviewTimeout))
+		}
 		reply.Result, reply.Error = dispatchTracking(ctx, resources.local, r, cfg)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return

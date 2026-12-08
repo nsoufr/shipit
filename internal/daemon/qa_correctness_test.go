@@ -598,7 +598,7 @@ func TestQACorrectnessPinsVerifiedBaselineArtifact(t *testing.T) {
 }
 
 func TestQACorrectnessCollectionFaults(t *testing.T) {
-	for _, scenario := range []string{"baseline lost", "read failure", "canceled", "known credential", "output write failure", "lost stdout"} {
+	for _, scenario := range []string{"baseline lost", "read failure", "corrupt PR source", "canceled", "known credential", "output write failure", "lost stdout"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, w, baseline := correctnessFixture(t, correctnessFixtureReport)
 			report := fixtureCorrectnessReport(f.head, f.commit, baseline.RunID)
@@ -629,6 +629,8 @@ func TestQACorrectnessCollectionFaults(t *testing.T) {
 				offer.spec.BaselineReport.ID = tracking.ArtifactID(strings.Repeat("b", 32))
 			case "read failure":
 				qaDamage(t, w, "tracking.tasks."+string(f.owner), string(run.TaskID), nil)
+			case "corrupt PR source":
+				qaDamage(t, w, "pr.intake."+string(f.owner), "1", []byte("{}"))
 			case "canceled":
 				cancel()
 			case "known credential":
@@ -649,7 +651,7 @@ func TestQACorrectnessCollectionFaults(t *testing.T) {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("canceled completion was published: %+v, %v", result, err)
 				}
-			case "output write failure":
+			case "output write failure", "corrupt PR source":
 				if !errors.Is(err, store.ErrCorrupt) {
 					t.Fatalf("conflicting report was overwritten: %v", err)
 				}

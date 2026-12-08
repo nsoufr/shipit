@@ -264,7 +264,12 @@ func (w qaBaselineWorker) collectCorrectness(ctx context.Context, run tracking.R
 	if err != nil {
 		return tracking.QABaselineResult{}, err
 	}
-	if task.ExternalReview && strings.TrimSpace(task.OriginalReport) == "" {
+	source, sourceGaps, err := local.ExternalReviewSource(task, spec.Subject)
+	if err != nil {
+		return tracking.QABaselineResult{}, err
+	}
+	evidence.Gaps = append(evidence.Gaps, sourceGaps...)
+	if task.ExternalReview && source == nil && strings.TrimSpace(task.OriginalReport) == "" {
 		evidence.Gaps = append(evidence.Gaps, "Applicable external requirements were not supplied on the tracked review.")
 	}
 	after, err := observeQASubject(ctx, upstream.publisher, spec.Subject.Pull)
