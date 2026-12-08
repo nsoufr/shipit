@@ -347,6 +347,8 @@ func resultOrError(result any, err error) (any, errorCode) {
 	switch {
 	case err == nil:
 		return result, ""
+	case errors.Is(err, ErrInvalidRequest):
+		return nil, codeInvalidRequest
 	case errors.Is(err, ErrProbeRoute):
 		return nil, codeProbeRoute
 	case errors.Is(err, ErrProbeSource):

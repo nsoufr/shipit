@@ -36,9 +36,24 @@ Todoist subtasks share their parent's placement. The adapter observes a subtask 
 
 ## Activate a project
 
-Initialize the local repository before preparing the mapping. In Todoist, identify the target project and its six active sections named Backlog, Shaping, Build, QA, Ship and TAD. Use the project URL or the API v1 project listing to identify the project ID. Use the API v1 sections listing with that project ID to look up the six section IDs. Treat IDs as literal strings. [Todoist API v1](https://developer.todoist.com/api/v1/)
+Initialize the local repository before preparing the mapping. Local tracking is the default. In Todoist, identify the target project and its six active sections named Backlog, Shaping, Build, QA, Ship and TAD. Use the project URL or the API v1 project listing to identify the project ID. Use the API v1 sections listing with that project ID to look up the six section IDs. Treat IDs as literal strings. [Todoist API v1](https://developer.todoist.com/api/v1/)
 
-Place the Todoist token in a regular file named `todoist.token` beside Shipit's `config.json`. The file must belong to the daemon user and have mode `0600`. Enter the token using a local editor. The daemon reads the file directly. Its socket, configuration and command line carry only project and section IDs. This setup uses a Todoist API token supplied by the user. It does not access ChatGPT connector credentials.
+Start the Shipit daemon and authorize your account in Todoist. Use the returned status to confirm the account and grant.
+
+```sh
+shipit todoist login
+shipit todoist status
+```
+
+Login opens the consent page and prints its URL to stderr. Use `shipit todoist login --no-browser` if your browser runs on another machine. From the computer running the browser, set up `ssh -L 48732:127.0.0.1:48732 HOST` and run the login on that remote host using the same Shipit daemon. Leave the terminal running while you open the printed URL. The URL is valid only for the current login. Cancel the command to abandon the flow. The daemon listens on IPv4 loopback on port 48732 during authorization.
+
+Shipit registers its own public Todoist OAuth client using the provider's documented localhost exception. It uses an exact callback, independent state and S256 PKCE. Shipit records the account and scopes Todoist grants. A Read-only grant is visible in status. Choose Full access to enable synchronization. The automated tests use a synthetic provider for registration and consent. [Todoist OAuth documentation](https://developer.todoist.com/api/v1/#oauth)
+
+The daemon owns `todoist-oauth.json` in its Shipit data directory and atomically replaces the mode-0600 file when credentials change. Shipit renews expiring access tokens and preserves the account and actual scope across renewal. If a rotation response is lost or incomplete, use `shipit todoist login` to reconnect. Connection status checks the account with Todoist and reports when it cannot verify access. A canceled or failed login preserves existing credentials. To switch accounts, first disconnect explicitly. Shipit retains existing project account bindings and journal records.
+
+Use `shipit todoist disconnect` to clear local authorization. To revoke the application at Todoist, use Todoist's integration settings. Local tracking remains usable offline. Logging in or disconnecting leaves project bindings and execution controls intact.
+
+For explicit personal-token compatibility, place the token in an owned mode-0600 regular file named `todoist.token` beside Shipit's `config.json`, then run `shipit todoist use-personal-token`. Shipit never selects this file automatically after OAuth fails. OAuth and personal tokens stay out of command arguments, CLI JSON, tracking events and provider diagnostics.
 
 ```sh
 shipit project todoist bind --repo . --remote-project PROJECT_ID \
@@ -49,7 +64,7 @@ shipit project settings --repo .
 shipit --json project todoist status --repo .
 ```
 
-Binding queues verification on the daemon. Setup becomes confirmed after it identifies the authenticated account, opens the specified project and verifies the six section IDs. Read access does not prove permission for a particular mutation. The project settings show the configured default, the selected transport and the currently effective transport. The explicit binding overrides the file default after verification. A project configured as Todoist solely in the file requires a binding before it can use that transport. Unbinding with the generation from status returns selection to the configured default. It retains local history, previous bindings and operation receipts. The setup commands leave execution pause, role routing and workflow decisions alone.
+The bind command queues project verification on the daemon. Setup becomes confirmed after it identifies the authenticated account, opens the specified project and verifies the six section IDs. Read access does not prove permission for a particular mutation. The project settings show the configured default, the selected transport and the currently effective transport. The explicit binding overrides the file default after verification. A project configured as Todoist solely in the file requires a binding before it can use that transport. Unbinding with the generation from status returns selection to the configured default. It retains local history, previous bindings and operation receipts. The setup commands leave execution pause, role routing and workflow decisions alone.
 
 ## Reconciliation and recovery
 

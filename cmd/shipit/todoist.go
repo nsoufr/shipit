@@ -14,7 +14,7 @@ import (
 )
 
 var todoistUsage = map[string]string{
-	"bind":       scopeHelp + " --remote-project ID --section PHASE=ID ...",
+	"bind":       scopeHelp + " --remote-project ID --section PHASE=ID ...\nConnect first with shipit todoist login.",
 	"status":     scopeHelp,
 	"sync":       scopeHelp,
 	"retry":      scopeHelp,

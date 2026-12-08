@@ -30,6 +30,9 @@ case "$mode" in
     smoke-released-build)
         pattern='^TestReleasedBuildCLISmoke$'
         ;;
+    smoke-todoist-auth)
+        pattern='^TestTodoistOAuthCLISmoke$'
+        ;;
     smoke-overview-interactions)
         pattern='^TestOverview(Interaction|NativeAndRelease)CLISmoke$'
         ;;

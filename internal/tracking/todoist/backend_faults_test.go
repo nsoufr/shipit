@@ -45,7 +45,7 @@ func TestTodoistBackendCorruptConnectionIsNotUsable(t *testing.T) {
 func TestTodoistBackendInvalidRecordsAndExpiredAuthority(t *testing.T) {
 	t.Run("cancel and store failure", func(t *testing.T) {
 		b, row, raw := backendFixture(t)
-		b.client = func(string) (*Client, error) { return nil, ErrCredential }
+		b.client = func(context.Context, string) (*Client, error) { return nil, ErrCredential }
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		if err := b.advance(ctx, row, raw); !errors.Is(err, context.Canceled) {
@@ -404,7 +404,7 @@ func TestTodoistAccountProofExpiryAndReplacement(t *testing.T) {
 	now := b.now()
 	b.now = func() time.Time { return now }
 	var candidate *Client = first
-	b.client = func(string) (*Client, error) { return candidate, nil }
+	b.client = func(context.Context, string) (*Client, error) { return candidate, nil }
 	client, account, err := b.authorizedClient(t.Context(), "fixture")
 	checkBackend(t, err)
 	if client != first || account != "first-account" {
@@ -436,11 +436,11 @@ func TestTodoistAccountProofExpiryAndReplacement(t *testing.T) {
 	if secondReads.Load() != 3 {
 		t.Fatal("rejected authentication did not discard proof")
 	}
-	b.client = func(string) (*Client, error) { return nil, ErrCredential }
+	b.client = func(context.Context, string) (*Client, error) { return nil, ErrCredential }
 	if _, _, err = b.authorizedClient(t.Context(), "fixture"); !errors.Is(err, ErrCredential) {
 		t.Fatal(err)
 	}
-	b.client = func(string) (*Client, error) { return candidate, nil }
+	b.client = func(context.Context, string) (*Client, error) { return candidate, nil }
 	_, _, err = b.authorizedClient(t.Context(), "fixture")
 	checkBackend(t, err)
 	if secondReads.Load() != 4 {
@@ -1592,7 +1592,7 @@ func TestTodoistOutboundRangeAndStorageFailures(t *testing.T) {
 func TestTodoistAccountAndMalformedObservationBoundaries(t *testing.T) {
 	b, row, raw := backendFixture(t)
 	emptyAccount := backendProvider(t, func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, `{"user":{}}`) })
-	if _, err := emptyAccount.account(t.Context()); !errors.Is(err, ErrProtocol) {
+	if _, err := emptyAccount.Account(t.Context()); !errors.Is(err, ErrProtocol) {
 		t.Fatal(err)
 	}
 	badSections := row.Setup
@@ -1830,7 +1830,7 @@ func TestTodoistTerminalAccessFaultsDoNotAlterState(t *testing.T) {
 		if err := b.Resolve(row.Project, issues[0].ID, issues[0].Version, "project-local"); err == nil {
 			t.Fatal("bad clock accepted stale issue decision")
 		}
-		b.client = func(string) (*Client, error) { return nil, ErrCredential }
+		b.client = func(context.Context, string) (*Client, error) { return nil, ErrCredential }
 		if _, err := b.Sweep(t.Context(), ""); err == nil {
 			t.Fatal("bad clock did not report durable sync failure")
 		}

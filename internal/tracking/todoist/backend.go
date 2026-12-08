@@ -82,12 +82,12 @@ type connection struct {
 type Backend struct {
 	db     *store.Store
 	local  *tracking.Local
-	client func(string) (*Client, error)
+	client func(context.Context, string) (*Client, error)
 	proofs map[string]accountProof
 	now    func() time.Time
 }
 
-func NewBackend(db *store.Store, local *tracking.Local, client func(string) (*Client, error), now func() time.Time) *Backend {
+func NewBackend(db *store.Store, local *tracking.Local, client func(context.Context, string) (*Client, error), now func() time.Time) *Backend {
 	return &Backend{db: db, local: local, client: client, proofs: make(map[string]accountProof), now: now}
 }
 
@@ -427,17 +427,17 @@ type accountProof struct {
 // Only the worker uses this cache. Reopen the protected credential before
 // trusting a proof and use the same proved client throughout each cycle.
 func (b *Backend) authorizedClient(ctx context.Context, origin string) (*Client, ResourceID, error) {
-	c, err := b.client(origin)
+	c, err := b.client(ctx, origin)
 	if err != nil {
 		delete(b.proofs, origin)
 		return nil, "", err
 	}
 	proof, ok := b.proofs[origin]
 	now := b.now().UTC()
-	if ok && proof.Client.origin == c.origin && proof.Client.authKey == c.authKey && !now.Before(proof.At) && now.Before(proof.At.Add(accountProofTTL)) {
+	if ok && proof.Client.origin == c.origin && proof.Client.authKey == c.authKey && proof.Client.lease == c.lease && !now.Before(proof.At) && now.Before(proof.At.Add(accountProofTTL)) {
 		return proof.Client, proof.Account, nil
 	}
-	account, err := c.account(ctx)
+	account, err := c.Account(ctx)
 	if err != nil {
 		delete(b.proofs, origin)
 		return nil, "", err

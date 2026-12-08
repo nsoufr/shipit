@@ -102,6 +102,8 @@ func callTracking[P, R any](ctx context.Context, c Client, method string, params
 		timeout = prReviewTimeout
 	} else if method == prMergeMethod {
 		timeout = prMergeTimeout
+	} else if isTodoistAuthMethod(method) {
+		timeout = todoistAuthRPCBudget
 	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	return exchangeTracking(ctx, conn, frame, method, validResult, mutates)

@@ -10,8 +10,8 @@ override CLI_TEST_OVERLAY := $(value CLI_TEST_OVERLAY)
 override CLI_TEST_COUNT := $(value CLI_TEST_COUNT)
 export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
-smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-investigation smoke-shaping-handoff smoke-scm-observation smoke-scm-publication smoke-released-build smoke-qa-baseline smoke-qa-correctness smoke-qa-specialized smoke-deployment-probe smoke-deployment-observation smoke-tad smoke-tad-execution smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions
-isolated := test test-race coverage smoke smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions validate test-cli test-cli-race
+smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-investigation smoke-shaping-handoff smoke-scm-observation smoke-scm-publication smoke-released-build smoke-qa-baseline smoke-qa-correctness smoke-qa-specialized smoke-deployment-probe smoke-deployment-observation smoke-tad smoke-tad-execution smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions smoke-todoist-auth
+isolated := test test-race coverage smoke smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions smoke-todoist-auth validate test-cli test-cli-race
 checks := build $(filter-out $(isolated),$(smokes)) security lint clean
 .PHONY: dev shell $(checks) $(isolated)
 .NOTPARALLEL:
@@ -275,8 +275,8 @@ check-cli-test-count:
 	@bash .devcontainer/cli-tests.sh check-count
 
 test-cli test-cli-race: check-cli-test-count dev-image
-smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions: dev-image
-smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions test-cli test-cli-race:
+smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions smoke-todoist-auth: dev-image
+smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions smoke-todoist-auth test-cli test-cli-race:
 	$(cli-tests)
 
 smoke:

@@ -30,7 +30,8 @@ func (c *Client) readSync(ctx context.Context, token, types string, target any) 
 	return nil
 }
 
-func (c *Client) account(ctx context.Context) (ResourceID, error) {
+// Account proves the provider identity associated with this client.
+func (c *Client) Account(ctx context.Context) (ResourceID, error) {
 	var result struct {
 		User struct {
 			ID ResourceID `json:"id"`
@@ -41,6 +42,9 @@ func (c *Client) account(ctx context.Context) (ResourceID, error) {
 	}
 	if !result.User.ID.valid() {
 		return "", ErrProtocol
+	}
+	if c.expectedAccount != "" && result.User.ID != c.expectedAccount {
+		return "", errAccount
 	}
 	return result.User.ID, nil
 }

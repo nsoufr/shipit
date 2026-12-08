@@ -45,7 +45,7 @@ func (p problem) Error() string {
 
 var (
 	argumentError = problem{"invalid_arguments", "Invalid arguments. Run shipit help or use --help on the command.", 2}
-	backendError  = problem{"unsupported_backend", "Todoist tracking requires a verified binding. Initialize the local project and run shipit project todoist bind.", 1}
+	backendError  = problem{"unsupported_backend", "Todoist tracking requires a verified binding. Initialize the local project, run shipit todoist login, then shipit project todoist bind.", 1}
 	outputError   = problem{"output_error", "Unable to write the command result. Check current state before retrying a write.", 1}
 )
 
@@ -204,6 +204,8 @@ func humanResult(value any) string {
 		return fmt.Sprintf("Daemon %s (protocol %d)\n", result.Status, result.Version)
 	case service.Result:
 		return fmt.Sprintf("User service %s is %s\n", result.Unit, result.Status)
+	case daemon.TodoistAuthStatus:
+		return formatTodoistAuth(result)
 	case todoist.SyncStatus:
 		return formatTodoist(result)
 	case todoist.IssuePage:

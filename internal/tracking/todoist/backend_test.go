@@ -530,7 +530,7 @@ func TestTodoistBackendSetupVisibilityAndSweepFences(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	b.client = func(string) (*Client, error) { return client, nil }
+	b.client = func(context.Context, string) (*Client, error) { return client, nil }
 	for _, test := range []struct {
 		mode    int32
 		problem string
@@ -564,7 +564,7 @@ func TestTodoistBackendSetupVisibilityAndSweepFences(t *testing.T) {
 	mode.Store(3)
 	rotated, err := NewClient("rotated-synthetic-token", client.origin.String())
 	checkBackend(t, err)
-	b.client = func(string) (*Client, error) { return rotated, nil }
+	b.client = func(context.Context, string) (*Client, error) { return rotated, nil }
 	checkBackend(t, b.advance(t.Context(), row, raw))
 	status, err := b.Status(row.Project, "todoist")
 	checkBackend(t, err)
@@ -588,7 +588,7 @@ func TestTodoistBackendSetupVisibilityAndSweepFences(t *testing.T) {
 		checkBackend(t, err)
 		checkBackend(t, b.Bind(id, row.Setup))
 	}
-	b.client = func(string) (*Client, error) { return nil, ErrCredential }
+	b.client = func(context.Context, string) (*Client, error) { return nil, ErrCredential }
 	cursor, err := b.Sweep(t.Context(), "")
 	checkBackend(t, err)
 	if cursor == "" {

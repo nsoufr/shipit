@@ -41,6 +41,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, host serviceHost) int {
 	var opts globalOptions
 	value, err := command(ctx, &opts, args, host)
+	if login, ok := value.(todoistLogin); ok {
+		value, err = login.run(ctx, stderr)
+	}
 	if session, ok := value.(overviewSession); ok {
 		err = session.run(ctx, stdout)
 		if err == nil {
@@ -122,6 +125,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return metricsCommand(ctx, *opts, rest)
 	case "report":
 		return reportCommand(ctx, *opts, rest)
+	case "todoist":
+		return todoistAuthCommand(ctx, *opts, host.platform, rest)
 	case "tad":
 		return tadCommand(ctx, *opts, rest)
 	case "merge":

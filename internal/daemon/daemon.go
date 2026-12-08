@@ -113,6 +113,9 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		cancel()
 		stop()
 		requests.Wait()
+		if resources.todoistAuth != nil {
+			resources.todoistAuth.workers.Wait()
+		}
 	}()
 	tad := tadWorker{local: resources.local, configFile: cfg.ConfigFile, startup: time.Now().UTC()}
 	var worker investigator
@@ -143,9 +146,9 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			return fmt.Errorf("reconcile daemon QA baseline: %w", err)
 		}
 	}
-	resources.todoist = todoist.NewBackend(db, resources.local, func(origin string) (*todoist.Client, error) {
-		return todoistClient(cfg.ConfigFile, origin)
-	}, time.Now)
+	resources.todoistAuth = newTodoistAuth(ctx, cfg, os.Getenv("SHIPIT_TODOIST_OAUTH_FIXTURE"))
+
+	resources.todoist = todoist.NewBackend(db, resources.local, resources.todoistAuth.trackingClient, time.Now)
 	probes := &probeWorker{cfg: cfg, resources: resources, ctx: ctx, requests: &requests, active: make(map[tracking.RunID]context.CancelFunc)}
 	if err := resources.local.RecoverProbes(ctx, probes.cleanup); err != nil {
 		if ctx.Err() != nil {

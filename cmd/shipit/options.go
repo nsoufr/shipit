@@ -21,6 +21,7 @@ Commands
   health       Check daemon readiness
   service      Install, start, stop or inspect the user service
   project      Manage local projects and execution control
+  todoist      Authorize Todoist account access
   task         Manage local tasks, evidence and workflow
   pr-review    Verify and intake an open GitHub pull for QA
   merge        Request a normal GitHub pull merge

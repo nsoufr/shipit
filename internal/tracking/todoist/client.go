@@ -60,10 +60,14 @@ func (e *HTTPError) Error() string { return fmt.Sprintf("Todoist HTTP status %d"
 
 // Client is safe for concurrent requests and never follows redirects.
 type Client struct {
-	origin    url.URL
-	http      http.Client
-	authorize func(*http.Request)
-	authKey   [sha256.Size]byte
+	origin          url.URL
+	http            http.Client
+	authorize       func(*http.Request)
+	authKey         [sha256.Size]byte
+	lease           context.Context
+	expectedAccount ResourceID
+	expires         time.Time
+	now             func() time.Time
 }
 
 // NewClient uses Todoist's API origin when origin is empty. An explicit origin
@@ -94,7 +98,26 @@ func NewClient(token, origin string) (*Client, error) {
 	}, nil
 }
 
+// Fenced limits a verified credential to its daemon-owned authorization lease.
+func (c *Client) Fenced(lease context.Context, account ResourceID, expires time.Time, now func() time.Time) *Client {
+	copy := *c
+	copy.lease, copy.expectedAccount, copy.expires, copy.now = lease, account, expires, now
+	return &copy
+}
+
 func (c *Client) request(ctx context.Context, method, endpoint string, id ResourceID, query url.Values, body string) ([]byte, error) {
+	if c.lease != nil {
+		if c.lease.Err() != nil || !c.expires.IsZero() && !c.now().Before(c.expires) {
+			return nil, ErrCredential
+		}
+		current, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(c.lease, cancel)
+		defer func() {
+			stop()
+			cancel()
+		}()
+		ctx = current
+	}
 	u := c.origin
 	u.Path = apiPath + endpoint
 	if id != "" {

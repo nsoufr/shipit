@@ -197,6 +197,19 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		reply.Result, reply.Error = probes.dispatch(ctx, r)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return
+	case isTodoistAuthMethod(r.Method) && resources.todoistAuth != nil:
+		_ = conn.SetDeadline(time.Now().Add(todoistAuthRPCBudget))
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			// The client sends a single request. A closed socket cancels
+			// in-progress registration or account verification.
+			_, _ = reader.ReadByte()
+			cancel()
+		}()
+		reply.Result, reply.Error = dispatchTodoistAuth(ctx, resources.todoistAuth, r)
+		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
+		return
 	case isTodoistMethod(r.Method) && resources.todoist != nil:
 		reply.Result, reply.Error = dispatchTodoist(ctx, resources.todoist, cfg, r)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))

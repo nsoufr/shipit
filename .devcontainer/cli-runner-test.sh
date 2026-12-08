@@ -187,7 +187,8 @@ expected=$(printf '%s\n' 'build' \
     'checks --no-print-directory smoke-metrics' \
     'checks --no-print-directory smoke-daily-reports' \
     'checks --no-print-directory smoke-overview' \
-    'compile smoke-overview-interactions <>' 'run smoke-overview-interactions <^TestOverview(Interaction|NativeAndRelease)CLISmoke$> <1>')
+    'compile smoke-overview-interactions <>' 'run smoke-overview-interactions <^TestOverview(Interaction|NativeAndRelease)CLISmoke$> <1>' \
+    'compile smoke-todoist-auth <>' 'run smoke-todoist-auth <^TestTodoistOAuthCLISmoke$> <1>')
 check 'recursive smoke ignores focused inputs' 0 "$expected" \
     make smoke "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
 
