@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/store"
 )
 
@@ -159,24 +161,18 @@ func TestOverviewMonitoringOutcomeIsIndependentOfNextWindow(t *testing.T) {
 	active, err := f.inspect()
 	require(t, err)
 	a = active.Attempts[0]
-	for _, tc := range []struct {
-		out    TADOutcome
-		status Status
-	}{
-		{TADPassed, StatusComplete}, {TADUncertain, StatusBlocked}, {TADPartial, StatusFailed},
-	} {
-		a.Outcome = tc.out
-		damageDeliveryFixture(t, f.db, tadAttempts(owner), string(a.RunID), tadRaw(t, a))
-		status, _, err := overviewWindow(f.db, *active.Schedule, 0, active.Schedule.Jobs[0])
-		require(t, err)
-		assertEqual(t, status, tc.status)
-	}
+	// An uncertain launch remains distinct from a confirmed observation.
+	a.Outcome = TADUncertain
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(a.RunID), tadRaw(t, a))
+	status, _, err := overviewWindow(f.db, *active.Schedule, *active.Plan, 0, active.Schedule.Jobs[0])
+	require(t, err)
+	assertEqual(t, status, StatusBlocked)
 	a.IntentAt = a.IntentAt.Add(time.Second)
 	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(a.RunID), tadRaw(t, a))
 	_, err = f.local.Overview(t.Context(), OverviewRequest{ProjectID: owner, Phase: PhaseTAD})
 	assertError(t, err, store.ErrCorrupt)
 
-	skipped, _, err := overviewWindow(f.db, TADSchedule{}, 0, TADJob{State: TADSkipped})
+	skipped, _, err := overviewWindow(f.db, TADSchedule{}, TADPlan{}, 0, TADJob{State: TADSkipped})
 	require(t, err)
 	assertEqual(t, skipped, StatusComplete)
 }
@@ -261,4 +257,192 @@ func TestOverviewMonitoringExcludesSupersededAndRejectsBrokenProvenance(t *testi
 	report, err := f.local.Overview(t.Context(), q)
 	require(t, err)
 	assertEqual(t, len(report.Cards), 0)
+}
+
+func TestOverviewConfirmedDeliveryKeepsCanonicalPositions(t *testing.T) {
+	f := newDeliveryFixture(t)
+	child, pull := f.task(t, 17)
+	owner := child.ProjectID
+	parent := createTask(t, f.local, owner)
+	require(t, f.local.AttachTask(owner, child.ID, parent.ID))
+	f.accept(t, fixtureDeliveryScript, nil)
+	run := f.launch(t, child, pull)
+	result := f.result()
+	require(t, f.local.FinishDelivery(run, true, "", &result))
+	placements := make(map[TaskID]OverviewCard)
+	for _, phase := range []Phase{PhaseBacklog, PhaseShaping, PhaseBuild, PhaseQA, PhaseShip} {
+		s, err := f.local.Overview(t.Context(), OverviewRequest{ProjectID: owner, Phase: phase})
+		require(t, err)
+		for _, card := range s.Cards {
+			assertEqual(t, phase, PhaseShip)
+			assertEqual(t, placements[card.TaskID], OverviewCard{})
+			placements[card.TaskID] = card
+			assertEqual(t, card.Status, StatusComplete)
+		}
+	}
+	assertEqual(t, len(placements), 2)
+	assertEqual(t, placements[child.ID].Summary, "Delivered · external PR")
+	assertEqual(t, placements[parent.ID].Summary, "Delivered · aggregate")
+	leaf, err := f.local.GetTask(owner, child.ID)
+	require(t, err)
+	assertEqual(t, leaf.Phase, PhaseQA)
+	assertEqual(t, leaf.Status, StatusQueued)
+	assertEqual(t, leaf.Delivery.Aggregate, false)
+	aggregate, err := f.local.GetTask(owner, parent.ID)
+	require(t, err)
+	assertEqual(t, aggregate.Phase, PhaseBacklog)
+	assertEqual(t, aggregate.Status, StatusQueued)
+	assertEqual(t, aggregate.Delivery.Aggregate, true)
+
+	// No plan has been published, so a version-zero schedule with no head is valid.
+	require(t, f.local.ReconcileTAD(t.Context(), time.Time{}, config.Config{}))
+	view, err := f.local.InspectTAD(owner, child.ID, "")
+	require(t, err)
+	assertEqual(t, view.Schedule.PlanVersion, uint64(0))
+	s, err := f.local.Overview(t.Context(), OverviewRequest{ProjectID: owner, Phase: PhaseTAD})
+	require(t, err)
+	assertEqual(t, len(s.Cards), 1)
+	assertEqual(t, s.Cards[0].TaskID, child.ID)
+	assertEqual(t, s.Cards[0].Attention, true)
+}
+
+func TestOverviewMonitoringReportsExistingExecutionGap(t *testing.T) {
+	f := newTADFixture(t)
+	for _, window := range []int{1, 2} {
+		_, err := f.decide(window, TADDecisionInput{Action: TADRun, Actor: "Fixture reviewer", Revision: f.schedule.Jobs[window-1].Revision})
+		require(t, err)
+	}
+	view, err := f.inspect()
+	require(t, err)
+	q := OverviewRequest{ProjectID: f.task.ProjectID, Phase: PhaseTAD}
+	s, err := f.local.Overview(t.Context(), q)
+	require(t, err)
+	assertEqual(t, len(s.Cards), 1)
+	card := s.Cards[0]
+	assertEqual(t, card.Status, StatusBlocked)
+	assertEqual(t, card.Attention, true)
+	if view.ExecutionGap == "" || !strings.Contains(card.Summary, view.ExecutionGap) || !strings.Contains(card.Summary, "next intent") {
+		t.Fatalf("monitoring card omitted execution gap or intent: %+v", card)
+	}
+	after, err := f.inspect()
+	require(t, err)
+	assertEqual(t, after.Schedule.Jobs[0], view.Schedule.Jobs[0])
+	assertEqual(t, after.Schedule.Jobs[1], view.Schedule.Jobs[1])
+
+	key := buildIndexKey(q.ProjectID, f.task.ID)
+	damageDeliveryFixture(t, f.db, tadPlanHeads, key, nil)
+	s, err = f.local.Overview(t.Context(), q)
+	assertError(t, err, store.ErrCorrupt)
+	assertEqual(t, s, OverviewSnapshot{})
+
+	damageDeliveryFixture(t, f.db, tadPlanHeads, key, tadRaw(t, f.plan.Version))
+	f.input.Instructions = "Use the updated dashboard monitoring instructions"
+	newPlan, err := f.publish()
+	require(t, err)
+	assertEqual(t, newPlan.Version, f.plan.Version+1)
+	damageDeliveryFixture(t, f.db, tadActive, key, []byte(f.schedule.ID))
+	s, err = f.local.Overview(t.Context(), q)
+	require(t, err)
+	assertEqual(t, len(s.Cards), 0)
+}
+
+func TestOverviewMonitoringRequiresObservedPass(t *testing.T) {
+	f := newTADFixture(t)
+	schedule, route := readyTADFixture(t, f)
+	owner, id := f.task.ProjectID, f.task.ID
+	ledger := f.local.Reservations(reservationSettings(t, ""))
+	q := OverviewRequest{ProjectID: owner, Phase: PhaseTAD}
+
+	first, err := ledger.BeginTAD(owner, id, schedule.ID, 1, route)
+	require(t, err)
+	require(t, f.local.FinishTAD(owner, first.RunID, "Cancelled before launch.", nil))
+	first, err = readTADAttempt(f.db, owner, first.RunID)
+	require(t, err)
+	assertEqual(t, first.Outcome, TADInconclusive)
+	tampered := first
+	tampered.Outcome = TADPassed
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(first.RunID), tadRaw(t, tampered))
+	_, err = f.local.Overview(t.Context(), q)
+	assertError(t, err, store.ErrCorrupt)
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(first.RunID), tadRaw(t, first))
+
+	finish := func(window int, value string) TADAttempt {
+		t.Helper()
+		second, err := ledger.BeginTAD(owner, id, schedule.ID, window, route)
+		require(t, err)
+		bundle := tadRunResources(t, f, schedule, second, schedule.Subject.MergedRevision)
+		run, grant, err := f.local.RecordHarnessLaunch(owner, second.RunID, 1, bundle.Revision, "codex", nil)
+		require(t, err)
+		stdout, err := f.artifacts.CreateArtifact(owner, id, ArtifactDraft{Title: "Harness stdout",
+			Provenance: Provenance{Source: SourceHarness, Author: run.HarnessAdapter, Reference: string(run.ID)}},
+			strings.NewReader("Synthetic tool observation: "+value))
+		require(t, err)
+		exit := 0
+		_, err = f.local.FinishHarnessExecution(grant, HarnessCompletion{Outcome: HarnessSucceeded, ExitCode: &exit,
+			Result: &harness.Result{Status: harness.ResultSuccess}, Observations: []harness.EventKind{harness.EventResult},
+			Stdout: HarnessOutput{Artifact: &stdout}, Stderr: HarnessOutput{Unavailable: true}})
+		require(t, err)
+		require(t, f.local.FinishTAD(owner, second.RunID, "", []TADObservation{{Check: fixtureTADCheck.ID, ToolID: "synthetic",
+			Reading: &TADReading{Deployment: schedule.DeploymentID, Revision: schedule.Subject.MergedRevision,
+				Environment: f.input.Environment, Service: fixtureTADCheck.Service, Value: value}}}))
+		recorded, err := readTADAttempt(f.db, owner, second.RunID)
+		require(t, err)
+		return recorded
+	}
+	pass := finish(2, fixtureTADCheck.Expected)
+	s, err := f.local.Overview(t.Context(), q)
+	require(t, err)
+	assertEqual(t, len(s.Cards), 1)
+	if !strings.Contains(s.Cards[0].Summary, "latest passed") {
+		t.Fatalf("verified observation missing from overview: %+v", s.Cards[0])
+	}
+
+	originalReading := pass.Readings[0]
+	pass.Readings[0].Outcome = TADInconclusive
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(pass.RunID), tadRaw(t, pass))
+	_, err = f.local.Overview(t.Context(), q)
+	assertError(t, err, store.ErrCorrupt)
+	pass.Readings[0] = originalReading
+	pass.Readings[0].Reading.Value = "Unexpected observation"
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(pass.RunID), tadRaw(t, pass))
+	_, err = f.local.Overview(t.Context(), q)
+	assertError(t, err, store.ErrCorrupt)
+	pass.Readings[0].Reading.Value = fixtureTADCheck.Expected
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(pass.RunID), tadRaw(t, pass))
+
+	*f.now = schedule.Jobs[2].Intent
+	defect := finish(3, fixtureTADCheck.Defect)
+	assertEqual(t, defect.Outcome, TADDefect)
+	s, err = f.local.Overview(t.Context(), q)
+	require(t, err)
+	if s.Cards[0].Status != StatusFailed || !strings.Contains(s.Cards[0].Summary, "latest "+string(TADDefect)) {
+		t.Fatalf("verified defect missing from overview: %+v", s.Cards[0])
+	}
+	defect.Outcome = TADPassed
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(defect.RunID), tadRaw(t, defect))
+	_, err = f.local.Overview(t.Context(), q)
+	assertError(t, err, store.ErrCorrupt)
+}
+
+func TestOverviewMonitoringFailsClosedOnDeploymentEvidenceRead(t *testing.T) {
+	f := newTADFixture(t)
+	owner, id := f.task.ProjectID, f.task.ID
+	task, err := f.local.GetTask(owner, id)
+	require(t, err)
+	var reads int
+	err = f.db.ReadRecords(func(view store.RecordView) error {
+		read := deliveryGetter(func(namespace, key string) ([]byte, error) {
+			if namespace == deploymentFacts {
+				reads++
+				if reads == 2 {
+					return nil, ErrOverviewLimit
+				}
+			}
+			return view.Get(namespace, key)
+		})
+		card, err := overviewMonitoring(read, task, task.Delivery, OverviewCard{})
+		assertEqual(t, card, OverviewCard{})
+		return err
+	})
+	assertError(t, err, ErrOverviewLimit)
 }

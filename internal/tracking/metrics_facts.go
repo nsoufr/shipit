@@ -227,9 +227,20 @@ func classifyMetricAttempt(view store.RecordView, attempt TADAttempt) (project.I
 	}
 	fact := metricAttempt{Run: attempt.RunID, Schedule: schedule.ID, Window: attempt.Window,
 		Finished: attempt.FinishedAt, Observed: attempt.ObservedAt, Outcome: attempt.Outcome}
+	fact.Checks, err = metricAttemptChecks(view, schedule, plan, attempt)
+	if err != nil {
+		return "", metricFact{}, err
+	}
+	return owner, metricFact{Attempt: &fact}, nil
+}
+
+// metricAttemptChecks validates persisted observations against their approved
+// deployment and checks before using them in either read projection.
+func metricAttemptChecks(view recordGetter, schedule TADSchedule, plan TADPlan, attempt TADAttempt) ([]metricCheck, error) {
+	var checks []metricCheck
 	if attempt.Outcome == TADPassed || attempt.Outcome == TADDefect || attempt.Outcome == TADPartial {
 		if attempt.ObservedAt.IsZero() || len(attempt.Readings) != len(plan.Checks) {
-			return "", metricFact{}, store.ErrCorrupt
+			return nil, store.ErrCorrupt
 		}
 		for i, finding := range attempt.Readings {
 			check := plan.Checks[i]
@@ -239,22 +250,22 @@ func classifyMetricAttempt(view store.RecordView, attempt TADAttempt) (project.I
 			if finding.Check != check.ID || finding.Reading == nil ||
 				finding.Reading.Deployment != schedule.DeploymentID || finding.Reading.Revision != schedule.Subject.MergedRevision ||
 				finding.Reading.Environment != plan.Environment || finding.Reading.Service != check.Service {
-				return "", metricFact{}, store.ErrCorrupt
+				return nil, store.ErrCorrupt
 			}
 			key := tadDefectKey(schedule, plan, check)
 			value := check.Expected
 			if finding.Outcome == TADDefect {
 				link, err := deliveryRecord[tadDefectLink](view, tadDefects, key)
 				if err != nil || !finding.DefectTask.Valid() || finding.DefectTask != link.Task {
-					return "", metricFact{}, store.ErrCorrupt
+					return nil, store.ErrCorrupt
 				}
 				value = check.Defect
 			}
 			if finding.Reading.Value != value {
-				return "", metricFact{}, store.ErrCorrupt
+				return nil, store.ErrCorrupt
 			}
-			fact.Checks = append(fact.Checks, metricCheck{Scope: key, Outcome: finding.Outcome, Defect: finding.DefectTask})
+			checks = append(checks, metricCheck{Scope: key, Outcome: finding.Outcome, Defect: finding.DefectTask})
 		}
 	}
-	return owner, metricFact{Attempt: &fact}, nil
+	return checks, nil
 }

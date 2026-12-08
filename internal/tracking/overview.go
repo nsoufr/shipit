@@ -187,25 +187,33 @@ func overviewTitle(title string) string {
 }
 
 func overviewCard(db recordGetter, graph taskGraph, task Task, phase Phase) (OverviewCard, error) {
-	if phase != PhaseTAD && phase != task.Phase {
+	if phase != task.Phase && phase != PhaseShip && phase != PhaseTAD {
 		return OverviewCard{}, nil
-	}
-	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
-	if phase != PhaseShip && phase != PhaseTAD {
-		return card, nil
 	}
 	delivery, err := inspectDeliveryGraph(db, task, graph)
 	if err != nil {
 		return OverviewCard{}, err
 	}
+	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
 	if phase == PhaseTAD {
 		if delivery.State != DeliveryDeployed || delivery.Aggregate {
 			return OverviewCard{}, nil
 		}
 		return overviewMonitoring(db, task, delivery, card)
 	}
+	displayPhase := task.Phase
 	if delivery.State == DeliveryDeployed {
+		displayPhase = PhaseShip
 		card.Status, card.Summary = StatusComplete, "Delivered"
+		switch {
+		case delivery.Aggregate:
+			card.Summary += " · aggregate"
+		case task.ExternalReview:
+			card.Summary += " · external PR"
+		}
+	}
+	if phase != displayPhase {
+		return OverviewCard{}, nil
 	}
 	return card, nil
 }
@@ -218,6 +226,9 @@ func overviewMonitoring(db recordGetter, task Task, delivery DeliveryOutcome, ca
 	head, err := readTADPlanHead(db, task.ProjectID, task.ID)
 	if err != nil {
 		return OverviewCard{}, err
+	}
+	if schedule.PlanVersion != 0 && head.Version == 0 {
+		return OverviewCard{}, store.ErrCorrupt
 	}
 	source, err := readTADSource(db, task)
 	if err != nil || schedule.PlanVersion != head.Version || schedule.Source != source ||
@@ -232,7 +243,7 @@ func overviewMonitoring(db recordGetter, task Task, delivery DeliveryOutcome, ca
 		if job.State == TADSuperseded {
 			continue
 		}
-		position, attempt, err := overviewWindow(db, schedule, i, job)
+		position, attempt, err := overviewWindow(db, schedule, head, i, job)
 		if err != nil {
 			return OverviewCard{}, err
 		}
@@ -259,6 +270,19 @@ func overviewMonitoring(db recordGetter, task Task, delivery DeliveryOutcome, ca
 	if len(schedule.Gaps) != 0 {
 		card.Attention = true
 		card.Summary += " · setup incomplete"
+	} else {
+		proof, err := readDeliveryReceipt(db, deliveryReceipt{Subject: schedule.Subject, Attempt: schedule.Attempt,
+			DeploymentID: schedule.DeploymentID, ObservedAt: schedule.ConfirmedAt})
+		if err != nil {
+			return OverviewCard{}, err
+		}
+		if gap := tadExecutionGap(head, proof); gap != "" {
+			card.Attention = true
+			card.Summary += " · " + gap
+			if card.Status == StatusQueued {
+				card.Status = StatusBlocked
+			}
+		}
 	}
 	if !next.IsZero() {
 		card.Summary += " · next intent " + next.UTC().Format("Jan 02 15:04Z")
@@ -275,7 +299,7 @@ func overviewMonitoring(db recordGetter, task Task, delivery DeliveryOutcome, ca
 
 var overviewRank = map[Status]int{StatusComplete: 1, StatusFailed: 2, StatusQueued: 3, StatusBlocked: 4, StatusWaitingForUser: 5, StatusRunning: 6}
 
-func overviewWindow(db recordGetter, schedule TADSchedule, i int, job TADJob) (Status, TADAttempt, error) {
+func overviewWindow(db recordGetter, schedule TADSchedule, plan TADPlan, i int, job TADJob) (Status, TADAttempt, error) {
 	switch job.State {
 	case TADScheduled, TADRequested:
 		return StatusQueued, TADAttempt{}, nil
@@ -297,9 +321,19 @@ func overviewWindow(db recordGetter, schedule TADSchedule, i int, job TADJob) (S
 			return StatusRunning, attempt, nil
 		case attempt.Outcome == TADUncertain:
 			return StatusBlocked, attempt, nil
-		case attempt.Outcome == TADPassed:
-			return StatusComplete, attempt, nil
 		default:
+			checks, err := metricAttemptChecks(db, schedule, plan, attempt)
+			if err != nil {
+				return "", attempt, err
+			}
+			if attempt.Outcome == TADPassed {
+				if len(checks) == 0 || len(checks) != len(plan.Checks) || slices.ContainsFunc(checks, func(check metricCheck) bool {
+					return check.Outcome != TADPassed
+				}) {
+					return "", attempt, store.ErrCorrupt
+				}
+				return StatusComplete, attempt, nil
+			}
 			return StatusFailed, attempt, nil
 		}
 	}
