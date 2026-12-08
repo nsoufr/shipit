@@ -342,3 +342,19 @@ and note. All edits require the current expected revision. An invalid
 or lost result after dispatch can yield `daemon.ErrUncertainWrite`.
 The client makes one attempt. See [local inbox semantics](inbox.md)
 for history and [CLI recovery](cli.md#inbox) for reconciliation.
+
+## Daily reports
+
+These daemon methods use the project IDs and local calendar policy described in
+[Daily reports](daily-reports.md).
+
+| Method | Required parameters | Optional parameters | Result |
+| --- | --- | --- | --- |
+| `report.daily` | `project_id` | `date`, `timezone` | Daily report |
+| `report.daily.schedule.get` | `project_id` | | Schedule state |
+| `report.daily.schedule.change` | `project_id`, `action` | `local_time` and `timezone` for `set` | Schedule state |
+| `report.daily.published` | `project_id`, `entry_id` | | Original published report |
+
+The schedule actions are `set`, `enable`, and `disable`. Both time and timezone
+are required for `set`. An unconfigured schedule has version zero. The
+published view takes the ID of the linked inbox notification.

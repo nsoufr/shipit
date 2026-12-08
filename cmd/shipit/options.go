@@ -28,6 +28,7 @@ Commands
   session      Open or inspect a native task session
   help         Show this help
   metrics      Read persisted project flow and delivery metrics
+  report       View daily reports and configure inbox delivery
   tad          Inspect monitoring and decide missed windows
   version      Print the Shipit version
 

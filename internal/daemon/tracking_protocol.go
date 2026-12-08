@@ -55,6 +55,7 @@ const (
 	codeTransition         errorCode = "transition"
 	codeCorruptStore       errorCode = "corrupt_store"
 	codeMetricsLimit       errorCode = "metrics_evidence_limit"
+	codeDailyCalendar      errorCode = "daily_calendar"
 	codeInvalidTransfer    errorCode = "invalid_transfer"
 	codeArtifactTooLarge   errorCode = "artifact_too_large"
 	codeArtifactContent    errorCode = "artifact_content"
@@ -74,6 +75,7 @@ var remoteErrors = map[errorCode]error{
 	codeTransition:         tracking.ErrTransition,
 	codeCorruptStore:       store.ErrCorrupt,
 	codeMetricsLimit:       tracking.ErrMetricsEvidenceLimit,
+	codeDailyCalendar:      tracking.ErrDailyCalendar,
 	codeInvalidTransfer:    ErrInvalidTransfer,
 	codeArtifactTooLarge:   ErrArtifactTooLarge,
 	codeArtifactContent:    tracking.ErrArtifactContent,
@@ -253,6 +255,8 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 	switch req.Method {
 	case metricsQueryMethod:
 		return dispatchMetrics(ctx, local, req)
+	case dailyQuery, dailyPublished, dailyScheduleGet, dailyScheduleChange:
+		return dispatchDailyReport(ctx, local, req)
 	case tadInspect, tadPublish, tadDecide, tadHistory:
 		var cfg Config
 		if len(configs) != 0 {
@@ -363,6 +367,8 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeCorruptStore
 	case errors.Is(err, tracking.ErrMetricsEvidenceLimit):
 		return nil, codeMetricsLimit
+	case errors.Is(err, tracking.ErrDailyCalendar):
+		return nil, codeDailyCalendar
 	case errors.Is(err, ErrInvalidTransfer):
 		return nil, codeInvalidTransfer
 	case errors.Is(err, ErrArtifactTooLarge):

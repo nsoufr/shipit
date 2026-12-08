@@ -1,0 +1,84 @@
+package tracking
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+func FormatMetrics(r MetricsReport) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "Metrics for %s\nWindow [%s, %s), evidence as of %s\nEvidence watermark %d of %d\n",
+		r.ProjectID, r.From.Format(time.RFC3339Nano), r.To.Format(time.RFC3339Nano), r.AsOf.Format(time.RFC3339Nano),
+		r.EvidenceWatermark, r.SourceWatermark)
+	if !r.CaughtUp {
+		out.WriteString("Metrics evidence is catching up. Repeat the query for a complete result.\n")
+		return out.String()
+	}
+	formatMetricValues(&out, r.MetricsValues)
+	return out.String()
+}
+
+func formatMetricValues(out *strings.Builder, r *MetricsValues) {
+	formatFlowMetrics(out, "Implementation", r.Implementation)
+	formatFlowMetrics(out, "Aggregate parents", r.AggregateParents)
+	formatFlowMetrics(out, "External PR reviews", r.ExternalPRReviews)
+	d, h := r.Deployments, r.History
+	fmt.Fprintf(out, "Deployments: %d with actual time. %d first confirmed (%d without actual timing).\n",
+		d.Actual, d.FirstObserved, d.ObservedWithoutActual)
+	formatMonitorMetrics(out, "Project", r.Monitoring)
+	formatMonitorMetrics(out, "Unclassified", r.UnclassifiedTAD)
+	fmt.Fprintf(out, "History gaps: %d imported task origins, %d workflow histories, %d legacy aggregate receipts.\n",
+		h.ImportedTasks, h.WorkflowGaps, h.LegacyAggregateReceipts)
+}
+
+func formatFlowMetrics(out *strings.Builder, name string, f FlowMetrics) {
+	fmt.Fprintf(out, "%s: %d delivered (%d actual, %d confirmed). %d WIP at window end, %.3f WIP task-seconds.\n",
+		name, f.Delivered, f.ActualDeliveryTime, f.ConfirmationTime, f.WIPAtEnd, f.WIPTaskSeconds)
+	fmt.Fprintf(out, "  Lead time: %s. Build cycle: %s.\n", formatMetricDuration(f.LeadTime), formatMetricDuration(f.BuildCycle))
+	fmt.Fprintf(out, "  Queue %.3fs, user wait %.3fs, blocked %.3fs. Rework: %d repair, %d return to shaping, %d retry QA.\n",
+		f.QueueSeconds, f.UserWaitSeconds, f.BlockedSeconds, f.Rework[Repair], f.Rework[ReturnToShaping], f.Rework[RetryQA])
+	fmt.Fprintf(out, "  Phase seconds: backlog %.3f, shaping %.3f, build %.3f, QA %.3f, ship %.3f, TAD %.3f.\n",
+		f.PhaseSeconds[PhaseBacklog], f.PhaseSeconds[PhaseShaping], f.PhaseSeconds[PhaseBuild],
+		f.PhaseSeconds[PhaseQA], f.PhaseSeconds[PhaseShip], f.PhaseSeconds[PhaseTAD])
+	formatMonitorMetrics(out, name, f.TAD)
+}
+
+func formatMonitorMetrics(out *strings.Builder, name string, t MonitorMetrics) {
+	fmt.Fprintf(out, "%s TAD: %d/%d due windows covered. %d setup gaps, %d windows with uncertain eligibility.\n",
+		name, t.Covered, t.Due, t.SetupGapWindows, t.UnknownWindowEligibility)
+	fmt.Fprintf(out, "  Passed %d, defect %d, partial %d, inconclusive %d, historical %d, process uncertain %d.\n",
+		t.Results[TADPassed], t.Results[TADDefect], t.Results[TADPartial],
+		t.Results[TADInconclusive], t.Results[TADHistorical], t.Results[TADUncertain])
+	fmt.Fprintf(out, "Production defects: %d. Verified recovery: %s.\n", t.ProductionDefects, formatMetricDuration(t.VerifiedRecovery))
+}
+
+func formatMetricDuration(d DurationMetrics) string {
+	if d.Samples == 0 {
+		return fmt.Sprintf("no measured durations (%d unknown)", d.Unknown)
+	}
+	return fmt.Sprintf("%.3fs mean (%d measured, %d unknown)", d.TotalSeconds/float64(d.Samples), d.Samples, d.Unknown)
+}
+
+// FormatDailyReport renders a bounded view of the accepted metrics populations.
+// An empty or lagging window has explanatory text and no aggregate values.
+func FormatDailyReport(report DailyReport) string {
+	var out strings.Builder
+	period := "complete calendar day"
+	if !report.CompleteDay {
+		period = "partial calendar day"
+	}
+	fmt.Fprintf(&out, "Daily report for %s (%s, %s)\n", report.Date, report.Timezone, period)
+	metrics := report.Metrics
+	switch {
+	case metrics == nil:
+		out.WriteString("No time has elapsed in this local day.\n")
+	case !metrics.CaughtUp:
+		out.WriteString("The metrics are catching up. Repeat the report to see the values.\n")
+	default:
+		fmt.Fprintf(&out, "Window %s to %s. Evidence as of %s.\n",
+			metrics.From.Format(time.RFC3339Nano), metrics.To.Format(time.RFC3339Nano), metrics.AsOf.Format(time.RFC3339Nano))
+		formatMetricValues(&out, metrics.MetricsValues)
+	}
+	return out.String()
+}

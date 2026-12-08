@@ -112,6 +112,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return serviceCommand(ctx, *opts, host, rest)
 	case "metrics":
 		return metricsCommand(ctx, *opts, rest)
+	case "report":
+		return reportCommand(ctx, *opts, rest)
 	case "tad":
 		return tadCommand(ctx, *opts, rest)
 	case "merge":

@@ -106,6 +106,10 @@ func diagnose(err error) problem {
 		return problem{"pr_review_binding", "No usable registered GitHub project binding and daemon credential matched this request.", 4}
 	case errors.Is(err, daemon.ErrPRProvider):
 		return problem{"pr_review_provider", "Could not verify the exact open GitHub pull. Check provider access and the configured repository identity.", 4}
+	case errors.Is(err, tracking.ErrMetricsEvidenceLimit):
+		return problem{"metrics_evidence_limit", "The retained project history exceeds the metrics replay limit.", 1}
+	case errors.Is(err, tracking.ErrDailyCalendar):
+		return problem{"daily_calendar", "The local reporting date has no single continuous UTC interval.", 4}
 	case errors.Is(err, tracking.ErrInvalid):
 		return problem{"invalid_input", "The tracking operation contains invalid input.", 4}
 	case errors.Is(err, tracking.ErrCycle):
@@ -212,6 +216,13 @@ func humanResult(value any) string {
 		return formatTask(result)
 	case tracking.MetricsReport:
 		return formatMetrics(result)
+	case tracking.DailyReport:
+		return tracking.FormatDailyReport(result)
+	case tracking.PublishedDailyReport:
+		return tracking.FormatDailyReport(result.DailyReport) + fmt.Sprintf("Published %s (scheduled %s).\n",
+			result.PublishedAt.Format(time.RFC3339Nano), result.ScheduledAt.Format(time.RFC3339Nano))
+	case tracking.DailySchedule:
+		return formatDailySchedule(result)
 	case tracking.TADView:
 		return formatTAD(result)
 	case tracking.TADPlan:
