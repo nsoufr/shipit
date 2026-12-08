@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/skills"
@@ -395,7 +397,11 @@ type qaBaselineEvidence struct {
 
 func (g buildGit) qaSourceExists(ctx context.Context, head string, source qaSource) bool {
 	data, err := g.command(ctx, "cat-file", "blob", head+":"+source.Path)
-	if err != nil {
+	// A citation describes a line in a text blob. A readable fragment of a
+	// mixed binary blob cannot establish textual context.
+	if err != nil || !utf8.Valid(data) || bytes.ContainsFunc(data, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'
+	}) {
 		return false
 	}
 	for i, line := range bytes.Split(data, []byte{'\n'}) {
