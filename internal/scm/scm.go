@@ -143,6 +143,7 @@ const (
 	Limit          ErrorKind = "limit"
 	Incoherent     ErrorKind = "incoherent"
 	Transport      ErrorKind = "transport"
+	Rejected       ErrorKind = "rejected"
 )
 
 // Error contains safe diagnostic metadata. Operation names are fixed by the
@@ -157,3 +158,19 @@ type Error struct {
 func (e *Error) Error() string {
 	return "SCM " + e.Operation + ": " + string(e.Kind)
 }
+
+// MergeGate captures one local readiness conclusion from provider or Shipit evidence.
+type MergeGate struct {
+	Name     string `json:"name"`
+	Context  string `json:"context,omitempty"`
+	AppID    int64  `json:"app_id,omitempty"`
+	State    string `json:"state"`
+	Bypassed bool   `json:"bypassed,omitempty"`
+}
+
+const (
+	MergePassed  = "passed"
+	MergeMissing = "missing"
+	MergeBlocked = "blocked"
+	MergeUnknown = "unknown"
+)

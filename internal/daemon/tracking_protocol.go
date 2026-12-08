@@ -246,10 +246,13 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchProjectExecution(ctx, local, req)
 	}
 	switch req.Method {
-	case prReviewMethod:
+	case prReviewMethod, prMergeMethod:
 		var cfg Config
 		if len(configs) != 0 {
 			cfg = configs[0]
+		}
+		if req.Method == prMergeMethod {
+			return dispatchMerge(ctx, local, cfg, req)
 		}
 		return dispatchPRReview(ctx, local, cfg, req)
 	case sessionStatus:

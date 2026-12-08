@@ -100,6 +100,8 @@ func callTracking[P, R any](ctx context.Context, c Client, method string, params
 	timeout := ioTimeout
 	if method == prReviewMethod {
 		timeout = prReviewTimeout
+	} else if method == prMergeMethod {
+		timeout = prMergeTimeout
 	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	return exchangeTracking(ctx, conn, frame, method, validResult, mutates)

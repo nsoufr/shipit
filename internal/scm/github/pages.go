@@ -18,9 +18,10 @@ const (
 var linkRelation = regexp.MustCompile(`^<([^<>]+)>;\s*rel="(first|prev|next|last)"$`)
 
 type route struct {
-	prefix string
-	repo   scm.Repository
-	suffix string
+	prefix        string
+	repo          scm.Repository
+	suffix        string
+	branchSegment string
 }
 
 func (r route) path() string {
@@ -40,7 +41,8 @@ func (r route) matches(value string) bool {
 func (r *read) trustedURL(u *url.URL, endpoint route) bool {
 	api := r.client.endpoint
 	return u.Scheme == api.Scheme && strings.EqualFold(u.Host, api.Host) &&
-		u.User == nil && u.Opaque == "" && u.Fragment == "" && u.RawPath == "" && endpoint.matches(u.Path)
+		u.User == nil && u.Opaque == "" && u.Fragment == "" && endpoint.matches(u.Path) &&
+		(u.RawPath == "" || endpoint.branchSegment != "" && u.RawPath == endpoint.escapedBranchPath(u.Path))
 }
 
 // nextPage validates pagination instructions without issuing requests to the

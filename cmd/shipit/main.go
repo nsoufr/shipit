@@ -13,6 +13,7 @@ import (
 
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/service"
+	"github.com/contribyard/shipit/internal/tracking"
 )
 
 func main() {
@@ -46,6 +47,9 @@ func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, ho
 			grace = shutdownOutputGrace
 		}
 		if writeOutput(ctx, grace, func() error { return writeResult(stdout, value, opts.json) }) == nil {
+			if merge, ok := value.(tracking.MergeReceipt); ok && (!merge.Merged() || merge.ConflictingEvidence()) {
+				return 4
+			}
 			return 0
 		}
 		err = outputError
@@ -106,6 +110,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return daemonCommand(ctx, *opts, host.platform, commandName, rest)
 	case "service":
 		return serviceCommand(ctx, *opts, host, rest)
+	case "merge":
+		return mergeCommand(ctx, *opts, rest)
 	case "pr-review":
 		return prReviewCommand(ctx, *opts, rest)
 	case "task":

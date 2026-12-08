@@ -23,6 +23,7 @@ Commands
   project      Manage local projects and execution control
   task         Manage local tasks, evidence and workflow
   pr-review    Verify and intake an open GitHub pull for QA
+  merge        Request a normal GitHub pull merge
   inbox        Create, view, read or resolve local inbox entries
   session      Open or inspect a native task session
   help         Show this help

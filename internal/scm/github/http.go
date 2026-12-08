@@ -84,6 +84,10 @@ func (r *read) get(op, apiPath string, query url.Values, target any) (http.Heade
 func (r *read) request(op, method, apiPath string, query url.Values, payload []byte, success int, target any) (http.Header, error) {
 	u := r.client.endpoint
 	u.Path = apiPath
+	return r.requestURL(op, method, u, query, payload, success, target)
+}
+
+func (r *read) requestURL(op, method string, u url.URL, query url.Values, payload []byte, success int, target any) (http.Header, error) {
 	u.RawQuery = query.Encode()
 	ctx, cancel := context.WithTimeout(r.ctx, requestTimeout)
 	defer cancel()

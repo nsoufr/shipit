@@ -28,6 +28,9 @@ func (w qaBaselineWorker) observePulls(ctx context.Context) error {
 				if err := w.observeProjectPulls(ctx, owner.ID, binding); err != nil {
 					return err
 				}
+				if err := w.reconcileProjectMerges(ctx, owner.ID, binding); err != nil {
+					return err
+				}
 			}
 		}
 		if cursor = page.NextCursor; cursor == "" {

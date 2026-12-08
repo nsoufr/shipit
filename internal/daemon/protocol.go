@@ -203,6 +203,8 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 	default:
 		if r.Method == prReviewMethod {
 			_ = conn.SetWriteDeadline(time.Now().Add(prReviewTimeout))
+		} else if r.Method == prMergeMethod {
+			_ = conn.SetWriteDeadline(time.Now().Add(prMergeTimeout))
 		}
 		reply.Result, reply.Error = dispatchTracking(ctx, resources.local, r, cfg)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))

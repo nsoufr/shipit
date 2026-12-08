@@ -197,6 +197,8 @@ func humanResult(value any) string {
 		return formatProject(result)
 	case tracking.Task:
 		return formatTask(result)
+	case tracking.MergeReceipt:
+		return formatMerge(result)
 	case tracking.PRIntakeReceipt:
 		return formatPRReview(result)
 	case tracking.ExecutionControl:
