@@ -41,6 +41,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, host serviceHost) int {
 	var opts globalOptions
 	value, err := command(ctx, &opts, args, host)
+	if session, ok := value.(overviewSession); ok {
+		err = session.run(ctx, stdout)
+		if err == nil {
+			return 0
+		}
+	}
 	if err == nil {
 		var grace time.Duration
 		if _, stopped := value.(daemonStatus); stopped {
@@ -110,6 +116,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return daemonCommand(ctx, *opts, host.platform, commandName, rest)
 	case "service":
 		return serviceCommand(ctx, *opts, host, rest)
+	case "overview":
+		return overviewCommand(ctx, *opts, rest)
 	case "metrics":
 		return metricsCommand(ctx, *opts, rest)
 	case "report":

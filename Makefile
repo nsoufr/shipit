@@ -10,7 +10,7 @@ override CLI_TEST_OVERLAY := $(value CLI_TEST_OVERLAY)
 override CLI_TEST_COUNT := $(value CLI_TEST_COUNT)
 export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
-smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-investigation smoke-shaping-handoff smoke-scm-observation smoke-scm-publication smoke-released-build smoke-qa-baseline smoke-qa-correctness smoke-qa-specialized smoke-deployment-probe smoke-deployment-observation smoke-tad smoke-tad-execution smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports
+smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-investigation smoke-shaping-handoff smoke-scm-observation smoke-scm-publication smoke-released-build smoke-qa-baseline smoke-qa-correctness smoke-qa-specialized smoke-deployment-probe smoke-deployment-observation smoke-tad smoke-tad-execution smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview
 isolated := test test-race coverage smoke smoke-service-macos smoke-shaping-handoff smoke-released-build validate test-cli test-cli-race
 checks := build $(filter-out $(isolated),$(smokes)) security lint clean
 .PHONY: dev shell $(checks) $(isolated)
@@ -209,6 +209,10 @@ smoke-metrics:
 smoke-daily-reports:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestDailyReportsCLI(Smoke|Scheduled)$$" | tee "$$VALIDATION_DIR/smoke-daily-reports.txt"'
+
+smoke-overview:
+	mkdir -p "$$VALIDATION_DIR"
+	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestOverviewCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-overview.txt"'
 
 security:
 	mkdir -p "$$VALIDATION_DIR"

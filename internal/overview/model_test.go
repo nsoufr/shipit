@@ -1,0 +1,244 @@
+package overview
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+var owner = project.ID(strings.Repeat("a", 64))
+var another = project.ID(strings.Repeat("b", 64))
+
+type fakeReader struct {
+	board    func(context.Context, tracking.OverviewRequest) (tracking.OverviewSnapshot, error)
+	projects func(context.Context, tracking.PageRequest) (tracking.Page[tracking.Project], error)
+}
+
+func (r fakeReader) Overview(ctx context.Context, q tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
+	return r.board(ctx, q)
+}
+
+func (r fakeReader) ListProjects(ctx context.Context, q tracking.PageRequest) (tracking.Page[tracking.Project], error) {
+	return r.projects(ctx, q)
+}
+
+func contains(t *testing.T, text, part string) {
+	t.Helper()
+	if !strings.Contains(text, part) {
+		t.Fatalf("missing %q in %q", part, text)
+	}
+}
+
+func key(m *Model, code rune, mod tea.KeyMod) tea.Cmd {
+	_, cmd := m.Update(tea.KeyPressMsg{Code: code, Mod: mod})
+	return cmd
+}
+
+func apply(m *Model, cmd tea.Cmd) tea.Cmd {
+	_, next := m.Update(cmd())
+	return next
+}
+
+func TestOverviewModelRefreshAndNavigation(t *testing.T) {
+	cards := []tracking.OverviewCard{
+		{TaskID: "one", Title: "One", Status: tracking.StatusQueued},
+		{TaskID: "two", Title: "Two", Status: tracking.StatusQueued},
+		{TaskID: "three", Title: "Three", Status: tracking.StatusRunning},
+	}
+	var fail error
+	var called tracking.OverviewRequest
+	reader := fakeReader{board: func(ctx context.Context, q tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("unbounded daemon read")
+		}
+		called = q
+		return tracking.OverviewSnapshot{OverviewRequest: q, Name: "Fixture", Cards: cards, Next: "more"}, fail
+	}}
+	m := New(t.Context(), reader, owner, false)
+	contains(t, m.View().Content, "Loading")
+	initial := m.Init()().(tea.BatchMsg)
+	apply(m, initial[0])
+	if _, ok := initial[1]().(refreshTick); !ok {
+		t.Fatal("initial refresh did not schedule a tick")
+	}
+	contains(t, m.View().Content, "> One")
+	key(m, tea.KeyDown, 0)
+	contains(t, m.View().Content, "> Two")
+	cards[0], cards[1] = cards[1], cards[0]
+	cards[0].Status = tracking.StatusBlocked
+	apply(m, key(m, 'r', 0))
+	if m.card != "two" || statuses[m.column] != tracking.StatusBlocked {
+		t.Fatalf("refresh changed card identity: %s in %s", m.card, statuses[m.column])
+	}
+	cards = cards[1:]
+	apply(m, key(m, 'r', 0))
+	contains(t, m.View().Content, "No card selected")
+	key(m, tea.KeyLeft, 0)
+	key(m, tea.KeyUp, 0)
+	key(m, tea.KeyLeft, 0)
+	key(m, tea.KeyRight, 0)
+	key(m, tea.KeyLeft, 0)
+	if m.card != "three" || m.column != 1 {
+		t.Fatal("horizontal navigation did not select the running column")
+	}
+	m.card = ""
+	key(m, tea.KeyUp, 0)
+	key(m, tea.KeyPgUp, 0)
+	key(m, 'x', 0)
+	// Change phase twice with the first request in flight. That reply must
+	// never be rendered in the later phase.
+	first := key(m, tea.KeyTab, 0)
+	if cmd := key(m, tea.KeyTab, 0); cmd != nil {
+		t.Fatal("concurrent board request")
+	}
+	second := apply(m, first)
+	if called.Phase != tracking.PhaseShaping || m.hasData {
+		t.Fatal("out-of-order response replaced active phase")
+	}
+	apply(m, second)
+	if called.Phase != tracking.PhaseBuild {
+		t.Fatalf("wrong requested phase %s", called.Phase)
+	}
+	apply(m, key(m, tea.KeyTab, tea.ModShift))
+	contains(t, m.View().Content, "[Shaping]")
+	apply(m, key(m, tea.KeyPgDown, 0))
+	contains(t, m.View().Content, "Page 2")
+	if called.After != "more" {
+		t.Fatal("continuation was not used")
+	}
+	apply(m, key(m, tea.KeyPgUp, 0))
+	contains(t, m.View().Content, "Page 1")
+	fail = daemon.ErrUnavailable
+	apply(m, key(m, 'r', 0))
+	contains(t, m.View().Content, "Daemon disconnected")
+	contains(t, m.View().Content, "showing stale board")
+	fail = errors.New("secret provider error")
+	apply(m, key(m, 'r', 0))
+	contains(t, m.View().Content, "Snapshot unavailable")
+	if strings.Contains(m.View().Content, "secret") {
+		t.Fatal("rendered raw error")
+	}
+	fail = nil
+	_, cmd := m.Update(refreshTick{})
+	batch := cmd().(tea.BatchMsg)
+	apply(m, batch[0])
+	contains(t, m.View().Content, "Fixture")
+	if m.loadErr != nil || key(m, 'q', 0) == nil || key(m, 'c', tea.ModCtrl) == nil {
+		t.Fatal("refresh/quit transitions failed")
+	}
+}
+
+func TestOverviewPickerAndViewport(t *testing.T) {
+	projects := []tracking.Project{{ID: owner, Name: "Alpha"}, {ID: another, Name: "Beta"}}
+	reader := fakeReader{
+		board: func(ctx context.Context, q tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
+			return tracking.OverviewSnapshot{}, tracking.ErrNotFound
+		},
+		projects: func(ctx context.Context, q tracking.PageRequest) (tracking.Page[tracking.Project], error) {
+			if q.Cursor == "next" {
+				return tracking.Page[tracking.Project]{}, nil
+			}
+			return tracking.Page[tracking.Project]{Items: projects, NextCursor: "next"}, nil
+		},
+	}
+	m := New(t.Context(), reader, owner, true)
+	apply(m, apply(m, m.load()))
+	contains(t, m.View().Content, "Shipit  /  Projects")
+	key(m, tea.KeyDown, 0)
+	contains(t, m.View().Content, "> Beta")
+	apply(m, key(m, tea.KeyPgDown, 0))
+	contains(t, m.View().Content, "Page 2")
+	apply(m, key(m, tea.KeyPgUp, 0))
+	key(m, tea.KeyDown, 0)
+	apply(m, key(m, tea.KeyEnter, 0))
+	contains(t, m.View().Content, "Project is not registered")
+	apply(m, key(m, 'p', 0))
+	projects = nil
+	apply(m, key(m, 'r', 0))
+	contains(t, m.View().Content, "more on PgDn")
+	apply(m, key(m, tea.KeyEsc, 0))
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyEnter, 0)
+	projects = []tracking.Project{{ID: owner, Name: "Alpha"}}
+	m.project = owner
+	apply(m, key(m, 'r', 0))
+	if m.project != owner {
+		t.Fatal("refresh moved picker focus")
+	}
+	m.save(loaded{projects: tracking.Page[tracking.Project]{}})
+	if m.project != "" {
+		t.Fatal("removed picker selection was retained")
+	}
+	contains(t, m.View().Content, "No registered projects")
+	m.loadErr = daemon.ErrUnavailable
+	contains(t, m.View().Content, "Showing stale project list")
+	m.hasData = false
+	if strings.Contains(m.View().Content, "Page ") {
+		t.Fatal("unavailable picker showed a fabricated page")
+	}
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 8, Height: 1})
+	contains(t, m.View().Content, "Terminal")
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 99999, Height: 99999})
+	if m.width != 190 || m.height != 70 {
+		t.Fatal("viewport unbounded")
+	}
+
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	m = New(done, fakeReader{board: func(ctx context.Context, _ tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
+		return tracking.OverviewSnapshot{}, ctx.Err()
+	}}, owner, false)
+	apply(m, m.load())
+	if !errors.Is(m.loadErr, context.Canceled) {
+		t.Fatal("view request was not canceled")
+	}
+}
+
+func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
+	m := New(t.Context(), fakeReader{}, owner, false)
+	cards := []tracking.OverviewCard{
+		{TaskID: "a", Title: "Esc\x1b]0;ignored\a\n\u202e日 👩‍💻", Status: tracking.StatusFailed, Summary: "Monitoring · next Jan 03 04:05Z"},
+	}
+	for range 30 {
+		cards = append(cards, tracking.OverviewCard{TaskID: "b", Title: strings.Repeat("日", 300), Status: tracking.StatusFailed})
+	}
+	report := &tracking.MetricsReport{MetricsQuery: tracking.MetricsQuery{To: time.Unix(1700000000, 0)}}
+	cards[0].Attention = true
+	m.save(loaded{board: tracking.OverviewSnapshot{Name: "A\u202E漢字", Cards: cards, Metrics: report}})
+	contains(t, m.View().Content, "Metrics catching up")
+	report.CaughtUp, report.MetricsValues = true, &tracking.MetricsValues{}
+	report.History.WorkflowGaps = 1
+	contains(t, m.View().Content, "Delivered impl 0 / parent 0 / ext PR 0")
+	contains(t, m.View().Content, "TAD 0/0 covered · evidence gaps")
+	contains(t, m.View().Content, "Monitoring · next")
+	contains(t, m.View().Content, "> ! Esc")
+	m.loadErr = daemon.ErrUnavailable
+	contains(t, m.View().Content, "7d UTC stale")
+	for width := 20; width <= 190; width += 7 {
+		_, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: 8})
+		view := m.View()
+		lines := strings.Split(view.Content, "\n")
+		if !view.AltScreen || len(lines) > 8 || strings.ContainsAny(view.Content, "\x1b\u202e\a") {
+			t.Fatalf("unsafe view: %q", view.Content)
+		}
+		for _, line := range lines {
+			if ansi.StringWidth(line) > width {
+				t.Fatalf("line %q wider than %d", line, width)
+			}
+		}
+	}
+	m.selection.phase = len(phases) - 1
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 20, Height: 12})
+	contains(t, m.View().Content, "[TAD]")
+	if out := safe("A\u2028B\u0085C\u2029D\u2066👩‍💻" + strings.Repeat("日", 260)); !strings.HasPrefix(out, "A B C D👩‍💻") || len([]rune(out)) != 256 {
+		t.Fatalf("unsafe or unbounded Unicode text %q", out)
+	}
+}

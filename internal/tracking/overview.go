@@ -1,0 +1,306 @@
+package tracking
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+	"unicode/utf8"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+)
+
+const (
+	overviewPageSize   = 250
+	overviewTitleBytes = 1024
+)
+
+var ErrOverviewLimit = errors.New("overview exceeds its relationship or evidence read budget")
+
+// OverviewRequest scans the next bounded range of task IDs for one display
+// phase. A range can contain no cards even though more source tasks exist.
+type OverviewRequest struct {
+	ProjectID project.ID `json:"project_id"`
+	Phase     Phase      `json:"phase"`
+	After     TaskID     `json:"after"`
+}
+
+func (q OverviewRequest) Valid() bool {
+	return q.ProjectID.Valid() &&
+		slices.Contains([]Phase{PhaseBacklog, PhaseShaping, PhaseBuild, PhaseQA, PhaseShip, PhaseTAD}, q.Phase) &&
+		(q.After == "" || q.After.Valid())
+}
+
+type OverviewCard struct {
+	TaskID    TaskID `json:"task_id"`
+	Revision  uint64 `json:"revision"`
+	Title     string `json:"title"`
+	Status    Status `json:"status"`
+	Summary   string `json:"summary,omitempty"`
+	Attention bool   `json:"attention,omitempty"`
+}
+
+type OverviewSnapshot struct {
+	OverviewRequest
+	Name    string         `json:"project_name"`
+	At      time.Time      `json:"as_of"`
+	Cards   []OverviewCard `json:"cards"`
+	Next    TaskID         `json:"next,omitempty"`
+	Metrics *MetricsReport `json:"metrics,omitempty"`
+}
+
+func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
+	if s.OverviewRequest != q || s.Name == "" || len(s.Name) > overviewTitleBytes || s.At.IsZero() || s.Cards == nil || len(s.Cards) > overviewPageSize ||
+		s.Next != "" && (!s.Next.Valid() || s.Next <= q.After) {
+		return false
+	}
+	previous := q.After
+	for _, card := range s.Cards {
+		if !card.TaskID.Valid() || card.TaskID <= previous || s.Next != "" && card.TaskID > s.Next ||
+			card.Title == "" || len(card.Title) > overviewTitleBytes || len(card.Summary) > overviewTitleBytes || card.Revision == 0 || !slices.Contains([]Status{
+			StatusQueued, StatusRunning, StatusWaitingForUser, StatusBlocked, StatusFailed, StatusComplete}, card.Status) {
+			return false
+		}
+		previous = card.TaskID
+	}
+	if r := s.Metrics; r != nil {
+		end := s.At.UTC().Truncate(time.Minute)
+		return r.ProjectID == q.ProjectID && r.To.Equal(end) && r.From.Equal(end.Add(-7*24*time.Hour)) &&
+			!r.AsOf.Before(r.To) && r.EvidenceWatermark <= r.SourceWatermark &&
+			r.CaughtUp == (r.EvidenceWatermark == r.SourceWatermark) && r.CaughtUp == (r.MetricsValues != nil)
+	}
+	return true
+}
+
+func (l *Local) Overview(ctx context.Context, q OverviewRequest) (OverviewSnapshot, error) {
+	if !q.Valid() {
+		return OverviewSnapshot{}, ErrInvalid
+	}
+	result := OverviewSnapshot{OverviewRequest: q, At: l.now().UTC(), Cards: []OverviewCard{}}
+	boardCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
+	defer cancel()
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		return readOverview(boardCtx, view, &result)
+	})
+	if err != nil {
+		return OverviewSnapshot{}, err
+	}
+	// The metrics projection has its own budget and transaction. Its partial
+	// or failed read must leave the board usable.
+	metricsCtx, cancelMetrics := context.WithTimeout(ctx, 850*time.Millisecond)
+	defer cancelMetrics()
+	end := result.At.Truncate(time.Minute)
+	report, err := l.QueryMetrics(metricsCtx, MetricsQuery{ProjectID: q.ProjectID, From: end.Add(-7 * 24 * time.Hour), To: end})
+	if err == nil {
+		result.Metrics = &report
+	}
+	return result, nil
+}
+
+type overviewReader struct {
+	context.Context
+	store.RecordView
+	remaining int
+}
+
+func (r *overviewReader) Get(namespace, key string) ([]byte, error) {
+	if err := r.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := r.RecordView.Get(namespace, key)
+	return raw, errors.Join(err, r.consume(raw))
+}
+
+func (r *overviewReader) consume(raw []byte) error {
+	r.remaining -= 256 + len(raw)
+	if r.remaining < 0 {
+		return ErrOverviewLimit
+	}
+	return r.Err()
+}
+
+func readOverview(ctx context.Context, view store.RecordView, result *OverviewSnapshot) error {
+	db := &overviewReader{Context: ctx, RecordView: view, remaining: 16 << 20}
+	owner, _, err := readProject(db, result.ProjectID)
+	if err != nil {
+		return err
+	}
+	result.Name = overviewTitle(owner.Name)
+	graph, _, err := readTaskGraph(db, owner.ID)
+	if err != nil {
+		return err
+	}
+	namespace := taskNamespace(owner.ID)
+	after := string(result.After)
+	// Limit each copy from the record view and keep only compact cards. Use
+	// one lookahead source record to distinguish a final page from a partial one.
+	for remaining := overviewPageSize; ; {
+		batch := min(8, remaining+1)
+		records, err := view.Scan(namespace, after, batch)
+		if err != nil {
+			return err
+		}
+		for _, row := range records {
+			if remaining == 0 {
+				result.Next = TaskID(after)
+				return nil
+			}
+			remaining--
+			after = row.Key
+			if err := db.consume(row.Value); err != nil {
+				return err
+			}
+			task, err := decodeTask(namespace, row.Key, row.Value)
+			if err != nil {
+				return err
+			}
+			if err := validateSplitPublication(db, owner.ID, task.ID, task); err != nil {
+				return err
+			}
+			card, err := overviewCard(db, graph, task, result.Phase)
+			if err != nil {
+				// The project already resolved. A missing linked record is
+				// incomplete evidence, not a missing project.
+				return inboxReferenceError(err)
+			}
+			if card.TaskID != "" {
+				result.Cards = append(result.Cards, card)
+			}
+		}
+		if len(records) < batch {
+			return nil
+		}
+	}
+}
+
+func overviewTitle(title string) string {
+	if len(title) <= overviewTitleBytes {
+		return title
+	}
+	end := overviewTitleBytes - len("…")
+	for !utf8.RuneStart(title[end]) {
+		end--
+	}
+	return title[:end] + "…"
+}
+
+func overviewCard(db recordGetter, graph taskGraph, task Task, phase Phase) (OverviewCard, error) {
+	if phase != PhaseTAD && phase != task.Phase {
+		return OverviewCard{}, nil
+	}
+	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
+	if phase != PhaseShip && phase != PhaseTAD {
+		return card, nil
+	}
+	delivery, err := inspectDeliveryGraph(db, task, graph)
+	if err != nil {
+		return OverviewCard{}, err
+	}
+	if phase == PhaseTAD {
+		if delivery.State != DeliveryDeployed || delivery.Aggregate {
+			return OverviewCard{}, nil
+		}
+		return overviewMonitoring(db, task, delivery, card)
+	}
+	if delivery.State == DeliveryDeployed {
+		card.Status, card.Summary = StatusComplete, "Delivered"
+	}
+	return card, nil
+}
+
+func overviewMonitoring(db recordGetter, task Task, delivery DeliveryOutcome, card OverviewCard) (OverviewCard, error) {
+	schedule, err := readTADActive(db, task.ProjectID, task.ID)
+	if err != nil || schedule.ID == "" || schedule.Attempt != delivery.Attempt || schedule.DeploymentID != delivery.DeploymentID {
+		return OverviewCard{}, err
+	}
+	head, err := readTADPlanHead(db, task.ProjectID, task.ID)
+	if err != nil {
+		return OverviewCard{}, err
+	}
+	source, err := readTADSource(db, task)
+	if err != nil || schedule.PlanVersion != head.Version || schedule.Source != source ||
+		head.Version != 0 && !head.matches(task, source) {
+		return OverviewCard{}, err
+	}
+	var next, last time.Time
+	var outcome TADOutcome
+	var skipped, incomplete int
+	var status Status
+	for i, job := range schedule.Jobs {
+		if job.State == TADSuperseded {
+			continue
+		}
+		position, attempt, err := overviewWindow(db, schedule, i, job)
+		if err != nil {
+			return OverviewCard{}, err
+		}
+		if overviewRank[position] > overviewRank[status] {
+			status = position
+		}
+		if position == StatusQueued && (next.IsZero() || job.Intent.Before(next)) {
+			next = job.Intent
+		}
+		if attempt.Outcome != "" && (last.IsZero() || !attempt.FinishedAt.Before(last)) {
+			last, outcome = attempt.FinishedAt, attempt.Outcome
+		}
+		if job.State == TADSkipped {
+			skipped++
+		}
+		if position == StatusFailed || attempt.Outcome == TADUncertain {
+			incomplete++
+		}
+	}
+	if status == "" {
+		return OverviewCard{}, nil
+	}
+	card.Status, card.Summary = status, "Monitoring"
+	if len(schedule.Gaps) != 0 {
+		card.Attention = true
+		card.Summary += " · setup incomplete"
+	}
+	if !next.IsZero() {
+		card.Summary += " · next intent " + next.UTC().Format("Jan 02 15:04Z")
+	}
+	if outcome != "" {
+		card.Summary += " · latest " + string(outcome)
+	}
+	if incomplete+skipped != 0 {
+		card.Attention = true
+		card.Summary += fmt.Sprintf(" · %d failed/incomplete, %d skipped", incomplete, skipped)
+	}
+	return card, nil
+}
+
+var overviewRank = map[Status]int{StatusComplete: 1, StatusFailed: 2, StatusQueued: 3, StatusBlocked: 4, StatusWaitingForUser: 5, StatusRunning: 6}
+
+func overviewWindow(db recordGetter, schedule TADSchedule, i int, job TADJob) (Status, TADAttempt, error) {
+	switch job.State {
+	case TADScheduled, TADRequested:
+		return StatusQueued, TADAttempt{}, nil
+	case TADSetupGap:
+		return StatusBlocked, TADAttempt{}, nil
+	case TADMissed:
+		return StatusWaitingForUser, TADAttempt{}, nil
+	case TADSkipped:
+		return StatusComplete, TADAttempt{}, nil
+	default: // The caller has excluded superseded jobs from a validated schedule.
+		attempt, err := readTADAttempt(db, schedule.Subject.Owner, job.Run)
+		if err != nil || !attempt.matches(schedule, i+1) {
+			return "", attempt, errors.Join(store.ErrCorrupt, err)
+		}
+		switch {
+		case attempt.Outcome == "" && attempt.LaunchAt.IsZero():
+			return StatusQueued, attempt, nil
+		case attempt.Outcome == "":
+			return StatusRunning, attempt, nil
+		case attempt.Outcome == TADUncertain:
+			return StatusBlocked, attempt, nil
+		case attempt.Outcome == TADPassed:
+			return StatusComplete, attempt, nil
+		default:
+			return StatusFailed, attempt, nil
+		}
+	}
+}

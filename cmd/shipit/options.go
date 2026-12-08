@@ -27,6 +27,7 @@ Commands
   inbox        Create, view, read or resolve local inbox entries
   session      Open or inspect a native task session
   help         Show this help
+  overview     Open the interactive project board
   metrics      Read persisted project flow and delivery metrics
   report       View daily reports and configure inbox delivery
   tad          Inspect monitoring and decide missed windows

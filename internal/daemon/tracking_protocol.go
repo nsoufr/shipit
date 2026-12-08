@@ -253,6 +253,10 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchProjectExecution(ctx, local, req)
 	}
 	switch req.Method {
+	case overviewMethod:
+		return track(ctx, req.Params, func(q tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
+			return local.Overview(ctx, q)
+		})
 	case metricsQueryMethod:
 		return dispatchMetrics(ctx, local, req)
 	case dailyQuery, dailyPublished, dailyScheduleGet, dailyScheduleChange:
