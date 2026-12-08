@@ -1,0 +1,35 @@
+# Todoist tracking adapter
+
+The internal `tracking/todoist` package provides context-aware Todoist API v1 operations for Shipit's repository tracking. Local tracking remains the default and its transactional revisions, workflow decisions, original reports, audit history, inbox, metrics and TAD remain authoritative. Configuring the provider name alone does not activate synchronization. Task 39 connects the adapter to durable operation journaling, reconciliation, content ingestion and conflict decisions. Shipit skills continue to work through the CLI.
+
+## Reads and identity
+
+The adapter uses bearer authorization and `GET /api/v1/projects`, `/tasks`, `/sections`, and `/comments`, including lookups by ID. Tasks and sections are listed by project. Comments are listed by either task or project and retain that query scope. A comment fetched by ID alone does not come with a verified owner in the provider response. The list methods use the documented `results` and `next_cursor` envelope. They carry the original cursor and filters to each successive request and fail on repeated cursors, cross-project rows, duplicate resource IDs, malformed pages or exhausted limits. Concurrent provider edits can still omit rows. The task endpoints return active tasks, so an absent task or a 404 alone does not identify a completed or deleted task. [API v1](https://developer.todoist.com/api/v1/) · [Pagination](https://developer.todoist.com/api/v1/pagination.md)
+
+The adapter retains provider IDs as opaque strings for projects, sections, tasks, parents, comments and observed authors. It retains provider content, descriptions, labels, comment bodies and attachment metadata without parsing their text for workflow state. Todoist priority 4 corresponds to Shipit P1 and priority 1 to P4. Provider timestamps remain optional provider observations and comment provenance carries the external source, author ID and original comment reference. The adapter issues no local IDs, revisions, timestamps or approvals. The journal-backed ingestion in Task 39 will establish local identities and retain the original report across later edits. [Todoist OpenAPI schema](https://developer.todoist.com/openapi.json)
+
+## Mutations
+
+Build typed commands for the following operations and submit them with `Client.Execute`. Commands have a caller-supplied UUID and creates also have a separate caller-supplied temporary UUID. The temporary references only resolve to an earlier compatible create within the same batch. Todoist UI placeholder IDs beginning with `tmp-` cannot be used as confirmed IDs or as Sync temporary references. [Sync commands and resource IDs](https://developer.todoist.com/api/v1/)
+
+| Operation | Sync command | Fields |
+| --- | --- | --- |
+| Create or rename project | `project_add`, `project_update` | Name. The documented project description mutation applies to teams, so this adapter explicitly rejects a requested description and retains observed provider descriptions. |
+| Create or rename phase section | `section_add`, `section_update` | Project for creation and section name. |
+| Create or edit task | `item_add`, `item_update` | Content, description, priority and label names. Creation includes project and optional section or parent, with automatic label parsing disabled. Omitted edit fields stay untouched. |
+| Move a task | `item_move` | Exactly one destination parent, section or project. A section or project destination makes the task a root task. |
+| Add comment | `note_add` | Original body and one target, using `item_id` for tasks or `project_id` for projects. |
+
+Mutation requests use one form-encoded `POST /api/v1/sync` with a JSON `commands` field. A batch can apply partially. Inspect every ordered `CommandResult`, even when the call returns an error. Acknowledged creates must return a valid provider ID through `temp_id_mapping`. Recognized provider rejections retain numeric codes and timing information. Missing or malformed receipts, transport loss or server failures leave affected commands uncertain. The adapter performs no application-level write retries. Tokens, raw error bodies, redirect URLs and provider error strings are kept out of error messages. [Sync response and error handling](https://developer.todoist.com/api/v1/)
+
+The provider deduplicates previously successful commands per user and UUID alone for at least 14 days. A changed command is a new intent and requires a new UUID. A successful replay acknowledges the earlier command and can return its temporary ID mapping. It does not confirm the resource still has the previously written values. There is no UUID-result lookup or conditional write, and `X-Request-Id` is ignored. Task 39 must preserve exact payloads and command ages, reconcile uncertain outcomes against provider state and avoid blindly replaying aged ambiguous creates. [Command UUIDs and request IDs](https://developer.todoist.com/api/v1/)
+
+Every request honors its context and has a 15-second HTTP timeout. Lists also have a 45-second aggregate timeout, 50 items per page, at most 100 pages and a 16 MiB aggregate response budget. A single response has a 2 MiB bound and a mutation allows at most 100 commands and 1 MiB of encoded form data. The client refuses redirects and returns rate-limit delays for the caller to evaluate. HTTPS is required except for explicit loopback HTTP fixtures. [Todoist request limits](https://developer.todoist.com/api/v1/request-limits.md)
+
+## Workflow projection
+
+A binding uses confirmed section IDs in one project to represent Backlog, Shaping, Build, QA, Ship and TAD. Shipit can provision the display names with `PhaseSectionName`. `BindSections` takes explicit IDs and verifies those IDs, names, ownership and active state against observed sections. An unbound section with a matching name confers no phase.
+
+The status marker is a label in the reserved `shipit-status-` namespace. The v1 values end in `queued`, `running`, `waiting-for-user`, `blocked`, `failed` or `complete`. The projection preserves unrelated labels in order and constructs only a section and/or label edit from the caller's position. Missing markers, unbound sections, contradictory parent placement, multiple markers, unknown versions and native completion or deletion have explicit observation gaps. A root task's missing marker can be filled from caller-authorized intent during provisioning. Labels, section positions and comment or description text never authorize workflow transitions.
+
+Todoist subtasks share their parent's placement. The adapter observes a subtask only when its supplied parent gives a consistent project and section. It rejects a phase move requiring detachment and can still project status independently in the parent's section. Native task completion can affect descendants, so Shipit status `complete` remains a managed label. Dependencies and independent child workflow state remain local. Task 39 must reconcile representational limits explicitly before activation and deal with concurrent remote edits because the provider has no atomic compare-and-set. [Todoist task placement and completion](https://developer.todoist.com/api/v1/)
