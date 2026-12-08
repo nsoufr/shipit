@@ -120,8 +120,15 @@ func (b *Backend) stageChanges(row connection, raw []byte, change delta) error {
 			if err != nil {
 				return err
 			}
-			if local.Local != "" {
-				pendingRows = append(pendingRows, changeRow{"task", itemData[id]})
+			_, indexed, err := readRow[ResourceID](b.db, row.deferredTaskIndex(), providerKey("", id))
+			if err != nil {
+				return err
+			}
+			if local.Local != "" || indexed != nil {
+				// Preserve lifecycle evidence for a known identity. Do not retain
+				// another project's task content in this replica.
+				lifecycle, _ := json.Marshal(resourceIdentity{ID: id, Project: info.Project, Deleted: info.Deleted})
+				pendingRows = append(pendingRows, changeRow{"task", lifecycle})
 			}
 		}
 		order[id] = 2
@@ -238,6 +245,17 @@ func (b *Backend) applyPending(row connection, raw []byte) error {
 			return err
 		}
 	}
+	if record.Kind == "task" {
+		// Clear stale deferred work even when the newer scoped observation
+		// was quarantined. A replacement can register a new parent below.
+		info, _ := identity(record.Wire) // Validated when the delta was staged.
+		var superseded tracking.TodoistReplicaChange
+		if err := b.supersedeDeferredTask(row, info.ID, record.Wire, &superseded); err != nil {
+			return err
+		}
+		write.Conditions = append(superseded.Conditions, write.Conditions...)
+		write.Changes = append(superseded.Changes, write.Changes...)
+	}
 	key := row.Pending
 	work.Next++
 	if work.Next == work.Count {
@@ -347,7 +365,10 @@ func (b *Backend) observeTask(row connection, info resourceIdentity, raw jsontex
 			err := b.taskIssue(row, link.Local, info.ID, "remote lifecycle or project change", raw, &write)
 			return write, err
 		}
-		return write, nil
+		if !*info.Deleted {
+			err = b.quarantine(row, changeRow{"task", raw}, "deferred task moved outside the bound project", &write)
+		}
+		return write, err
 	}
 	var remote Task
 	if json.Unmarshal(raw, &remote) != nil || !remote.valid() {
@@ -362,7 +383,7 @@ func (b *Backend) observeTask(row connection, info resourceIdentity, raw jsontex
 		return write, err
 	}
 	write.Conditions = append(write.Conditions, taskChecks...)
-	merged, base, conflict := mergeContent(link.Base, localDraft(task), draft)
+	merged, base, conflict := mergeContent(link.Base, localDraft(task), draft, false)
 	if !compareDraft(merged, localDraft(task)) {
 		task, write, err = b.importContent(row, task, merged, write)
 		if err != nil {
@@ -380,6 +401,9 @@ func (b *Backend) observeTask(row connection, info resourceIdentity, raw jsontex
 		}
 	}
 	if position == link.Position {
+		if err := b.retireIssue(row, taskIssueID(row, task.ID, conflictWorkflow), &write); err != nil {
+			return write, err
+		}
 		link.Prewrite = nil
 	}
 	link.Base = base
@@ -497,27 +521,33 @@ func (b *Backend) observeNote(row connection, info resourceIdentity, raw jsontex
 	return write, err
 }
 
-func mergeContent(base, local, remote tracking.TaskDraft) (tracking.TaskDraft, tracking.TaskDraft, bool) {
+func mergeContent(base, local, remote tracking.TaskDraft, adoptRemote bool) (tracking.TaskDraft, tracking.TaskDraft, bool) {
 	result, next := local, base
 	conflict := false
-	mergeValue(base.Title, local.Title, remote.Title, &result.Title, &next.Title, &conflict)
-	mergeValue(base.Description, local.Description, remote.Description, &result.Description, &next.Description, &conflict)
-	mergeValue(base.Priority, local.Priority, remote.Priority, &result.Priority, &next.Priority, &conflict)
+	mergeValue(base.Title, local.Title, remote.Title, &result.Title, &next.Title, &conflict, adoptRemote)
+	mergeValue(base.Description, local.Description, remote.Description, &result.Description, &next.Description, &conflict, adoptRemote)
+	mergeValue(base.Priority, local.Priority, remote.Priority, &result.Priority, &next.Priority, &conflict, adoptRemote)
 	switch {
 	case slices.Equal(local.Labels, remote.Labels), slices.Equal(local.Labels, base.Labels):
 		result.Labels, next.Labels = remote.Labels, remote.Labels
 	case !slices.Equal(remote.Labels, base.Labels):
 		conflict = true
+		if adoptRemote {
+			result.Labels = remote.Labels
+		}
 	}
 	return result, next, conflict
 }
 
-func mergeValue[T comparable](base, local, remote T, result, next *T, conflict *bool) {
+func mergeValue[T comparable](base, local, remote T, result, next *T, conflict *bool, adoptRemote bool) {
 	switch {
 	case local == remote, local == base:
 		*result, *next = remote, remote
 	case remote != base:
 		*conflict = true
+		if adoptRemote {
+			*result = remote
+		}
 	}
 }
 

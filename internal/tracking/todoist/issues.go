@@ -12,16 +12,18 @@ import (
 )
 
 type Issue struct {
-	ID           string           `json:"id"`
-	Generation   string           `json:"generation"`
-	Version      uint64           `json:"version"`
-	Task         tracking.TaskID  `json:"task_id,omitempty"`
-	Graph        string           `json:"source_graph,omitempty"`
-	TaskRevision uint64           `json:"task_revision,omitempty"`
-	Remote       ResourceID       `json:"remote_id,omitempty"`
-	Reason       string           `json:"reason"`
-	Inbox        tracking.InboxID `json:"inbox_id,omitempty"`
-	Decision     string           `json:"decision,omitempty"`
+	ID           string              `json:"id"`
+	Generation   string              `json:"generation"`
+	Version      uint64              `json:"version"`
+	Task         tracking.TaskID     `json:"task_id,omitempty"`
+	Graph        string              `json:"source_graph,omitempty"`
+	TaskRevision uint64              `json:"task_revision,omitempty"`
+	Remote       ResourceID          `json:"remote_id,omitempty"`
+	Reason       string              `json:"reason"`
+	Inbox        tracking.InboxID    `json:"inbox_id,omitempty"`
+	Content      *tracking.TaskDraft `json:"observed_content,omitempty"`
+	Placement    *placementState     `json:"observed_placement,omitempty"`
+	Decision     string              `json:"decision,omitempty"`
 }
 
 type syncIssue struct {
@@ -42,8 +44,12 @@ func (row connection) issueNamespace() string {
 	return "todoist.issue." + string(row.Project)
 }
 
+func taskIssueID(row connection, task tracking.TaskID, reason string) string {
+	return string(task) + "." + providerKey(row.Generation, ResourceID(reason))
+}
+
 func (b *Backend) issue(row connection, task tracking.Task, remote ResourceID, reason string, observation jsontext.Value, write *tracking.TodoistReplicaChange) error {
-	id := string(task.ID) + "." + providerKey(row.Generation, ResourceID(reason))
+	id := taskIssueID(row, task.ID, reason)
 	graph, err := b.local.GetTaskRelationships(row.Project, task.ID)
 	if err != nil {
 		return err
@@ -77,7 +83,7 @@ func (b *Backend) recordIssue(row connection, issue syncIssue, write *tracking.T
 	if err != nil {
 		return err
 	}
-	if raw != nil && previous.TaskRevision == issue.TaskRevision && previous.Graph == issue.Graph && previous.Reason == issue.Reason &&
+	if raw != nil && previous.Decision != "reconciled" && previous.TaskRevision == issue.TaskRevision && previous.Graph == issue.Graph && previous.Reason == issue.Reason &&
 		bytes.Equal(previous.Observation, issue.Observation) {
 		return nil
 	}
@@ -112,7 +118,7 @@ func (b *Backend) taskBlocked(row connection, task tracking.TaskID, creation boo
 			}
 		}
 		for _, reason := range []string{conflictContent, conflictWorkflow, "remote lifecycle or project change", "native hierarchy blocks phase projection", "remote task visibility is unresolved"} {
-			key := string(task) + "." + providerKey(row.Generation, ResourceID(reason))
+			key := taskIssueID(row, task, reason)
 			issue, raw, err := readRow[syncIssue](view, row.issueNamespace(), key)
 			if err != nil {
 				return err
@@ -143,10 +149,31 @@ func (b *Backend) Issues(owner project.ID, after string) ([]Issue, string, error
 		next = items[limit-1].Key
 	}
 	result := make([]Issue, 0, len(items))
+	// Leave room in the daemon reply for framing and for provider values
+	// projected from the stored issues. Continue from the last returned key.
+	remaining := maxResponse
 	for _, item := range items {
+		if len(result) > 0 && len(item.Value) > remaining {
+			next = result[len(result)-1].ID
+			break
+		}
+		remaining -= len(item.Value)
 		var issue syncIssue
 		if json.Unmarshal(item.Value, &issue, json.RejectUnknownMembers(true)) != nil || issue.ID != item.Key {
 			return nil, "", store.ErrCorrupt
+		}
+		if issue.Reason == conflictContent || issue.Reason == conflictWorkflow {
+			var remote Task
+			if json.Unmarshal(issue.Observation, &remote) != nil || !remote.valid() {
+				return nil, "", store.ErrCorrupt
+			}
+			if issue.Reason == conflictContent {
+				draft := draftOf(remote)
+				issue.Content = &draft
+			} else {
+				position := remotePosition(remote)
+				issue.Placement = &position
+			}
 		}
 		result = append(result, issue.Issue)
 	}
@@ -224,13 +251,15 @@ func (b *Backend) resolveTask(row connection, issue syncIssue, task tracking.Tas
 		return write, ErrProtocol
 	}
 	if issue.Reason == conflictContent {
-		link.Base = draftOf(remote)
+		draft := draftOf(remote)
 		if decision == "adopt-content" {
-			_, write, err = b.importContent(row, task, link.Base, write)
+			merged, _, _ := mergeContent(link.Base, localDraft(task), draft, true)
+			_, write, err = b.importContent(row, task, merged, write)
 			if err != nil {
 				return write, err
 			}
 		}
+		link.Base = draft
 	} else {
 		observed := remotePosition(remote)
 		if remote.completed() || remote.Deleted || observed.Parent != link.Position.Parent {
@@ -254,7 +283,7 @@ func quarantineID(row connection, change changeRow) string {
 func (b *Backend) retireIssue(row connection, key string, write *tracking.TodoistReplicaChange) error {
 	ns := row.issueNamespace()
 	issue, raw, err := readRow[syncIssue](b.db, ns, key)
-	if err != nil || raw == nil {
+	if err != nil || raw == nil || issue.Decision != "" && issue.Decision != "acknowledge" {
 		return err
 	}
 	issue.Decision = "reconciled"

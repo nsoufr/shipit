@@ -1,17 +1,53 @@
 package todoist
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"strings"
 
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
 func (row connection) deferredNamespace(owner ResourceID) string {
-	return row.bindingNamespace("deferred") + "." + providerKey("", owner)
+	return row.bindingNamespace("deferred") + "." + providerKey(row.Generation, owner)
+}
+
+func (row connection) deferredTaskIndex() string {
+	return row.bindingNamespace("deferred-task") + "." + row.Generation
+}
+
+func (b *Backend) supersedeDeferredTask(row connection, id ResourceID, observed jsontext.Value, write *tracking.TodoistReplicaChange) error {
+	key := providerKey("", id)
+	index := row.deferredTaskIndex()
+	owner, indexed, err := readRow[ResourceID](b.db, index, key)
+	if err != nil || indexed == nil {
+		return err
+	}
+	ns := row.deferredNamespace(owner)
+	entry, raw, err := readRow[deferredChange](b.db, ns, "task."+key)
+	if err != nil {
+		return err
+	}
+	if raw == nil {
+		return store.ErrCorrupt
+	}
+	if bytes.Equal(entry.Change.Wire, observed) {
+		return nil
+	}
+	if err := b.retireIssue(row, entry.Issue, write); err != nil {
+		return err
+	}
+	write.Conditions = append(write.Conditions,
+		store.Condition{Namespace: index, Key: key, Expected: indexed},
+		store.Condition{Namespace: ns, Key: "task." + key, Expected: raw})
+	write.Changes = append(write.Changes,
+		store.Change{Namespace: index, Key: key, Delete: true},
+		store.Change{Namespace: ns, Key: "task." + key, Delete: true})
+	return nil
 }
 
 type deferredChange struct {
@@ -28,7 +64,12 @@ func (b *Backend) deferChange(row connection, owner, id ResourceID, record chang
 			return err
 		}
 	}
-	write.Put(row.deferredNamespace(owner), providerKey("", id), entry)
+	key := providerKey("", id)
+	if record.Kind == "task" {
+		write.Put(row.deferredTaskIndex(), key, owner)
+		key = "task." + key
+	}
+	write.Put(row.deferredNamespace(owner), key, entry)
 	return nil
 }
 
@@ -73,6 +114,11 @@ func (b *Backend) reconcileDeferred(ctx context.Context, client *Client, row con
 		if err := b.retireIssue(row, entry.Issue, &write); err != nil {
 			return false, err
 		}
+	}
+	if record.Kind == "task" {
+		write.Changes = append(write.Changes, store.Change{
+			Namespace: row.deferredTaskIndex(), Key: strings.TrimPrefix(items[0].Key, "task."), Delete: true,
+		})
 	}
 	write.Conditions = append(write.Conditions, connectionCheck(row.Project, raw), store.Condition{
 		Namespace: ns, Key: items[0].Key, Expected: items[0].Value,

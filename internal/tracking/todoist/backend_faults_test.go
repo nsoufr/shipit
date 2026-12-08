@@ -498,6 +498,9 @@ func TestTodoistBoundWorkflowConflictsAndLocalGraphFences(t *testing.T) {
 				if err := b.Resolve(row.Project, issue.ID, issue.Version, "project-local"); !errors.Is(err, ErrProtocol) {
 					t.Fatal(err)
 				}
+				if _, _, err := b.Issues(row.Project, ""); !errors.Is(err, store.ErrCorrupt) {
+					t.Fatalf("issue listing published a malformed observation: %v", err)
+				}
 			case "external completion":
 				if err := b.Resolve(row.Project, issue.ID, issue.Version, "project-local"); !errors.Is(err, tracking.ErrInvalid) {
 					t.Fatal(err)
@@ -1744,6 +1747,9 @@ func TestTodoistReconciliationCorruptConflictDoesNotAdvanceStagedChange(t *testi
 			t.Fatal(err)
 		}
 	}
+	if _, err := b.observeTask(row, info, wire); !errors.Is(err, store.ErrCorrupt) {
+		t.Fatalf("workflow restoration ignored a corrupt issue: %v", err)
+	}
 	active := false
 	invalid := changeRow{"task", jsontext.Value(`{"id":"missing-content","project_id":"remote-project","is_deleted":false}`)}
 	key := quarantineID(row, invalid)
@@ -1946,5 +1952,72 @@ func TestTodoistCommentCannotEscapeVerifiedProject(t *testing.T) {
 				t.Fatalf("valid project-scoped owner did not receive the journaled comment: writes=%d binding=%s", posts.Load(), binding)
 			}
 		})
+	}
+}
+
+func TestTodoistCorruptDeferredChildDoesNotSkipItsNewerLifecycle(t *testing.T) {
+	for _, scenario := range []string{"invalid index", "missing snapshot", "invalid snapshot", "invalid issue"} {
+		t.Run(scenario, func(t *testing.T) {
+			b, row, _ := backendFixture(t)
+			child := fixtureRemote("child", row.RemoteProject, "parent", false)
+			commitTaskDelta(t, b, row.Project, child)
+			key := providerKey("", "child")
+			ns := row.deferredNamespace("parent")
+			row, raw, err := b.readConnection(row.Project)
+			checkBackend(t, err)
+			tombstone := delta{Token: "tombstone", Tasks: []jsontext.Value{jsontext.Value(`{"id":"child","is_deleted":true}`)}}
+			if scenario == "invalid index" {
+				saveFault(t, b, row.deferredTaskIndex(), key, []byte(`{}`))
+				if err := b.stageChanges(row, raw, tombstone); !errors.Is(err, store.ErrCorrupt) {
+					t.Fatalf("staging advanced beyond corrupt identity: %v", err)
+				}
+				return
+			}
+			checkBackend(t, b.stageChanges(row, raw, tombstone))
+			row, raw, err = b.readConnection(row.Project)
+			checkBackend(t, err)
+			switch scenario {
+			case "missing snapshot":
+				write := tracking.TodoistReplicaChange{Changes: []store.Change{{Namespace: ns, Key: "task." + key, Delete: true}}}
+				checkBackend(t, b.commit(row, "fixture-missing-snapshot", write))
+			case "invalid snapshot":
+				saveFault(t, b, ns, "task."+key, []byte(`{"unsupported":true}`))
+			case "invalid issue":
+				saveFault(t, b, row.issueNamespace(), quarantineID(row, changeRow{"task", child}), []byte(`{"unsupported":true}`))
+			}
+			if err := b.applyPending(row, raw); !errors.Is(err, store.ErrCorrupt) {
+				t.Fatalf("lifecycle advanced beyond corrupt deferred state: %v", err)
+			}
+			after, _, err := b.readConnection(row.Project)
+			checkBackend(t, err)
+			if after.Pending != row.Pending || after.Token != tombstone.Token {
+				t.Fatalf("durable pending lifecycle was lost: %+v", after)
+			}
+		})
+	}
+}
+
+func TestTodoistIssuePageKeepsLargeContentObservationsReachable(t *testing.T) {
+	b, row, _ := backendFixture(t)
+	write := tracking.TodoistReplicaChange{}
+	description := strings.Repeat("x", maxResponse/2)
+	for _, key := range []string{"first", "second"} {
+		wire := fixtureRemote(ResourceID(key), row.RemoteProject, "", false)
+		wire = changeFixtureTask(t, wire, "description", description)
+		write.Put(row.issueNamespace(), key, syncIssue{
+			Issue:       Issue{ID: key, Reason: conflictContent, Version: 1, Generation: row.Generation},
+			Observation: wire,
+		})
+	}
+	checkBackend(t, b.commit(row, "fixture-large-issues", write))
+	first, next, err := b.Issues(row.Project, "")
+	checkBackend(t, err)
+	if len(first) != 1 || first[0].ID != "first" || first[0].Content.Description != description || next != "first" {
+		t.Fatalf("first issue page lost evidence or cursor: count=%d next=%q", len(first), next)
+	}
+	second, next, err := b.Issues(row.Project, next)
+	checkBackend(t, err)
+	if len(second) != 1 || second[0].ID != "second" || second[0].Content.Description != description || next != "" {
+		t.Fatalf("second issue page lost evidence or cursor: count=%d next=%q", len(second), next)
 	}
 }

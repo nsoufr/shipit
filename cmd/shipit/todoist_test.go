@@ -205,14 +205,23 @@ func TestTodoistReconciliationCLIRecovery(t *testing.T) {
 		return err == nil && len(page.Items) == 2
 	})
 	jsonError(t, f.call(t, append([]string{"--json"}, todoistCall("resolve", "--issue", conflict.ID, "--version", "999", "--decision", "acknowledge")...)...), 6, "conflict")
-	issues := successJSON[todoist.IssuePage](t, f, todoistCall("issues")...)
-	if len(issues.Issues) == 0 {
-		t.Fatal("CLI did not show the conflict")
+	jsonArgs := append([]string{"--json"}, todoistCall("issues")...)
+	jsonResult := f.call(t, jsonArgs...)
+	var issues todoist.IssuePage
+	if jsonResult.code != 0 || jsonResult.errOut != "" || json.Unmarshal([]byte(jsonResult.out), &issues) != nil || len(issues.Issues) != 1 {
+		t.Fatalf("CLI did not show the conflict: %+v", jsonResult)
+	}
+	placement := issues.Issues[0].Placement
+	if placement == nil || placement.Section != "test-ship" || !placement.Completed ||
+		strings.Contains(jsonResult.out, "synthetic-recovery-token") || strings.Contains(jsonResult.out, "remote edit") {
+		t.Fatalf("workflow issue did not show the scoped observation: %+v", jsonResult)
 	}
 	if got := f.call(t, todoistCall("operations")...); got.code != 0 || !strings.Contains(got.out, op.ID) || !strings.Contains(got.out, "confirmed") {
 		t.Fatalf("human receipt missing: %+v", got)
 	}
-	if got := f.call(t, todoistCall("issues")...); got.code != 0 || !strings.Contains(got.out, conflict.ID) {
+	if got := f.call(t, todoistCall("issues")...); got.code != 0 || !strings.Contains(got.out, conflict.ID) ||
+		!strings.Contains(got.out, `section "test-ship"`) || !strings.Contains(got.out, "completed true") ||
+		strings.Contains(got.out, "synthetic-recovery-token") || strings.Contains(got.out, "remote edit") {
 		t.Fatalf("human conflict missing: %+v", got)
 	}
 	if got := f.call(t, todoistCall("status")...); got.code != 0 || !strings.Contains(got.out, "effective \"todoist\"") {
@@ -428,5 +437,14 @@ func TestTodoistCLIArguments(t *testing.T) {
 		if got := f.call(t, args...); got.code != 0 || !strings.Contains(got.out, "Usage:") {
 			t.Fatalf("usage missing for %v: %+v", args, got)
 		}
+	}
+}
+
+func TestTodoistCLIArgumentsShowObservedContent(t *testing.T) {
+	formatted := formatTodoistIssue(todoist.Issue{Content: &tracking.TaskDraft{
+		Title: "Conflicting title", Description: "First line\nSecond line", Priority: 2, Labels: []string{"customer"},
+	}})
+	if !strings.Contains(formatted, `Observed title "Conflicting title", description "First line\nSecond line", priority 2, labels ["customer"]`) {
+		t.Fatalf("content issue did not show literal field values: %s", formatted)
 	}
 }

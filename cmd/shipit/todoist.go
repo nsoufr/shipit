@@ -120,8 +120,18 @@ func formatTodoist(s todoist.SyncStatus) string {
 }
 
 func formatTodoistIssue(i todoist.Issue) string {
-	return fmt.Sprintf("Conflict %s version %d, task %s revision %d, remote %q, inbox %s\n  %s\n  Decision %q\n",
+	out := fmt.Sprintf("Conflict %s version %d, task %s revision %d, remote %q, inbox %s\n  %s\n  Decision %q\n",
 		i.ID, i.Version, i.Task, i.TaskRevision, i.Remote, i.Inbox, i.Reason, i.Decision)
+	if content := i.Content; content != nil {
+		out += fmt.Sprintf("  Observed title %q, description %q, priority %d, labels %q\n",
+			content.Title, content.Description, content.Priority, content.Labels)
+	}
+	if position := i.Placement; position != nil {
+		out += fmt.Sprintf("  Observed project %q, section %q, parent %q, status %q, managed parent %q, completed %t, deleted %t, gap %q\n",
+			position.Project, position.Section, position.Parent, position.Status, position.ManagedParent,
+			position.Completed, position.Deleted, position.Gap)
+	}
+	return out
 }
 
 func formatTodoistOperation(o todoist.OperationStatus) string {

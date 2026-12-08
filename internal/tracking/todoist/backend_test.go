@@ -807,3 +807,136 @@ func TestTodoistDeltaSortsNativeParentsWithinBatch(t *testing.T) {
 		t.Fatalf("cyclic provider graph accepted: %v", err)
 	}
 }
+
+func commitTaskDelta(t *testing.T, b *Backend, owner project.ID, tasks ...jsontext.Value) {
+	t.Helper()
+	row, raw, err := b.readConnection(owner)
+	checkBackend(t, err)
+	checkBackend(t, b.stageChanges(row, raw, delta{Token: "test-delta", Tasks: tasks}))
+	for {
+		row, raw, err = b.readConnection(owner)
+		checkBackend(t, err)
+		if row.Pending == "" {
+			return
+		}
+		checkBackend(t, b.applyPending(row, raw))
+	}
+}
+
+func TestTodoistDeferredChildFollowsCurrentScopedObservation(t *testing.T) {
+	for _, scenario := range []string{"deleted and restored", "new parent", "malformed", "outside project"} {
+		t.Run(scenario, func(t *testing.T) {
+			b, row, _ := backendFixture(t)
+			child := fixtureRemote("child", row.RemoteProject, "old-parent", false)
+			commitTaskDelta(t, b, row.Project, child)
+			commitTaskDelta(t, b, row.Project, child)
+			newChild := changeFixtureTask(t, child, "parent_id", "new-parent")
+			switch scenario {
+			case "deleted and restored":
+				commitTaskDelta(t, b, row.Project, jsontext.Value(`{"id":"child","is_deleted":true}`))
+				commitTaskDelta(t, b, row.Project, newChild)
+			case "new parent":
+				commitTaskDelta(t, b, row.Project, newChild)
+			case "malformed":
+				commitTaskDelta(t, b, row.Project, jsontext.Value(`{"id":"child","is_deleted":false,"project_id":"remote-project"}`))
+			case "outside project":
+				foreign := changeFixtureTask(t, child, "project_id", "unrelated")
+				commitTaskDelta(t, b, row.Project, foreign)
+				issues, _, err := b.Issues(row.Project, "")
+				checkBackend(t, err)
+				if !slices.ContainsFunc(issues, func(i Issue) bool { return i.Reason == "deferred task moved outside the bound project" }) {
+					t.Fatalf("missing scoped move notice: %+v", issues)
+				}
+			}
+			oldOwner := importFixtureTask(t, b, row, fixtureRemote("old-parent", row.RemoteProject, "", false))
+			row, raw, err := b.readConnection(row.Project)
+			checkBackend(t, err)
+			if handled, err := b.reconcileDeferred(t.Context(), nil, row, raw, oldOwner); handled || err != nil {
+				t.Fatalf("stale snapshot survived reconciliation: handled=%t err=%v", handled, err)
+			}
+			link, _, err := b.taskByRemote(row, "child")
+			checkBackend(t, err)
+			if link.Local != "" {
+				t.Fatalf("stale child got a binding: %+v", link)
+			}
+			newOwner := importFixtureTask(t, b, row, fixtureRemote("new-parent", row.RemoteProject, "", false))
+			row, raw, err = b.readConnection(row.Project)
+			checkBackend(t, err)
+			handled, err := b.reconcileDeferred(t.Context(), nil, row, raw, newOwner)
+			checkBackend(t, err)
+			if handled != (scenario == "deleted and restored" || scenario == "new parent") {
+				t.Fatalf("unexpected treatment of latest snapshot: handled=%t", handled)
+			}
+			if handled {
+				link, _, err = b.taskByRemote(row, "child")
+				checkBackend(t, err)
+				graph, err := b.local.GetTaskRelationships(row.Project, link.Local)
+				checkBackend(t, err)
+				if graph.ParentID != newOwner.Local {
+					t.Fatalf("wrong parent retained: %+v", graph)
+				}
+			}
+		})
+	}
+}
+
+func TestTodoistContentAdoptionKeepsIndependentFieldsAndWorkflowIssues(t *testing.T) {
+	b, row, _ := backendFixture(t)
+	wire := fixtureRemote("task-with-edits", row.RemoteProject, "", false)
+	link := importFixtureTask(t, b, row, wire)
+	task, err := b.local.GetTask(row.Project, link.Local)
+	checkBackend(t, err)
+	_, err = b.local.UpdateTask(row.Project, task.ID, task.Revision, tracking.TaskDraft{
+		Title: "Local title", Description: "Local description", Priority: 2, Labels: []string{"local"},
+	})
+	checkBackend(t, err)
+	remote := changeFixtureTask(t, wire, "content", "Remote title")
+	remote = changeFixtureTask(t, remote, "labels", []string{"remote"})
+	moved := changeFixtureTask(t, remote, "section_id", "ship")
+	commitTaskDelta(t, b, row.Project, moved)
+	issues, _, err := b.Issues(row.Project, "")
+	checkBackend(t, err)
+	var workflow, content Issue
+	for _, issue := range issues {
+		switch issue.Reason {
+		case conflictContent:
+			content = issue
+		case conflictWorkflow:
+			workflow = issue
+		}
+	}
+	if content.Content == nil || content.Content.Title != "Remote title" || !slices.Equal(content.Content.Labels, []string{"remote"}) ||
+		workflow.Placement == nil || workflow.Placement.Section != "ship" {
+		t.Fatalf("missing scoped conflict evidence: %+v", issues)
+	}
+	commitTaskDelta(t, b, row.Project, remote)
+	if err := b.Resolve(row.Project, workflow.ID, workflow.Version, "project-local"); !errors.Is(err, tracking.ErrConflict) {
+		t.Fatalf("reconciled workflow observation accepted a stale resolution: %v", err)
+	}
+	blocked, err := b.taskBlocked(row, task.ID, false)
+	checkBackend(t, err)
+	if !blocked {
+		t.Fatal("workflow correction removed the independent content block")
+	}
+	issues, _, err = b.Issues(row.Project, "")
+	checkBackend(t, err)
+	for _, issue := range issues {
+		if issue.ID == content.ID {
+			content = issue
+		}
+	}
+	checkBackend(t, b.Resolve(row.Project, content.ID, content.Version, "adopt-content"))
+	after, err := b.local.GetTask(row.Project, task.ID)
+	checkBackend(t, err)
+	if after.Title != "Remote title" || after.Description != "Local description" || after.Priority != 2 ||
+		!slices.Equal(after.Labels, []string{"remote"}) || after.OriginalReport != task.OriginalReport ||
+		after.DecisionVersion != task.DecisionVersion || after.Phase != tracking.PhaseBacklog || after.Delivery.State != "" {
+		t.Fatalf("conflict adoption rewrote independent fields or workflow: %+v", after)
+	}
+	commitTaskDelta(t, b, row.Project, moved)
+	issues, _, err = b.Issues(row.Project, "")
+	checkBackend(t, err)
+	if !slices.ContainsFunc(issues, func(i Issue) bool { return i.ID == workflow.ID && i.Decision == "" && i.Version > workflow.Version }) {
+		t.Fatalf("a repeated provider move did not reopen its conflict: %+v", issues)
+	}
+}
