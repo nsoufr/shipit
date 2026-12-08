@@ -1,0 +1,171 @@
+# Shipit
+
+Shipit is a user-scoped CLI, terminal board, and background service for
+reviewing and delivering changes in Git repositories. Its default tracking
+backend is local. The daemon owns the bbolt database, and the CLI talks to
+it over a private Unix socket.
+
+## Build and install
+
+From a clean checkout, run `make release` with Docker and Docker Compose.
+The pinned development container builds with its local Go toolchain and
+cached modules. You do not need Go on the host. The build prints a directory
+under `bin/releases/0.1.0-dev-COMMIT`, where `COMMIT` is the full Git commit.
+This is a local development release. `RELEASE.txt` records its CLI version,
+commit, Git tree, compiler, pinned build base, and executable targets.
+`SHA256SUMS` covers that file and all four executables. Keep both files
+with the artifacts and compare the recorded commit with the checkout you
+intend to install. The checksums establish byte integrity.
+
+| System | `uname -m` | Executable |
+| --- | --- | --- |
+| Linux | `x86_64` | `shipit-linux-amd64` |
+| Linux | `aarch64` | `shipit-linux-arm64` |
+| macOS | `x86_64` | `shipit-darwin-amd64` |
+| macOS | `arm64` | `shipit-darwin-arm64` |
+
+From the printed release directory, verify the checksums and inspect
+`RELEASE.txt`. On Linux use `sha256sum -c SHA256SUMS`. On macOS use
+`shasum -a 256 -c SHA256SUMS`. For a first installation, choose the executable
+from the table and run the following with its filename. If a Shipit binary
+or service already exists, follow the update procedure below.
+
+```sh
+artifact=shipit-linux-amd64  # Choose your executable from the table.
+"$PWD/$artifact" version
+mkdir -p "$HOME/.local/bin"
+install -m 0755 "$artifact" "$HOME/.local/bin/shipit"
+export PATH="$HOME/.local/bin:$PATH"
+shipit version
+```
+
+The CLI reports `shipit 0.1.0-dev`. Use the full commit in the release
+directory and manifest to distinguish builds with the same version. Add
+`$HOME/.local/bin` to your shell's PATH for later sessions. Use the installed
+regular file's stable absolute path for service setup.
+
+## Set up a project
+
+From an existing Git worktree, initialize Shipit and verify readiness.
+
+```sh
+shipit init --role build=codex --role qa=claude-code
+shipit --json service status
+shipit health
+shipit project execution get
+```
+
+The role options are examples. Select the harnesses and optional exact model
+aliases available to you. Init starts the user service when needed, registers
+the repository with execution paused, and attempts to install the bundled
+personal skills. Use `--skill-target codex` or `--skill-target claude` to
+select one installer. Review an init receipt marked partial before retrying
+with the same directories. Existing edits and conflicting skill definitions
+stay in place. Review them with their companion files before deciding which
+definition to keep. See [skill installation and updates](docs/skills.md).
+
+Linux uses the logged-in user's systemd manager. On macOS run service
+commands in Terminal in the logged-in user's Aqua session. A headless
+session can use `shipit daemon` in one terminal and `shipit init --no-service`
+in another. Use the same path overrides on both commands. See
+[configuration](docs/configuration.md) and [CLI directory options](docs/cli.md#daemon-and-directories).
+
+If health fails, check `shipit --json service status` and the manager's
+diagnostics. On Linux use `journalctl --user -u shipit.service`. On macOS use
+`launchctl print "gui/$(id -u)/com.contribyard.shipit"` from the Aqua session.
+For an uncertain start or stop, query status before sending another request.
+Service conflicts preserve the existing definition. Inspect the exact
+program path, saved directories, and manager registration before making
+an explicit change. An alternate `--unit-dir` still uses the same label
+within the current user manager. See [systemd](docs/systemd.md) and
+[launchd](docs/launchd.md).
+
+## Daily use
+
+Run these commands in the registered worktree.
+
+```sh
+shipit task create --title "Fix search pagination" --original-report "Page 2 omits results"
+shipit task list
+shipit task get --task-id TASK_ID
+shipit inbox list --unread --unresolved
+shipit overview
+shipit report daily --timezone America/Sao_Paulo
+```
+
+Use the IDs and revisions from the CLI or `--json` output when editing a task
+or recording an inbox action. `inbox get` reads an entry without acknowledging
+or resolving it. In the board, use Tab for phases, arrow keys for selection,
+Enter for details, `i` for the inbox, and `q` to exit. The Native details view
+can open an eligible harness session after confirmation. The overview
+distinguishes confirmed delivery in Ship from the separate TAD monitoring
+lifecycle. See [overview keys](docs/overview.md), [CLI commands](docs/cli.md),
+and [daily reports and optional inbox delivery](docs/daily-reports.md).
+
+## Optional Todoist tracking
+
+With the daemon running, open Todoist's browser authorization and check
+the granted account and access.
+
+```sh
+shipit todoist login
+shipit todoist status
+```
+
+Then follow [Todoist project binding](docs/todoist-tracking.md#activate-a-project)
+to verify one remote project and its six section IDs. Login establishes
+authorization. Binding establishes the configured project mapping after
+verification. Migrating an existing board requires its own reviewed
+reconciliation of IDs, comments, links, hierarchy, and historical evidence.
+Keep the project paused during that work. Enable execution explicitly with
+the current revision only after routing, deployment-probe verification,
+and any migration are complete. See [execution control](docs/project-execution.md).
+Use `shipit todoist disconnect` to clear local authorization.
+
+## Update and roll back
+
+1. Build or select the desired full-commit artifact. Verify its checksum
+   and `RELEASE.txt`. Keep the previous executable and its manifest.
+2. Record the active service definition and effective config, data and
+   runtime paths. Inspect active work and stop the service with the current
+   installed binary and its saved directory choices. Confirm it is stopped.
+   For foreground use, stop that daemon and confirm it has exited.
+3. With the daemon stopped, take a private snapshot of the complete config
+   and data directories, including the database, the matching `artifacts`
+   subtree, and any local credentials. Preserve permissions and store the
+   snapshot at a separate destination. Also preserve separately managed
+   scripts or files referenced from outside those directories. The runtime
+   directory and socket are recreated on start. See [persistence](docs/persistence.md).
+4. Replace the binary at the same absolute path with the verified
+   executable. Stage the replacement on the same filesystem before a
+   rename. For example, from the chosen artifact directory, create a
+   temporary file with `mktemp "$HOME/.local/bin/.shipit.XXXXXX"`, run
+   `install -m 0755` from the artifact into that file, then rename the
+   staged file to `"$HOME/.local/bin/shipit"` after install succeeds.
+   Keep the existing service definition when its program path and directory
+   arguments still match. If paths must change, reconcile and back up the
+   old definition and registration explicitly before installing a new one.
+5. Run `shipit service start`, then check service status, health, and the
+   registered project. When you next run init, inspect the skill receipt.
+   Shipit preserves edited skills and backs up a recognized bundled skill
+   before replacing it.
+
+For rollback, stop the new daemon and preserve its data and configuration
+in a separate private location. Restore the previous binary at the saved
+path and its matching pre-update configuration and data snapshot to their
+original paths before starting. Restoring the snapshot discards changes
+made since that backup from the restored instance; keep the displaced copy
+for reconciliation. Pair the database with its saved artifact files. Restore
+the matching service definition if it was changed, then verify service
+status, health, and a known task. If a skill update also needs rollback,
+use its reported backup and check for edits made since that update.
+
+## Validate
+
+Run `make validate` on the host for the Docker-based development gate.
+Run `make release-test` for the artifact contract. With a verified release
+for the current commit, run `make release-journey` to exercise the packaged
+Linux executable with isolated daemons, real bbolt stores, synthetic harness
+and SCM fixtures, terminal handoff/restoration, and workflow recovery.
+Cross-built binaries and synthetic managers do not establish native
+user-service support.

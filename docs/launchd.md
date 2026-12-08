@@ -11,9 +11,10 @@ The adapter uses `/bin/launchctl` with individual arguments.
 `shipit service install` publishes
 `~/Library/LaunchAgents/com.contribyard.shipit.plist` in the local
 account's home directory, then registers it with `launchctl bootstrap`.
-To isolate the definition, add `--unit-dir DIR` and use that absolute
+To place the definition elsewhere, add `--unit-dir DIR` and use that absolute
 directory for all four service commands. Registration uses the explicit
-plist path. The default directory is searched by launchd at GUI login.
+plist path and the same fixed label in the current Aqua manager. A different
+directory does not isolate the label. The default directory is searched by launchd at GUI login.
 An override outside that search directory requires an explicit install
 in the new session.
 

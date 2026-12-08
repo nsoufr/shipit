@@ -15,7 +15,24 @@ case "$action" in
         if [[ -n "$4" ]]; then
             flags+=(-overlay "$4")
         fi
-        go build -buildvcs=false "${flags[@]}" -o "$stage/shipit" ./cmd/shipit
+        if [[ "$mode" == release-journey ]]; then
+            shopt -s nullglob
+            releases=(bin/releases/*-"$5")
+            if (( ${#releases[@]} != 1 )); then
+                printf 'Run make release for the current commit before the release journey.\n' >&2
+                exit 2
+            fi
+            (
+                cd -- "${releases[0]}"
+                grep -Fx "commit=$5" RELEASE.txt
+                sha256sum --strict --check SHA256SUMS
+                binary="shipit-$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
+                install -m 0700 -- "$binary" "$stage/shipit"
+                test "$("$stage/shipit" version)" = "shipit $(sed -n 's/^version=//p' RELEASE.txt)"
+            )
+        else
+            go build -buildvcs=false "${flags[@]}" -o "$stage/shipit" ./cmd/shipit
+        fi
         go test -c "${flags[@]}" -o "$stage/shipit.test" ./cmd/shipit
         ;;
     run)
@@ -42,7 +59,7 @@ case "$action" in
                 (cd cmd/shipit && "$stage/shipit.test" "${test_args[@]}")
                 go tool covdata textfmt -i="$SHIPIT_COVERAGE_DIR" -o="$report_dir/coverage-cli.out"
                 ;;
-            smoke-service-macos|smoke-shaping-handoff|smoke-released-build|smoke-overview-interactions|smoke-todoist-auth)
+            smoke-service-macos|smoke-shaping-handoff|smoke-released-build|smoke-overview-interactions|smoke-todoist-auth|release-journey)
                 mkdir -p "$VALIDATION_DIR"
                 (cd cmd/shipit && "$stage/shipit.test" "${test_args[@]}" -test.v) | tee "$VALIDATION_DIR/$mode.txt"
                 ;;

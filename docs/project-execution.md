@@ -70,7 +70,12 @@ task in that project. It commits a durable claim with an independent ID,
 the reserved task revision, revision 1 and a UTC timestamp. A task can
 have one active claim. Active claims occupy task slots across projects.
 Waiting or queued tasks that have no claim and released claims occupy no
-slots. Harness-agent capacity is tracked separately in later work.
+slots. These slots account for Shipit claims. They do not measure nested
+agent sessions or a provider’s remaining capacity. Native handoffs hold
+exclusive ownership of the matching recorded session, and the adapter
+retains provider refusals or uncertain outcomes for recovery. Shipit has
+no configurable nested-agent ceiling or cross-provider quota accounting.
+A harness used for nested work must enforce its own limits.
 
 A reservation allocates capacity. Selection, dependencies, workflow
 authorization and process orchestration have their own checks. A claim

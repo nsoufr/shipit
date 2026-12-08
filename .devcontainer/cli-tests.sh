@@ -36,6 +36,10 @@ case "$mode" in
     smoke-overview-interactions)
         pattern='^TestOverview(Interaction|NativeAndRelease)CLISmoke$'
         ;;
+    release-journey)
+        release_commit=$(git rev-parse --verify 'HEAD^{commit}')
+        pattern='^Test(RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills|OverviewNativeAndReleaseCLISmoke|ReleasedBuildPreservesStagingAfterInterruptedCleanup|TADSchedulingCLISmoke|DailyReportsCLIScheduled|MetricsCLISmoke)$'
+        ;;
 esac
 
 mkdir -p .shipit-dev
@@ -112,7 +116,11 @@ run_stage() {
 }
 
 # Keep the same binaries until all requested fresh execution containers exit.
-run_stage compile build "$overlay"
+if [[ "$mode" == release-journey ]]; then
+    run_stage compile build "" "$release_commit"
+else
+    run_stage compile build "$overlay"
+fi
 status=0
 for ((iteration=1; iteration<=count; iteration++)); do
     printf 'CLI %s run %d/%d.\n' "$mode" "$iteration" "$count"

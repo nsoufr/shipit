@@ -34,6 +34,17 @@ The status marker is a label in the reserved `shipit-status-` namespace. The v1 
 
 Todoist subtasks share their parent's placement. The adapter observes a subtask only when its supplied parent is active and gives a consistent project and section. A parent with a completion timestamp blocks child projection even if its checked flag is false. It rejects a phase move requiring detachment and can still project status independently in the parent's section. Native task completion can affect descendants, so Shipit status `complete` remains a managed label. Dependencies and independent child workflow state remain local. The reconciliation worker records gaps when a native relationship prevents projection. [Todoist task placement and completion](https://developer.todoist.com/api/v1/)
 
+Todoist projects the canonical workflow phase and status. A task can remain
+in Ship with its canonical waiting status after deployment is confirmed.
+`shipit task get` displays delivery separately. The [overview](overview.md)
+can show that delivery in Ship/Complete and show a second card for a current
+TAD schedule. Use `shipit tad list --task-id TASK_ID` for monitoring windows
+and results. The required TAD section is part of the verified section
+mapping. Delivery proof and TAD jobs do not move a Todoist item to that
+section or mark it natively complete. During migration, retain the existing
+IDs and original evidence, and record uncertain historical delivery or
+monitoring rather than deriving either from a remote status.
+
 ## Activate a project
 
 Initialize the local repository before preparing the mapping. Local tracking is the default. In Todoist, identify the target project and its six active sections named Backlog, Shaping, Build, QA, Ship and TAD. Use the project URL or the API v1 project listing to identify the project ID. Use the API v1 sections listing with that project ID to look up the six section IDs. Treat IDs as literal strings. [Todoist API v1](https://developer.todoist.com/api/v1/)
