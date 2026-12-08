@@ -23,13 +23,14 @@ func probePrompt(commit string) string {
 }
 
 type probeAnswer struct {
-	Revision     string   `json:"revision"`
-	Script       string   `json:"script"`
-	Sources      []string `json:"sources"`
-	Services     []string `json:"services"`
-	Environments []string `json:"environments"`
-	Observations []string `json:"observations"`
-	Gaps         []string `json:"gaps"`
+	Revision        string                         `json:"revision"`
+	Script          string                         `json:"script"`
+	Sources         []string                       `json:"sources"`
+	Services        []string                       `json:"services"`
+	Environments    []string                       `json:"environments"`
+	Observations    []string                       `json:"observations"`
+	Gaps            []string                       `json:"gaps"`
+	GapRequirements []tracking.ProbeGapRequirement `json:"gap_requirements"`
 }
 
 func (w *probeWorker) checkCandidate(ctx context.Context, identity project.Identity, run tracking.ProbeRun, answer string) (tracking.ProbeCandidate, error) {
@@ -39,7 +40,7 @@ func (w *probeWorker) checkCandidate(ctx context.Context, identity project.Ident
 		return tracking.ProbeCandidate{}, errProbeEvidence
 	}
 	candidate := tracking.ProbeCandidate{Script: input.Script, Services: input.Services, Environments: input.Environments,
-		Observations: input.Observations, Gaps: input.Gaps, Syntax: "unavailable", Protocol: tracking.ProbeProtocol}
+		Observations: input.Observations, Gaps: input.Gaps, GapRequirements: input.GapRequirements, Syntax: "unavailable", Protocol: tracking.ProbeProtocol}
 	git := resourceGit{commonDir: identity.CommonDir}
 	var seen []string
 	for _, source := range input.Sources {
@@ -88,6 +89,12 @@ func (w *probeWorker) containsProbeSecret(owner project.ID, candidate tracking.P
 			if strings.Contains(item, token) {
 				return true
 			}
+		}
+	}
+	for _, requirement := range candidate.GapRequirements {
+		if strings.Contains(requirement.Gap, token) || strings.Contains(requirement.Service, token) ||
+			strings.Contains(requirement.Environment, token) {
+			return true
 		}
 	}
 	return false

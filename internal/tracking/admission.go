@@ -97,6 +97,15 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 	}
 	conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph})
 
+	// An active delivery owns its task and consumes one slot. Keep the
+	// snapshot conditions when selecting a different task for the free slot.
+	observed := eligibilityRecords{view: view, conditions: conditions}
+	delivery, err := readDeliveryIndex(&observed, deliveryActive, string(owner))
+	if err != nil {
+		return EligibilitySnapshot{}, err
+	}
+	conditions = observed.conditions
+
 	namespace, after := taskNamespace(owner), ""
 	var winner EligibilitySnapshot
 	var head reservationHead
@@ -118,7 +127,7 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 				seen.active++
 				seen.noteMutation(active.claim.ReservedAt)
 			}
-			if !skipped[task.ID] && candidate.Eligible() && (accepts == nil || accepts(task.Phase)) &&
+			if task.ID != delivery.Subject.Task && !skipped[task.ID] && candidate.Eligible() && (accepts == nil || accepts(task.Phase)) &&
 				(!winner.Eligible() || precedesForAdmission(task, winner.Task)) {
 				if qa {
 					observed := eligibilityRecords{view: view, conditions: candidate.conditions}

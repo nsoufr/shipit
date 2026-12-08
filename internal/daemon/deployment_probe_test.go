@@ -328,6 +328,7 @@ func TestProbeCandidateRejectsKnownCredential(t *testing.T) {
 	settings := fmt.Sprintf(`{"version":1,"projects":{%q:{"build_scm":{"repository":{"owner":"fixture","name":"example","id":7},"base_branch":"main","author_id":8,"token_env":%q}}}}`, owner.ID, env)
 	resourceOK(t, os.WriteFile(w.cfg.ConfigFile, []byte(settings), 0600))
 	without := tracking.ProbeCandidate{Script: "#!/bin/sh\n", Sources: []tracking.ProbeSource{{Path: "payload"}}, Gaps: []string{"known missing environment"}}
+	without.GapRequirements = []tracking.ProbeGapRequirement{{Gap: "worker scope", Service: "worker", Environment: "prod"}}
 	if w.containsProbeSecret(owner.ID, without) {
 		t.Fatal("credential guard rejected unrelated evidence")
 	}
@@ -335,6 +336,10 @@ func TestProbeCandidateRejectsKnownCredential(t *testing.T) {
 		{Script: "#!/bin/sh\n# " + secret},
 		{Sources: []tracking.ProbeSource{{Path: secret}}},
 		{Observations: []string{secret}},
+		{GapRequirements: []tracking.ProbeGapRequirement{{Gap: secret}}},
+		{GapRequirements: []tracking.ProbeGapRequirement{{Service: secret}}},
+		{GapRequirements: []tracking.ProbeGapRequirement{{Environment: secret}}},
+		{GapRequirements: []tracking.ProbeGapRequirement{{Gap: "worker scope", Service: "worker", Environment: "prod"}, {Gap: secret}}},
 	} {
 		if !w.containsProbeSecret(owner.ID, candidate) {
 			t.Fatal("known credential was permitted in candidate evidence")

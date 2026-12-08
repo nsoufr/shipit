@@ -100,8 +100,16 @@ func formatProbe(view tracking.ProbeView) string {
 		for _, observation := range candidate.Observations {
 			fmt.Fprintf(&out, "  Observation %s\n", observation)
 		}
-		for _, gap := range candidate.Gaps {
-			fmt.Fprintf(&out, "  Gap %s\n", gap)
+		for i, gap := range candidate.Gaps {
+			requirement := candidate.GapRequirement(i+1, gap)
+			switch requirement.Kind {
+			case tracking.ProbeGapRuntimeUntested:
+				fmt.Fprintf(&out, "  Gap %d (runtime untested) %s\n", i+1, gap)
+			case tracking.ProbeGapRequiredTarget:
+				fmt.Fprintf(&out, "  Gap %d (requires deployed revision evidence for %q in %q) %s\n", i+1, requirement.Service, requirement.Environment, gap)
+			default:
+				fmt.Fprintf(&out, "  Gap %d (unclassified, delivery remains unknown) %s\n", i+1, gap)
+			}
 		}
 		fmt.Fprintf(&out, "Script (%d bytes)\n%s\n", len(candidate.Script), candidate.Script)
 	}

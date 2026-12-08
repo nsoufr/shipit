@@ -22,7 +22,8 @@ func fixtureProbeCandidate(script string) *ProbeCandidate {
 		Script: script, Sources: []ProbeSource{{"delivery.md", strings.Repeat("c", 40)}},
 		Services: []string{"service"}, Environments: []string{"production"},
 		Observations: []string{"Pinned source names deployment service"}, Gaps: []string{"Credentials unverified"},
-		Syntax: "passed", Protocol: ProbeProtocol,
+		GapRequirements: []ProbeGapRequirement{{Index: 1, Gap: "Credentials unverified", Kind: ProbeGapRuntimeUntested}},
+		Syntax:          "passed", Protocol: ProbeProtocol,
 	}
 }
 

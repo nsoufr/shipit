@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	json "encoding/json/v2"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/contribyard/shipit/internal/project"
@@ -99,6 +100,13 @@ func readLeafDelivery(db recordGetter, subject DeliverySubject) (DeliveryOutcome
 		!validInboxTime(receipt.ObservedAt) || !run.FinishedAt.Equal(receipt.ObservedAt) ||
 		receipt.ObservedAt.Before(fact.ObservedAt) {
 		return DeliveryOutcome{}, store.ErrCorrupt
+	}
+	candidate, err := historicalDeliveryCandidate(db, run)
+	if err != nil {
+		return DeliveryOutcome{}, err
+	}
+	if !run.Result.confirmsScope(candidate.Services, candidate.Environments) || !run.Result.confirmsGaps(candidate) {
+		return DeliveryOutcome{}, nil
 	}
 	source := "first_confirmed_observation"
 	if !fact.ActualAt.IsZero() {
@@ -258,11 +266,11 @@ func (l *Local) FinishDelivery(expected DeliveryAttempt, stopped bool, reason st
 			changes, events = append(changes, change), append(events, event)
 		}
 		if current {
-			prior, loadErr := deliveryRecord[deliveryReceipt](view, taskDelivery, key)
+			prior, loadErr := readLeafDelivery(view, run.Subject)
 			if loadErr != nil {
 				return nil, nil, loadErr
 			}
-			if prior.Subject != run.Subject {
+			if prior.State != DeliveryDeployed {
 				receipt := deliveryReceipt{Subject: run.Subject, Attempt: run.ID, DeploymentID: fact.ID, ObservedAt: at}
 				change, event := deliveryWrite(taskDelivery, key, receipt)
 				changes, events = append(changes, change), append(events, event)
@@ -279,12 +287,16 @@ func confirmedDelivery(view store.RecordView, run *DeliveryAttempt) (deploymentF
 		run.Reason = "different-revision-inclusion-unverified"
 		return deploymentFact{}, false, false, nil
 	}
-	version, source, err := readProbeVersionRun(view, run.Subject.Owner, string(run.Version.RunID))
-	if err != nil || version == nil || *version != run.Version || deliveryScriptSHA(source.Candidate.Script) != run.ScriptSHA {
-		return deploymentFact{}, false, false, store.ErrCorrupt
+	candidate, err := historicalDeliveryCandidate(view, *run)
+	if err != nil {
+		return deploymentFact{}, false, false, err
 	}
-	if !r.confirmsScope(source.Candidate.Services, source.Candidate.Environments) {
+	if !r.confirmsScope(candidate.Services, candidate.Environments) {
 		run.Reason = "deployment-scope-incomplete"
+		return deploymentFact{}, false, false, nil
+	}
+	if !r.confirmsGaps(candidate) {
+		run.Reason = "deployment-gaps-unresolved"
 		return deploymentFact{}, false, false, nil
 	}
 	fact, err := readDeployment(view, run.Subject.Owner, r.DeploymentID)
@@ -308,6 +320,19 @@ func confirmedDelivery(view store.RecordView, run *DeliveryAttempt) (deploymentF
 		run.Reason = "authority-changed"
 	}
 	return fact, fact != previous, current, err
+}
+
+func historicalDeliveryCandidate(db recordGetter, run DeliveryAttempt) (ProbeCandidate, error) {
+	owner, expected := run.Subject.Owner, run.Version
+	version, source, err := readProbeVersionRun(db, owner, strconv.FormatUint(expected.Version, 10))
+	if err != nil || version == nil || *version != expected || deliveryScriptSHA(source.Candidate.Script) != run.ScriptSHA {
+		return ProbeCandidate{}, store.ErrCorrupt
+	}
+	byRun, err := readProbeVersion(db, owner, string(expected.RunID))
+	if err != nil || byRun == nil || *byRun != expected {
+		return ProbeCandidate{}, store.ErrCorrupt
+	}
+	return *source.Candidate, nil
 }
 
 func appendDeliveryNotice(view store.RecordView, id InboxID, run DeliveryAttempt, changes []store.Change, events []store.NewEvent, err error) ([]store.Change, []store.NewEvent, error) {
@@ -360,8 +385,11 @@ func aggregateAncestors(view recordGetter, subject DeliverySubject, at time.Time
 		if err != nil {
 			return nil, nil, err
 		}
-		if parent.Stopped || current.State == DeliveryDeployed {
+		if parent.Stopped {
 			break
+		}
+		if current.State == DeliveryDeployed {
+			continue
 		}
 		children := deliveryChildren(graph, id)
 		ok, err := deliveredChildren(db, owner, graph, children)

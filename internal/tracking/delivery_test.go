@@ -540,14 +540,14 @@ func TestDeploymentDeliveryCurrentFactsAndCapacityFaults(t *testing.T) {
 				run := f.launch(t, task, pull)
 				require(t, f.local.FinishDelivery(run, true, "nonzero-exit", nil))
 				damageDeliveryFixture(t, f.db, deliveryActive, string(task.ProjectID), []byte(run.ID))
-				_, _, err = probeCapacity(f.db, task.ProjectID)
+				_, _, _, err = probeCapacity(f.db, task.ProjectID)
 			case "bad setup head":
 				damageDeliveryFixture(t, f.db, probeHeads, string(task.ProjectID), []byte("bad"))
-				_, _, err = probeCapacity(f.db, task.ProjectID)
+				_, _, _, err = probeCapacity(f.db, task.ProjectID)
 			case "active missing capacity":
 				f.launch(t, task, pull)
 				damageDeliveryFixture(t, f.db, probeActiveCount, probeCountKey, nil)
-				_, _, err = probeCapacity(f.db, task.ProjectID)
+				_, _, _, err = probeCapacity(f.db, task.ProjectID)
 			case "active claim corrupt":
 				damageDeliveryFixture(t, f.db, reservationActiveNamespace, reservationActiveKey(task.ProjectID, task.ID), []byte("bad"))
 				_, err = f.reservations.BeginDelivery(task.ProjectID, task.ID, pull)

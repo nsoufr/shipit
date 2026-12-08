@@ -26,12 +26,13 @@ type DeliveryTarget struct {
 }
 
 type DeliveryResult struct {
-	State        DeliveryState    `json:"state"`
-	DeploymentID string           `json:"deployment_id,omitempty"`
-	Revision     string           `json:"deployed_revision,omitempty"`
-	ActualAt     time.Time        `json:"deployed_at,omitzero"`
-	Evidence     []string         `json:"evidence,omitempty"`
-	Targets      []DeliveryTarget `json:"targets,omitempty"`
+	State          DeliveryState           `json:"state"`
+	DeploymentID   string                  `json:"deployment_id,omitempty"`
+	Revision       string                  `json:"deployed_revision,omitempty"`
+	ActualAt       time.Time               `json:"deployed_at,omitzero"`
+	Evidence       []string                `json:"evidence,omitempty"`
+	Targets        []DeliveryTarget        `json:"targets,omitempty"`
+	GapResolutions []DeliveryGapResolution `json:"gap_resolutions,omitempty"`
 }
 
 func DecodeDeliveryResult(raw []byte) (DeliveryResult, error) {
@@ -51,7 +52,7 @@ func (r DeliveryResult) valid() bool {
 	}
 	if r.Revision != "" && !validBuildOID(r.Revision) || r.DeploymentID != "" && !ValidProbeText(r.DeploymentID) ||
 		!r.ActualAt.IsZero() && !validInboxTime(r.ActualAt.UTC()) ||
-		!validDeliveryEvidence(r.Evidence) || len(r.Targets) > 144 {
+		!validDeliveryEvidence(r.Evidence) || len(r.Targets) > 144 || !validDeliveryGapResolutions(r.GapResolutions) {
 		return false
 	}
 	if r.State == DeliveryDeployed && (r.DeploymentID == "" || r.Revision == "" || len(r.Evidence) == 0) {

@@ -125,12 +125,18 @@ func TestDeploymentProbeReviewKeepsCandidateUnexecuted(t *testing.T) {
 
 	evaluated := filepath.Join(f.root, "candidate-was-evaluated")
 	candidate := "#!/bin/sh\ntrap 'printf trap > \"" + evaluated + "\"' EXIT\nvalue=$(printf substitution > '" + evaluated + "')\nprintf evaluation > '" + evaluated + "'\nprintf '%s\\n' '{\"state\":\"unknown\",\"evidence\":[\"fixture\"]}'\n"
+	const caveat = "Deployment credentials and service status have not been verified."
+	const workerGap = "Worker delivery still needs confirmation."
 	answer, err := json.Marshal(map[string]any{
 		"revision": commit, "script": candidate,
 		"sources":  []string{"delivery.md"},
 		"services": []string{"deploy controller"}, "environments": []string{"production"},
 		"observations": []string{"delivery.md identifies the controller and production environment."},
-		"gaps":         []string{"Deployment credentials and service status have not been verified."},
+		"gaps":         []string{caveat, workerGap, "Promotion environment remains unknown."},
+		"gap_requirements": []tracking.ProbeGapRequirement{
+			{Index: 1, Gap: caveat, Kind: tracking.ProbeGapRuntimeUntested},
+			{Index: 2, Gap: workerGap, Kind: tracking.ProbeGapRequiredTarget, Service: "worker", Environment: "production"},
+		},
 	})
 	sessionOK(t, err)
 	bin, marker := probeCLIFixtureProvider(t, f, string(answer))
@@ -158,8 +164,14 @@ func TestDeploymentProbeReviewKeepsCandidateUnexecuted(t *testing.T) {
 		len(shown.Candidate.Sources) != 1 || shown.Candidate.Sources[0].Blob != buildFixtureGit(t, repo, "rev-parse", "HEAD:delivery.md") {
 		t.Fatalf("candidate evidence lacked correct lifecycle or Git object identity: %+v", shown)
 	}
+	if gap := shown.Candidate.GapRequirement(2, workerGap); gap.Service != "worker" || gap.Environment != "production" {
+		t.Fatalf("JSON review lost the exact gap target: %+v", shown.Candidate)
+	}
 	args := []string{"project", "probe", "show", "--repo", repo, string(run.ID)}
-	if got := f.call(t, args...); got.code != 0 || !strings.Contains(got.out, candidate) || !strings.Contains(got.out, shown.Token) {
+	if got := f.call(t, args...); got.code != 0 || !strings.Contains(got.out, candidate) || !strings.Contains(got.out, shown.Token) ||
+		!strings.Contains(got.out, "Gap 1 (runtime untested)") ||
+		!strings.Contains(got.out, `Gap 2 (requires deployed revision evidence for "worker" in "production")`) ||
+		!strings.Contains(got.out, "Gap 3 (unclassified, delivery remains unknown)") {
 		t.Fatalf("human review omitted exact candidate bytes or its receipt: %+v", got)
 	}
 	inbox := successJSON[tracking.Page[tracking.InboxEntry]](t, f, "inbox", "list", "--repo", repo)

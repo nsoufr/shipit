@@ -35,6 +35,7 @@ func TestAcceptedProbeObservesTrackedMerge(t *testing.T) {
 	check(t, os.WriteFile(f.cfg.ConfigFile, []byte(settingsWithProbe), 0600))
 	inputPath := filepath.Join(t.TempDir(), "probe-input")
 	answer := probeInput(f.commit)
+	answer.GapRequirements = []tracking.ProbeGapRequirement{{Index: 1, Gap: answer.Gaps[0], Kind: tracking.ProbeGapRuntimeUntested}}
 	result := fmt.Sprintf(`{"state":"deployed","deployment_id":"fixture-rollout","deployed_revision":%q,"evidence":["observed production rollout"]}`, f.commit)
 	answer.Script = "#!/bin/sh\n/bin/cat > " + codexShellLiteral(inputPath) + "\nprintf '%s\\n' " + codexShellLiteral(result) + "\n"
 	f.cfg.nativeCodexPath = probeFixtureExecutable(t, "printf '%s' "+codexShellLiteral(probeFixtureResponse(t, answer))+"\n")
@@ -65,18 +66,25 @@ func TestAcceptedProbeObservesTrackedMerge(t *testing.T) {
 		t.Fatal("fixture did not accept exact candidate")
 	}
 	deadline = time.Now().Add(5 * time.Second)
+	var observed tracking.DeliveryOutcome
+	var received bool
 	for time.Now().Before(deadline) {
 		raw, err := os.ReadFile(inputPath)
 		if err == nil && strings.Contains(string(raw), f.commit) {
+			received = true
 			task, err := client.GetTask(t.Context(), f.owner, f.task.ID)
 			check(t, err)
+			observed = task.Delivery
 			if task.Delivery.State == tracking.DeliveryDeployed && task.Delivery.DeploymentID == "fixture-rollout" {
 				return
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("accepted deployment probe never received actual merged revision %s", f.commit)
+	if !received {
+		t.Fatalf("accepted deployment probe never received actual merged revision %s", f.commit)
+	}
+	t.Fatalf("accepted deployment probe received actual merged revision %s, delivery outcome %+v", f.commit, observed)
 }
 
 func deliveryProcessFixture(t *testing.T, script string) (deliveryWorker, tracking.DeliveryLaunch) {
@@ -94,7 +102,8 @@ func deliveryProcessFixture(t *testing.T, script string) (deliveryWorker, tracki
 	}
 	candidate := tracking.ProbeCandidate{Script: script, Services: []string{"app"}, Environments: []string{"prod"},
 		Sources: []tracking.ProbeSource{{Path: "payload", Blob: f.commit}}, Observations: []string{"test fixture"}, Gaps: []string{"synthetic"},
-		Syntax: "passed", Protocol: tracking.ProbeProtocol}
+		GapRequirements: []tracking.ProbeGapRequirement{{Index: 1, Gap: "synthetic", Kind: tracking.ProbeGapRuntimeUntested}},
+		Syntax:          "passed", Protocol: tracking.ProbeProtocol}
 	_, err = local.UpdateProbe(f.owner, run.ID, tracking.ProbePrepared, tracking.ProbeLaunching, "", nil, "")
 	check(t, err)
 	_, err = local.UpdateProbe(f.owner, run.ID, tracking.ProbeLaunching, tracking.ProbeReady, "", &candidate, "child-reaped-group-absent")
@@ -266,7 +275,8 @@ func TestDeploymentSchedulerSkipsUnreadyAndReportsStorageFaults(t *testing.T) {
 				check(t, err)
 				candidate := &tracking.ProbeCandidate{Script: "#!/bin/sh\nexit 0\n", Services: []string{"app"}, Environments: []string{"prod"},
 					Sources: []tracking.ProbeSource{{Path: "payload", Blob: f.commit}}, Observations: []string{"fixture"}, Gaps: []string{"synthetic"},
-					Syntax: "passed", Protocol: tracking.ProbeProtocol}
+					GapRequirements: []tracking.ProbeGapRequirement{{Index: 1, Gap: "synthetic", Kind: tracking.ProbeGapRuntimeUntested}},
+					Syntax:          "passed", Protocol: tracking.ProbeProtocol}
 				_, err = w.local.UpdateProbe(f.owner, run.ID, tracking.ProbeLaunching, tracking.ProbeReady, "", candidate, "child-reaped-group-absent")
 				check(t, err)
 				view, err := w.local.ShowProbe(f.owner, run.ID)
@@ -364,7 +374,8 @@ func TestDeploymentPollingGivesUnobservedPeersATurn(t *testing.T) {
 	}
 	candidate := &tracking.ProbeCandidate{Script: "#!/bin/sh\nprintf '%s\\n' '{\"state\":\"pending\"}'\n",
 		Services: []string{"app"}, Environments: []string{"prod"}, Sources: []tracking.ProbeSource{{Path: "payload", Blob: f.commit}},
-		Observations: []string{"fixture scope"}, Gaps: []string{"synthetic"}, Syntax: "passed", Protocol: tracking.ProbeProtocol}
+		Observations: []string{"fixture scope"}, Gaps: []string{"synthetic"},
+		GapRequirements: []tracking.ProbeGapRequirement{{Index: 1, Gap: "synthetic", Kind: tracking.ProbeGapRuntimeUntested}}, Syntax: "passed", Protocol: tracking.ProbeProtocol}
 	_, err = local.UpdateProbe(f.owner, run.ID, tracking.ProbePrepared, tracking.ProbeLaunching, "", nil, "")
 	check(t, err)
 	_, err = local.UpdateProbe(f.owner, run.ID, tracking.ProbeLaunching, tracking.ProbeReady, "", candidate, "child-reaped-group-absent")

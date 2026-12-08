@@ -56,18 +56,26 @@ func TestDeploymentDeliveryCLI(t *testing.T) {
 	}
 	delivered := seed(1)
 	unknown := seed(2)
+	apiOnly := seed(3)
 	sessionOK(t, local.AttachTask(owner.ID, delivered.ID, parent.ID))
 	sessionOK(t, db.Close())
 	script := fmt.Sprintf(`#!/bin/sh
 read -r input
 case "$input" in
-*'"id":"41","number":1'*) printf '%%s\n' '{"state":"deployed","deployment_id":"delivery-1","deployed_revision":"%s","evidence":["rollout succeeded"]}' ;;
+*'"id":"41","number":1'*'"gap_requirements":['*'"service":"worker","environment":"production"'*) printf '%%s\n' '{"state":"deployed","deployment_id":"delivery-1","deployed_revision":"%s","evidence":["rollout succeeded"],"gap_resolutions":[{"index":2,"service":"worker","environment":"production","deployed_revision":"%s","evidence":["worker rollout succeeded"]}]}' ;;
+*'"id":"43","number":3'*) printf '%%s\n' '{"state":"deployed","deployment_id":"api-only","deployed_revision":"%s","evidence":["controller only"]}' ;;
 *) printf '%%s\n' '{"state":"deployed","deployment_id":"unproven","deployed_revision":"%s","evidence":["other revision"]}' ;;
 esac
-`, commit, strings.Repeat("a", 40))
+`, commit, commit, commit, strings.Repeat("a", 40))
+	const caveat = "Live credentials are untested before probe acceptance."
+	const workerGap = "Worker rollout evidence remains to be observed."
 	answer, err := json.Marshal(map[string]any{"revision": commit, "script": script, "sources": []string{"delivery.md"},
 		"services": []string{"fixture"}, "environments": []string{"production"},
-		"observations": []string{"repository defines production rollout"}, "gaps": []string{"runtime needs user acceptance"}})
+		"observations": []string{"repository defines production rollout"}, "gaps": []string{caveat, workerGap},
+		"gap_requirements": []tracking.ProbeGapRequirement{
+			{Index: 1, Gap: caveat, Kind: tracking.ProbeGapRuntimeUntested},
+			{Index: 2, Gap: workerGap, Kind: tracking.ProbeGapRequiredTarget, Service: "worker", Environment: "production"},
+		}})
 	sessionOK(t, err)
 	bin, _ := probeCLIFixtureProvider(t, f, string(answer))
 	cmd := f.command(t, "daemon")
@@ -95,13 +103,14 @@ esac
 	}
 	await(delivered, tracking.DeliveryDeployed)
 	await(unknown, tracking.DeliveryUnknown)
+	await(apiOnly, tracking.DeliveryUnknown)
 	result := successJSON[tracking.Task](t, f, "task", "get", "--repo", repo, "--task-id", string(delivered.ID))
 	if result.Delivery.DeploymentID != "delivery-1" || result.Delivery.Revision != commit ||
 		result.Delivery.TimeSource != "first_confirmed_observation" || result.Phase != tracking.PhaseQA {
 		t.Fatalf("CLI lost delivery or changed QA history: %+v", result)
 	}
 	page := f.call(t, "task", "list", "--repo", repo)
-	for _, evidence := range []string{"All implementation children delivered", "delivery-1", "rollout succeeded", "different-revision-inclusion-unverified"} {
+	for _, evidence := range []string{"All implementation children delivered", "delivery-1", "rollout succeeded", "different-revision-inclusion-unverified", "deployment-gaps-unresolved"} {
 		if page.code != 0 || !strings.Contains(page.out, evidence) {
 			t.Fatalf("CLI list missing %q: %+v", evidence, page)
 		}

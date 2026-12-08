@@ -44,14 +44,15 @@ type ProbeSource struct {
 }
 
 type ProbeCandidate struct {
-	Script       string        `json:"script"`
-	Sources      []ProbeSource `json:"sources"`
-	Services     []string      `json:"services"`
-	Environments []string      `json:"environments"`
-	Observations []string      `json:"observations"`
-	Gaps         []string      `json:"gaps"`
-	Syntax       string        `json:"syntax"`
-	Protocol     string        `json:"protocol"`
+	Script          string                `json:"script"`
+	Sources         []ProbeSource         `json:"sources"`
+	Services        []string              `json:"services"`
+	Environments    []string              `json:"environments"`
+	Observations    []string              `json:"observations"`
+	Gaps            []string              `json:"gaps"`
+	GapRequirements []ProbeGapRequirement `json:"gap_requirements,omitempty"`
+	Syntax          string                `json:"syntax"`
+	Protocol        string                `json:"protocol"`
 }
 
 type ProbeRun struct {
@@ -124,7 +125,7 @@ func (c ProbeCandidate) Valid() bool {
 		return unicode.IsControl(r) && r != '\n' && r != '\t' || unicode.In(r, unicode.Cf)
 	}) >= 0 || c.Protocol != ProbeProtocol ||
 		(c.Syntax != "passed" && c.Syntax != "failed" && c.Syntax != "unavailable") ||
-		len(c.Sources) == 0 || len(c.Sources) > 12 || len(c.Observations) == 0 || len(c.Gaps) == 0 {
+		len(c.Sources) == 0 || len(c.Sources) > 12 || len(c.Observations) == 0 || len(c.Gaps) == 0 || !validProbeGapRequirements(c.GapRequirements) {
 		return false
 	}
 	for _, source := range c.Sources {
@@ -229,7 +230,7 @@ func (r *Reservations) BeginProbe(owner project.ID, route config.Route, commit s
 			}
 			return nil, nil, err
 		}
-		count, slots, err := probeCapacity(view, owner)
+		count, slots, _, err := probeCapacity(view, owner)
 		if err != nil {
 			return nil, nil, err
 		}

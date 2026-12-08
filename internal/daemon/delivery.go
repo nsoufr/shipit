@@ -146,14 +146,15 @@ type deliveryProbeInput struct {
 		ID     string `json:"id"`
 		Number int    `json:"number"`
 	} `json:"pull_request"`
-	Revision     string   `json:"expected_merged_revision"`
-	Services     []string `json:"services"`
-	Environments []string `json:"environments"`
+	Revision        string                         `json:"expected_merged_revision"`
+	Services        []string                       `json:"services"`
+	Environments    []string                       `json:"environments"`
+	GapRequirements []tracking.ProbeGapRequirement `json:"gap_requirements,omitempty"`
 }
 
 func deliveryInput(launch tracking.DeliveryLaunch) string {
 	subject := launch.Attempt.Subject
-	input := deliveryProbeInput{Revision: subject.MergedRevision, Services: launch.Services, Environments: launch.Environments}
+	input := deliveryProbeInput{Revision: subject.MergedRevision, Services: launch.Services, Environments: launch.Environments, GapRequirements: launch.GapRequirements}
 	input.Repository.Provider = subject.Provider
 	input.Repository.ID = strconv.FormatInt(subject.Pull.Repository.ID, 10)
 	input.Repository.Name = subject.Pull.Repository.Owner + "/" + subject.Pull.Repository.Name

@@ -39,6 +39,7 @@ type DeliveryLaunch struct {
 	Attempt                DeliveryAttempt
 	Script                 string
 	Services, Environments []string
+	GapRequirements        []ProbeGapRequirement
 }
 
 func deliveryScriptSHA(script string) string {
@@ -77,14 +78,14 @@ func readDeliveryIndex(view recordGetter, namespace, key string) (DeliveryAttemp
 	return run, err
 }
 
-func probeCapacity(view recordGetter, owner project.ID) (uint64, uint64, error) {
+func probeCapacity(view recordGetter, owner project.ID) (uint64, uint64, TaskID, error) {
 	global, err := readProbeCount(view)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, "", err
 	}
 	setup, err := readProbeHead(view, owner)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, "", err
 	}
 	delivery, err := readDeliveryIndex(view, deliveryActive, string(owner))
 	var slots uint64
@@ -95,9 +96,9 @@ func probeCapacity(view recordGetter, owner project.ID) (uint64, uint64, error) 
 		slots++
 	}
 	if slots > global {
-		return 0, 0, store.ErrCorrupt
+		return 0, 0, "", store.ErrCorrupt
 	}
-	return global, slots, err
+	return global, slots, delivery.Subject.Task, err
 }
 
 func (r *Reservations) BeginDelivery(owner project.ID, taskID TaskID, pull scm.PullRequest) (DeliveryLaunch, error) {
@@ -138,7 +139,7 @@ func (r *Reservations) BeginDelivery(owner project.ID, taskID TaskID, pull scm.P
 		if err != nil || accepted.Version == 0 {
 			return nil, nil, err
 		}
-		count, slots, err := probeCapacity(view, owner)
+		count, slots, _, err := probeCapacity(view, owner)
 		if err != nil || slots != 0 {
 			return nil, nil, err
 		}
@@ -171,7 +172,8 @@ func (r *Reservations) BeginDelivery(owner project.ID, taskID TaskID, pull scm.P
 		}
 		run := DeliveryAttempt{ID: id, Subject: subject, Version: accepted,
 			ScriptSHA: deliveryScriptSHA(candidate.Script), Control: control.Revision, StartedAt: at, Lifecycle: "prepared"}
-		launch = DeliveryLaunch{Attempt: run, Script: candidate.Script, Services: candidate.Services, Environments: candidate.Environments}
+		launch = DeliveryLaunch{Attempt: run, Script: candidate.Script, Services: candidate.Services, Environments: candidate.Environments,
+			GapRequirements: candidate.GapRequirements}
 		return deliveryAttemptBatch(run,
 			probeCountChange(count+1),
 			store.Change{Namespace: deliveryActive, Key: string(owner), Value: []byte(run.ID)},

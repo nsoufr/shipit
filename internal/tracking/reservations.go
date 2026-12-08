@@ -125,11 +125,14 @@ func readReservationAdmission(view store.RecordView, control ExecutionControl, t
 		return reservationAdmission{}, ErrConflict
 	}
 	checked := eligibilityRecords{view: view, conditions: conditions}
-	probes, setupSlots, err := probeCapacity(&checked, task.ProjectID)
+	probes, probeSlots, deliveryTask, err := probeCapacity(&checked, task.ProjectID)
 	if err != nil {
 		return reservationAdmission{}, err
 	}
-	if usage.project+setupSlots >= limits.project ||
+	if task.ID == deliveryTask {
+		return reservationAdmission{}, ErrConflict
+	}
+	if usage.project+probeSlots >= limits.project ||
 		(limits.global > 0 && (probes >= limits.global || head.Active >= limits.global-probes)) {
 		return reservationAdmission{}, ErrReservationCapacity
 	}
