@@ -30,11 +30,13 @@ Read PRODUCT.md and the current task in TODO.md before changing code. The produc
 
 
 
-## Task31 accepted / Task32 active
+## Task32 accepted / Task33 active
 
-Task31 is accepted at `ccee839b965b611023ecabe6aaf74be920bac43c`: public trusted PR intake, immutable source context, atomic per-project deduplication and explicit external QA source selection. One Astra review found discarded bot authors, silently reconstructed missing immutable history and contradictory full-subject receipts. The sole Sol correction retains bounded provider identity, checks both referenced sources before writing and shares exact-subject classification. Root verified10 input hashes/26 original named executions. Corrected full gate:13,232/13,232 statements,129 production files,900 actual main entries,36 smokes,zero gosec findings/four inherited annotations,four platform inventories/two Darwin headers;84 correction containers absent. Original gate and94 containers also verified. See Task31 in TODO.md and ignored `artifacts/validation/31/coordinator-acceptance.md`.
+Task32 is accepted at `49fa9f58559c7e04eaf586d05e1676da0c44d91a`: trusted PR-head coalescing, immutable current-attempt source, generation-bound QA and durable external merge facts. One Astra review and one separate Sol correction round. Final gate:13,479/13,479 statements,131 sources,900 actual main entries,36 smokes,gosec0/four inherited annotations,four platform inventories/two Darwin headers;70 final containers independently absent. Original9 input hashes and70 review executions were verified. See Task32 in TODO and ignored `artifacts/validation/32/coordinator-acceptance.md`.
 
-Task32 acceptance at the end of TODO.md controls the next implementation. New-head observation/re-review must bind fresh external source without fabricated human decisions or stale old-head selection. Existing same-head drift/retry and post-PASS hold semantics remain. Merge action33, deployment34–35 and TAD36–37 remain separate. No user binary/service update occurred.
+Task33 acceptance at the end of TODO controls implementation of explicit normal merge and local-only force. No automatic merge from QA PASS, admin override, invented approval or merge=delivery. Deployment34–35 and TAD36–37 remain separate. No user binary/service update occurred in32.
+
+Task32's original gate failed a daemon database-lock restart; its historical trigger and lock level remain unknown. A genuine Store regression reproduced retained fork-shared ownership descriptors, fixed by explicit own-flock unlock after bbolt close. Two intermediate gates exposed a QA fixture racing enabled new-head admission. Final fixture uses an explicit native marker and pauses before exposing the head; exact historical evidence, single launch, source/capacity and paused-restart generation checks remain. Retain failed receipts; do not dismiss future failures as flakes.
 
 Always redirect detached validation launcher stdout/stderr to retained files: Task31's original wrapper returned120 after successful inner Make receipts when its final print hit closed inherited stdout. Preserve wrapper and inner results separately; do not rerun a successful full gate just to repeat attestations. An incomplete155s focused run was premature, not a demonstrated deadlock; inherited normal daemon tests took~195s and passed the full gates.
 
