@@ -128,21 +128,15 @@ func (r *read) mergeEvidence(path route, sha string) (scm.Listing[scm.Check], sc
 func requiredCheckState(required mergeRequirement, checks []scm.Check, statuses []scm.CommitStatus) string {
 	state := scm.MergeMissing
 	// GitHub requires both a check and commit status when their names collide.
-	// Older reruns cannot override the latest instance from the same source.
-	latest := make(map[int64]scm.Check)
+	// The all-runs listing does not prove which jobs supersede others.
+	// A higher run ID or a shared check suite does not establish supersession.
 	for _, check := range checks {
 		if check.Name != required.Context {
 			continue
 		}
-		var app int64
-		if check.AppID != nil {
-			app = *check.AppID
+		if required.AppID != 0 && (check.AppID == nil || *check.AppID != required.AppID) {
+			continue
 		}
-		if (required.AppID == 0 || required.AppID == app) && latest[app].ID < check.ID {
-			latest[app] = check
-		}
-	}
-	for _, check := range latest {
 		if check.State != "completed" || check.Conclusion == nil {
 			return scm.MergeBlocked
 		}

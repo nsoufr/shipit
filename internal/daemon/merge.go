@@ -179,7 +179,8 @@ func (w qaBaselineWorker) reconcileProjectMerges(ctx context.Context, owner proj
 			return err
 		}
 		for _, prior := range page.Items {
-			if prior.Pull.Repository != binding.Repository || prior.Observation.Revision != "" ||
+			// The revision may arrive before the provider supplies the actual time and actor.
+			if prior.Pull.Repository != binding.Repository || !prior.Observation.MergedAt.IsZero() && prior.MergerID != 0 ||
 				prior.Status != tracking.MergeUncertain && prior.Status != tracking.MergeConfirmed {
 				continue
 			}

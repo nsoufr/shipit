@@ -294,7 +294,7 @@ func TestMergeRequiredCheckConclusions(t *testing.T) {
 		status     string
 		want       string
 	}{
-		{"deduplicated rerun", "completed", &success, "", scm.MergePassed},
+		{"successful check", "completed", &success, "", scm.MergePassed},
 		{"skipped", "completed", &skipped, "", scm.MergePassed},
 		{"neutral", "completed", &neutral, "", scm.MergePassed},
 		{"queued", "queued", nil, "", scm.MergeBlocked},
@@ -306,14 +306,43 @@ func TestMergeRequiredCheckConclusions(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			current := check
 			current.State, current.Conclusion = scenario.state, scenario.conclusion
-			old := check
-			old.ID, old.Conclusion = 1, &failed
 			var statuses []scm.CommitStatus
 			if scenario.status != "" {
 				statuses = []scm.CommitStatus{{Context: "different"}, {Context: "CI", State: scenario.status}}
 			}
-			if got := requiredCheckState(required, []scm.Check{current, old}, statuses); got != scenario.want {
+			if got := requiredCheckState(required, []scm.Check{current}, statuses); got != scenario.want {
 				t.Errorf("got %s, want %s", got, scenario.want)
+			}
+		})
+	}
+}
+
+func TestMergeCompetingCheckLineages(t *testing.T) {
+	success, failed := "success", "failure"
+	app, otherApp, suite, otherSuite := int64(7), int64(8), int64(84), int64(92)
+	for _, test := range []struct {
+		name             string
+		oldApp, oldSuite *int64
+		newApp, newSuite *int64
+		earlier          *string
+		want             string
+	}{
+		{"same suite all passed", &app, &suite, &app, &suite, &success, scm.MergePassed},
+		{"same suite conflict", &app, &suite, &app, &suite, &failed, scm.MergeBlocked},
+		{"distinct suites", &app, &suite, &app, &otherSuite, &failed, scm.MergeBlocked},
+		{"older suite unknown", &app, nil, &app, &suite, &failed, scm.MergeBlocked},
+		{"both suites unknown", &app, nil, &app, nil, &failed, scm.MergeBlocked},
+		{"same suite but missing app", nil, &suite, nil, &suite, &failed, scm.MergeBlocked},
+		{"different apps", &app, &suite, &otherApp, &suite, &failed, scm.MergeBlocked},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			old := scm.Check{ID: 1, Name: "CI", State: "completed", Conclusion: test.earlier, AppID: test.oldApp, SuiteID: test.oldSuite}
+			current := scm.Check{ID: 2, Name: "CI", State: "completed", Conclusion: &success, AppID: test.newApp, SuiteID: test.newSuite}
+			required := mergeRequirement{Context: "CI"}
+			for _, checks := range [][]scm.Check{{old, current}, {current, old}} {
+				if got := requiredCheckState(required, checks, nil); got != test.want {
+					t.Errorf("got %s, want %s", got, test.want)
+				}
 			}
 		})
 	}

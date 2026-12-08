@@ -26,14 +26,14 @@ import (
 func TestMergeDaemonTargetAndDispatchFences(t *testing.T) {
 	for _, scenario := range []string{"explicit task", "no target task", "task changed", "unsafe identity", "credential echo",
 		"binding changed", "unavailable", "stale provider response", "wrong registration", "bad configuration", "read only reconcile",
-		"no git binding", "corrupt git binding", "no pull link", "no credential", "corrupt journal", "merge credential echo", "corrupt reconciliation ledger"} {
+		"no git binding", "corrupt git binding", "no pull link", "no credential", "corrupt journal", "merge credential echo", "corrupt reconciliation ledger", "untracked reconciliation"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newQADaemonFixture(t)
 			w := f.worker(t)
 			local := w.runner.resources.local
 			raw, err := os.ReadFile(f.cfg.ConfigFile)
 			check(t, err)
-			var checkReads, writes atomic.Int32
+			var checkReads, writes, closedReads, observationPhase atomic.Int32
 			var vanished, closed, corrupted atomic.Bool
 			sha := f.head
 			mergedSHA := strings.Repeat("d", 40)
@@ -48,7 +48,7 @@ func TestMergeDaemonTargetAndDispatchFences(t *testing.T) {
 						id = 99
 					}
 					_, _ = fmt.Fprintf(rw, `{"id":%d,"full_name":"fixture/qa"}`, id)
-				case "/repos/fixture/qa/pulls/1":
+				case "/repos/fixture/qa/pulls/1", "/repos/fixture/qa/pulls/2":
 					if vanished.Load() || scenario == "unavailable" {
 						rw.WriteHeader(http.StatusNotFound)
 						return
@@ -63,10 +63,30 @@ func TestMergeDaemonTargetAndDispatchFences(t *testing.T) {
 							}
 						}
 						state, fields = "closed", fmt.Sprintf(`"merged":true,"merge_commit_sha":%q,"merged_by":{"id":93},"merged_at":"2026-01-01T10:00:00Z"`, mergedSHA)
+						closedReads.Add(1)
+						if scenario == "untracked reconciliation" {
+							switch observationPhase.Load() {
+							case 0:
+								fields = fmt.Sprintf(`"merged":true,"merge_commit_sha":%q`, mergedSHA)
+							case 1:
+								fields = fmt.Sprintf(`"merged":true,"merge_commit_sha":%q,"merged_by":{"id":93}`, mergedSHA)
+							case 2:
+								fields = fmt.Sprintf(`"merged":true,"merge_commit_sha":%q,"merged_at":"2026-01-02T10:00:00Z"`, f.commit)
+							case 3:
+								fields = fmt.Sprintf(`"merged":true,"merge_commit_sha":%q,"merged_at":"2026-01-02T10:00:00Z","merged_by":{"id":94}`, mergedSHA)
+							case 4:
+								fields = fmt.Sprintf(`"merged":true,"merge_commit_sha":%q,"merged_at":"2026-01-01T10:00:00Z"`, mergedSHA)
+							}
+						}
+
 					}
-					_, _ = fmt.Fprintf(rw, `{"id":42,"number":1,"state":%q,%s,"title":"Change","body":"Requirements","user":{"id":72,"login":"contributor"},"draft":false,
+					number, pullID := 1, 42
+					if r.URL.Path == "/repos/fixture/qa/pulls/2" {
+						number, pullID = 2, 43
+					}
+					_, _ = fmt.Fprintf(rw, `{"id":%d,"number":%d,"state":%q,%s,"title":"Change","body":"Requirements","user":{"id":72,"login":"contributor"},"draft":false,
 						"mergeable":true,"mergeable_state":"clean","head":{"ref":"contributor","sha":%q,"repo":{"id":25,"full_name":"fork/qa"}},
-						"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, state, fields, sha, f.commit)
+						"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, pullID, number, state, fields, sha, f.commit)
 				case "/repos/fixture/qa/rules/branches/main":
 					if checkReads.Add(1) == 1 {
 						switch scenario {
@@ -93,12 +113,12 @@ func TestMergeDaemonTargetAndDispatchFences(t *testing.T) {
 					_, _ = fmt.Fprint(rw, `{"total_count":0,"check_runs":[]}`)
 				case "/repos/fixture/qa/commits/" + sha + "/status":
 					_, _ = fmt.Fprintf(rw, `{"sha":%q,"total_count":0,"state":"pending","statuses":[]}`, sha)
-				case "/repos/fixture/qa/pulls/1/merge":
+				case "/repos/fixture/qa/pulls/1/merge", "/repos/fixture/qa/pulls/2/merge":
 					writes.Add(1)
 					if r.Method != http.MethodPut {
 						t.Errorf("unexpected request method: %s", r.Method)
 					}
-					if scenario == "read only reconcile" || scenario == "corrupt reconciliation ledger" {
+					if scenario == "read only reconcile" || scenario == "corrupt reconciliation ledger" || scenario == "untracked reconciliation" {
 						panic(http.ErrAbortHandler)
 					}
 					_, _ = fmt.Fprintf(rw, `{"merged":true,"sha":%q}`, mergedSHA)
@@ -133,6 +153,8 @@ func TestMergeDaemonTargetAndDispatchFences(t *testing.T) {
 			case "no credential":
 				t.Setenv("SHIPIT_BUILD_TOKEN_QA", "")
 				want = ErrPRBinding
+			case "untracked reconciliation":
+				p.Target = "https://github.com/fixture/qa/pull/2"
 			case "no target task":
 				p.Target = strings.Repeat("b", 32)
 				want = tracking.ErrNotFound
@@ -179,6 +201,51 @@ func TestMergeDaemonTargetAndDispatchFences(t *testing.T) {
 				return
 			}
 			check(t, err)
+			if scenario == "untracked reconciliation" {
+				settings, err := config.Load(cfg.ConfigFile)
+				check(t, err)
+				binding, _ := settings.BuildBinding(f.owner)
+				if result.TaskID != "" || result.Status != tracking.MergeUncertain || result.Merged() || writes.Load() != 1 {
+					t.Fatalf("uncertain URL intent was not recorded independently: %+v", result)
+				}
+				closed.Store(true)
+				var firstObserved time.Time
+				for _, step := range []struct {
+					phase    int32
+					actor    int64
+					mergedAt time.Time
+				}{
+					{0, 0, time.Time{}},
+					{1, 93, time.Time{}},
+					{2, 93, time.Time{}},
+					{3, 93, time.Time{}},
+					{4, 93, time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)},
+				} {
+					observationPhase.Store(step.phase)
+					check(t, w.reconcileProjectMerges(t.Context(), f.owner, binding))
+					page, err := local.ListMerges(f.owner, tracking.PageRequest{})
+					check(t, err)
+					if len(page.Items) != 1 {
+						t.Fatalf("expected one URL journal entry, got %+v", page)
+					}
+					saved := page.Items[0]
+					if step.phase == 0 {
+						firstObserved = saved.Observation.ObservedAt
+					}
+					if firstObserved.IsZero() || !saved.Observation.ObservedAt.Equal(firstObserved) ||
+						saved.Observation.Revision != mergedSHA || !saved.Observation.MergedAt.Equal(step.mergedAt) || saved.MergerID != step.actor ||
+						saved.TaskID != "" || saved.Status != result.Status || saved.ResultRevision != result.ResultRevision ||
+						saved.ResultAt != result.ResultAt || saved.Failure != result.Failure || saved.Version != result.Version || writes.Load() != 1 {
+						t.Fatalf("phase %d changed established facts or missed enrichment: %+v", step.phase, saved)
+					}
+				}
+				before := closedReads.Load()
+				check(t, w.reconcileProjectMerges(t.Context(), f.owner, binding))
+				if closedReads.Load() != before || writes.Load() != 1 {
+					t.Fatal("complete observation triggered another provider request")
+				}
+				return
+			}
 			if result.TaskID != f.task.ID || writes.Load() != 1 {
 				t.Fatalf("exact task target did not dispatch once: %+v", result)
 			}
@@ -268,7 +335,7 @@ func TestMergeWithNativeQAAndCurrentSource(t *testing.T) {
 	f := prepareQADaemonFixture(t, correctnessFixtureReport, true)
 	enableCorrectnessFixture(t, f)
 	enableSpecializedFixture(t, f, tracking.QAApplicability)
-	var drift, merged atomic.Bool
+	var drift, merged, competingChecks atomic.Bool
 	var writes atomic.Int32
 	provider, err := url.Parse(f.cfg.BuildTransport.API)
 	check(t, err)
@@ -289,10 +356,20 @@ func TestMergeWithNativeQAAndCurrentSource(t *testing.T) {
 				"draft":false,"mergeable":true,"mergeable_state":"clean","head":{"ref":"contributor","sha":%q,"repo":{"id":25,"full_name":"fork/qa"}},
 				"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, state, fields, body, f.head, f.commit)
 		case repo + "/rules/branches/main":
+			if competingChecks.Load() {
+				_, _ = fmt.Fprint(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"CI","integration_id":7}]}}]`)
+				return
+			}
 			_, _ = fmt.Fprint(w, `[]`)
 		case repo + "/branches/main":
 			_, _ = fmt.Fprint(w, `{"name":"main","protected":false}`)
 		case repo + "/commits/" + f.head + "/check-runs":
+			if competingChecks.Load() {
+				_, _ = fmt.Fprintf(w, `{"total_count":2,"check_runs":[
+					{"id":33,"name":"CI","head_sha":%q,"status":"completed","conclusion":"failure","app":{"id":7},"check_suite":{"id":84}},
+					{"id":34,"name":"CI","head_sha":%q,"status":"completed","conclusion":"success","app":{"id":7},"check_suite":{"id":84}}]}`, f.head, f.head)
+				return
+			}
 			_, _ = fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
 		case repo + "/commits/" + f.head + "/status":
 			_, _ = fmt.Fprintf(w, `{"sha":%q,"total_count":0,"state":"pending","statuses":[]}`, f.head)
@@ -354,6 +431,15 @@ func TestMergeWithNativeQAAndCurrentSource(t *testing.T) {
 		t.Fatalf("stale source authorized normal merge: %+v", blocked)
 	}
 	drift.Store(false)
+	competingChecks.Store(true)
+	blocked, err = mergePR(t.Context(), local, f.cfg, request)
+	check(t, err)
+	if blocked.Status != tracking.MergeLocalBlock || writes.Load() != 0 || len(blocked.Gates) != 4 ||
+		blocked.Gates[2] != (scm.MergeGate{Name: "required_check", Context: "CI", AppID: 7, State: scm.MergeBlocked}) ||
+		blocked.Gates[3] != (scm.MergeGate{Name: "current_qa", State: scm.MergePassed}) {
+		t.Fatalf("competing same-suite checks did not block a current QA pass: %+v", blocked)
+	}
+	competingChecks.Store(false)
 	normal, err := mergePR(t.Context(), local, f.cfg, request)
 	check(t, err)
 	if normal.Status != tracking.MergeConfirmed || normal.Force || normal.ResultRevision != f.commit ||
