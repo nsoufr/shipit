@@ -26,7 +26,11 @@ case "$action" in
         read -r last_pid < /proc/sys/kernel/ns_last_pid
         printf 'CLI %s starts in a fresh Docker PID namespace (PID %d, last allocated PID %s).\n' "$mode" "$$" "$last_pid"
         export SHIPIT_TEST_CLI_BINARY="$stage/shipit"
-        test_args=(-test.paniconexit0 -test.timeout=10m "-test.count=$5" "-test.run=$4" "${@:6}")
+        test_timeout=10m
+        if [[ "$mode" == test-race ]]; then
+            test_timeout=12m
+        fi
+        test_args=(-test.paniconexit0 "-test.timeout=$test_timeout" "-test.count=$5" "-test.run=$4" "${@:6}")
         case "$mode" in
             coverage)
                 report_dir=$(cd -- "$VALIDATION_DIR" && pwd -P)
