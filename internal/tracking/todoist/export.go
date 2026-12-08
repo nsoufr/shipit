@@ -93,7 +93,13 @@ func (b *Backend) exportTask(ctx context.Context, client *Client, row connection
 	}
 	if hold != nil {
 		write := tracking.TodoistReplicaChange{Conditions: append(checks, connectionCheck(row.Project, raw))}
-		if err := b.issue(row, task, binding.Remote, conflictInitialPlacement, binding.Latest, &write); err != nil {
+		if binding.Remote == "" {
+			err = b.notice(row, task.ID, "initial-placement-held:"+string(task.ID),
+				"held task has no identity on this binding; review its original Todoist placement", &write)
+		} else {
+			err = b.issue(row, task, binding.Remote, conflictInitialPlacement, binding.Latest, &write)
+		}
+		if err != nil {
 			return false, err
 		}
 		if len(write.Changes) == 0 {

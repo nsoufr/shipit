@@ -407,3 +407,150 @@ func TestTodoistInitialPlacementUsesLatestNativeParentSection(t *testing.T) {
 		t.Fatalf("child of observed advanced native parent lost protection: eligibility=%s placement=%+v", snapshot.Reason, link.Position)
 	}
 }
+
+func TestTodoistHeldTaskWithoutIdentityOnReplacementBoard(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replacement-board.db")
+	b, original, _ := backendFixtureAt(t, path)
+	wire := changeFixtureTask(t, fixtureRemote("old-board-task", original.RemoteProject, "", false), "section_id", "qa")
+	commitTaskDelta(t, b, original.Project, wire)
+	link, _, err := b.taskByRemote(original, "old-board-task")
+	checkBackend(t, err)
+	row, raw, err := b.readConnection(original.Project)
+	checkBackend(t, err)
+	checkBackend(t, b.export(t.Context(), nil, row, raw))
+	issues, _, err := b.Issues(original.Project, "")
+	checkBackend(t, err)
+	if len(issues) != 1 || issues[0].Placement == nil || issues[0].Placement.Project != original.RemoteProject {
+		t.Fatalf("original placement missing: %+v", issues)
+	}
+	history := issues[0]
+	_, err = b.local.EnableProjectExecution(original.Project, 0, "fixture-operator")
+	checkBackend(t, err)
+	checkBackend(t, b.Unbind(original.Project, original.Generation))
+	setup := original.Setup
+	setup.RemoteProject = "replacement-board"
+	checkBackend(t, b.Bind(original.Project, setup))
+	row, raw, err = b.readConnection(original.Project)
+	checkBackend(t, err)
+	row.Ready, row.Account = true, original.Account
+	checkBackend(t, b.saveConnection(raw, row, "test-reverified-other-board"))
+	commitTaskDelta(t, b, original.Project)
+
+	scan := func() {
+		t.Helper()
+		for range 3 {
+			row, raw, err = b.readConnection(original.Project)
+			checkBackend(t, err)
+			if row.Active != "" || row.Blocked != "" {
+				t.Fatalf("held task planned provider writes on replacement board: %+v", row)
+			}
+			if row.ScanCursor == "" {
+				return
+			}
+			checkBackend(t, b.export(t.Context(), nil, row, raw))
+		}
+		t.Fatal("held task stopped the replacement board scan")
+	}
+	scan()
+	checkBackend(t, b.db.Close())
+	reopened, err := store.Open(path)
+	checkBackend(t, err)
+	t.Cleanup(func() { checkBackend(t, reopened.Close()) })
+	b = NewBackend(reopened, tracking.NewLocal(reopened, b.now), nil, b.now)
+
+	issues, _, err = b.Issues(original.Project, "")
+	checkBackend(t, err)
+	if len(issues) != 2 {
+		t.Fatalf("expected historical issue and replacement-board notice: %+v", issues)
+	}
+	var notice Issue
+	for _, issue := range issues {
+		if issue.ID == history.ID {
+			if issue.Generation != original.Generation || issue.Remote != link.Remote || issue.Version != history.Version ||
+				issue.Placement == nil || *issue.Placement != *history.Placement {
+				t.Fatalf("replacement board rewrote original placement: before=%+v after=%+v", history, issue)
+			}
+			continue
+		}
+		notice = issue
+	}
+	if notice.Generation != row.Generation || notice.Task != link.Local || notice.Remote != "" ||
+		notice.Placement != nil || notice.Inbox == "" {
+		t.Fatalf("unexpected replacement-board notice: %+v", notice)
+	}
+	if err := b.Resolve(original.Project, notice.ID, notice.Version, "project-local"); !errors.Is(err, tracking.ErrInvalid) {
+		t.Fatalf("notice authorized projection of the old task: %v", err)
+	}
+	if err := b.Resolve(original.Project, history.ID, history.Version, "project-local"); !errors.Is(err, tracking.ErrConflict) {
+		t.Fatalf("old generation authorized projection of the old task: %v", err)
+	}
+	checkBackend(t, b.Resolve(original.Project, notice.ID, notice.Version, "acknowledge"))
+	commitTaskDelta(t, b, original.Project)
+	scan()
+	replacement, _, err := b.taskByLocal(row, link.Local)
+	checkBackend(t, err)
+	old, _, err := b.taskByLocal(original, link.Local)
+	checkBackend(t, err)
+	state, err := b.local.Eligibility(nil).InspectTask(original.Project, link.Local)
+	checkBackend(t, err)
+	hold, err := b.db.Get(tracking.TodoistPlacementHoldNamespace, string(link.Local))
+	checkBackend(t, err)
+	operations, err := b.Operations(original.Project, "")
+	checkBackend(t, err)
+	if replacement.Local != "" || old.Remote != link.Remote || string(old.Latest) != string(wire) ||
+		state.Reason != tracking.EligibilityTodoistPlacement || string(hold) != original.Generation || len(operations.Operations) != 0 {
+		t.Fatalf("replacement-board scan altered the held task: replacement=%+v historical=%+v eligibility=%s hold=%q operations=%+v",
+			replacement, old, state.Reason, hold, operations)
+	}
+}
+
+func TestTodoistInitialChildUsesCurrentObservedNativePlacement(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		section any
+		want    tracking.EligibilityReason
+	}{
+		{"backlog", "backlog", tracking.EligibilityReady},
+		{"unsectioned", nil, tracking.EligibilityReady},
+		{"advanced", "ship", tracking.EligibilityTodoistPlacement},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			b, row, _ := backendFixture(t)
+			parent := changeFixtureTask(t, fixtureRemote("native-parent", row.RemoteProject, "", false), "section_id", "qa")
+			commitTaskDelta(t, b, row.Project, parent)
+			row, raw, err := b.readConnection(row.Project)
+			checkBackend(t, err)
+			checkBackend(t, b.export(t.Context(), nil, row, raw))
+			issues, _, err := b.Issues(row.Project, "")
+			checkBackend(t, err)
+			if len(issues) != 1 || issues[0].Reason != conflictInitialPlacement {
+				t.Fatalf("missing parent hold issue: %+v", issues)
+			}
+			parentIssue := issues[0]
+			checkBackend(t, b.Resolve(row.Project, parentIssue.ID, parentIssue.Version, "project-local"))
+			hold, err := b.db.Get(tracking.TodoistPlacementHoldNamespace, string(parentIssue.Task))
+			checkBackend(t, err)
+			if hold != nil {
+				t.Fatal("explicit resolution did not clear parent hold")
+			}
+
+			updated := changeFixtureTask(t, parent, "section_id", test.section)
+			child := changeFixtureTask(t, fixtureRemote("new-child", row.RemoteProject, "native-parent", false), "section_id", nil)
+			commitTaskDelta(t, b, row.Project, child, updated)
+			_, err = b.local.EnableProjectExecution(row.Project, 0, "fixture-operator")
+			checkBackend(t, err)
+			link, _, err := b.taskByRemote(row, "new-child")
+			checkBackend(t, err)
+			state, err := b.local.Eligibility(nil).InspectTask(row.Project, link.Local)
+			checkBackend(t, err)
+			graph, err := b.local.GetTaskRelationships(row.Project, link.Local)
+			checkBackend(t, err)
+			if state.Reason != test.want || graph.ParentID != parentIssue.Task || link.Position.Parent != "native-parent" ||
+				link.Position.Section != "" || state.Task.Phase != tracking.PhaseBacklog ||
+				state.Task.Plan != (tracking.PlanVersion{}) || state.Task.PR != (tracking.PRRevision{}) {
+				t.Fatalf("child intake disagrees with current provider placement: got %s want %s, state=%+v graph=%+v binding=%+v",
+					state.Reason, test.want, state.Task, graph, link)
+			}
+		})
+	}
+}

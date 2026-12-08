@@ -487,24 +487,23 @@ func placementHold(row connection, task tracking.TaskID) store.Change {
 func (b *Backend) nativeIntakeSection(row connection, link taskBinding) (ResourceID, error) {
 	seen := make(map[ResourceID]bool)
 	for link.Local != "" && link.Position.Project == row.RemoteProject {
+		section, parent := link.Position.Section, link.Position.Parent
 		if link.Latest != nil {
 			var observed Task
 			if json.Unmarshal(link.Latest, &observed) != nil || !observed.valid() ||
 				observed.ID != link.Remote || observed.ProjectID != row.RemoteProject || observed.ParentID != link.Position.Parent {
 				return "", ErrProtocol
 			}
-			if observed.SectionID != "" && observed.SectionID != row.Sections[tracking.PhaseBacklog] {
-				return observed.SectionID, nil
-			}
+			section, parent = observed.SectionID, observed.ParentID
 		}
-		if link.Position.Section != "" || link.Position.Parent == "" {
-			return link.Position.Section, nil
+		if section != "" || parent == "" {
+			return section, nil
 		}
 		if seen[link.Remote] {
 			return "", ErrProtocol
 		}
 		seen[link.Remote] = true
-		next, _, err := b.taskByRemote(row, link.Position.Parent)
+		next, _, err := b.taskByRemote(row, parent)
 		if err != nil {
 			return "", err
 		}

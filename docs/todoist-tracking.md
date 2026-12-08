@@ -115,8 +115,8 @@ items were tracked. Treat historical approvals, delivery, deployment times
 and TAD observations as unknown until verified independently.
 
 A newly imported item first seen in a non-Backlog section is held for
-reconciliation. A native child with a null section inherits this protection
-from its known provider ancestry. Ordinary Backlog and unsectioned root
+reconciliation. A native child with a null section inherits its effective
+placement from the latest observations of its known provider ancestry. Ordinary Backlog and unsectioned root
 items enter through the usual intake. A held item retains its Todoist
 placement and local original report, comments and native hierarchy. Its
 local Backlog entry is ineligible for scheduling even if the project is
@@ -131,7 +131,9 @@ workflow as a replacement, use `project-local` with the current issue
 version. This can lead to a provider section or status change through the
 normal journal, subject to the existing lifecycle and hierarchy safeguards.
 Unbinding preserves the hold, and a rebind must observe the same item before
-its new issue can authorize local projection.
+its new issue can authorize local projection. If the current binding has no
+identity for a held task, its issue page shows an acknowledgement-only
+notice. Existing placement issues still refer to their original board.
 
 Keep unreconciled historical items on hold and keep the project paused
 until the cutover has been checked, role routes are verified, and the
