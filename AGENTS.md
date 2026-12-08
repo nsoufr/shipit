@@ -30,11 +30,15 @@ Read PRODUCT.md and the current task in TODO.md before changing code. The produc
 
 
 
-## Task35 accepted / Task36 active
+## Task36 accepted / Task37 active
 
 Task35 is accepted at `45fd7db616390edb937c8d2c72422634a6c0e8f9`: accepted-script runtime delivery evidence, parent aggregates and production dependency proofs across admission/launch. One Astra and one separate Sol correction fixed historical provenance, late ancestors, explicit material gap accounting and same-task ownership/peer selection. Final15187/15187 statements,146sources,940actualmain,38smokes,gosec0/four inherited annotations,four platform inventories/two Darwin headers and76containers absent independently verified. All9 original inputs/9 named executions and4 reviewer containers verified. See Task35 in TODO and ignored `artifacts/validation/35/coordinator-acceptance.md`.
 
-Task36 acceptance at the end of TODO controls durable TAD plans/scheduling and missed-window decisions. Propose source/plan bindings, time/recovery policy and concrete public CLI before production edits. Actual TAD execution/defects remain37. Scheduling is not observation; monitoring does not reopen completed delivery or inflate throughput. Preserve exact accepted deployment/provenance and current user authority.
+Task36 is accepted at `08fe278d179ddc06bbb3aebbf757dd9a6f91953e`: durable source-bound plans/windows and missed-window decisions, without execution/slots/observations or delivery mutation. Root15826/15826 statements,153sources,977actualmain,39smokes,gosec0/four,4platform inventories/2Darwinheaders and60containers absent. One Astra/one Sol correction preserves exact released artifacts after unapproved appends while explicit authority changes still fence prior work. See Task36 in TODO and ignored36/coordinator-acceptance.md.
+
+Task37 acceptance at the end of TODO controls actual TAD execution/evidence/results and deduplicated linked defects. Propose exact native source/role/protocol, ownership/capacity, observation evidence and defect identity before production edits. Preserve Task36 timing, source, decisions and historical/current authority distinctions. Monitoring never reopens delivery or inflates throughput. Missing execution evidence or setup failure cannot certify production defects.
+
+Task36's intermediate exact-coverage failure remains recorded (15825/15826 despite rounded100). The same correction agent added a genuine withdrawal/redelivery setup-gap regression in a successor with identical production. When altering tests, check global profile coverage before freezing, not only changed production files. Final fullgate passed; its separate read-only audit initially missed a copied historical archive and succeeded after byte-identical restoration with original failure preserved. Do not rerun successful fullgates for attestation-only omissions.
 
 Retain Task35's explicit reviewed gap contract: legacy unclassified candidate bytes/history remain intact but require fresh classified acceptance before delivery confirmation. Actual later/different revisions are unsupported inclusion, not presumed delivered. No real user runtime, service, account or binary was updated by validation; native Mac remains required44.
 
