@@ -56,9 +56,14 @@ func (p *Publisher) IntakePull(ctx context.Context, pull scm.PullRequest) (scm.O
 	return first, evidence, nil
 }
 
+func validIntakeLogin(login string) bool {
+	// GitHub app actors add [bot] to the login stem, outside repository route syntax.
+	return len(login) <= 100 && validComponent(strings.TrimSuffix(login, "[bot]"))
+}
+
 func (r *read) pullContext(pull scm.Observation, endpoint route) scm.PullContext {
 	var out scm.PullContext
-	if pull.Actor != nil && pull.Actor.ID > 0 && validComponent(pull.Actor.Login) && !strings.Contains(pull.Actor.Login, r.token) {
+	if pull.Actor != nil && pull.Actor.ID > 0 && validIntakeLogin(pull.Actor.Login) && !strings.Contains(pull.Actor.Login, r.token) {
 		out.Author = pull.Actor
 	} else {
 		out.Gaps = append(out.Gaps, "PR author identity was unavailable.")

@@ -55,12 +55,16 @@ func (r PRIntakeReceipt) Valid() bool {
 	case PRIntakeCreated:
 		return r.Task.ExternalReview && r.Task.PR == r.Current.Subject.revision() && r.Snapshot != nil && r.Snapshot.ID == r.Current.ID
 	case PRIntakeLinked:
-		return r.Task.PR.Revision == r.Current.Subject.Head.SHA && r.Snapshot != nil
+		return r.Snapshot != nil && !intakeSubjectMismatch(r.Task.PR.Revision, r.Snapshot, r.Current.Subject)
 	case PRIntakeMismatch:
-		return r.Task.PR.Revision != r.Current.Subject.Head.SHA || r.Snapshot != nil && r.Snapshot.Subject != r.Current.Subject
+		return intakeSubjectMismatch(r.Task.PR.Revision, r.Snapshot, r.Current.Subject)
 	default:
 		return false
 	}
+}
+
+func intakeSubjectMismatch(trackedHead string, snapshot *PRSourceSnapshot, observed QAPullSubject) bool {
+	return trackedHead != observed.Head.SHA || snapshot != nil && snapshot.Subject != observed
 }
 
 func (s PRSourceSnapshot) valid() bool {
@@ -178,9 +182,26 @@ func (l *Local) intakeReviewChanges(view store.RecordView, owner project.ID, tas
 		link.UseOriginal = true
 	}
 	link.Task = task.ID
-	current, _, err := read(view, intakeSourceNamespace(owner), source.key(), decodeIntakeSource)
+	// Validate the immutable sources already referenced by the link before
+	// a new observation can replace Latest or create a new source record.
+	var snapshot *PRSourceSnapshot
+	if link.Snapshot != "" {
+		pinned, err := readLinkedIntakeSource(view, owner, *link, link.Snapshot)
+		if err != nil {
+			return nil, AuditEvent{}, err
+		}
+		snapshot = &pinned
+		if link.Latest != link.Snapshot {
+			if _, err := readLinkedIntakeSource(view, owner, *link, link.Latest); err != nil {
+				return nil, AuditEvent{}, err
+			}
+		}
+	}
+
+	sourceID := source.key()
+	current, _, err := read(view, intakeSourceNamespace(owner), sourceID, decodeIntakeSource)
 	if errors.Is(err, ErrNotFound) {
-		current = PRSourceSnapshot{PRSource: source, ID: source.key(), RecordedAt: at}
+		current = PRSourceSnapshot{PRSource: source, ID: sourceID, RecordedAt: at}
 		data, err := json.Marshal(current)
 		if err != nil {
 			return nil, AuditEvent{}, ErrInvalid
@@ -192,22 +213,12 @@ func (l *Local) intakeReviewChanges(view store.RecordView, owner project.ID, tas
 
 	if task.PR.Revision == source.Subject.Head.SHA {
 		link.Latest = current.ID
-		if link.Snapshot == "" {
+		if snapshot == nil {
 			link.Snapshot = current.ID
+			snapshot = &current
 		}
 	}
-	var snapshot *PRSourceSnapshot
-	if link.Snapshot != "" {
-		pinned := current
-		if link.Snapshot != current.ID {
-			pinned, _, err = read(view, intakeSourceNamespace(owner), link.Snapshot, decodeIntakeSource)
-			if err != nil || !sameIntakePull(pinned.Subject, source.Subject) {
-				return nil, AuditEvent{}, store.ErrCorrupt
-			}
-		}
-		snapshot = &pinned
-	}
-	if task.PR.Revision != source.Subject.Head.SHA || snapshot != nil && snapshot.Subject != source.Subject {
+	if intakeSubjectMismatch(task.PR.Revision, snapshot, source.Subject) {
 		disposition = PRIntakeMismatch
 	}
 	*receipt = PRIntakeReceipt{Task: task, Disposition: disposition, Snapshot: snapshot, Current: current, ContextChanged: snapshot != nil && snapshot.Subject.Head == source.Subject.Head && !reflect.DeepEqual(snapshot.Context, source.Context)}

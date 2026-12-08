@@ -133,3 +133,35 @@ func TestPRIntakeBoundsAndBracketsProviderEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestPRIntakeBotAuthorEvidence(t *testing.T) {
+	const token = "intake-fixture-token"
+	reader := read{token: token}
+	title, body := "Scoped change", "Scoped requirements"
+	for _, tc := range []struct {
+		name   string
+		actor  scm.Actor
+		retain bool
+	}{
+		{"known bot", scm.Actor{ID: 25, Login: "dependabot[bot]"}, true},
+		{"maximum length", scm.Actor{ID: 25, Login: strings.Repeat("a", 95) + "[bot]"}, true},
+		{"over limit", scm.Actor{ID: 25, Login: strings.Repeat("a", 96) + "[bot]"}, false},
+		{"missing stem", scm.Actor{ID: 25, Login: "[bot]"}, false},
+		{"unverified ID", scm.Actor{Login: "dependabot[bot]"}, false},
+		{"withheld token", scm.Actor{ID: 25, Login: token + "[bot]"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := reader.pullContext(scm.Observation{Actor: &tc.actor, Title: &title, Body: &body}, route{})
+			if !evidence.Valid() {
+				t.Fatal("actor invalidated the rest of the context")
+			}
+			if tc.retain {
+				if evidence.Author == nil || *evidence.Author != tc.actor || len(evidence.Gaps) != 0 {
+					t.Fatalf("lost available provider identity: %+v", evidence)
+				}
+			} else if evidence.Author != nil || len(evidence.Gaps) != 1 || evidence.Gaps[0] != "PR author identity was unavailable." {
+				t.Fatalf("unavailable provider identity was disclosed: %+v", evidence)
+			}
+		})
+	}
+}

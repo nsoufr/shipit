@@ -234,8 +234,92 @@ func TestPRIntakeReceiptRejectsContradictoryEvidence(t *testing.T) {
 	}
 }
 
+func TestPRIntakeSameHeadBaseDriftReceipt(t *testing.T) {
+	local, _ := backendFixture(t)
+	owner := projectID(1)
+	createProject(t, local, owner)
+	source := PRSource{Subject: intakeSubject(3)}
+	first, err := local.IntakeExternalReview(t.Context(), owner, source)
+	require(t, err)
+
+	source.Subject.Base.SHA = strings.Repeat("b", 40)
+	mismatch, err := local.IntakeExternalReview(t.Context(), owner, source)
+	require(t, err)
+	assertEqual(t, mismatch.Disposition, PRIntakeMismatch)
+	assertEqual(t, mismatch.Snapshot, &first.Current)
+	assertEqual(t, mismatch.Task.PR, first.Task.PR)
+	assertEqual(t, mismatch.Valid(), true)
+	mismatch.Disposition = PRIntakeLinked
+	assertEqual(t, mismatch.Valid(), false)
+}
+
+func TestPRIntakeMissingReferenceLeavesEvidenceUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		deleteLatest   bool
+		newObservation bool
+	}{
+		{name: "reobserve original"},
+		{name: "reobserve latest", deleteLatest: true},
+		{name: "replace latest", deleteLatest: true, newObservation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local, db := backendFixture(t)
+			owner := projectID(1)
+			createProject(t, local, owner)
+			original := PRSource{Subject: intakeSubject(9), Context: scm.PullContext{Body: "Original report"}}
+			first, err := local.IntakeExternalReview(t.Context(), owner, original)
+			require(t, err)
+			later := NewLocal(db, func() time.Time { return fixtureTime.Add(time.Hour) })
+			update := original
+			update.Context.Body = "Updated requirements"
+			fresh, err := later.IntakeExternalReview(t.Context(), owner, update)
+			require(t, err)
+			assertEqual(t, fresh.Snapshot, &first.Current)
+
+			missingID, retainedID, observed := first.Current.ID, fresh.Current.ID, original
+			if tc.deleteLatest {
+				missingID, retainedID, observed = fresh.Current.ID, first.Current.ID, update
+			}
+			if tc.newObservation {
+				observed.Context.Body = "Another update"
+			}
+			namespace := intakeSourceNamespace(owner)
+			require(t, db.Write([]store.Change{{Namespace: namespace, Key: missingID, Delete: true}},
+				[]store.NewEvent{{Namespace: "fixture"}}))
+			events, err := db.Events(0, MaxPageSize)
+			require(t, err)
+			link, err := db.Get(intakeNamespace(owner), "9")
+			require(t, err)
+			retained, err := db.Get(namespace, retainedID)
+			require(t, err)
+
+			receipt, err := later.IntakeExternalReview(t.Context(), owner, observed)
+			assertError(t, err, store.ErrCorrupt)
+			assertEqual(t, receipt, PRIntakeReceipt{})
+			for _, id := range []string{missingID, observed.key()} {
+				missing, err := db.Get(namespace, id)
+				require(t, err)
+				assertEqual(t, missing, nil)
+			}
+			after, err := db.Events(0, MaxPageSize)
+			require(t, err)
+			assertEqual(t, after, events)
+			currentLink, err := db.Get(intakeNamespace(owner), "9")
+			require(t, err)
+			assertEqual(t, currentLink, link)
+			currentRetained, err := db.Get(namespace, retainedID)
+			require(t, err)
+			assertEqual(t, currentRetained, retained)
+			task, err := later.GetTask(owner, first.Task.ID)
+			require(t, err)
+			assertEqual(t, task, first.Task)
+		})
+	}
+}
+
 func TestPRIntakeCorruptLinksCannotCertifyQA(t *testing.T) {
-	for _, fault := range []string{"task row", "link row", "missing pinned source", "decision", "missing latest", "owned build index", "scope input", "legacy duplicate"} {
+	for _, fault := range []string{"task row", "link row", "missing pinned source", "invalid incoming source", "decision", "missing latest", "owned build index", "scope input", "legacy duplicate"} {
 		t.Run(fault, func(t *testing.T) {
 			local, db := backendFixture(t)
 			owner := projectID(1)
@@ -261,6 +345,9 @@ func TestPRIntakeCorruptLinksCannotCertifyQA(t *testing.T) {
 				assertError(t, err, store.ErrCorrupt)
 			case "missing pinned source":
 				faultRecord(intakeSourceNamespace(owner), first.Current.ID, nil, true)
+			case "invalid incoming source":
+				update.Context.Body = "An earlier observation outside the current link"
+				faultRecord(intakeSourceNamespace(owner), update.key(), []byte("{}"), false)
 			case "missing latest":
 				faultRecord(intakeSourceNamespace(owner), fresh.Current.ID, nil, true)
 				_, _, err = local.ExternalReviewSource(first.Task, source.Subject)
