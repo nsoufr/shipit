@@ -25,6 +25,7 @@ const (
 type investigator struct {
 	cfg    Config
 	runner *Runner
+	proofs tracking.DependencyProofReader
 }
 
 func (w investigator) loop(ctx context.Context) {
@@ -101,7 +102,7 @@ func (w investigator) offer(ctx context.Context, attempts *sync.WaitGroup, setti
 	local := w.runner.resources.local
 	reservations := local.Reservations(settings)
 	var offer investigationOffer
-	claim, ok, err := reservations.SelectInvestigation(owner, func(task tracking.Task) error {
+	claim, ok, err := reservations.SelectInvestigation(owner, w.proofs, func(task tracking.Task) error {
 		var err error
 		offer, err = w.prepare(ctx, task, route)
 		return err
@@ -207,7 +208,7 @@ func (w investigator) execute(ctx context.Context, run tracking.Run, offer inves
 	if err != nil {
 		return w.beforeLaunch(ctx, run, false, "Shipit could not prepare the pinned investigation workspace.")
 	}
-	execution, err := w.runner.Execute(ctx, run.ProjectID, run.ID, run.Revision, offer.invocation, nil)
+	execution, err := w.runner.Execute(ctx, run.ProjectID, run.ID, run.Revision, offer.invocation, w.proofs)
 	if err != nil {
 		current, readErr := local.GetRun(run.ProjectID, run.ID)
 		if readErr != nil {

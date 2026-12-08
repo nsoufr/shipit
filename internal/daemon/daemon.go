@@ -120,14 +120,14 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		if err != nil {
 			return fmt.Errorf("prepare daemon investigation: %w", err)
 		}
-		worker = investigator{cfg: cfg, runner: runner}
+		worker = investigator{cfg: cfg, runner: runner, proofs: tracking.ReadDeliveryProof}
 		if err := worker.reconcile(ctx); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
 			return fmt.Errorf("reconcile daemon investigation: %w", err)
 		}
-		buildWorker = builder{cfg: cfg, runner: runner, db: db}
+		buildWorker = builder{cfg: cfg, runner: runner, db: db, proofs: tracking.ReadDeliveryProof}
 		if err := buildWorker.reconcile(ctx); err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -146,6 +146,9 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		}
 		return fmt.Errorf("reconcile deployment probes: %w", err)
 	}
+	if err := resources.local.RecoverDelivery(ctx); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("reconcile deployment observation: %w", err)
+	}
 	if cfg.OnReady != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -158,6 +161,8 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		requests.Go(func() { worker.loop(ctx) })
 		requests.Go(func() { buildWorker.loop(ctx) })
 		requests.Go(func() { baselineWorker.loop(ctx) })
+		delivery := deliveryWorker{cfg: cfg, local: resources.local}
+		requests.Go(func() { delivery.loop(ctx) })
 	}
 	slots := make(chan struct{}, maxClients)
 	nativeSlots := make(chan struct{}, maxNativeClients)

@@ -62,7 +62,7 @@ func assertInvalidInvestigationRetry(t *testing.T, l *Local, task Task, version 
 	assertError(t, err, store.ErrCorrupt)
 	_, err = l.ListTaskDecisions(task.ProjectID, task.ID, PageRequest{})
 	assertError(t, err, store.ErrCorrupt)
-	_, ok, err := l.Reservations(reservationSettings(t, "")).SelectInvestigation(task.ProjectID, func(Task) error {
+	_, ok, err := l.Reservations(reservationSettings(t, "")).SelectInvestigation(task.ProjectID, nil, func(Task) error {
 		t.Fatal("invalid retry advanced to preparation")
 		return nil
 	})

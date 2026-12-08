@@ -429,7 +429,7 @@ func TestProbeAdmissionFencesTaskSnapshotAcrossAbsentHeads(t *testing.T) {
 	task := createTask(t, local, owner)
 	ledger := local.Reservations(reservationSettings(t, `{"version":1,"global_concurrency":1}`))
 	var probe ProbeRun
-	_, selected, err := ledger.SelectInvestigation(owner, func(got Task) error {
+	_, selected, err := ledger.SelectInvestigation(owner, nil, func(got Task) error {
 		if got.ID != task.ID {
 			t.Fatalf("wrong task selected: %+v", got)
 		}

@@ -111,8 +111,17 @@ func newTaskRecord(owner project.ID, draft NewTask, record Task, kind string, at
 }
 
 func (l *Local) GetTask(owner project.ID, id TaskID) (Task, error) {
-	record, _, err := l.readTask(owner, id)
-	return record, err
+	var task Task
+	err := l.db.ReadRecords(func(view store.RecordView) error {
+		var err error
+		task, _, err = readTask(view, owner, id)
+		if err != nil {
+			return err
+		}
+		task.Delivery, err = inspectDelivery(view, task)
+		return err
+	})
+	return task, err
 }
 
 func (l *Local) readTask(owner project.ID, id TaskID) (Task, []byte, error) {

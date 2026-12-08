@@ -19,8 +19,8 @@ func (r *Reservations) SelectAndReserve(owner project.ID, proofs DependencyProof
 // SelectInvestigation reserves only Backlog and Shaping work. prepare checks
 // project prerequisites outside the bbolt snapshot. The original selection
 // and capacity conditions are still required when the claim is published.
-func (r *Reservations) SelectInvestigation(owner project.ID, prepare func(Task) error) (Reservation, bool, error) {
-	return r.selectAndReserve(owner, nil, investigationPhase, prepare, false, false, nil)
+func (r *Reservations) SelectInvestigation(owner project.ID, proofs DependencyProofReader, prepare func(Task) error) (Reservation, bool, error) {
+	return r.selectAndReserve(owner, proofs, investigationPhase, prepare, false, false, nil)
 }
 
 // SelectBuild uses the same admission snapshot and limits as investigation.

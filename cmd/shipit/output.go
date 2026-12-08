@@ -301,6 +301,21 @@ func formatTask(t tracking.Task) string {
 		text += fmt.Sprintf("  Split from: %s (revision %d) by %q\n  Shared plan: %s (version %d)\n",
 			t.Split.ParentID, t.Split.ParentRevision, t.Split.Actor, t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)
 	}
+	if d := t.Delivery; d.State != "" {
+		text += fmt.Sprintf("  Delivery: %s\n", d.State)
+		if d.Aggregate {
+			text += "  All implementation children delivered\n"
+		}
+		if d.DeploymentID != "" {
+			text += fmt.Sprintf("  Deployment: %q at revision %s (%s)\n", d.DeploymentID, d.Revision, d.TimeSource)
+		}
+		if d.Evidence != "" {
+			text += fmt.Sprintf("  Delivery evidence: %q\n", d.Evidence)
+		}
+		if d.Reason != "" {
+			text += fmt.Sprintf("  Delivery detail: %s\n", d.Reason)
+		}
+	}
 	return text + formatSubjects(t.Plan, t.PR)
 }
 

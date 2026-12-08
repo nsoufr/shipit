@@ -50,28 +50,29 @@ type ProjectDraft struct {
 func (draft ProjectDraft) Valid() bool { return validText(draft.Name, draft.Description) }
 
 type Task struct {
-	ID                     TaskID      `json:"id"`
-	ProjectID              project.ID  `json:"project_id"`
-	Title                  string      `json:"title"`
-	Description            string      `json:"description"`
-	OriginalReport         string      `json:"original_report"`
-	Priority               Priority    `json:"priority"`
-	Labels                 []string    `json:"labels"`
-	Phase                  Phase       `json:"phase"`
-	Status                 Status      `json:"status"`
-	Plan                   PlanVersion `json:"plan,omitzero"`
-	PR                     PRRevision  `json:"pr,omitzero"`
-	PRHeadRevision         uint64      `json:"pr_head_revision,omitempty"`
-	ExternalReview         bool        `json:"external_review,omitempty"`
-	Stopped                bool        `json:"stopped,omitempty"`
-	DecisionVersion        uint64      `json:"decision_version,omitempty"`
-	BuildDecisionVersion   uint64      `json:"build_decision_version,omitempty"`
-	InvestigationFailure   RunID       `json:"investigation_failure,omitempty"`
-	LastInvestigationRetry RunID       `json:"last_investigation_retry,omitempty"`
-	Split                  SplitOrigin `json:"split,omitzero"`
-	Revision               uint64      `json:"revision"`
-	CreatedAt              time.Time   `json:"created_at"`
-	UpdatedAt              time.Time   `json:"updated_at"`
+	ID                     TaskID          `json:"id"`
+	ProjectID              project.ID      `json:"project_id"`
+	Title                  string          `json:"title"`
+	Description            string          `json:"description"`
+	OriginalReport         string          `json:"original_report"`
+	Priority               Priority        `json:"priority"`
+	Labels                 []string        `json:"labels"`
+	Phase                  Phase           `json:"phase"`
+	Status                 Status          `json:"status"`
+	Plan                   PlanVersion     `json:"plan,omitzero"`
+	PR                     PRRevision      `json:"pr,omitzero"`
+	PRHeadRevision         uint64          `json:"pr_head_revision,omitempty"`
+	ExternalReview         bool            `json:"external_review,omitempty"`
+	Stopped                bool            `json:"stopped,omitempty"`
+	DecisionVersion        uint64          `json:"decision_version,omitempty"`
+	BuildDecisionVersion   uint64          `json:"build_decision_version,omitempty"`
+	InvestigationFailure   RunID           `json:"investigation_failure,omitempty"`
+	LastInvestigationRetry RunID           `json:"last_investigation_retry,omitempty"`
+	Split                  SplitOrigin     `json:"split,omitzero"`
+	Delivery               DeliveryOutcome `json:"delivery,omitzero"`
+	Revision               uint64          `json:"revision"`
+	CreatedAt              time.Time       `json:"created_at"`
+	UpdatedAt              time.Time       `json:"updated_at"`
 }
 
 // NewTask sets the original report and initial description to the same text.

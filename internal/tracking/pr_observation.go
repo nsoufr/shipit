@@ -42,6 +42,7 @@ type PRObservation struct {
 	Pull              scm.PullRequest `json:"pull"`
 	PullID            int64           `json:"pull_id,omitempty"`
 	State             PRLifecycle     `json:"state"`
+	MergedHead        string          `json:"merged_head,omitempty"`
 	Head              string          `json:"head,omitempty"`
 	Base              string          `json:"base,omitempty"`
 	ProviderUpdatedAt time.Time       `json:"provider_updated_at,omitzero"`
@@ -59,6 +60,9 @@ func (o PRObservation) valid() bool {
 		return false
 	}
 	// A changed closed head can fence an attempt before open context is available.
+	if o.MergedHead != "" && (!validBuildOID(o.MergedHead) || o.Merge == (PRMergeReceipt{}) || o.State == PRMerged && o.MergedHead != o.Head) {
+		return false
+	}
 	if o.DeferredHeadRevision != 0 && (o.DeferredHeadRevision < 2 || o.PullID == 0 || o.Merge != (PRMergeReceipt{}) ||
 		o.State != PRClosed && o.State != PRUnavailable) {
 		return false
@@ -97,6 +101,7 @@ func (l *Local) RecordPRObservation(ctx context.Context, expected Task, prior, n
 	at := l.now().UTC()
 	next.ProjectID, next.TaskID, next.ObservedAt = expected.ProjectID, expected.ID, at
 	if next.State == PRMerged {
+		next.MergedHead = next.Head
 		next.Merge.ObservedAt = at
 	}
 	if !next.valid() || next.DeferredHeadRevision != 0 || next.State != PRMerged && next.Merge != (PRMergeReceipt{}) || expected.PR.Identity != (BuildPull{Number: next.Pull.Number}).Revision(next.Pull.Repository).Identity ||
@@ -134,8 +139,12 @@ func (l *Local) applyPRObservation(view store.RecordView, task Task, prior, next
 	}
 	if prior.Merge != (PRMergeReceipt{}) {
 		if next.State != PRUnavailable && (next.State != PRMerged || next.Merge.Revision != prior.Merge.Revision ||
+			prior.MergedHead != "" && next.MergedHead != prior.MergedHead ||
 			!prior.Merge.MergedAt.IsZero() && !next.Merge.MergedAt.IsZero() && !next.Merge.MergedAt.Equal(prior.Merge.MergedAt)) {
 			return nil, nil, ErrConflict
+		}
+		if next.MergedHead == "" {
+			next.MergedHead = prior.MergedHead
 		}
 		observedMergeTime := next.Merge.MergedAt
 		next.Merge = prior.Merge

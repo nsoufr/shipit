@@ -229,9 +229,12 @@ func (r *Reservations) BeginProbe(owner project.ID, route config.Route, commit s
 			}
 			return nil, nil, err
 		}
-		count, err := readProbeCount(view)
+		count, slots, err := probeCapacity(view, owner)
 		if err != nil {
 			return nil, nil, err
+		}
+		if slots != 0 {
+			return nil, nil, ErrReservationCapacity
 		}
 		tasks, _, err := readReservationHead(view)
 		if err != nil {
@@ -403,21 +406,26 @@ func (l *Local) recoverProbeCheckouts(ctx context.Context, owner project.ID, cle
 }
 
 func readProbeVersion(db recordGetter, owner project.ID, key string) (*ProbeVersion, error) {
+	version, _, err := readProbeVersionRun(db, owner, key)
+	return version, err
+}
+
+func readProbeVersionRun(db recordGetter, owner project.ID, key string) (*ProbeVersion, ProbeRun, error) {
 	raw, err := db.Get(probeVersions+string(owner), key)
 	if raw == nil || err != nil {
-		return nil, err
+		return nil, ProbeRun{}, err
 	}
 	var version ProbeVersion
 	if json.Unmarshal(raw, &version, json.RejectUnknownMembers(true)) != nil || version.Version == 0 ||
 		!version.RunID.Valid() || !validInboxTime(version.AcceptedAt) ||
 		key != string(version.RunID) && key != strconv.FormatUint(version.Version, 10) {
-		return nil, store.ErrCorrupt
+		return nil, ProbeRun{}, store.ErrCorrupt
 	}
 	run, _, err := readProbeRun(db, owner, version.RunID)
 	if err != nil || run.Digest != version.Digest || run.State != ProbeReady || version.AcceptedAt.Before(run.UpdatedAt) {
-		return nil, store.ErrCorrupt
+		return nil, ProbeRun{}, store.ErrCorrupt
 	}
-	return &version, nil
+	return &version, run, nil
 }
 
 func (l *Local) ShowProbe(owner project.ID, id RunID) (ProbeView, error) {
