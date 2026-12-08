@@ -323,12 +323,22 @@ func externalReviewSource(db recordGetter, task Task, subject QAPullSubject) (*P
 	if link.UseOriginal {
 		selected = link.Snapshot
 	}
+	if task.PRHeadRevision != 0 {
+		selected = ""
+		pinned, err := db.Get(prAttemptSourceNamespace, attemptSourceKey(task))
+		if err != nil {
+			return nil, nil, err
+		}
+		if pinned != nil {
+			selected = string(pinned)
+		}
+	}
 	if task.DecisionVersion != 0 {
 		decision, err := readDecision(db, task, task.DecisionVersion)
 		if err != nil {
 			return nil, nil, err
 		}
-		if decision.PRSource != "" {
+		if decision.PRSource != "" && decision.PR == task.PR && decision.ReviewedRevision >= task.PRHeadRevision {
 			selected = decision.PRSource
 		}
 	}

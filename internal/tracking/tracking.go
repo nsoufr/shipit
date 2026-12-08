@@ -61,6 +61,7 @@ type Task struct {
 	Status                 Status      `json:"status"`
 	Plan                   PlanVersion `json:"plan,omitzero"`
 	PR                     PRRevision  `json:"pr,omitzero"`
+	PRHeadRevision         uint64      `json:"pr_head_revision,omitempty"`
 	ExternalReview         bool        `json:"external_review,omitempty"`
 	Stopped                bool        `json:"stopped,omitempty"`
 	DecisionVersion        uint64      `json:"decision_version,omitempty"`

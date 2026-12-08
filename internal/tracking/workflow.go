@@ -250,6 +250,7 @@ func (l *Local) UpdatePRRevision(owner project.ID, taskID TaskID, expectedRevisi
 
 func prRevisionResult(task Task, pr PRRevision) Task {
 	task.PR = pr
+	task.PRHeadRevision = task.Revision + 1
 	task.BuildDecisionVersion = 0
 	if task.Phase == PhaseQA || task.Phase == PhaseShip {
 		task.Phase, task.Status = PhaseQA, StatusQueued
@@ -351,7 +352,7 @@ func (t Task) validWorkflow() bool {
 		t.Revision == 1 && (t.Phase != PhaseShaping || t.Status != StatusWaitingForUser || t.PR != (PRRevision{}))) {
 		return false
 	}
-	if !t.Plan.Valid() || !t.PR.Valid() || t.DecisionVersion >= t.Revision ||
+	if !t.Plan.Valid() || !t.PR.Valid() || t.DecisionVersion >= t.Revision || t.PRHeadRevision > t.Revision || t.PRHeadRevision == 1 ||
 		t.Stopped != (t.Status == StatusBlocked) || (t.Stopped && t.DecisionVersion == 0) {
 		return false
 	}

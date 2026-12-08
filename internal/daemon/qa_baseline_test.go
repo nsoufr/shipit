@@ -137,9 +137,13 @@ func prepareQADaemonFixture(t *testing.T, originalReport string, intake bool) qa
 			beforePull := publication.beforePull
 			publication.beforePull = nil
 			prAuthor := publication.prAuthor
+			observePull := publication.observePull
 			publication.mu.Unlock()
 			if beforePull != nil {
 				beforePull()
+			}
+			if observePull != nil && observePull(w, r) {
+				return
 			}
 			current, base := head, f.commit
 			if status, err := os.ReadFile(changed); err == nil {
@@ -193,6 +197,7 @@ type qaFixturePublication struct {
 	hideComments  bool
 	badCredential bool
 	beforePull    func()
+	observePull   func(http.ResponseWriter, *http.Request) bool
 	afterReport   func()
 	comments      []map[string]any
 	reviews       []map[string]any

@@ -264,7 +264,12 @@ func (w qaBaselineWorker) collectCorrectness(ctx context.Context, run tracking.R
 	if err != nil {
 		return tracking.QABaselineResult{}, err
 	}
-	source, sourceGaps, err := local.ExternalReviewSource(task, spec.Subject)
+	// Historical evidence reads use the admitted attempt. FinishQABaseline
+	// separately verifies the live task and claim before accepting the outcome.
+	reviewed := task
+	reviewed.Revision, reviewed.PR, reviewed.Stopped = run.TaskRevision, run.PR, false
+	reviewed.PRHeadRevision, reviewed.DecisionVersion = spec.PRHeadRevision, spec.DecisionVersion
+	source, sourceGaps, err := local.ExternalReviewSource(reviewed, spec.Subject)
 	if err != nil {
 		return tracking.QABaselineResult{}, err
 	}

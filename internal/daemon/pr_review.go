@@ -70,14 +70,22 @@ func reviewPR(ctx context.Context, local *tracking.Local, cfg Config, p prReview
 	if err != nil {
 		return tracking.PRIntakeReceipt{}, ErrPRProvider
 	}
-	for _, value := range []string{observed.Head.Repository.Owner, observed.Head.Repository.Name,
-		observed.Base.Repository.Owner, observed.Base.Repository.Name, observed.Head.Ref, observed.Base.Ref,
-		observed.Head.SHA, observed.Base.SHA} {
-		if strings.Contains(value, connection.token) {
-			return tracking.PRIntakeReceipt{}, ErrPRProvider
+	subject := qaPullSubject(observed)
+	if !safeObservedQASubject(subject, connection.token) {
+		return tracking.PRIntakeReceipt{}, ErrPRProvider
+	}
+	return local.IntakeExternalReview(ctx, owner, tracking.PRSource{Subject: subject, Context: evidence})
+}
+
+func safeObservedQASubject(subject tracking.QAPullSubject, token string) bool {
+	for _, value := range []string{subject.Head.Repository.Owner, subject.Head.Repository.Name,
+		subject.Base.Repository.Owner, subject.Base.Repository.Name, subject.Head.Branch, subject.Base.Branch,
+		subject.Head.SHA, subject.Base.SHA} {
+		if strings.Contains(value, token) {
+			return false
 		}
 	}
-	return local.IntakeExternalReview(ctx, owner, tracking.PRSource{Subject: qaPullSubject(observed), Context: evidence})
+	return true
 }
 
 func intakeBinding(local *tracking.Local, settings config.Config, selected project.ID, requested scm.Repository) (project.ID, config.BuildSCM, error) {

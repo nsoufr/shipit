@@ -253,6 +253,9 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 			if err != nil || resources.CommonDir != qa.Repository.CommonDir || resources.Commit != qa.Subject.Head.SHA {
 				return errors.Join(ErrConflict, err)
 			}
+			if err := checkPRObservation(&observed, binding.task, qa.Subject); err != nil {
+				return err
+			}
 			held, err := readNativeSession(&observed, owner, binding.task.ID)
 			if err != nil || held != nil && held.Held() {
 				return errors.Join(ErrConflict, err)

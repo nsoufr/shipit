@@ -141,7 +141,7 @@ func (b QABaseline) usesSpecializedDependency(dependency QABaseline, ref QAStage
 	return dependency.Outcome == QACorrectnessPass && dependency.stageRef() == ref &&
 		dependency.ProjectID == b.ProjectID && dependency.TaskID == b.TaskID && dependency.Repository == b.Repository &&
 		dependency.Subject == b.Subject && dependency.Plan == b.Plan && dependency.Split == b.Split &&
-		dependency.DecisionVersion == b.DecisionVersion && dependency.BaselineRun == b.BaselineRun &&
+		dependency.DecisionVersion == b.DecisionVersion && dependency.PRHeadRevision == b.PRHeadRevision && dependency.BaselineRun == b.BaselineRun &&
 		dependency.BaselineReport == b.BaselineReport
 }
 

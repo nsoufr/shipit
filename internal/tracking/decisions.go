@@ -152,7 +152,7 @@ func (l *Local) recordDecision(owner project.ID, taskID TaskID, expectedRevision
 			return Task{}, HumanDecision{}, priorErr
 		}
 		decision.Handoff = prior.Handoff
-		if input.Action == RetryQA && decision.PRSource == "" {
+		if input.Action == RetryQA && decision.PRSource == "" && prior.PR == task.PR && prior.ReviewedRevision >= task.PRHeadRevision {
 			decision.PRSource = prior.PRSource
 		}
 		if input.Action == Repair {

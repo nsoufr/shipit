@@ -243,6 +243,11 @@ func checkVerdictAuthority(db *eligibilityRecords, task Task, verdict QAVerdict)
 	if attempt != verdict.Attempt {
 		return ErrConflict
 	}
+	if verdict.Outcome == QAVerdictPass {
+		if err := checkPRObservation(db, task, verdict.Attempt.Baseline.Subject); err != nil {
+			return err
+		}
+	}
 	return checkQAIntakeAuthority(db, task, verdict)
 }
 

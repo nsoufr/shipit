@@ -34,6 +34,9 @@ func (w qaBaselineWorker) loop(ctx context.Context) {
 	var attempts sync.WaitGroup
 	defer attempts.Wait()
 	for ctx.Err() == nil {
+		if err := w.observePulls(ctx); err != nil && ctx.Err() == nil {
+			log.Print("shipit: PR observation could not read or update local state")
+		}
 		if err := w.schedule(ctx, &attempts); err != nil && ctx.Err() == nil {
 			log.Print("shipit: QA scheduling could not read or update local state")
 		}
@@ -178,11 +181,20 @@ func (w qaBaselineWorker) prepareProcedure(ctx context.Context, settings config.
 		return qaBaselineOffer{}, buildPrerequisite{"credentials", "QA cannot access the configured GitHub credential.",
 			"Supply the credential in the daemon's configured build_scm environment reference."}
 	}
+	latest, err := local.GetPRObservation(task.ProjectID, task.ID)
+	if err != nil {
+		return qaBaselineOffer{}, err
+	}
+	if latest.State != "" && latest.State != tracking.PRPending {
+		return qaBaselineOffer{}, errors.Join(tracking.ErrQATaskPrerequisite,
+			buildPrerequisite{"revision", "QA is waiting for a verified open observation of this PR and its review context.",
+				"Check the upstream PR and daemon read access."})
+	}
 	pull := scm.PullRequest{Repository: binding.Repository, Number: number}
 	subject, err := observeQASubject(ctx, connection.publisher, pull)
 	if err != nil || subject.Head.SHA != task.PR.Revision {
 		gap := buildPrerequisite{"revision", "QA could not confirm the tracked head of the open upstream PR.",
-			"Check the upstream PR and daemon read access. A changed head must be recorded explicitly."}
+			"Check the upstream PR and daemon read access. Shipit observes changed heads on its next poll."}
 		var observed *scm.Error
 		// A missing pull after successful authentication and repository verification
 		// is specific to this task. Other provider failures may affect the project.
@@ -191,8 +203,16 @@ func (w qaBaselineWorker) prepareProcedure(ctx context.Context, settings config.
 		}
 		return qaBaselineOffer{}, gap
 	}
+	if err := local.CheckPRObservation(task, subject); err != nil {
+		if !errors.Is(err, tracking.ErrConflict) {
+			return qaBaselineOffer{}, err
+		}
+		return qaBaselineOffer{}, errors.Join(tracking.ErrQATaskPrerequisite,
+			buildPrerequisite{"revision", "QA is waiting for a verified open observation of this PR and its review context.",
+				"Check the upstream PR and daemon read access."})
+	}
 	spec := tracking.QABaselineSpec{Route: route, Repository: repository, Subject: subject,
-		Plan: task.Plan, Split: task.Split, DecisionVersion: task.DecisionVersion}
+		Plan: task.Plan, Split: task.Split, DecisionVersion: task.DecisionVersion, PRHeadRevision: task.PRHeadRevision}
 	var prompt string
 	var specialized qaSpecializedInputs
 	if kind != "" {

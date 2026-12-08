@@ -63,6 +63,7 @@ type QABaselineSpec struct {
 	Plan            PlanVersion
 	Split           SplitOrigin
 	DecisionVersion uint64
+	PRHeadRevision  uint64            `json:"pr_head_revision,omitempty"`
 	BaselineRun     RunID             `json:"baseline_run,omitempty"`
 	BaselineReport  InboxArtifactRef  `json:"baseline_report,omitzero"`
 	Specialized     QASpecializedSpec `json:"specialized,omitzero"`
@@ -213,7 +214,8 @@ func readLatestQARow(db recordGetter, owner project.ID, task TaskID, namespace s
 }
 
 func (b QABaseline) matches(task Task) bool {
-	return b.Subject.revision() == task.PR && b.Plan == task.Plan && b.Split == task.Split && b.DecisionVersion == task.DecisionVersion
+	return b.Subject.revision() == task.PR && b.Plan == task.Plan && b.Split == task.Split && b.DecisionVersion == task.DecisionVersion &&
+		b.PRHeadRevision == task.PRHeadRevision
 }
 
 func (b QABaseline) blocks(task Task) bool {
@@ -228,6 +230,9 @@ func bindQABaseline(db *eligibilityRecords, run Run, task Task, spec QABaselineS
 	row := QABaseline{QABaselineSpec: spec, ProjectID: run.ProjectID, TaskID: run.TaskID, RunID: run.ID}
 	if !row.valid() || task.Phase != PhaseQA || !eligibilityStatus(task, row.runningStage()) || !row.matches(task) {
 		return nil, store.NewEvent{}, ErrConflict
+	}
+	if err := checkPRObservation(db, task, spec.Subject); err != nil {
+		return nil, store.NewEvent{}, err
 	}
 	if row.Specialized.Kind != "" {
 		if err := bindSpecializedQA(db, task, row); err != nil {
