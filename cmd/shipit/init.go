@@ -202,7 +202,7 @@ func (opts initOptions) execute(ctx context.Context, global globalOptions, host 
 	}
 
 	result.NextSteps = append(result.NextSteps, initNextStep{
-		Code: "deployment_probe_investigation", Message: "Review the deployment-probe investigation offer in the project inbox.", InboxID: receipt.OfferID,
+		Code: "deployment_probe_investigation", Message: "Review the project inbox offer. Configure roles.deployment-probe, then run shipit project probe investigate to start setup.", InboxID: receipt.OfferID,
 	})
 	if len(receipt.Config.Roles) == 0 {
 		result.NextSteps = append(result.NextSteps, initNextStep{Code: "configure_routing", Message: "Set the project's role routes before starting work."})

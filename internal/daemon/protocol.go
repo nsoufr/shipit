@@ -167,7 +167,7 @@ func exchangeProbe[T any](conn io.ReadWriter, method string) (T, error) {
 	return reply, nil
 }
 
-func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}) {
+func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}, probes *probeWorker) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -192,6 +192,10 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		return
 	case r.Method == sessionOpen:
 		serveNativeOpen(ctx, conn, reader, resources, cfg, nativeSlots, r)
+		return
+	case r.Method == probeInvestigate || r.Method == probeShow || r.Method == probeAccept || r.Method == probeCancel:
+		reply.Result, reply.Error = probes.dispatch(ctx, r)
+		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return
 	case r.Method == projectOnboard:
 		reply.Result, reply.Error = dispatchOnboarding(ctx, resources.local, cfg, r)

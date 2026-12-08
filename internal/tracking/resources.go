@@ -67,6 +67,40 @@ type RunResources struct {
 	Worktree  *WorktreeIdentity `json:"worktree,omitempty"`
 }
 
+// Resource authority is specific to either a task claim or a project probe.
+// A project probe never acquires task or native-handoff history.
+type resourceAuthority struct {
+	run     Run
+	binding runClaimObservation
+	probe   ProbeRun
+}
+
+func readResourceAuthority(db recordGetter, owner project.ID, id RunID) (resourceAuthority, error) {
+	run, binding, err := readRun(db, owner, id)
+	if !errors.Is(err, ErrNotFound) {
+		return resourceAuthority{run: run, binding: binding}, err
+	}
+	probe, _, err := readProbeRun(db, owner, id)
+	return resourceAuthority{probe: probe}, err
+}
+
+func (a resourceAuthority) canPrepare() bool {
+	if a.probe.ID != "" {
+		return a.probe.State == ProbePrepared
+	}
+	return canPrepareResources(a.run, a.binding)
+}
+
+func (a resourceAuthority) canRemove(db recordGetter) error {
+	if a.probe.ID != "" {
+		if a.probe.State == ProbeLaunching || a.probe.State == ProbeUncertain {
+			return ErrConflict
+		}
+		return nil
+	}
+	return requireRunResourceRemoval(db, a.run, a.binding.claim)
+}
+
 // BeginRunResources journals intent and acquires the complete set of named
 // leases in one transaction. Replays with an identical spec are read-only.
 // Only the daemon resource manager should call these ledger mutations.
@@ -81,26 +115,31 @@ func (l *Local) BeginRunResources(owner project.ID, id RunID, spec ResourceSpec)
 	}
 
 	var observed eligibilityRecords
-	var run Run
+	var authority resourceAuthority
 	var bundle RunResources
 	var changes []store.Change
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		observed.view = view
-		var binding runClaimObservation
 		var err error
-		run, binding, err = readRun(&observed, owner, id)
+		authority, err = readResourceAuthority(&observed, owner, id)
 		if err != nil {
 			return err
 		}
 		bundle, err = readRunResources(&observed, owner, id)
-		if err == nil && (!sameResourceSpec(bundle.ResourceSpec, spec) || bundle.State == ResourcesCreating && !canPrepareResources(run, binding)) {
+		if err == nil && (!sameResourceSpec(bundle.ResourceSpec, spec) || bundle.State == ResourcesCreating && !authority.canPrepare()) {
 			return ErrConflict
 		}
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if !canPrepareResources(run, binding) {
+		if !authority.canPrepare() {
 			return ErrConflict
+		}
+		if probe := authority.probe; probe.ID != "" {
+			repository, _, err := read(&observed, projectRepositoryNamespace, string(owner), decodeProjectRepository)
+			if err != nil || spec.CommonDir != repository.CommonDir || spec.Commit != probe.Commit || len(spec.Shared) != 0 {
+				return errors.Join(ErrConflict, err)
+			}
 		}
 		for _, name := range spec.Shared {
 			if err := requireFreeResource(&observed, name); err != nil {
@@ -113,7 +152,7 @@ func (l *Local) BeginRunResources(owner project.ID, id RunID, spec ResourceSpec)
 	if err != nil || bundle.RunID != "" {
 		return bundle, err
 	}
-	at, err := l.executionMutationTime(run.CreatedAt)
+	at, err := l.executionMutationTime(authority.run.CreatedAt, authority.probe.CreatedAt)
 	if err != nil {
 		return RunResources{}, err
 	}
@@ -135,7 +174,8 @@ func (l *Local) GetRunResources(owner project.ID, id RunID) (RunResources, error
 		if err != nil {
 			return err
 		}
-		run, binding, err := readRun(view, owner, id)
+		authority, err := readResourceAuthority(view, owner, id)
+		run, binding := authority.run, authority.binding
 		if err == nil && run.State == RunLaunchIntended && bundle.State != ResourcesReady {
 			if !(run.Build || run.qaStage()) || requireRunResourceRemoval(view, run, binding.claim) != nil {
 				return store.ErrCorrupt
@@ -165,7 +205,7 @@ func (l *Local) AdvanceRunResources(owner project.ID, id RunID, revision uint64,
 		if err != nil {
 			return err
 		}
-		run, binding, err := readRun(&observed, owner, id)
+		authority, err := readResourceAuthority(&observed, owner, id)
 		if err != nil {
 			return inboxReferenceError(err)
 		}
@@ -174,16 +214,16 @@ func (l *Local) AdvanceRunResources(owner project.ID, id RunID, revision uint64,
 		}
 		switch state {
 		case ResourcesReady:
-			if bundle.State == ResourcesCreating && proof != nil && canPrepareResources(run, binding) {
+			if bundle.State == ResourcesCreating && proof != nil && authority.canPrepare() {
 				return nil
 			}
 		case ResourcesRemoving:
 			if bundle.State == ResourcesCreating || bundle.State == ResourcesReady && sameWorktree(bundle.Worktree, proof) {
-				return requireRunResourceRemoval(&observed, run, binding.claim)
+				return authority.canRemove(&observed)
 			}
 		case ResourcesReleased:
 			if bundle.State == ResourcesRemoving && sameWorktree(bundle.Worktree, proof) {
-				return requireRunResourceRemoval(&observed, run, binding.claim)
+				return authority.canRemove(&observed)
 			}
 		}
 		return ErrConflict
@@ -209,11 +249,11 @@ func (l *Local) AdvanceRunResources(owner project.ID, id RunID, revision uint64,
 // also runs inside the journal transition, with exact read conditions.
 func (l *Local) CheckRunResourceRemoval(owner project.ID, id RunID) error {
 	return l.db.ReadRecords(func(view store.RecordView) error {
-		run, binding, err := readRun(view, owner, id)
+		authority, err := readResourceAuthority(view, owner, id)
 		if err != nil {
 			return err
 		}
-		return requireRunResourceRemoval(view, run, binding.claim)
+		return authority.canRemove(view)
 	})
 }
 

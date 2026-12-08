@@ -515,3 +515,42 @@ verdict which has yet to dispatch. Already-dispatched operations keep
 their receipts and continue read-only reconciliation. This RetryQA
 option applies to the existing QA recovery workflow and does not reopen
 a task in Ship.
+
+## Deployment probe setup
+
+Configure the `deployment-probe` role with `shipit init --role deployment-probe=codex`
+or in the global or project configuration. Use the harness and model selected
+by that route. The registered repository's canonical HEAD is pinned when each
+attempt begins. Explicit setup also works while backlog processing is paused.
+
+```sh
+shipit project probe investigate --repo /work/example
+shipit project probe show --repo /work/example RUN
+shipit project probe accept --repo /work/example RUN TOKEN
+shipit project probe cancel --repo /work/example RUN
+```
+
+The investigation displays a run ID immediately. Use `show` to read its state,
+source references, shell script, and validation evidence. The token accompanies
+a reviewable candidate and binds its displayed bytes and evidence to the current
+acceptance generation. A new investigation makes the older unaccepted token stale.
+Inspect an earlier run by its ID. `show` without an ID displays the latest
+investigation and identifies the currently accepted version, if any.
+
+An active request returns the existing run. An interrupted run may hold capacity
+when the daemon lacks positive process-stop evidence. Cancellation is a request.
+Use `show` to check the outcome. After a known stop, running `investigate` again
+is an explicit retry. The job shares project and global execution capacity.
+Initialization offers setup in the inbox. Reading or resolving the notification
+has no effect on proposal acceptance.
+
+Validation uses `/bin/sh -n` with a bounded script supplied on stdin and a fixed
+environment. The candidate is inert data in the user-scoped store. Syntax
+success leaves script behavior and production delivery unverified. The proposed
+runtime contract gives a probe one JSON object with repository identity, pull
+request identity and expected full merged revision. Its output is a single JSON
+object with `state` (`pending`, `deployed`, `failed` or `unknown`),
+`deployment_id`, `deployed_revision`, `deployed_at` when the actual time is
+available, and `evidence`. A deployed claim requires positive evidence of the
+exact revision and stable deployment identity. Probe execution for deployment
+observation belongs to a later stage.

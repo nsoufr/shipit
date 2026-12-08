@@ -83,7 +83,16 @@ func Manifest() (BundleManifest, error) {
 }
 
 // InvestigationGuide returns the same bundled guidance installed by init.
-func InvestigationGuide() string { return investigationGuide }
+func InvestigationGuide() string {
+	task, _, _ := strings.Cut(investigationGuide, "\n## Investigate a deployment probe\n\n")
+	return task
+}
+
+// DeploymentProbeGuide selects project setup guidance independently of task shaping.
+func DeploymentProbeGuide() string {
+	_, probe, _ := strings.Cut(investigationGuide, "\n## Investigate a deployment probe\n\n")
+	return probe
+}
 
 func loadBundle(source fs.FS) (bundle, error) {
 	manifestBytes, err := fs.ReadFile(source, bundleDir+"/"+manifestFile)

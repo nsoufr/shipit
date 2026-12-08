@@ -199,6 +199,15 @@ func captureHarnessOutput(reader *os.File) <-chan harnessCapture {
 
 func (r *Runner) wait(run tracking.Run, process *harnessProcess, invocation harness.Invocation) tracking.HarnessCompletion {
 	stdout, stderr, waitErr := process.wait()
+	completion := harnessCompletion(process, invocation, stdout, waitErr)
+	completion.Stdout = r.recordOutput(run, "Harness stdout", stdout, invocation.SensitiveValues)
+	completion.Stderr = r.recordOutput(run, "Harness stderr", stderr, invocation.SensitiveValues)
+	return completion
+}
+
+// harnessCompletion normalizes one exact native execution without retaining its
+// raw output. Task callers may separately publish their own output artifacts.
+func harnessCompletion(process *harnessProcess, invocation harness.Invocation, stdout harnessCapture, waitErr error) tracking.HarnessCompletion {
 	state := process.cmd.ProcessState
 	// Wait establishes the direct child's termination. During this same
 	// execution, ESRCH for its original private group also establishes that
@@ -238,8 +247,6 @@ func (r *Runner) wait(run tracking.Run, process *harnessProcess, invocation harn
 	}
 	completion.Observations, completion.Result = observations, result
 	completion.Outcome = harnessOutcome(confirmed, process.interrupted, waitErr, completion, invalid)
-	completion.Stdout = r.recordOutput(run, "Harness stdout", stdout, invocation.SensitiveValues)
-	completion.Stderr = r.recordOutput(run, "Harness stderr", stderr, invocation.SensitiveValues)
 	return completion
 }
 

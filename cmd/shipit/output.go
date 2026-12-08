@@ -95,6 +95,12 @@ func diagnose(err error) problem {
 		return problem{"artifact_content", "The daemon could not store or verify the artifact content.", 1}
 	case errors.Is(err, daemon.ErrResponseTooLarge):
 		return problem{"response_too_large", "The result exceeds the local daemon's size limit. For a list, use a smaller --limit.", 1}
+	case errors.Is(err, daemon.ErrProbeRoute):
+		return problem{"deployment_probe_route", "Configure roles.deployment-probe for the registered project or globally, then retry explicit setup.", 4}
+	case errors.Is(err, daemon.ErrProbeSource):
+		return problem{"deployment_probe_source", "Restore the registered repository and its HEAD, or initialize the intended checkout before setup.", 4}
+	case errors.Is(err, tracking.ErrReservationCapacity):
+		return problem{"deployment_probe_capacity", "Project or global execution capacity is occupied. Check active work before requesting setup again.", 4}
 	case errors.Is(err, daemon.ErrPRBinding):
 		return problem{"pr_review_binding", "No usable registered GitHub project binding and daemon credential matched this request.", 4}
 	case errors.Is(err, daemon.ErrPRProvider):
@@ -199,6 +205,8 @@ func humanResult(value any) string {
 		return formatTask(result)
 	case tracking.MergeReceipt:
 		return formatMerge(result)
+	case tracking.ProbeView:
+		return formatProbe(result)
 	case tracking.PRIntakeReceipt:
 		return formatPRReview(result)
 	case tracking.ExecutionControl:

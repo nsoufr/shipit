@@ -123,6 +123,9 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		}
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "project":
+		if len(rest) != 0 && rest[0] == "probe" {
+			return deploymentProbeCommand(ctx, *opts, rest[1:])
+		}
 		if len(rest) != 0 && rest[0] == "execution" {
 			return executionCommand(ctx, *opts, rest[1:])
 		}

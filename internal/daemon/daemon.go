@@ -139,6 +139,13 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			return fmt.Errorf("reconcile daemon QA baseline: %w", err)
 		}
 	}
+	probes := &probeWorker{cfg: cfg, resources: resources, ctx: ctx, requests: &requests, active: make(map[tracking.RunID]context.CancelFunc)}
+	if err := resources.local.RecoverProbes(ctx, probes.cleanup); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("reconcile deployment probes: %w", err)
+	}
 	if cfg.OnReady != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -169,7 +176,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		}
 		requests.Go(func() {
 			defer func() { <-slots }()
-			handle(ctx, conn, resources, cfg, nativeSlots)
+			handle(ctx, conn, resources, cfg, nativeSlots, probes)
 		})
 	}
 }

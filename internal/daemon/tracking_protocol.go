@@ -77,6 +77,9 @@ var remoteErrors = map[errorCode]error{
 	codeArtifactContent:    tracking.ErrArtifactContent,
 	codeInternal:           ErrServer,
 	codePRBinding:          ErrPRBinding,
+	codeProbeRoute:         ErrProbeRoute,
+	codeProbeSource:        ErrProbeSource,
+	codeProbeCapacity:      tracking.ErrReservationCapacity,
 	codePRProvider:         ErrPRProvider,
 }
 
@@ -325,6 +328,12 @@ func resultOrError(result any, err error) (any, errorCode) {
 	switch {
 	case err == nil:
 		return result, ""
+	case errors.Is(err, ErrProbeRoute):
+		return nil, codeProbeRoute
+	case errors.Is(err, ErrProbeSource):
+		return nil, codeProbeSource
+	case errors.Is(err, tracking.ErrReservationCapacity):
+		return nil, codeProbeCapacity
 	case errors.Is(err, ErrPRBinding):
 		return nil, codePRBinding
 	case errors.Is(err, ErrPRProvider):

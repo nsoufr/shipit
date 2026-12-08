@@ -124,11 +124,25 @@ func readReservationAdmission(view store.RecordView, control ExecutionControl, t
 	if usage.task != "" || head.Generation == math.MaxUint64 {
 		return reservationAdmission{}, ErrConflict
 	}
-	if usage.project >= limits.project || (limits.global > 0 && head.Active >= limits.global) {
+	checked := eligibilityRecords{view: view, conditions: conditions}
+	probes, err := readProbeCount(&checked)
+	if err != nil {
+		return reservationAdmission{}, err
+	}
+	probe, err := readProbeHead(&checked, task.ProjectID)
+	if err != nil {
+		return reservationAdmission{}, err
+	}
+	var setupSlots uint64
+	if probe.Active {
+		setupSlots = 1
+	}
+	if usage.project+setupSlots >= limits.project ||
+		(limits.global > 0 && (probes >= limits.global || head.Active >= limits.global-probes)) {
 		return reservationAdmission{}, ErrReservationCapacity
 	}
 	return reservationAdmission{
-		head: head, priorHead: priorHead, task: task, controlTime: control.UpdatedAt, conditions: conditions,
+		head: head, priorHead: priorHead, task: task, controlTime: control.UpdatedAt, conditions: checked.conditions,
 	}, nil
 }
 
