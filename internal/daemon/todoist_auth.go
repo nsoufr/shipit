@@ -82,6 +82,9 @@ func authState(state string) TodoistAuthStatus { return TodoistAuthStatus{State:
 func (m *todoistAuth) begin(ctx context.Context) TodoistAuthStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if ctx.Err() != nil {
+		return authState("login_inactive")
+	}
 	if !m.available {
 		return authState("unavailable")
 	}
@@ -119,6 +122,11 @@ func (m *todoistAuth) begin(ctx context.Context) TodoistAuthStatus {
 		}
 	}
 	flow := &oauthFlow{id: oauthNonce(), state: oauthNonce(), verifier: oauthNonce(), redirect: redirect, listener: listener}
+	if ctx.Err() != nil {
+		_ = listener.Close()
+		return authState("login_inactive")
+	}
+	// The published flow outlives the begin request and is canceled by flow ID.
 	flow.ctx, flow.cancel = context.WithTimeout(m.ctx, oauthLoginWindow)
 	flow.result = authState("waiting")
 	m.flow = flow
@@ -221,7 +229,7 @@ func (m *todoistAuth) finishLogin(clientID string, token oauthToken, account tod
 	if m.replaceCredential(record) != nil {
 		return authState("storage_error")
 	}
-	return record.status("connected")
+	return m.provenStatus(record)
 }
 
 func (m *todoistAuth) flowStatus(id string, cancel bool) TodoistAuthStatus {
@@ -331,8 +339,15 @@ func (m *todoistAuth) status(ctx context.Context) TodoistAuthStatus {
 	case account != record.Account:
 		return record.status("account_mismatch")
 	default:
-		return record.status("connected")
+		return m.provenStatus(record)
 	}
+}
+
+func (m *todoistAuth) provenStatus(record oauthCredential) TodoistAuthStatus {
+	if record.Mode == "oauth" && !m.now().Before(record.Expires) {
+		return record.status("account_unverified")
+	}
+	return record.status("connected")
 }
 
 func (m *todoistAuth) credentialClient(ctx context.Context, record oauthCredential) (oauthCredential, *todoist.Client, error) {

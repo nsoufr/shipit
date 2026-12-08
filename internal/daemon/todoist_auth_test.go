@@ -344,6 +344,8 @@ func TestTodoistOwnedCredentialsAndLoginAvailability(t *testing.T) {
 
 func TestTodoistOAuthCallbackLifecycle(t *testing.T) {
 	var registrations, exchanges atomic.Int32
+	var elapsed atomic.Int64
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var scenario atomic.Value
 	scenario.Store("connect")
 	var auth *todoistAuth
@@ -367,6 +369,15 @@ func TestTodoistOAuthCallbackLifecycle(t *testing.T) {
 				http.Error(w, "provider body must remain private", http.StatusBadRequest)
 				return
 			}
+			if scenario.Load() == "expired_login" {
+				check(t, json.NewEncoder(w).Encode(oauthToken{
+					Access: "short-access", Refresh: "short-refresh", Type: "Bearer", Seconds: 1, Scope: oauthScope,
+				}))
+				return
+			}
+			if scenario.Load() == "recover_login" && r.Form.Get("refresh_token") != "short-refresh" {
+				t.Error("refresh did not use the completed login credential")
+			}
 			writeTestToken(w, oauthScope, "rotated-refresh")
 		case "/api/v1/sync":
 			switch scenario.Load() {
@@ -376,6 +387,8 @@ func TestTodoistOAuthCallbackLifecycle(t *testing.T) {
 			case "account_mismatch":
 				writeTestAccount(w, "other-account")
 				return
+			case "expired_login":
+				elapsed.Store(1)
 			case "storage_error":
 				if err := os.Mkdir(filepath.Join(auth.dataDir, "."+auth.filename+".next"), 0700); err != nil {
 					t.Error(err)
@@ -386,6 +399,7 @@ func TestTodoistOAuthCallbackLifecycle(t *testing.T) {
 			t.Error("unexpected OAuth provider route")
 		}
 	}})
+	auth.now = func() time.Time { return now.Add(time.Duration(elapsed.Load()) * time.Second) }
 	if got := auth.flowStatus(oauthNonce(), false); got.State != "login_inactive" {
 		t.Fatalf("unknown login: %+v", got)
 	}
@@ -482,6 +496,18 @@ func TestTodoistOAuthCallbackLifecycle(t *testing.T) {
 	}
 	if registrations.Load() != 1 || exchanges.Load() != 5 {
 		t.Fatalf("unexpected registration/exchange counts: %d %d", registrations.Load(), exchanges.Load())
+	}
+	scenario.Store("expired_login")
+	flow, callback = start()
+	send(callback, "", http.MethodGet, http.StatusOK)
+	if got := auth.flowStatus(flow.Flow, false); got.State != "account_unverified" || got.Writable ||
+		got.Account != oauthTestAccount || !got.Expires.Equal(now.Add(time.Second)) {
+		t.Fatalf("expired callback proof reported state=%s writable=%t", got.State, got.Writable)
+	}
+	scenario.Store("recover_login")
+	if got := auth.status(t.Context()); got.State != "connected" || !got.Writable ||
+		got.Account != oauthTestAccount || exchanges.Load() != 7 {
+		t.Fatalf("completed login could not refresh: state=%s writable=%t", got.State, got.Writable)
 	}
 }
 
@@ -756,5 +782,144 @@ func TestTodoistAuthRejectsUnexpectedFlowArgument(t *testing.T) {
 	m := newTodoistAuth(t.Context(), Config{DataDir: t.TempDir()}, "")
 	if _, code := dispatchTodoistAuth(t.Context(), m, request{Method: todoistAuthStatus, Params: []byte(`{"flow":"unexpected"}`)}); code != codeInvalidRequest {
 		t.Fatalf("status accepted an unrelated flow argument: %q", code)
+	}
+}
+
+func TestTodoistBeginCancellationDuringRegistration(t *testing.T) {
+	var registrations atomic.Int32
+	auth, _ := oauthManager(t, oauthTestScript{respond: func(path string, w http.ResponseWriter, r *http.Request) {
+		if path != "/oauth/register" {
+			t.Error("unexpected provider route")
+			return
+		}
+		registrations.Add(1)
+		var request struct {
+			Redirects []string `json:"redirect_uris"`
+		}
+		check(t, json.NewDecoder(r.Body).Decode(&request))
+		w.WriteHeader(http.StatusCreated)
+		check(t, json.NewEncoder(w).Encode(map[string]any{
+			"client_id": oauthTestID, "token_endpoint_auth_method": "none", "redirect_uris": request.Redirects,
+		}))
+	}})
+	request, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	auth.syncCredentialDir = func(directory *os.File) error {
+		cancel()
+		return directory.Sync()
+	}
+	if got := auth.begin(request); got.State != "login_inactive" || auth.flow != nil {
+		t.Fatalf("canceled registration published a login: state=%s", got.State)
+	}
+	registration, err := auth.readCredential()
+	check(t, err)
+	original := oauthTestCredential(time.Now().Add(time.Hour).UTC(), oauthScope)
+	original.RedirectPort = registration.RedirectPort
+	check(t, auth.writeCredential(original))
+	if got := auth.begin(request); got.State != "login_inactive" || auth.flow != nil {
+		t.Fatalf("canceled reconnect with saved registration published a login: state=%s", got.State)
+	}
+	saved, err := auth.readCredential()
+	check(t, err)
+	if saved.Token != original.Token || saved.Account != original.Account || !saved.Expires.Equal(original.Expires) {
+		t.Fatal("canceled reconnect changed the previously saved authorization")
+	}
+	retry, finishRequest := context.WithCancel(t.Context())
+	defer finishRequest()
+	begun := auth.begin(retry)
+	finishRequest()
+	if begun.State != "waiting" || auth.flowStatus(begun.Flow, false).State != "waiting" || registrations.Load() != 1 {
+		t.Fatalf("retry did not keep the saved registration and active listener: state=%s", begun.State)
+	}
+	transport := &http.Client{Timeout: time.Second}
+	reply, err := transport.Get("http://" + begun.Callback + oauthCallback)
+	check(t, err)
+	defer reply.Body.Close()
+	if reply.StatusCode != http.StatusBadRequest {
+		t.Fatalf("live callback did not reject missing state: %d", reply.StatusCode)
+	}
+}
+
+func TestTodoistExpiredRotationCanRefreshAfterRestart(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var elapsed atomic.Int64
+	var renewed atomic.Int32
+	first := oauthToken{Access: "short-access", Refresh: "short-refresh", Type: "Bearer", Seconds: 1, Scope: oauthScope}
+	auth, provider := oauthManager(t, oauthTestScript{respond: func(path string, w http.ResponseWriter, r *http.Request) {
+		switch path {
+		case "/oauth/access_token":
+			if renewed.Add(1) == 1 {
+				if r.Form.Get("refresh_token") != oauthTestRefresh {
+					t.Error("first renewal did not use the original refresh credential")
+				}
+				check(t, json.NewEncoder(w).Encode(first))
+				return
+			}
+			if r.Form.Get("refresh_token") != first.Refresh {
+				t.Error("second renewal did not use the persisted replacement")
+			}
+			writeTestToken(w, oauthScope, "final-refresh")
+		case "/api/v1/sync":
+			if r.Header.Get("Authorization") == "Bearer "+first.Access {
+				elapsed.Store(1)
+			}
+			writeTestAccount(w, oauthTestAccount)
+		default:
+			t.Error("unexpected provider route")
+		}
+	}})
+	auth.now = func() time.Time { return start.Add(time.Duration(elapsed.Load()) * time.Second) }
+	check(t, auth.writeCredential(oauthTestCredential(start, oauthScope)))
+	expires := start.Add(time.Second)
+	if got := auth.status(t.Context()); got.State != "account_unverified" || got.Writable || !got.Expires.Equal(expires) {
+		t.Fatalf("expired renewal reported state=%s writable=%t", got.State, got.Writable)
+	}
+	restarted := newTodoistAuth(t.Context(), Config{DataDir: auth.dataDir}, provider.URL)
+	restarted.now = auth.now
+	saved, err := restarted.readCredential()
+	check(t, err)
+	if saved.Mode != "oauth" || saved.Token != first || saved.Account != oauthTestAccount ||
+		saved.ClientID != oauthTestID || !saved.Expires.Equal(expires) {
+		t.Fatal("expired proof did not preserve the completed rotation")
+	}
+	if got := restarted.status(t.Context()); got.State != "connected" || !got.Writable ||
+		got.Account != oauthTestAccount || renewed.Load() != 2 || !got.Expires.Equal(expires.Add(time.Hour)) {
+		t.Fatalf("saved rotation was not usable for another refresh: state=%s writable=%t", got.State, got.Writable)
+	}
+}
+
+func TestTodoistStatusUsesExpiryAtProofCompletion(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		proofSeconds int64
+		state        string
+		writable     bool
+	}{
+		{name: "valid", proofSeconds: 10, state: "connected", writable: true},
+		{name: "expired", proofSeconds: 12, state: "account_unverified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var elapsed atomic.Int64
+			auth, _ := oauthManager(t, oauthTestScript{respond: func(path string, w http.ResponseWriter, r *http.Request) {
+				if path != "/api/v1/sync" || r.Header.Get("Authorization") != "Bearer "+oauthTestInitial {
+					t.Error("account proof must use the previously valid grant")
+				}
+				elapsed.Store(tc.proofSeconds)
+				writeTestAccount(w, oauthTestAccount)
+			}})
+			auth.now = func() time.Time { return start.Add(time.Duration(elapsed.Load()) * time.Second) }
+			record := oauthTestCredential(start.Add(11*time.Second), oauthScope)
+			check(t, auth.writeCredential(record))
+			if got := auth.status(t.Context()); got.State != tc.state || got.Writable != tc.writable ||
+				got.Account != oauthTestAccount || !got.Expires.Equal(record.Expires) {
+				t.Fatalf("proof at %ds reported state=%s writable=%t", tc.proofSeconds, got.State, got.Writable)
+			}
+			saved, err := auth.readCredential()
+			check(t, err)
+			if saved.Token != record.Token || !saved.Expires.Equal(record.Expires) {
+				t.Fatal("status should preserve the existing credential")
+			}
+		})
 	}
 }
