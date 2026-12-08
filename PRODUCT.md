@@ -59,7 +59,7 @@ Confirmed defects create a linked Backlog task and inbox notification. Deduplica
 
 ## Todoist
 
-Accept new tasks and edits to task content from Todoist. Shipit owns phase/status changes; represent phases as sections and statuses with managed metadata. Detect conflicting direct moves/completions and expose resolution instead of blindly overwriting them. Retain IDs and original comments/reports.
+Accept new tasks and edits to task content from Todoist. Shipit owns phase/status changes; represent phases as sections and statuses with managed metadata. Detect conflicting direct moves/completions and expose resolution instead of blindly overwriting them. Retain IDs and original comments/reports. Newly managed children are flat Todoist items with an explicit recorded parent link, allowing independent phases. Canonical parent/child and dependency relationships remain in Shipit. Preserve existing native Todoist hierarchies until explicit reconciliation; do not silently detach children or move unrelated descendants.
 
 Use a durable remote-operation journal, reconciliation and supported Sync command UUIDs for retry safety; REST X-Request-Id must not be assumed to deduplicate. Treat remote errors, pagination and uncertain responses explicitly.
 
