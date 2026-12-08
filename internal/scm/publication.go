@@ -43,6 +43,7 @@ type Publication struct {
 	Title   string
 	Body    string
 	Review  Disposition
+	QA      bool
 }
 
 type PublicationScope struct {
@@ -98,11 +99,13 @@ func (p Publication) Valid() bool {
 	}
 	switch p.Kind {
 	case PublishDraft:
-		return p.Pull.Number == 0 && p.PullID == 0 && p.Review == "" && p.Base.validPublicationRevision() &&
+		return !p.QA && p.Pull.Number == 0 && p.PullID == 0 && p.Review == "" && p.Base.validPublicationRevision() &&
 			p.Base.Repository == p.Pull.Repository && !(sameID && p.Head.Branch == p.Base.Branch) &&
 			validPublicationText(p.Title, 256) && strings.TrimSpace(p.Title) != "" && !strings.ContainsAny(p.Title, "\n\r")
 	case PublishReport, PublishReview:
-		if p.Pull.Number <= 0 || p.PullID <= 0 || p.Title != "" || p.Base != (PublicationRevision{}) || strings.TrimSpace(p.Body) == "" {
+		if p.Pull.Number <= 0 || p.PullID <= 0 || p.Title != "" || strings.TrimSpace(p.Body) == "" ||
+			p.QA != (p.Base != (PublicationRevision{})) ||
+			p.QA && (!p.Base.validPublicationRevision() || p.Base.Repository != p.Pull.Repository) {
 			return false
 		}
 		if p.Kind == PublishReport {

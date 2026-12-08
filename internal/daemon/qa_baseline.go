@@ -37,6 +37,9 @@ func (w qaBaselineWorker) loop(ctx context.Context) {
 		if err := w.schedule(ctx, &attempts); err != nil && ctx.Err() == nil {
 			log.Print("shipit: QA scheduling could not read or update local state")
 		}
+		if err := w.finalizeQA(ctx); err != nil && ctx.Err() == nil {
+			log.Print("shipit: QA verdict or publication could not read or update local state")
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -196,10 +199,13 @@ func (w qaBaselineWorker) prepareProcedure(ctx context.Context, settings config.
 		prompt = specialized.prompt(kind)
 	} else if correctness {
 		baseline, err := local.LatestQABaseline(task.ProjectID, task.ID)
-		if err != nil || baseline.Subject != spec.Subject || baseline.Repository != spec.Repository {
+		if err != nil {
+			return qaBaselineOffer{}, err
+		}
+		if baseline.Subject != spec.Subject || baseline.Repository != spec.Repository {
 			return qaBaselineOffer{}, errors.Join(tracking.ErrQATaskPrerequisite,
 				buildPrerequisite{"correctness_subject", "The current upstream pull subject could not be matched to the successful baseline.",
-					"Review the recorded baseline and the exact upstream head and base."})
+					"Review the baseline and upstream subject. For a confirmed base change at the same head, run shipit task decision retry-qa with the current task revision, plan and PR."})
 		}
 		spec.BaselineRun, spec.BaselineReport = baseline.RunID, baseline.Report
 		prompt, err = w.correctnessPrompt(ctx, task, spec, connection.token)

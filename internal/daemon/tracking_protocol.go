@@ -236,7 +236,7 @@ func writeTrackingReply(w io.Writer, reply response, limit int) error {
 	return err
 }
 
-func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (any, errorCode) {
+func dispatchTracking(ctx context.Context, local *tracking.Local, req request, configs ...Config) (any, errorCode) {
 	if isInboxMethod(req.Method) {
 		return dispatchInbox(ctx, local, req)
 	}
@@ -286,7 +286,7 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request) (
 	case relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet:
 		return dispatchRelationship(ctx, local, req)
 	case externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
-		return dispatchWorkflow(ctx, local, req)
+		return dispatchWorkflow(ctx, local, req, configs...)
 	default:
 		return dispatchComments(ctx, local, req)
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,11 +59,12 @@ func TestQABaselineDaemonReportsMissingRoute(t *testing.T) {
 
 type qaDaemonFixture struct {
 	*resourceFixture
-	cfg     Config
-	task    tracking.Task
-	head    string
-	remote  string
-	changed string
+	cfg         Config
+	task        tracking.Task
+	head        string
+	remote      string
+	changed     string
+	publication *qaFixturePublication
 }
 
 func newQADaemonFixture(t *testing.T) qaDaemonFixture {
@@ -94,21 +96,46 @@ func newQADaemonFixtureWithReport(t *testing.T, originalReport string) qaDaemonF
 	const token = qaFixtureToken
 	t.Setenv("SHIPIT_BUILD_TOKEN_QA", token)
 	changed := filepath.Join(t.TempDir(), "head-drift")
+	publication := &qaFixturePublication{actor: 71, prAuthor: 72}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+token {
-			t.Errorf("unexpected QA request: %s %s", r.Method, r.URL.Path)
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			publication.mu.Lock()
+			expected := publication.badCredential
+			publication.mu.Unlock()
+			if !expected {
+				t.Errorf("unexpected QA authentication for %s %s", r.Method, r.URL.Path)
+			}
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if publication.serve(t, w, r) {
+			return
+		}
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected QA request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 		switch r.URL.Path {
 		case "/user":
-			fmt.Fprint(w, `{"id":71}`)
+			publication.mu.Lock()
+			actor := publication.actor
+			publication.mu.Unlock()
+			fmt.Fprintf(w, `{"id":%d}`, actor)
 		case "/repos/fixture/qa":
 			fmt.Fprint(w, `{"id":24,"full_name":"fixture/qa"}`)
 		case "/repos/fixture/qa/git/ref/heads/main":
 			fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, f.commit)
 		case "/repos/fixture/qa/pulls/1":
+			publication.mu.Lock()
+			beforePull := publication.beforePull
+			publication.beforePull = nil
+			prAuthor := publication.prAuthor
+			publication.mu.Unlock()
+			if beforePull != nil {
+				beforePull()
+			}
 			current, base := head, f.commit
 			if status, err := os.ReadFile(changed); err == nil {
 				if string(status) == "unavailable" {
@@ -121,7 +148,7 @@ func newQADaemonFixtureWithReport(t *testing.T, originalReport string) qaDaemonF
 					current = f.commit
 				}
 			}
-			fmt.Fprintf(w, `{"id":42,"number":1,"state":"open","merged":false,"draft":false,"head":{"ref":"contributor","sha":%q,"repo":{"id":25,"full_name":"fork/qa"}},"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, current, base)
+			fmt.Fprintf(w, `{"id":42,"number":1,"user":{"id":%d},"state":"open","merged":false,"draft":false,"head":{"ref":"contributor","sha":%q,"repo":{"id":25,"full_name":"fork/qa"}},"base":{"ref":"main","sha":%q,"repo":{"id":24,"full_name":"fixture/qa"}}}`, prAuthor, current, base)
 		default:
 			fmt.Fprint(w, `[]`)
 		}
@@ -144,7 +171,94 @@ func newQADaemonFixtureWithReport(t *testing.T, originalReport string) qaDaemonF
 		tracking.PRRevision{Identity: "fixture/qa#1", Revision: head})
 	check(t, err)
 	check(t, db.Close())
-	return qaDaemonFixture{resourceFixture: f, cfg: cfg, task: task, head: head, remote: remote, changed: changed}
+	return qaDaemonFixture{resourceFixture: f, cfg: cfg, task: task, head: head, remote: remote, changed: changed, publication: publication}
+}
+
+type qaFixturePublication struct {
+	mu            sync.Mutex
+	actor         int64
+	prAuthor      int64
+	enabled       bool
+	lost          bool
+	hideComments  bool
+	badCredential bool
+	beforePull    func()
+	afterReport   func()
+	comments      []map[string]any
+	reviews       []map[string]any
+}
+
+func (p *qaFixturePublication) serve(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var destination *[]map[string]any
+	var parent, link string
+	status := http.StatusOK
+	switch r.URL.Path {
+	case "/repos/fixture/qa/issues/1/comments":
+		destination, parent, link = &p.comments, "/repos/fixture/qa/issues/1", "issue_url"
+		status = http.StatusCreated
+	case "/repos/fixture/qa/pulls/1/reviews":
+		destination, parent, link = &p.reviews, "/repos/fixture/qa/pulls/1", "pull_request_url"
+	default:
+		return false
+	}
+	if r.Method == http.MethodGet {
+		if p.hideComments && destination == &p.comments {
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		list := *destination
+		if list == nil {
+			list = []map[string]any{}
+		}
+		_, err := w.Write([]byte(qaJSON(t, list)))
+		if err != nil {
+			t.Error(err)
+		}
+		return true
+	}
+	if !p.enabled || r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	}
+	var input struct {
+		Body   string `json:"body"`
+		Commit string `json:"commit_id"`
+		Event  string `json:"event"`
+	}
+	if err := json.UnmarshalRead(r.Body, &input); err != nil {
+		t.Error(err)
+		w.WriteHeader(http.StatusBadRequest)
+		return true
+	}
+	item := map[string]any{"id": 100 + len(*destination), "user": map[string]any{"id": 71},
+		"body": input.Body, link: "http://" + r.Host + parent}
+	if destination == &p.reviews {
+		if input.Event != "APPROVE" {
+			t.Errorf("unexpected review event: %s", input.Event)
+		}
+		item["state"], item["commit_id"] = "APPROVED", input.Commit
+	}
+	*destination = append(*destination, item)
+	if p.afterReport != nil && destination == &p.comments {
+		p.afterReport()
+	}
+	if p.lost && destination == &p.comments {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+		} else {
+			_ = conn.Close()
+		}
+		return true
+	}
+	w.WriteHeader(status)
+	_, err := w.Write([]byte(qaJSON(t, item)))
+	if err != nil {
+		t.Error(err)
+	}
+	return true
 }
 
 func TestQABaselineAcquiresFreshForkHead(t *testing.T) {

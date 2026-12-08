@@ -182,12 +182,15 @@ func (w qaBaselineWorker) specializedInputs(ctx context.Context, task tracking.T
 	kind tracking.QASpecializedKind, token string) (tracking.QABaselineSpec, qaSpecializedInputs, error) {
 	local := w.runner.resources.local
 	review, err := local.LatestQACorrectness(task.ProjectID, task.ID)
-	if err != nil || review.Outcome != tracking.QACorrectnessPass || review.Subject != spec.Subject ||
+	if err != nil {
+		return spec, qaSpecializedInputs{}, err
+	}
+	if review.Outcome != tracking.QACorrectnessPass || review.Subject != spec.Subject ||
 		review.Repository != spec.Repository || review.Plan != spec.Plan || review.Split != spec.Split ||
 		review.DecisionVersion != spec.DecisionVersion {
 		return spec, qaSpecializedInputs{}, specializedPrerequisite(kind, "subject",
 			"The current upstream subject does not match the passed independent correctness stage.",
-			"Inspect the recorded QA subject and exact upstream head and base.")
+			"Inspect the recorded QA subject. For a confirmed base change at the same head, run shipit task decision retry-qa with the current revision, plan and PR.")
 	}
 	spec.BaselineRun, spec.BaselineReport = review.BaselineRun, review.BaselineReport
 	spec.Specialized = tracking.QASpecializedSpec{Kind: kind, Correctness: qaStageReference(review)}

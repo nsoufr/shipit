@@ -307,6 +307,10 @@ func formatDecision(d tracking.HumanDecision) string {
 	text := fmt.Sprintf("Decision %d (task %s, project %s)\n  Action: %s\n  Actor: %q\n  Reviewed revision: %d\n  Recorded: %s\n",
 		d.Version, d.TaskID, d.ProjectID, d.Action, d.Actor, d.ReviewedRevision, d.RecordedAt.Format(time.RFC3339Nano)) +
 		formatSubjects(d.Plan, d.PR)
+	if recovery := d.QABaseRecovery; recovery != nil {
+		text += fmt.Sprintf("  Invalidated QA baseline: %s\n  Previous base: %s\n  Current base: %s\n  A fresh QA baseline is queued.\n",
+			recovery.Baseline.Run, recovery.Previous.Base.SHA, recovery.Current.Base.SHA)
+	}
 	if d.Handoff != nil {
 		text += fmt.Sprintf("  Source: %s in %q\n  Graph revision: %s\n  Prerequisites: %v\n", d.Handoff.SourceCommit,
 			d.Handoff.Repository.CommonDir, d.Handoff.GraphRevision, d.Handoff.PrerequisiteIDs)

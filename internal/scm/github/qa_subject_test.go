@@ -79,3 +79,67 @@ func TestQAOpenPullPinsUpstreamAndFork(t *testing.T) {
 		})
 	}
 }
+
+func TestQAPublicationPreflightsExactSubjectAndPeer(t *testing.T) {
+	for _, scenario := range []string{"eligible", "self", "unknown", "base changed", "head changed", "closed", "actor mismatch", "upstream mismatch", "report with unknown author"} {
+		t.Run(scenario, func(t *testing.T) {
+			intent := publicationIntent(scm.PublishReview)
+			intent.QA, intent.Review = true, scm.Approve
+			intent.Base = scm.PublicationRevision{Repository: intent.Pull.Repository, Branch: "main", SHA: strings.Repeat("b", 40)}
+			if scenario == "report with unknown author" {
+				intent.Kind, intent.Review = scm.PublishReport, ""
+			}
+			_, provider := pubServer(t, func(origin string, w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("preflight performed a write: %s", r.Method)
+					w.WriteHeader(405)
+					return
+				}
+				switch r.URL.Path {
+				case pubPrefix + "/user":
+					id := 17
+					if scenario == "actor mismatch" {
+						id = 18
+					}
+					putPublicationJSON(t, w, http.StatusOK, map[string]any{"id": id})
+				case pubRepo:
+					repository := intent.Pull.Repository
+					if scenario == "upstream mismatch" {
+						repository.ID++
+					}
+					putPublicationJSON(t, w, http.StatusOK, wireRepository(repository))
+				case pubPull:
+					facts := pubMetadata(intent, origin)
+					facts["user"] = map[string]any{"id": 18}
+					switch scenario {
+					case "self":
+						facts["user"] = map[string]any{"id": 17}
+					case "unknown", "report with unknown author":
+						delete(facts, "user")
+					case "base changed":
+						facts["base"].(map[string]any)["sha"] = strings.Repeat("c", 40)
+					case "head changed":
+						facts["head"].(map[string]any)["sha"] = strings.Repeat("c", 40)
+					case "closed":
+						facts["state"] = "closed"
+					}
+					putPublicationJSON(t, w, http.StatusOK, facts)
+				default:
+					t.Errorf("unexpected route: %s", r.URL.Path)
+					w.WriteHeader(404)
+				}
+			})
+			send, err := provider.PreparePublication(t.Context(), intent, publishMarker)
+			switch scenario {
+			case "eligible", "report with unknown author":
+				if err != nil || send == nil {
+					t.Fatalf("exact eligible QA intent did not yield a publication dispatch: %v", err)
+				}
+			case "self", "unknown", "actor mismatch":
+				requirePublicationError(t, err, scm.Permission)
+			default:
+				requirePublicationError(t, err, scm.Incoherent)
+			}
+		})
+	}
+}

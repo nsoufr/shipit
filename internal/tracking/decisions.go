@@ -48,6 +48,7 @@ type HumanDecision struct {
 	PriorInvestigationRetry RunID                  `json:"prior_investigation_retry,omitempty"`
 	SplitChild              bool                   `json:"split_child,omitempty"`
 	Handoff                 *ImplementationHandoff `json:"handoff,omitempty"`
+	QABaseRecovery          *QABaseRecovery        `json:"qa_base_recovery,omitempty"`
 }
 
 // RecordHumanDecision is the only operation that releases or authorizes Build.
@@ -59,6 +60,19 @@ func (l *Local) RecordHumanDecision(owner project.ID, taskID TaskID, expectedRev
 // RecordHumanDecisionWithSource accepts a canonical source only after the
 // trusted daemon has verified the exact Git commit in that source.
 func (l *Local) RecordHumanDecisionWithSource(owner project.ID, taskID TaskID, expectedRevision uint64, input DecisionInput, verified ProjectRepository) (Task, HumanDecision, error) {
+	return l.recordDecision(owner, taskID, expectedRevision, input, verified, nil)
+}
+
+func (l *Local) RetryInvalidatedQA(owner project.ID, taskID TaskID, expectedRevision uint64,
+	input DecisionInput, proof QABaseRecovery) (Task, HumanDecision, error) {
+	if input.Action != RetryQA || !proof.valid(input.PR) {
+		return Task{}, HumanDecision{}, ErrInvalid
+	}
+	return l.recordDecision(owner, taskID, expectedRevision, input, ProjectRepository{}, &proof)
+}
+
+func (l *Local) recordDecision(owner project.ID, taskID TaskID, expectedRevision uint64, input DecisionInput,
+	verified ProjectRepository, recovery *QABaseRecovery) (Task, HumanDecision, error) {
 	if !input.Valid() {
 		return Task{}, HumanDecision{}, ErrInvalid
 	}
@@ -72,9 +86,30 @@ func (l *Local) RecordHumanDecisionWithSource(owner project.ID, taskID TaskID, e
 	if input.PR != task.PR {
 		return Task{}, HumanDecision{}, ErrConflict
 	}
+	var preceding []AuditEvent
+	var recoveryConditions []store.Condition
+	if recovery != nil {
+		recoveryConditions, err = l.qaRecoveryConditions(task, *recovery)
+		if err != nil {
+			return Task{}, HumanDecision{}, err
+		}
+		invalidated := workflowAudit(task, "workflow."+string(ReportQAIncomplete))
+		task = workflowStepResult(task, ReportQAIncomplete, workflowSteps[ReportQAIncomplete].to, task.PR)
+		task.Revision++
+		task.UpdatedAt = l.updatedAt(task.UpdatedAt)
+		invalidated.Revision, invalidated.At = task.Revision, task.UpdatedAt
+		invalidated.Phase, invalidated.Status = task.Phase, task.Status
+		preceding = append(preceding, invalidated)
+	}
 	event := workflowAudit(task, "workflow.human_decision")
 	if err := checkDecision(task, input); err != nil {
 		return Task{}, HumanDecision{}, err
+	}
+	if recovery == nil && task.Phase == PhaseQA && (input.Action == RetryQA || input.Action == Repair) {
+		recoveryConditions, err = l.qaFailedDecisionConditions(task, input.Action)
+		if err != nil {
+			return Task{}, HumanDecision{}, err
+		}
 	}
 	var conditions []store.Condition
 	if input.Action == ReturnToShaping || input.Action == Stop {
@@ -91,6 +126,7 @@ func (l *Local) RecordHumanDecisionWithSource(owner project.ID, taskID TaskID, e
 		Action: input.Action, Actor: input.Actor, Plan: input.Plan, PR: input.PR,
 		PriorInvestigationRetry: task.LastInvestigationRetry,
 		SplitChild:              task.Split != (SplitOrigin{}),
+		QABaseRecovery:          recovery,
 	}
 	var handoffConditions []store.Condition
 	switch input.Action {
@@ -116,7 +152,8 @@ func (l *Local) RecordHumanDecisionWithSource(owner project.ID, taskID TaskID, e
 	if input.Action == ReturnToShaping && task.Phase == PhaseShaping {
 		decision.InvestigationFailure = task.InvestigationFailure
 	}
-	next, err = l.commitWorkflow(next, previous, conditions, &decision, event)
+	conditions = append(conditions, recoveryConditions...)
+	next, err = l.commitWorkflow(next, previous, conditions, &decision, event, preceding...)
 	if err != nil {
 		return Task{}, HumanDecision{}, err
 	}
@@ -291,6 +328,10 @@ func (d HumanDecision) Valid() bool {
 		d.Action == Stop || d.Action == ReturnToShaping) {
 		return false
 	}
+	if d.QABaseRecovery != nil && (d.Action != RetryQA || !d.QABaseRecovery.valid(d.PR) ||
+		d.ReviewedRevision < 3) {
+		return false
+	}
 	if d.SplitChild {
 		return (d.Action != Release && d.Action != Repair && d.Action != RetryQA || d.Handoff != nil) &&
 			d.reachableFromCreation(splitOrigin, false, nil)
@@ -349,6 +390,15 @@ func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (H
 			prior, _, err := read(db, namespace, versionKey(row.RetryVersion), decode)
 			if err != nil || prior.InvestigationFailure != decision.PriorInvestigationRetry ||
 				prior.ReviewedRevision < row.TransitionRevision || prior.ReviewedRevision >= decision.ReviewedRevision {
+				return HumanDecision{}, store.ErrCorrupt
+			}
+		}
+
+		if proof := decision.QABaseRecovery; proof != nil {
+			baseline, err := readQABaseline(db, task.ProjectID, proof.Baseline.Run)
+			if err != nil || baseline.TaskID != task.ID || baseline.stageRef() != proof.Baseline ||
+				baseline.Subject != proof.Previous || baseline.Plan != decision.Plan || baseline.Split != task.Split ||
+				baseline.DecisionVersion != decision.Version-1 || baseline.Outcome != QABaselineSucceeded {
 				return HumanDecision{}, store.ErrCorrupt
 			}
 		}

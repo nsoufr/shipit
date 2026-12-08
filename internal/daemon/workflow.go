@@ -56,7 +56,7 @@ type DecisionReceipt struct {
 	Decision tracking.HumanDecision `json:"decision"`
 }
 
-func dispatchWorkflow(ctx context.Context, local *tracking.Local, req request) (any, errorCode) {
+func dispatchWorkflow(ctx context.Context, local *tracking.Local, req request, configs ...Config) (any, errorCode) {
 	switch req.Method {
 	case externalReviewCreate:
 		return track(ctx, req.Params, func(p externalReviewParams) (tracking.Task, error) {
@@ -72,6 +72,16 @@ func dispatchWorkflow(ctx context.Context, local *tracking.Local, req request) (
 		})
 	case decisionRecord:
 		return track(ctx, req.Params, func(p decisionParams) (DecisionReceipt, error) {
+			if p.Action == tracking.RetryQA && len(configs) != 0 {
+				recovery, err := retryQARecovery(ctx, local, configs[0], p)
+				if err != nil {
+					return DecisionReceipt{}, err
+				}
+				if recovery != nil {
+					task, decision, err := local.RetryInvalidatedQA(p.ProjectID, p.TaskID, p.Revision, p.DecisionInput, *recovery)
+					return DecisionReceipt{Task: task, Decision: decision}, err
+				}
+			}
 			repository, err := verifiedReleaseRepository(ctx, local, p.ProjectID, p.DecisionInput)
 			if err != nil {
 				return DecisionReceipt{}, err
@@ -146,8 +156,12 @@ func (c Client) RecordHumanDecision(ctx context.Context, owner project.ID, task 
 	}
 	valid := func(r DecisionReceipt) bool {
 		t, d := r.Task, r.Decision
-		return scope.matches(t) && updatedRevision(revision, t.Revision) &&
-			scope.matchesDecision(d) && d.Version == t.DecisionVersion && d.ReviewedRevision == revision &&
+		reviewed := revision
+		if d.QABaseRecovery != nil && input.Action == tracking.RetryQA && reviewed < math.MaxUint64 {
+			reviewed++
+		}
+		return scope.matches(t) && updatedRevision(reviewed, t.Revision) &&
+			scope.matchesDecision(d) && d.Version == t.DecisionVersion && d.ReviewedRevision == reviewed &&
 			d.Action == input.Action && d.Actor == input.Actor && d.Plan == input.Plan &&
 			d.PR == input.PR && t.PR == d.PR && t.UpdatedAt.Equal(d.RecordedAt) && matchesDecisionState(t, d) && matchesReleaseReview(d, input.Review) &&
 			d.ReachesResult(t)

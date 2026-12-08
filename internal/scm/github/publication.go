@@ -59,6 +59,10 @@ func (p *Publisher) PreparePublication(ctx context.Context, intent scm.Publicati
 		if err := x.preflightDraft(); err != nil {
 			return nil, err
 		}
+	} else if intent.QA {
+		if err := x.preflightQA(); err != nil {
+			return nil, err
+		}
 	} else {
 		head, err := x.pullHead()
 		if err != nil {
@@ -143,6 +147,24 @@ func publicationRevision(rev scm.Revision) scm.PublicationRevision {
 		result.Repository = *rev.Repository
 	}
 	return result
+}
+
+func (x publication) preflightQA() error {
+	if err := x.r.verifyRepository(x.intent.Pull.Repository); err != nil {
+		return err
+	}
+	pull, err := x.r.openPull(x.intent.Pull, x.pull)
+	if err != nil {
+		return err
+	}
+	if pull.ID != x.intent.PullID || publicationRevision(pull.Head) != x.intent.Head ||
+		publicationRevision(pull.Base) != x.intent.Base {
+		return failure(scm.Incoherent, "QA publication subject")
+	}
+	if x.intent.Review == scm.Approve && (actorID(pull.Actor) <= 0 || actorID(pull.Actor) == x.author) {
+		return failure(scm.Permission, "QA peer approval eligibility")
+	}
+	return nil
 }
 
 func (x publication) preflightDraft() error {

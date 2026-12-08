@@ -326,12 +326,16 @@ func commit[T any](db *store.Store, namespace, key string, previous []byte, reco
 	return record, nil
 }
 
-func commitTracking(db *store.Store, conditions []store.Condition, changes []store.Change, event AuditEvent) error {
-	data, err := json.Marshal(event)
-	if event.At.IsZero() || err != nil {
-		return ErrInvalid
+func commitTracking(db *store.Store, conditions []store.Condition, changes []store.Change, audit ...AuditEvent) error {
+	events := make([]store.NewEvent, 0, len(audit))
+	for _, event := range audit {
+		data, err := json.Marshal(event)
+		if event.At.IsZero() || err != nil {
+			return ErrInvalid
+		}
+		events = append(events, store.NewEvent{Namespace: auditNamespace, Data: data})
 	}
-	err = db.WriteIf(conditions, changes, []store.NewEvent{{Namespace: auditNamespace, Data: data}})
+	err := db.WriteIf(conditions, changes, events)
 	if errors.Is(err, store.ErrConflict) {
 		return ErrConflict
 	}

@@ -278,7 +278,7 @@ func workflowAudit(task Task, kind string) AuditEvent {
 	}
 }
 
-func (l *Local) commitWorkflow(task Task, previous []byte, conditions []store.Condition, decision *HumanDecision, event AuditEvent) (Task, error) {
+func (l *Local) commitWorkflow(task Task, previous []byte, conditions []store.Condition, decision *HumanDecision, event AuditEvent, preceding ...AuditEvent) (Task, error) {
 	task.Revision++
 	task.UpdatedAt = l.updatedAt(task.UpdatedAt)
 	event.Revision, event.At = task.Revision, task.UpdatedAt
@@ -310,7 +310,7 @@ func (l *Local) commitWorkflow(task Task, previous []byte, conditions []store.Co
 	namespace, key := taskNamespace(task.ProjectID), string(task.ID)
 	conditions = append(conditions, store.Condition{Namespace: namespace, Key: key, Expected: previous})
 	changes = append(changes, store.Change{Namespace: namespace, Key: key, Value: value})
-	if err := commitTracking(l.db, conditions, changes, event); err != nil {
+	if err := commitTracking(l.db, conditions, changes, append(preceding, event)...); err != nil {
 		return Task{}, err
 	}
 	return task, nil

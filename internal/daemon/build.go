@@ -185,15 +185,19 @@ func (w builder) connectBuild(binding config.BuildSCM) (buildConnection, error) 
 		return buildConnection{}, buildPrerequisite{"credentials", "Released Build has no GitHub user credential.",
 			"Supply the token to the daemon using the environment reference in this project's build_scm setting."}
 	}
-	endpoint := w.cfg.BuildTransport.API
-	if endpoint == "" {
-		endpoint = "https://api.github.com"
-	}
-	publisher, err := github.NewPublisher(endpoint, binding.AuthorID, func() string { return token })
+	publisher, err := w.buildPublisher(binding, token)
 	if err != nil {
 		return buildConnection{}, err
 	}
 	return buildConnection{publisher, token}, nil
+}
+
+func (w builder) buildPublisher(binding config.BuildSCM, token string) (*github.Publisher, error) {
+	endpoint := w.cfg.BuildTransport.API
+	if endpoint == "" {
+		endpoint = "https://api.github.com"
+	}
+	return github.NewPublisher(endpoint, binding.AuthorID, func() string { return token })
 }
 
 func (w builder) buildInvocation(ctx context.Context, route config.Route, prompt, token string) (harness.Invocation, error) {

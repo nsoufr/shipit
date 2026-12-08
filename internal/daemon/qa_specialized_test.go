@@ -13,6 +13,8 @@ import (
 
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/scm"
+	"github.com/contribyard/shipit/internal/scm/publication"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -209,6 +211,9 @@ trap 'rm -f -- shipit_api_fixture.go' EXIT
 
 func TestQASpecializedSmoke(t *testing.T) {
 	f := newQADaemonFixtureWithReport(t, correctnessFixtureReport)
+	f.publication.mu.Lock()
+	f.publication.enabled, f.publication.lost = true, true
+	f.publication.mu.Unlock()
 	enableCorrectnessFixture(t, f)
 	kinds := []tracking.QASpecializedKind{tracking.QAApplicability, tracking.QAUIPlan, tracking.QAUIExecute, tracking.QAAPI, tracking.QABackground}
 	enableSpecializedFixture(t, f, kinds...)
@@ -272,6 +277,28 @@ func TestQASpecializedSmoke(t *testing.T) {
 		check(t, err)
 		t.Fatalf("expected baseline, correctness and all five specialized runs: %+v", inbox)
 	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		current, err := client.GetTask(t.Context(), f.owner, f.task.ID)
+		check(t, err)
+		f.publication.mu.Lock()
+		delivered := len(f.publication.comments) == 1 && len(f.publication.reviews) == 1
+		f.publication.mu.Unlock()
+		if current.Phase == tracking.PhaseShip && delivered {
+			inbox, err := client.ListInboxEntries(t.Context(), f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+			check(t, err)
+			confirmed := 0
+			for _, entry := range inbox.Items {
+				if entry.Kind == tracking.InboxNotification && entry.TaskID == f.task.ID &&
+					strings.Contains(entry.Message, "confirmed for head "+f.head) {
+					confirmed++
+				}
+			}
+			if confirmed == 2 {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	cancel()
 	stopped(t, done)
 	done = nil
@@ -323,9 +350,9 @@ func TestQASpecializedSmoke(t *testing.T) {
 	}
 	task, err := local.GetTask(f.owner, f.task.ID)
 	check(t, err)
-	if task.Phase != tracking.PhaseQA || task.Status != tracking.StatusRunning || task.Revision != f.task.Revision+1 ||
+	if task.Phase != tracking.PhaseShip || task.Status != tracking.StatusWaitingForUser || task.Revision != f.task.Revision+2 ||
 		task.DecisionVersion != 0 || len(workspaces) != 5 || fixtureGit(t, f.repo, "rev-parse", "HEAD") != f.commit {
-		t.Fatalf("specialized passes changed workflow, contributor source or execution count: %+v, %s", task, launches)
+		t.Fatalf("fully verified QA should advance to Ship without changing contributor source or adding a model run: %+v, %s", task, launches)
 	}
 	resources, err := NewResources(local, f.cfg.DataDir)
 	check(t, err)
@@ -345,7 +372,34 @@ func TestQASpecializedSmoke(t *testing.T) {
 	if _, err := os.Stat(f.repo); err != nil {
 		t.Fatalf("owned QA cleanup affected the contributor repository: %v", err)
 	}
-	t.Log("verified five owned synthetic procedure runs and their independent evidence chain")
+	verdicts, err := local.ListQAVerdicts(tracking.PageRequest{})
+	check(t, err)
+	if len(verdicts.Items) != 1 || verdicts.Items[0].Outcome != tracking.QAVerdictPass ||
+		verdicts.Items[0].Attempt.Baseline != baseline || verdicts.Items[0].Attempt.Correctness != correct {
+		t.Fatalf("expected one immutable combined verdict with the actual stage evidence: %+v", verdicts)
+	}
+	for _, kind := range []scm.PublicationKind{scm.PublishReport, scm.PublishReview} {
+		intent := verdicts.Items[0].Publication(kind)
+		delivery, err := local.GetQADelivery(intent.ID)
+		check(t, err)
+		if delivery.Result.Status != publication.Confirmed || delivery.Result.Receipt.Head != intent.Head ||
+			delivery.Result.Receipt.AuthorID != 71 || delivery.Result.Receipt.PullID != intent.PullID {
+			t.Fatalf("actual %s receipt was not retained: %+v", kind, delivery)
+		}
+	}
+	f.publication.mu.Lock()
+	defer f.publication.mu.Unlock()
+	if len(f.publication.comments) != 1 || len(f.publication.reviews) != 1 {
+		t.Fatalf("expected one report despite a lost response and one approval, got %d reports and %d reviews",
+			len(f.publication.comments), len(f.publication.reviews))
+	}
+	report := f.publication.comments[0]["body"].(string)
+	if !strings.Contains(report, "PASS") || !strings.Contains(report, f.head) || !strings.Contains(report, f.commit) ||
+		!strings.Contains(report, "AGENTS.md") || strings.Contains(report, qaFixtureToken) ||
+		f.publication.reviews[0]["commit_id"] != f.head {
+		t.Fatalf("publication lost exact review context or source evidence: %q", report)
+	}
+	t.Log("verified five owned synthetic procedure runs and their independent evidence chain, a combined PASS and exact report and approval receipts")
 }
 
 func specializedWorkerFixture(t *testing.T, kinds ...tracking.QASpecializedKind) (qaDaemonFixture, qaBaselineWorker, tracking.QABaseline, tracking.QABaseline) {

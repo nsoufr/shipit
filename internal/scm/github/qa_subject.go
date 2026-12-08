@@ -23,6 +23,10 @@ func (p *Publisher) OpenPull(ctx context.Context, pull scm.PullRequest) (scm.Obs
 		return scm.Observation{}, err
 	}
 	endpoint := route{prefix: p.client.endpoint.Path, repo: pull.Repository, suffix: "/pulls/" + strconv.Itoa(pull.Number)}
+	return r.openPull(pull, endpoint)
+}
+
+func (r *read) openPull(pull scm.PullRequest, endpoint route) (scm.Observation, error) {
 	observed, err := r.metadata(pull, endpoint, true)
 	if err != nil {
 		return scm.Observation{}, err

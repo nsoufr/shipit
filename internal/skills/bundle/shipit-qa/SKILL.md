@@ -26,3 +26,11 @@ For UI planning, specify observable steps, expected behavior, fixture environmen
 For API review, trace request and response behavior, authorization and isolation, and error handling in the changed contract. For background review, trace jobs or events, retry and idempotency, scheduling and failures. Explain dimensions outside the changed behavior with source. Identify dynamic checks and match their command, exit and reported output to the primary native receipt. Keep source observations, findings, suspicions and missing verification distinct.
 
 Use foreground repository fixtures that own their test data and processes. Describe loopback ephemeral ports, browser ownership, artifact locations and cleanup when applicable. Keep generated files in the assigned checkout and useful output in native receipts. Do not use shared or production servers, existing browser profiles, real accounts, detached helpers or arbitrary host artifacts. Unsupported material workflows remain gaps. A receipt shows the reported command result. Report only what the evidence supports about test coverage and cleanup.
+
+# Finish the QA attempt
+
+Shipit combines the recorded stages for the pinned PR head and base. The result is FINDINGS if verified findings exist, INCOMPLETE if material gaps remain, or PASS when the baseline, independent review and all applicable procedures have complete evidence. Keep findings and gaps together. The stage agents leave the combined assessment and publication to Shipit.
+
+Shipit publishes one concise report for the exact reviewed revisions using the configured upstream actor. Only PASS is eligible for peer approval. Approval requires a known PR author distinct from the verified publishing actor and provider permission. Report delivery and approval have separate receipts. Shipit reconciles uncertain writes through provider reads.
+
+Use a versioned human decision to retry QA with a fresh baseline or stop the task. If the base changed at the same head after the baseline, an explicit retry records the invalidated baseline and the newly observed subject. Repair requires released implementation scope owned by the task. Return to shaping applies to owned work. Contributor review does not grant permission to rewrite the contributor branch.
