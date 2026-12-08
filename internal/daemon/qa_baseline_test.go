@@ -407,6 +407,8 @@ func TestQABaselineSmoke(t *testing.T) {
 			command, after := "make check", "mkdir generated"
 			expected := tracking.QABaselineIncomplete
 			status := tracking.StatusFailed
+			wantHead := f.head
+			var release string
 			switch scenario {
 			case "success":
 				expected, status = tracking.QABaselineSucceeded, tracking.StatusRunning
@@ -416,13 +418,24 @@ func TestQABaselineSmoke(t *testing.T) {
 			case "dirty":
 				after = "printf 'source edit' >payload"
 			case "head changed":
-				expected = tracking.QABaselineSuperseded
+				expected, status, wantHead = tracking.QABaselineSuperseded, tracking.StatusQueued, f.commit
+				release = marker + ".release"
+				before += "\nwhile test ! -f " + codexShellLiteral(release) + "; do /bin/sleep 0.05; done"
 				after = "touch " + codexShellLiteral(f.changed)
 			}
 			script := qaCodexCheck(t, f.head, command, scenario, before, after)
 			f.cfg.nativeCodexPath = nativeFixturePath(t, investigationCodexProbe+script)
 			cancel, done := start(t, f.cfg)
 			client := Client{RuntimeDir: f.cfg.RuntimeDir}
+			if release != "" {
+				// Let the admitted baseline finish while keeping fresh execution paused.
+				waitQAFixtureFile(t, marker, "\n")
+				control, err := client.GetProjectExecution(t.Context(), f.owner)
+				check(t, err)
+				_, err = client.PauseProjectExecution(t.Context(), f.owner, control.Revision, "Fixture operator")
+				check(t, err)
+				check(t, os.WriteFile(release, nil, 0600))
+			}
 			evidence := waitQAEvidence(t, f, client)
 			if evidence.Subject.Head.SHA != f.head || evidence.Subject.Head.Repository.ID != 25 ||
 				evidence.Subject.Base.SHA != f.commit || evidence.Subject.Base.Repository.ID != 24 ||
@@ -438,18 +451,22 @@ func TestQABaselineSmoke(t *testing.T) {
 				}
 			}
 			deadline := time.Now().Add(2 * time.Second)
+			if release != "" {
+				deadline = time.Now().Add(6 * time.Second)
+			}
 			var task tracking.Task
 			for time.Now().Before(deadline) {
 				var err error
 				task, err = client.GetTask(t.Context(), f.owner, f.task.ID)
 				check(t, err)
-				if task.Status == status {
+				if task.Status == status && task.PR.Revision == wantHead {
 					break
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			if task.Phase != tracking.PhaseQA || task.Status != status || task.PR.Revision != f.head ||
-				task.Plan != (tracking.PlanVersion{}) || task.DecisionVersion != 0 {
+			if task.Phase != tracking.PhaseQA || task.Status != status || task.PR.Revision != wantHead ||
+				task.Plan != (tracking.PlanVersion{}) || task.DecisionVersion != 0 || task.BuildDecisionVersion != 0 ||
+				!task.ExternalReview || task.OriginalReport != f.task.OriginalReport || release != "" && task.PRHeadRevision == 0 {
 				t.Fatalf("baseline changed QA verdict or invented history: %+v", task)
 			}
 			if scenario == "success" {
@@ -459,6 +476,16 @@ func TestQABaselineSmoke(t *testing.T) {
 			cancel()
 			stopped(t, done)
 			cancel, done = start(t, f.cfg)
+			if release != "" {
+				control, err := client.GetProjectExecution(t.Context(), f.owner)
+				check(t, err)
+				queued, err := client.GetTask(t.Context(), f.owner, f.task.ID)
+				check(t, err)
+				if control.State != tracking.ExecutionPaused || queued.Phase != tracking.PhaseQA || queued.Status != tracking.StatusQueued ||
+					queued.PR != task.PR || queued.PRHeadRevision != task.PRHeadRevision || queued.Revision != task.Revision {
+					t.Fatalf("restart lost the paused fresh head: %+v %+v", control, queued)
+				}
+			}
 			cancel()
 			stopped(t, done)
 
