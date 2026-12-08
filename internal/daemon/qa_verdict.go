@@ -14,6 +14,8 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
+const qaVerdictCredentialNotice = "verdict_credential"
+
 var qaVerdictStageNames = [...]string{"Baseline", "Correctness and security", "Applicability", "UI plan", "UI execution", "API", "Background"}
 
 type qaVerdictSummary struct {
@@ -48,7 +50,7 @@ func (w qaBaselineWorker) finalizeQA(ctx context.Context) error {
 						continue
 					}
 					if err := w.finalizeQATask(ctx, settings, task); err != nil &&
-						!errors.Is(err, tracking.ErrConflict) && !errors.Is(err, store.ErrConflict) {
+						(errors.Is(err, store.ErrCorrupt) || !errors.Is(err, tracking.ErrConflict) && !errors.Is(err, store.ErrConflict)) {
 						return err
 					}
 				}
@@ -99,7 +101,12 @@ func (w qaBaselineWorker) finalizeQATask(ctx context.Context, settings config.Co
 	verdict.Outcome = summary.outcome(attempt.Complete())
 	verdict.Body = summary.render(verdict)
 	if token != "" && strings.Contains(verdict.Body, token) {
-		return errQAEvidence
+		return local.NoticeQABaselinePrerequisite(task.ProjectID, task.ID, qaVerdictCredentialNotice,
+			"The combined QA report was withheld because it contains the configured upstream credential.",
+			"Rotate the upstream credential and review the recorded QA stage evidence. The next poll will check again.")
+	}
+	if err := local.ConfirmQABaselinePrerequisite(task.ProjectID, task.ID, qaVerdictCredentialNotice); err != nil {
+		return err
 	}
 	return local.RecordQAVerdict(task, verdict)
 }
@@ -146,9 +153,17 @@ func (w qaBaselineWorker) summarizeQAStage(ctx context.Context, task tracking.Ta
 	if err == nil {
 		body, err := boundedArtifactText(content, harness.MaxCaptureBytes)
 		if err == nil {
-			facets, ok := summary.readStage(row, name, body)
+			facets, raw, ok := summary.readStage(row, name, body)
 			if ok {
-				return facets, nil
+				verified, err := w.verifyQANativeReceipt(ctx, run, raw)
+				if err == nil && verified {
+					return facets, nil
+				}
+				if err != nil && !errors.Is(err, tracking.ErrArtifactContent) && !errors.Is(err, tracking.ErrUnsafeArtifact) {
+					return nil, err
+				}
+				summary.gaps = append(summary.gaps, name+" primary native stdout evidence could not be verified.")
+				return nil, ctx.Err()
 			}
 		}
 	}
@@ -156,22 +171,47 @@ func (w qaBaselineWorker) summarizeQAStage(ctx context.Context, task tracking.Ta
 	return nil, ctx.Err()
 }
 
-func (s *qaVerdictSummary) readStage(row tracking.QABaseline, name, body string) (*qaFacetDecisions, bool) {
+func (w qaBaselineWorker) verifyQANativeReceipt(ctx context.Context, run tracking.Run, raw *tracking.InboxArtifactRef) (bool, error) {
+	execution, err := w.runner.resources.local.GetHarnessExecution(run.ProjectID, run.ID)
+	if err != nil {
+		return false, err
+	}
+	if execution.Completion == nil || execution.Completion.Outcome != tracking.HarnessSucceeded {
+		return false, nil
+	}
+	stdout := execution.Completion.Stdout
+	ref := stdout.Artifact
+	if raw == nil || ref == nil || stdout.Truncated || stdout.Redacted ||
+		*raw != (tracking.InboxArtifactRef{ID: ref.ID, Version: ref.Version}) {
+		return false, nil
+	}
+	// GetHarnessExecution validates the stream's exact artifact version and provenance.
+	// Opening its owned blob independently checks the stored size and digest.
+	content, err := w.runner.artifacts.OpenArtifactContentContext(ctx, run.ProjectID, run.TaskID, ref.ID, ref.Version)
+	if err == nil {
+		return content.Close() == nil, ctx.Err()
+	}
+	return false, err
+}
+
+func (s *qaVerdictSummary) readStage(row tracking.QABaseline, name, body string) (*qaFacetDecisions, *tracking.InboxArtifactRef, bool) {
+	var raw *tracking.InboxArtifactRef
 	switch {
 	case row.Specialized.Kind != "":
 		evidence, err := parseSpecializedEvidence(row, body)
 		if err != nil || !qaVerdictStageOutcome(row, evidence.Outcome) {
-			return nil, false
+			return nil, nil, false
 		}
+		raw = evidence.Raw
 		s.addGaps(name, evidence.Gaps)
 		if evidence.Report != nil && evidence.Report.Review != nil &&
 			!s.addReview(name, *evidence.Report.Review, evidence.SupportedFindingIndices, len(evidence.Gaps) == 0) {
-			return nil, false
+			return nil, nil, false
 		}
 		if row.Specialized.Kind == tracking.QAApplicability && evidence.Report != nil {
 			facets := evidence.Report.Facets
 			if row.Outcome == tracking.QACorrectnessPass && (facets == nil || facets.required() != row.RequiredFacets) {
-				return nil, false
+				return nil, nil, false
 			}
 			if facets != nil {
 				for i, decision := range facets.all() {
@@ -185,7 +225,7 @@ func (s *qaVerdictSummary) readStage(row tracking.QABaseline, name, body string)
 				}
 			}
 			if row.Outcome == tracking.QACorrectnessPass {
-				return facets, true
+				return facets, evidence.Raw, true
 			}
 		}
 	case row.BaselineRun != "":
@@ -193,19 +233,21 @@ func (s *qaVerdictSummary) readStage(row tracking.QABaseline, name, body string)
 		if json.Unmarshal([]byte(body), &evidence, json.RejectUnknownMembers(true)) != nil ||
 			evidence.Subject != row.Subject || evidence.BaselineRun != row.BaselineRun || evidence.BaselineReport != row.BaselineReport ||
 			evidence.Outcome != evidence.observedOutcome() || !qaVerdictStageOutcome(row, evidence.Outcome) {
-			return nil, false
+			return nil, nil, false
 		}
+		raw = evidence.Raw
 		s.addGaps(name, evidence.Gaps)
 		if evidence.Report != nil && (validateCorrectnessReport(*evidence.Report, row.QABaselineSpec) != nil ||
 			!s.addReview(name, *evidence.Report, evidence.SupportedFindingIndices, len(evidence.Gaps) == 0)) {
-			return nil, false
+			return nil, nil, false
 		}
 	default:
 		var evidence qaBaselineEvidence
 		if json.Unmarshal([]byte(body), &evidence, json.RejectUnknownMembers(true)) != nil || evidence.Subject != row.Subject ||
 			evidence.Outcome != evidence.observedOutcome() || !qaVerdictStageOutcome(row, evidence.Outcome) {
-			return nil, false
+			return nil, nil, false
 		}
+		raw = evidence.Raw
 		s.addGaps(name, evidence.Gaps)
 		for _, omission := range evidence.Omissions {
 			s.addGaps(name, []string{omission.Reason})
@@ -224,7 +266,7 @@ func (s *qaVerdictSummary) readStage(row tracking.QABaseline, name, body string)
 			}
 		}
 	}
-	return nil, true
+	return nil, raw, true
 }
 
 func qaVerdictStageOutcome(row tracking.QABaseline, outcome tracking.QABaselineOutcome) bool {

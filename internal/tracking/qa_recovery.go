@@ -85,7 +85,10 @@ func checkTerminalQAStage(db recordGetter, row QABaseline) error {
 	if row.Report != (InboxArtifactRef{ID: ArtifactID(run.ClaimID), Version: 1}) {
 		return store.ErrCorrupt
 	}
-	return checkQAArtifact(db, run, row.Report)
+	if err := checkQAArtifact(db, run, row.Report); err != nil {
+		return errors.Join(store.ErrCorrupt, err)
+	}
+	return nil
 }
 
 func (l *Local) qaFailedDecisionConditions(task Task, action DecisionAction) ([]store.Condition, error) {

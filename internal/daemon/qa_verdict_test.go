@@ -349,7 +349,7 @@ func TestQAVerdictRejectsMismatchedNormalizedEvidence(t *testing.T) {
 		body, err := w.pinnedQABody(t.Context(), f.task, qaStageReference(row))
 		check(t, err)
 		var summary qaVerdictSummary
-		if _, ok := summary.readStage(row, "stage", strings.Replace(body, f.head, f.commit, 1)); ok {
+		if _, _, ok := summary.readStage(row, "stage", strings.Replace(body, f.head, f.commit, 1)); ok {
 			t.Fatalf("wrong subject accepted for %+v", row)
 		}
 	}
@@ -357,7 +357,7 @@ func TestQAVerdictRejectsMismatchedNormalizedEvidence(t *testing.T) {
 	check(t, err)
 	scope.RequiredFacets = 0
 	var summary qaVerdictSummary
-	if _, ok := summary.readStage(scope, "Applicability", body); ok {
+	if _, _, ok := summary.readStage(scope, "Applicability", body); ok {
 		t.Fatal("a changed required-facet ledger certified a missing review")
 	}
 	body, err = w.pinnedQABody(t.Context(), f.task, qaStageReference(api))
@@ -366,7 +366,7 @@ func TestQAVerdictRejectsMismatchedNormalizedEvidence(t *testing.T) {
 	check(t, json.Unmarshal([]byte(body), &apiEvidence))
 	api.Outcome, apiEvidence.Outcome = tracking.QACorrectnessFindings, tracking.QACorrectnessFindings
 	apiEvidence.SupportedFindingIndices = []int{10}
-	if _, ok := summary.readStage(api, "API", qaJSON(t, apiEvidence)); ok {
+	if _, _, ok := summary.readStage(api, "API", qaJSON(t, apiEvidence)); ok {
 		t.Fatal("invalid API finding index was accepted")
 	}
 	body, err = w.pinnedQABody(t.Context(), f.task, qaStageReference(correctness))
@@ -375,7 +375,7 @@ func TestQAVerdictRejectsMismatchedNormalizedEvidence(t *testing.T) {
 	check(t, json.Unmarshal([]byte(body), &correctnessProof))
 	correctness.Outcome, correctnessProof.Outcome = tracking.QACorrectnessFindings, tracking.QACorrectnessFindings
 	correctnessProof.SupportedFindingIndices = []int{10}
-	if _, ok := summary.readStage(correctness, "Correctness", qaJSON(t, correctnessProof)); ok {
+	if _, _, ok := summary.readStage(correctness, "Correctness", qaJSON(t, correctnessProof)); ok {
 		t.Fatal("invalid correctness finding index was accepted")
 	}
 	body, err = w.pinnedQABody(t.Context(), f.task, qaStageReference(baseline))
@@ -384,10 +384,13 @@ func TestQAVerdictRejectsMismatchedNormalizedEvidence(t *testing.T) {
 	check(t, json.Unmarshal([]byte(body), &evidence))
 	failure := 7
 	evidence.Checks[0].ExitCode = &failure
+	unverified := evidence.Checks[0]
+	unverified.ExitCode = nil
+	evidence.Checks = append(evidence.Checks, unverified)
 	evidence.Omissions = []qaOmission{{Reason: "A required external test service was unavailable."}}
 	evidence.Outcome, baseline.Outcome = tracking.QABaselineFailed, tracking.QABaselineFailed
-	if _, ok := summary.readStage(baseline, "Baseline", qaJSON(t, evidence)); !ok || len(summary.findings) != 1 || len(summary.gaps) != 1 {
-		t.Fatalf("a genuine check failure with an omission must preserve both: %+v", summary)
+	if _, _, ok := summary.readStage(baseline, "Baseline", qaJSON(t, evidence)); !ok || len(summary.findings) != 1 || len(summary.gaps) != 2 {
+		t.Fatalf("a genuine check failure must preserve the omission and unverified required check: %+v", summary)
 	}
 	if text := qaVerdictText(strings.Repeat("@long", 200)); len([]rune(text)) != 143 || strings.Contains(text, "@") {
 		t.Fatalf("unbounded or mention-capable rendered text: %q", text)
@@ -464,7 +467,7 @@ func TestQAVerdictReportsPreparationFailureWithoutReportOrCredential(t *testing.
 }
 
 func TestQAVerdictStructuralFaultsRemainVisible(t *testing.T) {
-	for _, scenario := range []string{"invalid config", "another backend", "corrupted task", "corrupted verdict", "missing run", "wrong artifact provenance"} {
+	for _, scenario := range []string{"invalid config", "another backend", "corrupted project", "corrupted task", "corrupted verdict", "missing run", "wrong artifact provenance"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, w, baseline := correctnessFixture(t, correctnessFixtureReport)
 			local := w.runner.resources.local
@@ -475,6 +478,11 @@ func TestQAVerdictStructuralFaultsRemainVisible(t *testing.T) {
 			case "another backend":
 				check(t, os.WriteFile(f.cfg.ConfigFile, []byte(`{"version":1,"backend":"todoist"}`), 0600))
 				check(t, w.finalizeQA(t.Context()))
+			case "corrupted project":
+				qaDamage(t, w, "tracking.projects", string(f.owner), []byte("{}"))
+				if err := w.finalizeQA(t.Context()); !errors.Is(err, store.ErrCorrupt) {
+					t.Fatalf("bad project row was treated as a verification gap: %v", err)
+				}
 			case "corrupted task":
 				qaDamage(t, w, "tracking.tasks."+string(f.owner), string(f.task.ID), []byte("{}"))
 				if err := w.finalizeQA(t.Context()); !errors.Is(err, store.ErrCorrupt) {
@@ -580,7 +588,7 @@ func TestQAReportAndApprovalHaveSeparateAuthorizedOutcomes(t *testing.T) {
 }
 
 func TestQAVerdictFailuresKeepCurrentTaskAndPublicationFence(t *testing.T) {
-	for _, scenario := range []string{"structural baseline", "canceled evidence read", "canceled upstream observation", "credential matched report",
+	for _, scenario := range []string{"structural baseline", "structural report provenance", "structural credential notice", "canceled evidence read", "canceled upstream observation", "credential matched report",
 		"corrupt report projection", "corrupt approval projection", "corrupt delivery after preflight", "unpersistable confirmation", "canceled dispatch"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, w, baseline, review := specializedWorkerFixture(t, tracking.QAApplicability)
@@ -600,6 +608,21 @@ func TestQAVerdictFailuresKeepCurrentTaskAndPublicationFence(t *testing.T) {
 			case "structural baseline":
 				qaDamage(t, w, "execution.qa_baselines.latest", string(f.owner)+"/"+string(f.task.ID), []byte("unknown"))
 				err = w.finalizeQA(ctx)
+			case "structural report provenance":
+				namespace := "tracking.artifact_versions." + string(f.owner) + "." + string(f.task.ID) + "." + string(baseline.Report.ID)
+				const key = "0000000000000001"
+				raw, readErr := w.db.Get(namespace, key)
+				check(t, readErr)
+				altered := bytes.Replace(raw, []byte("Repository QA baseline evidence"), []byte("Different QA evidence"), 1)
+				if bytes.Equal(raw, altered) {
+					t.Fatal("fixture did not identify the expected normalized artifact title")
+				}
+				qaDamage(t, w, namespace, key, altered)
+				err = w.finalizeQA(ctx)
+			case "structural credential notice":
+				key := string(f.owner) + "/qa/" + string(f.task.ID) + "/" + qaVerdictCredentialNotice
+				qaDamage(t, w, "execution.investigation_prerequisites", key, []byte("{}"))
+				err = w.finalizeQA(ctx)
 			case "canceled evidence read":
 				cancel()
 				err, want = w.finalizeQATask(ctx, settings, task), context.Canceled
@@ -612,8 +635,37 @@ func TestQAVerdictFailuresKeepCurrentTaskAndPublicationFence(t *testing.T) {
 				p.mu.Lock()
 				p.badCredential = true
 				p.mu.Unlock()
-				t.Setenv("SHIPIT_BUILD_TOKEN_QA", "Shipit")
-				err, want = w.finalizeQATask(ctx, settings, task), errQAEvidence
+				t.Setenv("SHIPIT_BUILD_TOKEN_QA", string(baseline.RunID))
+				check(t, w.finalizeQATask(ctx, settings, task))
+				check(t, w.finalizeQATask(ctx, settings, task))
+				verdicts, err := local.ListQAVerdicts(tracking.PageRequest{})
+				check(t, err)
+				if len(verdicts.Items) != 0 {
+					t.Fatal("report with the configured credential was retained")
+				}
+				notices, err := local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+				check(t, err)
+				var matches int
+				for _, notice := range notices.Items {
+					if strings.Contains(notice.Message, "report was withheld") && notice.TaskID == task.ID {
+						matches++
+						raw := qaJSON(t, notice)
+						if strings.Contains(raw, string(baseline.RunID)) || !strings.Contains(notice.ActionHint, "Rotate") {
+							t.Fatal("withholding notice included report content or lacked a recovery action")
+						}
+					}
+				}
+				if matches != 1 {
+					t.Fatalf("expected a single actionable credential notice, got %d", matches)
+				}
+				t.Setenv("SHIPIT_BUILD_TOKEN_QA", qaFixtureToken)
+				check(t, w.finalizeQA(ctx))
+				verdicts, err = local.ListQAVerdicts(tracking.PageRequest{})
+				check(t, err)
+				if len(verdicts.Items) != 1 || verdicts.Items[0].Outcome != tracking.QAVerdictPass {
+					t.Fatal("credential recovery failed to resume finalization")
+				}
+				return
 			default:
 				check(t, w.finalizeQATask(ctx, settings, task))
 				page, err := local.ListQAVerdicts(tracking.PageRequest{})
