@@ -121,6 +121,45 @@ func TestQANativeReceiptsClaudeAndCodexBoundaries(t *testing.T) {
 	}
 }
 
+func TestQACodexCompleteProgressReceiptsMustAgree(t *testing.T) {
+	output := qaReceiptStart + "3 3\nabc" + qaReceiptEnd
+	conflict := qaReceiptStart + "3 3\nxyz" + qaReceiptEnd
+	frame := func(kind, id, status string, exit any, output string) string {
+		return qaJSON(t, map[string]any{"type": kind, "item": map[string]any{
+			"type": "command_execution", "id": id, "command": "command",
+			"status": status, "exit_code": exit, "aggregated_output": output,
+		}}) + "\n"
+	}
+	update := func(id, output string) string {
+		return frame("item.updated", id, "in_progress", nil, output)
+	}
+	completed := frame("item.completed", "id", "completed", 0, output)
+	for _, scenario := range []struct {
+		name, trace string
+		valid       bool
+	}{
+		{"identical complete progress", update("id", output) + completed, true},
+		{"different same-length payload", update("id", conflict) + completed, false},
+		{"matching update cannot erase conflict", update("id", conflict) + update("id", output) + completed, false},
+		{"conflicting start", frame("item.started", "id", "in_progress", nil, conflict) + completed, false},
+		{"conflicting retained output after completion", completed + update("id", conflict), false},
+		{"different execution", update("other", conflict) + completed, true},
+		{"incomplete terminal despite complete progress", update("id", output) + frame("item.completed", "id", "completed", 0, ""), false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			receipts, _ := qaToolReceipts([]byte(scenario.trace), "codex")
+			got := receipts["id"]
+			want := qaToolReceipt{}
+			if scenario.valid {
+				want = qaToolReceipt{Command: "command", Output: output}
+			}
+			if got != want {
+				t.Fatalf("unexpected tool receipt: got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestQAReportRejectsUnboundedMissingOrConflictingData(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	good := qaJSON(t, qaReport{Head: head, Checks: []qaCheck{{qaSource: qaSource{Path: "AGENTS.md", Line: 1}, Command: "make check", ToolID: "id"}}, Omissions: []qaOmission{}})

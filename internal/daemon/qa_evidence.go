@@ -140,18 +140,27 @@ type qaToolReceipt struct {
 func qaToolReceipts(stream []byte, adapter string) (map[string]qaToolReceipt, map[string][]string) {
 	receipts := make(map[string]qaToolReceipt)
 	codexCommands := make(map[string][]string)
+	codexOutputs := make(map[string][]string)
 	claudeCommands := make(map[string]string)
 	for line := range bytes.SplitSeq(bytes.TrimSuffix(stream, []byte("\n")), []byte("\n")) {
 		if adapter == "codex" {
-			readCodexQAReceipt(line, codexCommands, receipts)
+			readCodexQAReceipt(line, codexCommands, codexOutputs, receipts)
 		} else {
 			readClaudeQAReceipt(line, claudeCommands, receipts)
+		}
+	}
+	for id, receipt := range receipts {
+		for _, output := range codexOutputs[id] {
+			if output != receipt.Output {
+				receipts[id] = qaToolReceipt{}
+				break
+			}
 		}
 	}
 	return receipts, codexCommands
 }
 
-func readCodexQAReceipt(line []byte, commands map[string][]string, receipts map[string]qaToolReceipt) {
+func readCodexQAReceipt(line []byte, commands, outputs map[string][]string, receipts map[string]qaToolReceipt) {
 	var frame struct {
 		Type string `json:"type"`
 		Item struct {
@@ -174,6 +183,14 @@ func readCodexQAReceipt(line []byte, commands map[string][]string, receipts map[
 		if len(frame.Item.Command) != 0 {
 			// A present but invalid command cannot match the canonical wrapper.
 			commands[id] = append(commands[id], command)
+		}
+		// Complete wrapper records for one execution must agree. Progress
+		// fragments carry no independently verifiable exit/output receipt.
+		var output string
+		if json.Unmarshal(frame.Item.Output, &output) == nil {
+			if _, _, complete := qaReceiptExit(output); complete {
+				outputs[id] = append(outputs[id], output)
+			}
 		}
 	case "item.completed":
 		var output *string
