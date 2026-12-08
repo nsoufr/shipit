@@ -250,6 +250,15 @@ func TestQAPublicationPreservesNewDecisionAndReconcilesLostWrite(t *testing.T) {
 				if !delivery.Dispatched || delivery.Result.Status != publication.Uncertain {
 					t.Fatalf("lost report did not retain the dispatched fence: %+v", delivery)
 				}
+				canceled, cancel := context.WithCancel(t.Context())
+				cancel()
+				check(t, w.deliverQAAt(canceled, settings, verdict, scm.PublishReport, delivery.RetryAt))
+				retained, err := local.GetQADelivery(reportID)
+				check(t, err)
+				if !retained.Dispatched || retained.Result != delivery.Result || !retained.RetryAt.After(delivery.RetryAt) {
+					t.Fatalf("canceled reconciliation did not preserve the dispatched result and retry: %+v", retained)
+				}
+				delivery = retained
 				p.mu.Lock()
 				p.hideComments = false
 				p.mu.Unlock()
