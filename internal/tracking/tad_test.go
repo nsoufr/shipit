@@ -272,12 +272,28 @@ func TestTADReleasedArtifactAndProjectOffsets(t *testing.T) {
 	view, err := local.InspectTAD(repo.ProjectID, task.ID, "")
 	require(t, err)
 	assertEqual(t, view.Plan, &p)
-	_, err = artifacts.AppendArtifact(repo.ProjectID, task.ID, plan.ArtifactID, ArtifactDraft{Title: "Unreleased amendment"}, strings.NewReader("new"))
+	amendment, err := artifacts.AppendArtifact(repo.ProjectID, task.ID, plan.ArtifactID, ArtifactDraft{Title: "Unreleased amendment"}, strings.NewReader("new"))
 	require(t, err)
 	view, err = local.InspectTAD(repo.ProjectID, task.ID, "")
 	require(t, err)
-	assertEqual(t, view.Source, TADSource{})
+	assertEqual(t, view.Source, source)
 	assertEqual(t, view.Plan, &p)
+
+	withdrawn, _ := decide(t, local, released, ReturnToShaping, plan)
+	view, err = local.InspectTAD(repo.ProjectID, task.ID, "")
+	require(t, err)
+	assertEqual(t, view.Source, TADSource{})
+	withdrawn = advance(t, local, withdrawn, StartShaping, withdrawn.PR)
+	withdrawn = advance(t, local, withdrawn, AwaitShapingDecision, withdrawn.PR)
+	nextPlan := PlanVersion{ArtifactID: amendment.ID, Version: amendment.Version}
+	next, release, err := local.RecordHumanDecisionWithSource(repo.ProjectID, task.ID, withdrawn.Revision,
+		releaseReviewFixture(t, local, withdrawn, commit, nextPlan), repo)
+	require(t, err)
+	view, err = local.InspectTAD(repo.ProjectID, task.ID, "")
+	require(t, err)
+	assertEqual(t, view.Source, TADSource{ReleasePlan: nextPlan, ReleaseDecision: release.Version})
+	_, err = local.PublishTADPlan(repo.ProjectID, task.ID, next.Revision, p.Version, p.TADPlanInput, config.Config{})
+	assertError(t, err, ErrConflict)
 }
 
 func TestTADCorruptionAndCancellationAreHonest(t *testing.T) {

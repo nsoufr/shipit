@@ -15,8 +15,9 @@ func readTADSource(db recordGetter, task Task) (TADSource, error) {
 	if task.Plan == (PlanVersion{}) {
 		return TADSource{}, nil
 	}
-	head, err := readCommittedPlan(db, task, task.Plan)
-	if err != nil || head != task.Plan.Version {
+	// The release selects a specific version. Unreleased amendments can
+	// advance the artifact head without changing that authority.
+	if _, err := readCommittedPlan(db, task, task.Plan); err != nil {
 		return TADSource{}, err
 	}
 	for version := task.DecisionVersion; version > 0; version-- {

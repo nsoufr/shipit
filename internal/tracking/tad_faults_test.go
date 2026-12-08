@@ -177,6 +177,8 @@ func TestTADLedgerRecordFailuresKeepPreviousIntent(t *testing.T) {
 		{"project control", executionNamespace, string(owner), []byte("{}"), true, true, true},
 		{"plan head", tadPlanHeads, key, []byte("{}"), true, true, true},
 		{"plan source", decisionNamespace(owner, id), versionKey(f.input.Source.ReleaseDecision), nil, true, true, true},
+		{"released artifact head", historyNamespace("artifacts", owner, id), string(f.task.Plan.ArtifactID), nil, true, true, true},
+		{"released artifact version", artifactVersionNamespace(owner, id, f.task.Plan.ArtifactID), versionKey(f.task.Plan.Version), []byte("{}"), true, true, true},
 		{"schedule pointer", tadActive, key, []byte("broken"), true, true, true},
 		{"schedule body", tadSchedules(owner, id), f.schedule.ID, []byte("{}"), true, true, true},
 		{"plan body", tadPlans(owner, id), versionKey(f.plan.Version), []byte("{}"), true, true, true},
@@ -358,11 +360,60 @@ func TestTADSetupAndClockFaultsAreExplicit(t *testing.T) {
 	require(t, f.local.ReconcileTAD(t.Context(), time.Time{}, config.Config{}))
 	view, err = f.inspect()
 	require(t, err)
-	assertEqual(t, view.Schedule.PlanVersion, uint64(0))
-	assertEqual(t, view.Schedule.Gaps[0], "A released shaping plan is unavailable.")
+	assertEqual(t, view.Source, f.input.Source)
+	assertEqual(t, view.Schedule, &f.schedule)
+	for _, job := range f.schedule.Jobs[:2] {
+		notice, err := f.local.GetInboxEntry(owner, job.Notice)
+		require(t, err)
+		assertEqual(t, notice.Resolution, (*InboxResolution)(nil))
+	}
+	job := f.schedule.Jobs[0]
+	requested, err := f.decide(1, TADDecisionInput{Action: TADRun, Actor: "Fixture", Revision: job.Revision})
+	require(t, err)
+	assertEqual(t, requested.DueAt, job.Due)
+	assertEqual(t, requested.IntentAt, *f.now)
 	parent, err := f.local.CreateExternalReview(owner, NewTask{Title: "Legacy review"}, PRRevision{Identity: "legacy-scm", Revision: "head"})
 	require(t, err)
 	legacy, err := f.local.InspectTAD(owner, parent.ID, "")
 	require(t, err)
 	assertEqual(t, legacy.Source, TADSource{})
+}
+
+func TestTADReleaseSourceDoesNotAuthorizeNewSubjectOrDecision(t *testing.T) {
+	t.Run("new PR generation", func(t *testing.T) {
+		f := newTADFixture(t)
+		owner, id := f.task.ProjectID, f.task.ID
+		task, err := f.local.GetTask(owner, id)
+		require(t, err)
+		head := task.PR
+		head.Revision = strings.Repeat("f", 40)
+		_, err = f.local.UpdatePRRevision(owner, id, task.Revision, head)
+		require(t, err)
+		job := f.schedule.Jobs[0]
+		_, err = f.decide(1, TADDecisionInput{Action: TADRun, Actor: "Fixture", Revision: job.Revision})
+		assertError(t, err, ErrConflict)
+		require(t, f.local.ReconcileTAD(t.Context(), time.Time{}, config.Config{}))
+		historical, err := f.local.InspectTAD(owner, id, f.schedule.ID)
+		require(t, err)
+		assertEqual(t, historical.Source, f.input.Source)
+		assertEqual(t, historical.Schedule.Jobs[0].State, TADSuperseded)
+		assertEqual(t, historical.Schedule.Jobs[0].Due, job.Due)
+	})
+
+	t.Run("new stop decision", func(t *testing.T) {
+		f := newTADFixture(t)
+		owner, id := f.task.ProjectID, f.task.ID
+		task, err := f.local.GetTask(owner, id)
+		require(t, err)
+		_, _ = decide(t, f.local, task, Stop, task.Plan)
+		job := f.schedule.Jobs[0]
+		_, err = f.decide(1, TADDecisionInput{Action: TADRun, Actor: "Fixture", Revision: job.Revision})
+		assertError(t, err, ErrTransition)
+		require(t, f.local.ReconcileTAD(t.Context(), time.Time{}, config.Config{}))
+		historical, err := f.local.InspectTAD(owner, id, f.schedule.ID)
+		require(t, err)
+		assertEqual(t, historical.Source, f.input.Source)
+		assertEqual(t, historical.Schedule.Jobs[0].State, TADSuperseded)
+		assertEqual(t, historical.Schedule.Jobs[0].Due, job.Due)
+	})
 }
