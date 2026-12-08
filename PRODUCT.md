@@ -59,6 +59,8 @@ Confirmed defects create a linked Backlog task and inbox notification. Deduplica
 
 ## Todoist
 
+Normal Todoist authentication uses browser OAuth2 with PKCE, a Shipit client identity, private credential storage and token renewal. Provide explicit login, connection status and disconnection. Honor the actual granted scopes and account identity; expired, revoked or uncertain credentials require honest recovery. Local tracking remains available without authorization. Login does not bind or migrate a project or enable execution. A manually supplied personal token may remain an explicit compatibility option, with no silent fallback from failed OAuth.
+
 Accept new tasks and edits to task content from Todoist. Shipit owns phase/status changes; represent phases as sections and statuses with managed metadata. Detect conflicting direct moves/completions and expose resolution instead of blindly overwriting them. Retain IDs and original comments/reports. Newly managed children are flat Todoist items with an explicit recorded parent link, allowing independent phases. Canonical parent/child and dependency relationships remain in Shipit. Preserve existing native Todoist hierarchies until explicit reconciliation; do not silently detach children or move unrelated descendants.
 
 Use a durable remote-operation journal, reconciliation and supported Sync command UUIDs for retry safety; REST X-Request-Id must not be assumed to deduplicate. Treat remote errors, pagination and uncertain responses explicitly.
