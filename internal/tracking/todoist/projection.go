@@ -140,14 +140,14 @@ func (b PhaseSections) placement(task Task, parent *Task) (ResourceID, error) {
 	if task.Deleted {
 		return "", GapDeleted
 	}
-	if *task.Checked || task.CompletedAt != nil {
+	if task.completed() {
 		return "", GapCompletion
 	}
 	if task.ParentID == "" {
 		return task.SectionID, nil
 	}
 	if parent == nil || !parent.valid() || parent.ID != task.ParentID || parent.ProjectID != b.project ||
-		parent.ID == task.ID || parent.ParentID == task.ID || *parent.Checked || parent.Deleted ||
+		parent.ID == task.ID || parent.ParentID == task.ID || parent.completed() || parent.Deleted ||
 		parent.SectionID == "" || (task.SectionID != "" && task.SectionID != parent.SectionID) {
 		return "", GapHierarchy
 	}

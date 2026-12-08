@@ -38,6 +38,23 @@ type Section struct {
 	Deleted     bool       `json:"is_deleted"`
 }
 
+// UnmarshalJSON requires explicit lifecycle flags before a section can be bound.
+func (s *Section) UnmarshalJSON(data []byte) error {
+	type sectionData Section
+	var decoded sectionData
+	wire := struct {
+		*sectionData
+		Archived *bool `json:"is_archived"`
+		Deleted  *bool `json:"is_deleted"`
+	}{sectionData: &decoded}
+	if json.Unmarshal(data, &wire) != nil || wire.Archived == nil || wire.Deleted == nil {
+		return ErrProtocol
+	}
+	decoded.Archived, decoded.Deleted = *wire.Archived, *wire.Deleted
+	*s = Section(decoded)
+	return nil
+}
+
 func (s Section) identity() ResourceID { return s.ID }
 func (s Section) valid() bool          { return s.ID.valid() && s.ProjectID.valid() && s.Name != "" }
 
@@ -73,12 +90,24 @@ func (t *Task) UnmarshalJSON(data []byte) error {
 		Deleted     *bool          `json:"is_deleted"`
 	}{taskData: &decoded}
 	if json.Unmarshal(data, &wire) != nil || wire.Description == nil || wire.Deleted == nil ||
-		json.Unmarshal(wire.Parent, &decoded.ParentID) != nil ||
-		json.Unmarshal(wire.Section, &decoded.SectionID) != nil {
+		decodePlacementID(wire.Parent, &decoded.ParentID) != nil ||
+		decodePlacementID(wire.Section, &decoded.SectionID) != nil {
 		return ErrProtocol
 	}
 	decoded.Description, decoded.Deleted = *wire.Description, *wire.Deleted
 	*t = Task(decoded)
+	return nil
+}
+
+// The field is required, and only JSON null represents absent placement.
+func decodePlacementID(raw jsontext.Value, target *ResourceID) error {
+	var id *ResourceID
+	if json.Unmarshal(raw, &id) != nil || (id != nil && !id.valid()) {
+		return ErrProtocol
+	}
+	if id != nil {
+		*target = *id
+	}
 	return nil
 }
 
@@ -88,6 +117,9 @@ func (t Task) valid() bool {
 		optionalID(t.ParentID) && t.Content != "" && t.Priority >= 1 && t.Priority <= 4 &&
 		t.Checked != nil && t.Labels != nil
 }
+
+// completed is used only after valid has established the checked field.
+func (t Task) completed() bool { return *t.Checked || t.CompletedAt != nil }
 
 func optionalID(id ResourceID) bool { return id == "" || id.valid() }
 

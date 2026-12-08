@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/contribyard/shipit/internal/tracking"
 )
 
 const fixtureToken = "synthetic-token-never-log"
@@ -59,7 +61,7 @@ func TestProjectSectionAndCommentReads(t *testing.T) {
 	const pid = "Pr+/ %"
 	const cid = "C/%?"
 	const project = `{"id":"Pr+/ %","parent_id":"0000000","name":"Project +","description":" details\n","creator_uid":"000002","created_at":null,"updated_at":"2026-04-01T02:03:04Z"}`
-	const section = `{"id":"section","project_id":"Pr+/ %","name":"Backlog","description":null}`
+	const section = `{"id":"section","project_id":"Pr+/ %","name":"Backlog","description":null,"is_archived":false,"is_deleted":false}`
 	const comment = `{"id":"C/%?","posted_uid":"000032","posted_at":"2026-04-01T02:03:04.1Z","content":" Original +\n! ","file_attachment":{"file_name":"🚀.txt"}}`
 	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {
@@ -248,7 +250,7 @@ func TestTodoistRejectsUnexpectedScopeAndIncompleteHierarchy(t *testing.T) {
 		case "/api/v1/tasks":
 			fmt.Fprint(w, `{"results":[{"id":"task","project_id":"other","parent_id":null,"section_id":null,"is_deleted":false,"checked":false,"content":"task","description":"","priority":1,"labels":[]}],"next_cursor":null}`)
 		case "/api/v1/sections":
-			fmt.Fprint(w, `{"results":[{"id":"section","project_id":"other","name":"QA"}],"next_cursor":null}`)
+			fmt.Fprint(w, `{"results":[{"id":"section","project_id":"other","name":"QA","is_archived":false,"is_deleted":false}],"next_cursor":null}`)
 		default:
 			fmt.Fprint(w, `{"id":"other","name":"Active"}`)
 		}
@@ -391,4 +393,108 @@ func (body *observedRead) Read(p []byte) (int, error) {
 		body.entered = nil
 	}
 	return body.ReadCloser.Read(p)
+}
+
+func TestTaskPlacementRequiresNullOrOpaqueID(t *testing.T) {
+	for _, field := range []string{"parent_id", "section_id"} {
+		for _, tc := range []struct {
+			name  string
+			raw   string
+			want  ResourceID
+			valid bool
+		}{
+			{name: "omitted"},
+			{name: "null", raw: "null", valid: true},
+			{name: "opaque", raw: `"opaque+/ %"`, want: "opaque+/ %", valid: true},
+			{name: "empty", raw: `""`},
+			{name: "number", raw: "123"},
+			{name: "placeholder", raw: `"tmp-unconfirmed"`},
+		} {
+			t.Run(field+"/"+tc.name, func(t *testing.T) {
+				parent, section := "null", "null"
+				if field == "parent_id" {
+					parent = tc.raw
+				} else {
+					section = tc.raw
+				}
+				body := `{"id":"task","project_id":"project","content":"task","description":"","labels":[],"priority":1,"checked":false,"is_deleted":false`
+				if parent != "" {
+					body += `,"parent_id":` + parent
+				}
+				if section != "" {
+					body += `,"section_id":` + section
+				}
+				c := fixture(t, func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, body+"}")
+				})
+				got, err := c.GetTask(context.Background(), "task")
+				if !tc.valid {
+					if !errors.Is(err, ErrProtocol) || got.ID != "" {
+						t.Fatalf("malformed placement produced task %+v, %v", got, err)
+					}
+					return
+				}
+				var wantParent, wantSection ResourceID
+				if field == "parent_id" {
+					wantParent = tc.want
+				} else {
+					wantSection = tc.want
+				}
+				if err != nil || got.ParentID != wantParent || got.SectionID != wantSection {
+					t.Fatalf("placement not preserved: %+v, %v", got, err)
+				}
+			})
+		}
+	}
+}
+
+func TestSectionLifecycleMustBeExplicit(t *testing.T) {
+	ctx := context.Background()
+	binding := map[tracking.Phase]ResourceID{tracking.PhaseBuild: "s"}
+	for _, tc := range []struct {
+		name                     string
+		flags                    string
+		archived, deleted, valid bool
+	}{
+		{name: "missing archived", flags: `,"is_deleted":false`},
+		{name: "missing deleted", flags: `,"is_archived":false`},
+		{name: "null archived", flags: `,"is_archived":null,"is_deleted":false`},
+		{name: "null deleted", flags: `,"is_archived":false,"is_deleted":null`},
+		{name: "string archived", flags: `,"is_archived":"false","is_deleted":false`},
+		{name: "number deleted", flags: `,"is_archived":false,"is_deleted":0`},
+		{name: "active", flags: `,"is_archived":false,"is_deleted":false`, valid: true},
+		{name: "archived", flags: `,"is_archived":true,"is_deleted":false`, archived: true, valid: true},
+		{name: "deleted", flags: `,"is_archived":false,"is_deleted":true`, deleted: true, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"id":"s","project_id":"project","name":"Build"` + tc.flags + "}"
+			c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/sections" {
+					fmt.Fprintf(w, `{"results":[%s],"next_cursor":null}`, body)
+					return
+				}
+				fmt.Fprint(w, body)
+			})
+			got, getErr := c.GetSection(ctx, "s")
+			list, listErr := c.ListSections(ctx, "project")
+			if !tc.valid {
+				if !errors.Is(getErr, ErrProtocol) || !errors.Is(listErr, ErrProtocol) || got.ID != "" || len(list) != 0 {
+					t.Fatalf("invalid lifecycle evidence: get=%+v, %v; list=%+v, %v", got, getErr, list, listErr)
+				}
+				return
+			}
+			if getErr != nil || listErr != nil || len(list) != 1 || list[0] != got ||
+				got.Archived != tc.archived || got.Deleted != tc.deleted {
+				t.Fatalf("lifecycle flags not preserved: get=%+v, %v; list=%+v, %v", got, getErr, list, listErr)
+			}
+			b, err := BindSections("project", binding, list)
+			if tc.archived || tc.deleted {
+				if !errors.Is(err, GapBinding) {
+					t.Fatalf("inactive section was bindable: %+v, %v", b, err)
+				}
+			} else if err != nil {
+				t.Fatalf("active section could not bind: %v", err)
+			}
+		})
+	}
 }

@@ -150,6 +150,11 @@ func decodeReceipts(data []byte, results []CommandResult, temporary map[TempID]r
 	if json.Unmarshal(data, &envelope) != nil {
 		return results, ErrProtocol
 	}
+	type createdIdentity struct {
+		kind resourceKind
+		id   ResourceID
+	}
+	bindings := make(map[createdIdentity]*CommandResult, len(temporary))
 	var problem error
 	for i := range results {
 		result := &results[i]
@@ -165,6 +170,14 @@ func decodeReceipts(data []byte, results []CommandResult, temporary map[TempID]r
 					problem = ErrProtocol
 					continue
 				}
+				identity := createdIdentity{kind: temporary[result.TempID], id: id}
+				if previous := bindings[identity]; previous != nil {
+					// Independent creates cannot both establish this binding.
+					previous.Outcome, previous.ResourceID = Uncertain, ""
+					problem = ErrProtocol
+					continue
+				}
+				bindings[identity] = result
 				result.ResourceID = id
 			}
 			result.Outcome = Succeeded

@@ -103,9 +103,19 @@ func TestProjectionPreservesLabelsAndParent(t *testing.T) {
 	if err != nil || updated.SectionID != "" || !slices.Equal(updated.Labels, []string{"User + label", "shipit-status-v1-blocked"}) {
 		t.Fatalf("expected a status-only patch preserving hierarchy: %+v, %v", updated, err)
 	}
+	if patch, err := bound.Project(task, &parent, got); err != nil || patch.SectionID != "" || patch.Labels != nil {
+		t.Fatalf("matching child status must be a no-op: %+v, %v", patch, err)
+	}
 	updated, err = bound.Project(task, &parent, Position{Phase: tracking.PhaseBuild, Status: tracking.StatusQueued})
 	if err == nil || updated.SectionID != "" || updated.Labels != nil {
 		t.Fatalf("phase move of child must be explicit unsupported: %+v, %v", updated, err)
+	}
+	parent.CompletedAt = ptr("2026-10-01T00:00:00Z")
+	if seen, err := bound.Observe(task, &parent); !errors.Is(err, GapHierarchy) || seen != (Position{}) {
+		t.Fatalf("completed parent supplied placement: %+v, %v", seen, err)
+	}
+	if patch, err := bound.Project(task, &parent, Position{Phase: tracking.PhaseBacklog, Status: tracking.StatusBlocked}); !errors.Is(err, GapHierarchy) || patch.SectionID != "" || patch.Labels != nil {
+		t.Fatalf("completed parent allowed an active child patch: %+v, %v", patch, err)
 	}
 }
 
@@ -366,6 +376,57 @@ func TestSyncDetectsMissingOrContradictoryReceipts(t *testing.T) {
 			}
 			if scenario.first == Rejected && (rec[0].RetryAfter != 6*time.Second || rec[0].HTTPStatus != 429) {
 				t.Fatalf("bad rate rejection: %+v", rec[0])
+			}
+		})
+	}
+}
+
+func TestSyncCreateBindingsDistinguishResourceKindsAndPreserveOtherReceipts(t *testing.T) {
+	const temp4 = "20000000-0000-4000-8000-000000000004"
+	first, err := AddProject(op1, temp1, ProjectFields{Name: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	section, err := AddSection(op2, temp2, Existing("existing-project"), "section")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := AddProject(op3, temp3, ProjectFields{Name: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := AddProject(op4, temp4, ProjectFields{Name: "third"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		secondID ResourceID
+		wantErr  error
+		want     []CommandResult
+	}{
+		{"distinct by kind", "project-2", nil, []CommandResult{
+			{UUID: op1, TempID: temp1, Outcome: Succeeded, ResourceID: "shared"},
+			{UUID: op2, TempID: temp2, Outcome: Succeeded, ResourceID: "shared"},
+			{UUID: op3, TempID: temp3, Outcome: Succeeded, ResourceID: "project-2"},
+			{UUID: op4, TempID: temp4, Outcome: Succeeded, ResourceID: "project-3"},
+		}},
+		{"aliased projects", "shared", ErrProtocol, []CommandResult{
+			{UUID: op1, TempID: temp1, Outcome: Uncertain},
+			{UUID: op2, TempID: temp2, Outcome: Succeeded, ResourceID: "shared"},
+			{UUID: op3, TempID: temp3, Outcome: Uncertain},
+			{UUID: op4, TempID: temp4, Outcome: Succeeded, ResourceID: "project-3"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fixture(t, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"sync_status":{%q:"ok",%q:"ok",%q:"ok",%q:"ok"},
+					"temp_id_mapping":{%q:"shared",%q:"shared",%q:%q,%q:"project-3"}}`,
+					op1, op2, op3, op4, temp1, temp2, temp3, tc.secondID, temp4)
+			})
+			got, err := c.Execute(context.Background(), first, section, second, third)
+			if !errors.Is(err, tc.wantErr) || !slices.Equal(got, tc.want) {
+				t.Fatalf("receipts %+v, %v; want %+v, %v", got, err, tc.want, tc.wantErr)
 			}
 		})
 	}

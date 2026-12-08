@@ -26,7 +26,7 @@ func TestTodoistAdapterSmoke(t *testing.T) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/api/v1/sections":
-			fmt.Fprint(w, `{"results":[{"id":"opaque-build","project_id":"opaque-project","name":"Build"}],"next_cursor":null}`)
+			fmt.Fprint(w, `{"results":[{"id":"opaque-build","project_id":"opaque-project","name":"Build","is_archived":false,"is_deleted":false}],"next_cursor":null}`)
 		case "/api/v1/tasks":
 			wire, err := json.Marshal(labels)
 			if err != nil {
