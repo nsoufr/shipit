@@ -248,7 +248,7 @@ func requireRunResourceRemoval(db recordGetter, run Run, claim Reservation) erro
 	}
 
 	if run.qaStage() {
-		row, err := readQAStage(db, run.ProjectID, run.ID, run.QACorrectness)
+		row, err := readRunQAStage(db, run)
 		if err != nil || row.Outcome != QABaselineSucceeded && row.Outcome != QACorrectnessPass {
 			return errors.Join(ErrConflict, err)
 		}

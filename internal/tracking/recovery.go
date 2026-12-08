@@ -285,5 +285,5 @@ func validateRecoveryReceipt(db recordGetter, receipt RecoveryReceipt, claim Res
 }
 
 func preserveManagedRecovery(run Run) bool {
-	return run.QACorrectness || (run.Build || run.QABaseline) && run.State == RunLaunchIntended
+	return run.qaRunningStage() || (run.Build || run.QABaseline) && run.State == RunLaunchIntended
 }

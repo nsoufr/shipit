@@ -13,19 +13,19 @@ import (
 // project or an intact snapshot with no eligible task returns zero, false, nil. The
 // selected evidence and reservation membership must still match at publication.
 func (r *Reservations) SelectAndReserve(owner project.ID, proofs DependencyProofReader) (Reservation, bool, error) {
-	return r.selectAndReserve(owner, proofs, nil, nil, false, false)
+	return r.selectAndReserve(owner, proofs, nil, nil, false, false, nil)
 }
 
 // SelectInvestigation reserves only Backlog and Shaping work. prepare checks
 // project prerequisites outside the bbolt snapshot. The original selection
 // and capacity conditions are still required when the claim is published.
 func (r *Reservations) SelectInvestigation(owner project.ID, prepare func(Task) error) (Reservation, bool, error) {
-	return r.selectAndReserve(owner, nil, investigationPhase, prepare, false, false)
+	return r.selectAndReserve(owner, nil, investigationPhase, prepare, false, false, nil)
 }
 
 // SelectBuild uses the same admission snapshot and limits as investigation.
 func (r *Reservations) SelectBuild(owner project.ID, proofs DependencyProofReader, prepare func(Task) error) (Reservation, bool, error) {
-	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseBuild }, prepare, false, false)
+	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseBuild }, prepare, false, false, nil)
 }
 
 // ErrQATaskPrerequisite identifies a verified task-specific gap recorded
@@ -33,15 +33,21 @@ func (r *Reservations) SelectBuild(owner project.ID, proofs DependencyProofReade
 var ErrQATaskPrerequisite = errors.New("QA task prerequisite unavailable")
 
 func (r *Reservations) SelectQABaseline(owner project.ID, proofs DependencyProofReader, prepare func(Task) error) (Reservation, bool, error) {
-	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseQA }, prepare, true, false)
+	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseQA }, prepare, true, false, nil)
 }
 
 // SelectQA admits a baseline or its independent correctness review, in task priority order.
 func (r *Reservations) SelectQA(owner project.ID, proofs DependencyProofReader, prepare func(Task) error) (Reservation, bool, error) {
-	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseQA }, prepare, true, true)
+	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseQA }, prepare, true, true, nil)
 }
 
-func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProofReader, accepts func(Phase) bool, prepare func(Task) error, qa, correctness bool) (Reservation, bool, error) {
+// SelectQAProcedures selects runnable baseline, correctness and specialized work
+// together, preserving priority and fencing the specific selected procedure.
+func (r *Reservations) SelectQAProcedures(owner project.ID, proofs DependencyProofReader, prepare func(Task, QASpecializedKind) error) (Reservation, bool, error) {
+	return r.selectAndReserve(owner, proofs, func(phase Phase) bool { return phase == PhaseQA }, nil, true, true, prepare)
+}
+
+func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProofReader, accepts func(Phase) bool, prepare func(Task) error, qa, correctness bool, specialized func(Task, QASpecializedKind) error) (Reservation, bool, error) {
 	limits, err := r.limits(owner)
 	if err != nil {
 		return Reservation{}, false, err
@@ -55,31 +61,35 @@ func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProof
 			if err != nil || control.State != ExecutionEnabled {
 				return err
 			}
-			winner, err := eligibility.selectTask(view, control, conditions, accepts, qa, correctness, skipped)
+			winner, err := eligibility.selectTask(view, control, conditions, accepts, qa, correctness, specialized != nil, skipped)
 			if err != nil || !winner.Eligible() {
 				return err
 			}
 			admission, err = readReservationAdmission(view, control, winner.Task, winner.conditions, limits)
+			admission.specialized = winner.qaSpecialized
 			return err
 		})
 		if err != nil || admission.task.ID == "" {
 			return Reservation{}, false, err
 		}
-		if prepare != nil {
-			if err := prepare(admission.task); err != nil {
-				if qa && errors.Is(err, ErrQATaskPrerequisite) {
-					skipped[admission.task.ID] = true
-					continue
-				}
-				return Reservation{}, false, err
+		if specialized != nil {
+			err = specialized(admission.task, admission.specialized)
+		} else if prepare != nil {
+			err = prepare(admission.task)
+		}
+		if err != nil {
+			if qa && errors.Is(err, ErrQATaskPrerequisite) {
+				skipped[admission.task.ID] = true
+				continue
 			}
+			return Reservation{}, false, err
 		}
 		claim, err := r.publishAdmission(admission)
 		return claim, err == nil, err
 	}
 }
 
-func (e *ExecutionEligibility) selectTask(view store.RecordView, control ExecutionControl, conditions []store.Condition, accepts func(Phase) bool, qa, correctness bool, skipped map[TaskID]bool) (EligibilitySnapshot, error) {
+func (e *ExecutionEligibility) selectTask(view store.RecordView, control ExecutionControl, conditions []store.Condition, accepts func(Phase) bool, qa, correctness, specialized bool, skipped map[TaskID]bool) (EligibilitySnapshot, error) {
 	owner := control.ProjectID
 	graph, rawGraph, err := readTaskGraph(view, owner)
 	if err != nil {
@@ -126,7 +136,16 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 							return EligibilitySnapshot{}, err
 						}
 						if !ready {
-							continue
+							if !specialized {
+								continue
+							}
+							candidate.qaSpecialized, err = specializedQAReady(&observed, task, row)
+							if err != nil {
+								return EligibilitySnapshot{}, err
+							}
+							if candidate.qaSpecialized == "" {
+								continue
+							}
 						}
 					} else {
 						if row.blocks(task) {
@@ -137,6 +156,13 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 							return EligibilitySnapshot{}, err
 						}
 						if review.RunID != "" && review.Outcome == "" {
+							continue
+						}
+						pending, err := pendingSpecializedQA(&observed, owner, task.ID)
+						if err != nil {
+							return EligibilitySnapshot{}, err
+						}
+						if pending {
 							continue
 						}
 					}

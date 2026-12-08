@@ -285,7 +285,7 @@ func (graph *workflowHistory) reachesFromOriginWithoutDecisions(task Task, claim
 	needsEdit := task.needsWorkflowEdit()
 	if reservedRevision := claim.TaskRevision; reservedRevision != 0 {
 		start := task.origin().task(task.PR)
-		return workflowReachesThroughReservation(start, task.PR, reservedRevision-1, task.Revision-reservedRevision, needsEdit, claim.QACorrectness, func(reached Task) bool {
+		return workflowReachesThroughReservation(start, task.PR, reservedRevision-1, task.Revision-reservedRevision, needsEdit, claim.qaRunningStage(), func(reached Task) bool {
 			return stateOf(reached) == target
 		})
 	}

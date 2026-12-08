@@ -527,7 +527,12 @@ func (w qaBaselineWorker) reconcileBaseline(ctx context.Context, row tracking.QA
 	}
 	result := tracking.QABaselineResult{Outcome: tracking.QABaselineIncomplete,
 		Message: "Shipit stopped before recording the final QA stage result. Review the recorded evidence before retrying."}
-	if run.State == tracking.RunLaunchIntended {
+	if run.State == tracking.RunLaunchIntended && run.QASpecialized != "" {
+		result, err = w.reconcileSpecialized(ctx, run, row)
+		if err != nil {
+			return err
+		}
+	} else if run.State == tracking.RunLaunchIntended {
 		content, err := w.runner.artifacts.OpenQABaselineEvidence(ctx, run)
 		switch {
 		case err == nil:

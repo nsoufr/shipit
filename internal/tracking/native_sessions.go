@@ -175,6 +175,10 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	if err != nil || review.RunID != "" && review.Outcome == "" {
 		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
 	}
+	pending, err := pendingSpecializedQA(records, owner, task)
+	if err != nil || pending {
+		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
+	}
 	selected := nativeSelection{last: last}
 	if run != "" {
 		selected.target, selected.bundle, err = selectableNativeTarget(records, owner, task, run)
@@ -307,7 +311,7 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID, requ
 		}
 	}
 	if requirePublication && run.qaStage() {
-		baseline, err := readQAStage(db, owner, id, run.QACorrectness)
+		baseline, err := readRunQAStage(db, run)
 		if err != nil || baseline.Outcome == "" {
 			return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
 		}

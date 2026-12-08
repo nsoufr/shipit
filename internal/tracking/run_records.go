@@ -125,7 +125,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	claim, current := binding.claim, binding.task
-	if run.QACorrectness != claim.QACorrectness || run.TaskID != claim.TaskID || run.TaskRevision != claim.TaskRevision || run.CreatedAt.Before(claim.ReservedAt) ||
+	if run.QACorrectness != claim.QACorrectness || run.QASpecialized != claim.QASpecialized || run.TaskID != claim.TaskID || run.TaskRevision != claim.TaskRevision || run.CreatedAt.Before(claim.ReservedAt) ||
 		run.DecisionVersion > current.DecisionVersion || run.PR.Identity != "" && run.PR.Identity != current.PR.Identity {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
@@ -145,7 +145,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		Title:                  current.Split.Title, // The historical title is unknown.
 		CreatedAt:              current.CreatedAt, UpdatedAt: claim.ReservedAt,
 	}
-	if run.QACorrectness {
+	if run.qaRunningStage() {
 		subject.Status = StatusRunning
 	}
 	if current.Revision == run.TaskRevision {
@@ -214,7 +214,19 @@ func validateRunPurpose(db recordGetter, run Run) error {
 		!run.QACorrectness && !errors.Is(err, ErrNotFound) {
 		return store.ErrCorrupt
 	}
-	if run.QACorrectness {
+	if run.QASpecialized != "" {
+		if !run.QASpecialized.valid() || run.QABaseline || run.QACorrectness || run.Build || run.Investigation || run.Phase != PhaseQA {
+			return store.ErrCorrupt
+		}
+		review, err = readRunQAStage(db, run)
+		if err != nil || review.TaskID != run.TaskID || review.Subject.revision() != run.PR ||
+			review.Plan != run.Plan || review.DecisionVersion != run.DecisionVersion ||
+			run.HarnessAdapter != "" && run.HarnessAdapter != review.adapter() ||
+			checkSpecializedDependencies(db, review, false) != nil {
+			return store.ErrCorrupt
+		}
+	}
+	if run.qaRunningStage() {
 		baseline, err := readQABaseline(db, run.ProjectID, review.BaselineRun)
 		if err != nil || !review.usesBaseline(baseline) {
 			return store.ErrCorrupt

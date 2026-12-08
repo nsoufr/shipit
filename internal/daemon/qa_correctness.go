@@ -107,16 +107,25 @@ type correctnessReport struct {
 
 func parseCorrectnessReport(text string, spec tracking.QABaselineSpec) (correctnessReport, error) {
 	var report correctnessReport
-	if len(text) > maxQAReport || json.Unmarshal([]byte(text), &report, json.RejectUnknownMembers(true)) != nil ||
-		report.Head != spec.Subject.Head.SHA || report.Base != spec.Subject.Base.SHA || report.BaselineRun != spec.BaselineRun ||
+	if len(text) > maxQAReport || json.Unmarshal([]byte(text), &report, json.RejectUnknownMembers(true)) != nil {
+		return correctnessReport{}, errQAEvidence
+	}
+	if err := validateCorrectnessReport(report, spec); err != nil {
+		return correctnessReport{}, err
+	}
+	return report, nil
+}
+
+func validateCorrectnessReport(report correctnessReport, spec tracking.QABaselineSpec) error {
+	if report.Head != spec.Subject.Head.SHA || report.Base != spec.Subject.Base.SHA || report.BaselineRun != spec.BaselineRun ||
 		len(report.Inspected) == 0 || len(report.Inspected) > 16 || report.Checks == nil || len(report.Checks) > 16 ||
 		report.Findings == nil || len(report.Findings) > 16 || report.Suspicions == nil || len(report.Suspicions) > 16 ||
 		report.Gaps == nil || len(report.Gaps) > 16 {
-		return correctnessReport{}, errQAEvidence
+		return errQAEvidence
 	}
 	for _, inspected := range report.Inspected {
 		if !inspected.valid() {
-			return correctnessReport{}, errQAEvidence
+			return errQAEvidence
 		}
 	}
 	seen := make(map[string]bool)
@@ -124,7 +133,7 @@ func parseCorrectnessReport(text string, spec tracking.QABaselineSpec) (correctn
 		if !briefBuildText(check.Command, 1024) || !briefBuildText(check.ToolID, 256) || seen[check.ToolID] ||
 			check.ExpectedExit == nil || *check.ExpectedExit < 0 || *check.ExpectedExit > 255 ||
 			check.OutputExcerpt != "" && !briefBuildText(check.OutputExcerpt, 1024) || !briefBuildText(check.Observation, 1024) {
-			return correctnessReport{}, errQAEvidence
+			return errQAEvidence
 		}
 		seen[check.ToolID] = true
 	}
@@ -132,17 +141,17 @@ func parseCorrectnessReport(text string, spec tracking.QABaselineSpec) (correctn
 		if !finding.Location.valid() || !briefBuildText(finding.Trigger, 1024) || !briefBuildText(finding.Expected, 1024) ||
 			!briefBuildText(finding.Observed, 1024) || !briefBuildText(finding.Impact, 1024) || !briefBuildText(finding.Evidence, 1024) ||
 			!(finding.Basis == "source" && finding.ToolID == "" || finding.Basis == "dynamic" && seen[finding.ToolID]) {
-			return correctnessReport{}, errQAEvidence
+			return errQAEvidence
 		}
 	}
 	for _, group := range [][]string{report.Suspicions, report.Gaps} {
 		for _, text := range group {
 			if !briefBuildText(text, 1024) {
-				return correctnessReport{}, errQAEvidence
+				return errQAEvidence
 			}
 		}
 	}
-	return report, nil
+	return nil
 }
 
 type correctnessCheckEvidence struct {
@@ -180,18 +189,24 @@ func (w qaBaselineWorker) reviewCorrectness(ctx context.Context, run tracking.Ru
 		return
 	}
 	evidence.Report = &report
+	evidence.verifyReport(ctx, workspace, git, spec, stream, run.HarnessAdapter)
+}
+
+func (evidence *correctnessEvidence) verifyReport(ctx context.Context, workspace string, git buildGit, spec tracking.QABaselineSpec,
+	stream, adapter string) map[string]bool {
+	report := evidence.Report
 	for _, inspected := range report.Inspected {
 		if !inspected.exists(ctx, git, spec.Subject) {
 			evidence.Gaps = append(evidence.Gaps, "An inspected source citation could not be verified at the assigned revision.")
 		}
 	}
-	receipts, observed := qaToolReceipts([]byte(stream), run.HarnessAdapter)
+	receipts, observed := qaToolReceipts([]byte(stream), adapter)
 	matched := make(map[string]bool)
 	for _, check := range report.Checks {
 		normalized := correctnessCheckEvidence{ToolID: check.ToolID}
 		receipt := receipts[check.ToolID]
 		exit, size, valid := qaReceiptExit(receipt.Output)
-		if !valid || !validQAReceiptCommand(receipt.Command, observed[check.ToolID], run.HarnessAdapter, check.Command, workspace, report.Head) {
+		if !valid || !validQAReceiptCommand(receipt.Command, observed[check.ToolID], adapter, check.Command, workspace, report.Head) {
 			evidence.Gaps = append(evidence.Gaps, "A claimed correctness command lacks a matching complete primary execution receipt.")
 		} else {
 			normalized.ExitCode, normalized.OutputBytes = &exit, size
@@ -215,6 +230,7 @@ func (w qaBaselineWorker) reviewCorrectness(ctx context.Context, run tracking.Ru
 			evidence.SupportedFindingIndices = append(evidence.SupportedFindingIndices, index)
 		}
 	}
+	return matched
 }
 
 func (e correctnessEvidence) observedOutcome() tracking.QABaselineOutcome {

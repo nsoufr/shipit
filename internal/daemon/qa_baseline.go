@@ -22,9 +22,10 @@ type qaBaselineWorker struct {
 }
 
 type qaBaselineOffer struct {
-	spec       tracking.QABaselineSpec
-	invocation harness.Invocation
-	connection buildConnection
+	spec        tracking.QABaselineSpec
+	invocation  harness.Invocation
+	connection  buildConnection
+	specialized qaSpecializedInputs
 }
 
 func (w qaBaselineWorker) loop(ctx context.Context) {
@@ -75,14 +76,16 @@ func (w qaBaselineWorker) schedule(ctx context.Context, attempts *sync.WaitGroup
 			}
 			reservations := local.Reservations(settings)
 			var offer qaBaselineOffer
-			claim, ok, err := reservations.SelectQA(owner.ID, w.proofs, func(task tracking.Task) error {
+			claim, ok, err := reservations.SelectQAProcedures(owner.ID, w.proofs, func(task tracking.Task, kind tracking.QASpecializedKind) error {
 				var unmet buildPrerequisite
 				var err error
 				role := "qa"
-				if task.Status == tracking.StatusRunning {
+				if kind != "" {
+					role = "qa_" + string(kind)
+				} else if task.Status == tracking.StatusRunning {
 					role = "qa_correctness"
 				}
-				offer, err = w.prepare(ctx, settings, selection.Roles[role], task)
+				offer, err = w.prepareProcedure(ctx, settings, selection.Roles[role], task, kind)
 				if errors.As(err, &unmet) {
 					if noticeErr := local.NoticeQABaselinePrerequisite(task.ProjectID, task.ID, unmet.reason, unmet.message, unmet.action); noticeErr != nil {
 						return noticeErr
@@ -128,7 +131,15 @@ func observeQASubject(ctx context.Context, upstream *github.Publisher, pull scm.
 }
 
 func (w qaBaselineWorker) prepare(ctx context.Context, settings config.Config, route config.Route, task tracking.Task) (qaBaselineOffer, error) {
-	correctness := task.Status == tracking.StatusRunning
+	return w.prepareProcedure(ctx, settings, route, task, "")
+}
+
+func (w qaBaselineWorker) prepareProcedure(ctx context.Context, settings config.Config, route config.Route, task tracking.Task, kind tracking.QASpecializedKind) (qaBaselineOffer, error) {
+	correctness := task.Status == tracking.StatusRunning && kind == ""
+	if kind != "" && route.Harness == "" {
+		return qaBaselineOffer{}, specializedPrerequisite(kind, "route", "The required QA procedure has no configured harness.",
+			"Set its explicit role in the project's overrides or global Shipit configuration.")
+	}
 	if correctness && route.Harness == "" {
 		return qaBaselineOffer{}, errors.Join(tracking.ErrQATaskPrerequisite,
 			buildPrerequisite{"correctness_route", "Independent QA requires a configured harness.",
@@ -176,7 +187,14 @@ func (w qaBaselineWorker) prepare(ctx context.Context, settings config.Config, r
 	spec := tracking.QABaselineSpec{Route: route, Repository: repository, Subject: subject,
 		Plan: task.Plan, Split: task.Split, DecisionVersion: task.DecisionVersion}
 	var prompt string
-	if correctness {
+	var specialized qaSpecializedInputs
+	if kind != "" {
+		spec, specialized, err = w.specializedInputs(ctx, task, spec, kind, connection.token)
+		if err != nil {
+			return qaBaselineOffer{}, err
+		}
+		prompt = specialized.prompt(kind)
+	} else if correctness {
 		baseline, err := local.LatestQABaseline(task.ProjectID, task.ID)
 		if err != nil || baseline.Subject != spec.Subject || baseline.Repository != spec.Repository {
 			return qaBaselineOffer{}, errors.Join(tracking.ErrQATaskPrerequisite,
@@ -199,6 +217,10 @@ func (w qaBaselineWorker) prepare(ctx context.Context, settings config.Config, r
 	}
 	invocation, err := w.buildInvocation(ctx, route, prompt, connection.token)
 	if err != nil {
+		if kind != "" {
+			return qaBaselineOffer{}, specializedPrerequisite(kind, "provider", "The configured specialized QA harness or exact model route is unavailable.",
+				"Check the configured route and the native CLI executable and permissions available to the daemon.")
+		}
 		if correctness {
 			return qaBaselineOffer{}, errors.Join(tracking.ErrQATaskPrerequisite,
 				buildPrerequisite{"correctness_provider", "The configured independent QA harness or exact model route is unavailable.",
@@ -219,7 +241,14 @@ func (w qaBaselineWorker) prepare(ctx context.Context, settings config.Config, r
 			}
 		}
 	}
-	return qaBaselineOffer{spec, invocation, connection}, nil
+	if kind != "" {
+		for _, reason := range []string{"route", "provider", "subject", "evidence", "requirements"} {
+			if err := local.ConfirmQABaselinePrerequisite(task.ProjectID, task.ID, "qa_"+string(kind)+"_"+reason); err != nil {
+				return qaBaselineOffer{}, err
+			}
+		}
+	}
+	return qaBaselineOffer{spec: spec, invocation: invocation, connection: connection, specialized: specialized}, nil
 }
 
 func (w qaBaselineWorker) start(ctx context.Context, attempts *sync.WaitGroup, reservations *tracking.Reservations,
@@ -261,13 +290,26 @@ func (w qaBaselineWorker) execute(ctx context.Context, run tracking.Run, offer q
 	if err != nil || confirmed != spec.Subject {
 		return w.prelaunch(ctx, run, false, "The upstream PR changed or became unverifiable before QA launch.")
 	}
-	if run.QACorrectness {
+	var change qaChangeBasis
+	if run.QASpecialized != "" {
+		input, err := w.reverifySpecializedInputs(prepCtx, run, offer)
+		if err != nil {
+			return w.prelaunch(ctx, run, false, "The pinned reports or requirements could not be reverified before specialized QA launch.")
+		}
+		if run.QASpecialized == tracking.QAApplicability {
+			change = git.qaChangeBasis(prepCtx, spec.Subject)
+			input.Change = &change
+		}
+		offer.specialized = input
+		offer.invocation.Stdin = input.prompt(run.QASpecialized)
+	} else if run.QACorrectness {
 		if _, err := qaCorrectnessBaseline(prepCtx, w.runner.artifacts, run.ProjectID, run.TaskID, spec); err != nil {
 			return w.prelaunch(ctx, run, false, "The pinned baseline evidence could not be verified before independent QA launch.")
 		}
 	}
+	prompt := offer.invocation.Stdin
 	offer.invocation.Stdin += "Canonical native check wrapper for this workspace:\n" + qaWrappedCommand("make check", bundle.Worktree, spec.Subject.Head.SHA) + "\n"
-	if !offer.invocation.Valid() || strings.Contains(offer.invocation.Stdin, offer.connection.token) {
+	if prompt == "" || !offer.invocation.Valid() || strings.Contains(offer.invocation.Stdin, offer.connection.token) {
 		return w.prelaunch(ctx, run, false, "The assigned QA workspace could not be included in the bounded native input.")
 	}
 	execution, err := w.runner.Execute(ctx, run.ProjectID, run.ID, run.Revision, offer.invocation, w.proofs)
@@ -293,7 +335,9 @@ func (w qaBaselineWorker) execute(ctx context.Context, run tracking.Run, offer q
 	if !execution.CapacityReleased || execution.Completion.Outcome != tracking.HarnessSucceeded {
 		return local.FinishQABaseline(run.ProjectID, run.ID, result)
 	}
-	if run.QACorrectness {
+	if run.QASpecialized != "" {
+		result, err = w.collectSpecialized(ctx, run, offer, bundle, execution, git, change)
+	} else if run.QACorrectness {
 		result, err = w.collectCorrectness(ctx, run, spec, bundle, execution, git, offer.connection)
 	} else {
 		result, err = w.collect(ctx, run, spec, bundle, execution, git, offer.connection)
@@ -324,6 +368,13 @@ func (w qaBaselineWorker) reconcile(ctx context.Context) error {
 	local := w.runner.resources.local
 	for _, list := range []func(tracking.PageRequest) (tracking.Page[tracking.QABaseline], error){local.ListQABaselines, local.ListQACorrectness} {
 		if err := w.reconcileQAStage(ctx, list); err != nil {
+			return err
+		}
+	}
+	for _, kind := range []tracking.QASpecializedKind{tracking.QAApplicability, tracking.QAUIPlan, tracking.QAUIExecute, tracking.QAAPI, tracking.QABackground} {
+		if err := w.reconcileQAStage(ctx, func(page tracking.PageRequest) (tracking.Page[tracking.QABaseline], error) {
+			return local.ListQASpecialized(kind, page)
+		}); err != nil {
 			return err
 		}
 	}

@@ -177,7 +177,7 @@ expected=$(printf '%s\n' 'build' \
     'checks --no-print-directory smoke-scm-observation' \
     'checks --no-print-directory smoke-scm-publication' \
     'compile smoke-released-build <>' 'run smoke-released-build <^TestReleasedBuildCLISmoke$> <1>' \
-    'checks --no-print-directory smoke-qa-baseline' 'checks --no-print-directory smoke-qa-correctness')
+    'checks --no-print-directory smoke-qa-baseline' 'checks --no-print-directory smoke-qa-correctness' 'checks --no-print-directory smoke-qa-specialized')
 check 'recursive smoke ignores focused inputs' 0 "$expected" \
     make smoke "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
 

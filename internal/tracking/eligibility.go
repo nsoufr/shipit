@@ -34,6 +34,7 @@ type EligibilitySnapshot struct {
 	// PrerequisiteID is the first prerequisite whose delivery is unknown.
 	PrerequisiteID TaskID
 	conditions     []store.Condition
+	qaSpecialized  QASpecializedKind
 }
 
 func (s EligibilitySnapshot) Eligible() bool { return s.Reason == EligibilityReady }
