@@ -24,7 +24,13 @@ func dailyLocation(zone string) (*time.Location, error) {
 }
 
 func reportZoneName(zone string) bool {
-	return zone != "" && zone != "Local" && len(zone) <= 128 &&
+	// System defaults and alternate zoneinfo trees cannot identify a civil calendar.
+	switch zone {
+	case "Local", "localtime", "posixrules", "posix", "right":
+		return false
+	}
+	return zone != "" && len(zone) <= 128 &&
+		!strings.HasPrefix(zone, "posix/") && !strings.HasPrefix(zone, "right/") &&
 		!strings.ContainsFunc(zone, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
 				r >= '0' && r <= '9' || strings.ContainsRune("/_+-", r))
