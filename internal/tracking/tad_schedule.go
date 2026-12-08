@@ -162,7 +162,7 @@ func (b *tadBatch) resolveNotice(view store.RecordView, s TADSchedule, job TADJo
 func (b *tadBatch) supersede(view store.RecordView, schedule TADSchedule, now time.Time) error {
 	changed := false
 	for i, job := range schedule.Jobs {
-		if job.State == TADSkipped || job.State == TADSuperseded {
+		if job.State == TADSkipped || job.State == TADSuperseded || job.State == TADAttempted {
 			continue
 		}
 		if job.Revision == math.MaxUint64 {

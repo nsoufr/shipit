@@ -136,6 +136,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			}
 			return fmt.Errorf("reconcile daemon Build: %w", err)
 		}
+		tad.builder = buildWorker
 		baselineWorker = qaBaselineWorker{builder: buildWorker}
 		if err := baselineWorker.reconcile(ctx); err != nil && ctx.Err() == nil {
 			return fmt.Errorf("reconcile daemon QA baseline: %w", err)
@@ -150,6 +151,9 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	}
 	if err := resources.local.RecoverDelivery(ctx); err != nil && ctx.Err() == nil {
 		return fmt.Errorf("reconcile deployment observation: %w", err)
+	}
+	if err := tad.recover(ctx); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("reconcile TAD execution: %w", err)
 	}
 	if err := tad.sweep(ctx); err != nil && ctx.Err() == nil {
 		log.Print("shipit: startup TAD recovery is pending")

@@ -120,6 +120,9 @@ type ClaudeRequest struct {
 	Timeout         time.Duration
 	SensitiveValues []string
 	ReadOnly        bool
+	// PartialToolDenials leaves corroborated tool denials to a caller that
+	// verifies each tool result independently. Process and model gates still apply.
+	PartialToolDenials bool
 }
 
 // Invocation supplies a fresh print-stream decoder and passes the prompt on
@@ -152,7 +155,7 @@ func (c Claude) Invocation(req ClaudeRequest) (Invocation, error) {
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model, `--settings={"fallbackModel":[],"switchModelsOnFlag":false}`)
 	}
-	decoder := claudeDecoder{requested: req.Model, permission: permission,
+	decoder := claudeDecoder{requested: req.Model, permission: permission, partialToolDenials: req.PartialToolDenials,
 		records: make(map[string]bool)}
 	invocation := Invocation{
 		Adapter: "claude", Executable: c.path, Args: args, Env: slices.Clone(c.env),

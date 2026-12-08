@@ -97,6 +97,11 @@ func readRunForBinding(db recordGetter, owner project.ID, claim ClaimID) (Run, r
 		return Run{}, runClaimObservation{}, store.ErrCorrupt
 	}
 	binding, err = observeRunClaim(db, owner, claim)
+	if binding.claim.TAD {
+		// Monitoring creates the claim and its run together. Missing both
+		// run records cannot prove an orphaned monitoring process never ran.
+		return Run{}, runClaimObservation{}, store.ErrCorrupt
+	}
 	return Run{}, binding, err
 }
 
@@ -125,9 +130,12 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	claim, current := binding.claim, binding.task
-	if run.QACorrectness != claim.QACorrectness || run.QASpecialized != claim.QASpecialized || run.TaskID != claim.TaskID || run.TaskRevision != claim.TaskRevision || run.CreatedAt.Before(claim.ReservedAt) ||
+	if run.TAD != claim.TAD || run.QACorrectness != claim.QACorrectness || run.QASpecialized != claim.QASpecialized || run.TaskID != claim.TaskID || run.TaskRevision != claim.TaskRevision || run.CreatedAt.Before(claim.ReservedAt) ||
 		run.DecisionVersion > current.DecisionVersion || run.PR.Identity != "" && run.PR.Identity != current.PR.Identity {
 		return runClaimObservation{}, store.ErrCorrupt
+	}
+	if run.TAD {
+		return binding, nil
 	}
 	revisionGap := current.Revision - run.TaskRevision
 	if current.DecisionVersion-run.DecisionVersion > revisionGap {
@@ -189,6 +197,12 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 }
 
 func validateRunPurpose(db recordGetter, run Run) error {
+	attempt, err := readTADAttempt(db, run.ProjectID, run.ID)
+	if run.TAD && (err != nil || run.Investigation || run.Build || run.qaStage() ||
+		!run.LaunchIntentAt.Equal(attempt.LaunchAt) || run.HarnessAdapter != "" && run.HarnessAdapter != attempt.adapter()) ||
+		!run.TAD && !errors.Is(err, ErrNotFound) {
+		return store.ErrCorrupt
+	}
 	row, err := readInvestigation(db, run.ProjectID, run.ID)
 	if run.Investigation && (err != nil || !investigationPhase(run.Phase) || run.HarnessAdapter != "" && run.HarnessAdapter != row.adapter()) ||
 		!run.Investigation && !errors.Is(err, ErrNotFound) {

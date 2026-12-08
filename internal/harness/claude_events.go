@@ -11,16 +11,17 @@ import (
 // by background-task notifications. Provider result frames remain progress
 // observations until stdout is complete and the aggregate can be finalized.
 type claudeDecoder struct {
-	requested   string
-	permission  ClaudePermission
-	session     string
-	model       string
-	records     map[string]bool
-	results     int
-	initialized bool
-	turnOpen    bool
-	failed      bool
-	invalid     bool
+	requested          string
+	partialToolDenials bool
+	permission         ClaudePermission
+	session            string
+	model              string
+	records            map[string]bool
+	results            int
+	initialized        bool
+	turnOpen           bool
+	failed             bool
+	invalid            bool
 }
 
 type claudeFrame struct {
@@ -215,7 +216,7 @@ func (d *claudeDecoder) result(line []byte, subtype string) bool {
 		return false
 	}
 
-	failed := *body.IsError || body.APIError != nil || len(body.Denials) != 0
+	failed := *body.IsError || body.APIError != nil || len(body.Denials) != 0 && !d.partialToolDenials
 	switch subtype {
 	case "success":
 		// Native API errors can use the success-shaped arm with is_error=true.

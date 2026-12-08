@@ -124,6 +124,9 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		if binding.active.ID != id || claim.TaskID != task {
 			return store.ErrCorrupt
 		}
+		if run.TAD {
+			return nil
+		}
 		// A bound run pins historical subjects. Fence the current task's
 		// decision and plan as part of the same recovery observation.
 		if _, _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
@@ -285,5 +288,5 @@ func validateRecoveryReceipt(db recordGetter, receipt RecoveryReceipt, claim Res
 }
 
 func preserveManagedRecovery(run Run) bool {
-	return run.qaRunningStage() || (run.Build || run.QABaseline) && run.State == RunLaunchIntended
+	return run.TAD || run.qaRunningStage() || (run.Build || run.QABaseline) && run.State == RunLaunchIntended
 }

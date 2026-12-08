@@ -177,7 +177,7 @@ func (l *Local) GetRunResources(owner project.ID, id RunID) (RunResources, error
 		authority, err := readResourceAuthority(view, owner, id)
 		run, binding := authority.run, authority.binding
 		if err == nil && run.State == RunLaunchIntended && bundle.State != ResourcesReady {
-			if !(run.Build || run.qaStage()) || requireRunResourceRemoval(view, run, binding.claim) != nil {
+			if !(run.Build || run.qaStage() || run.TAD) || requireRunResourceRemoval(view, run, binding.claim) != nil {
 				return store.ErrCorrupt
 			}
 		}

@@ -29,6 +29,7 @@ type Reservation struct {
 	Revision      uint64            `json:"revision"`
 	ReservedAt    time.Time         `json:"reserved_at"`
 	ReleasedAt    time.Time         `json:"released_at,omitzero"`
+	TAD           bool              `json:"tad,omitempty"`
 	QACorrectness bool              `json:"qa_correctness,omitempty"`
 	QASpecialized QASpecializedKind `json:"qa_specialized,omitempty"`
 	ReleasedBy    string            `json:"released_by,omitempty"`
@@ -176,7 +177,7 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 		if err != nil {
 			return err
 		}
-		if claim.Revision != revision {
+		if claim.Revision != revision || claim.TAD && revision == 1 {
 			return ErrConflict
 		}
 		head, priorHead, err = readReservationHead(view)

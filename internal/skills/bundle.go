@@ -40,6 +40,12 @@ var buildGuide string
 //go:embed bundle/shipit-qa/SKILL.md
 var qaGuide string
 
+//go:embed bundle/shipit-tad/SKILL.md
+var tadGuide string
+
+// TADGuide supplies the bundled monitoring procedure to the native runner.
+func TADGuide() string { return tadGuide }
+
 // QAGuide returns the same procedure installed into the native harnesses.
 func QAGuide() string { return qaGuide }
 

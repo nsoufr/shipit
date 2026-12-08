@@ -26,24 +26,25 @@ func (s TADSource) Valid() bool {
 }
 
 type TADPlanInput struct {
-	Actor        string    `json:"actor"`
-	Source       TADSource `json:"source"`
-	Instructions string    `json:"instructions"`
-	Environment  string    `json:"environment"`
-	Capability   string    `json:"capability"`
-	Offsets      []int64   `json:"offsets_seconds,omitempty"`
+	Actor        string     `json:"actor"`
+	Source       TADSource  `json:"source"`
+	Instructions string     `json:"instructions"`
+	Environment  string     `json:"environment"`
+	Capability   string     `json:"capability"`
+	Offsets      []int64    `json:"offsets_seconds,omitempty"`
+	Checks       []TADCheck `json:"checks,omitempty"`
 }
 
 func (p TADPlanInput) Valid() bool {
 	return ValidInboxActor(p.Actor) && p.Source.Valid() && config.ValidTADOffsets(p.Offsets) &&
 		validInboxText(p.Instructions, 2048, false) && validInboxText(p.Environment, 256, false) &&
-		validInboxText(p.Capability, 256, false)
+		validInboxText(p.Capability, 256, false) && validTADChecks(p.Checks)
 }
 
 // Matches compares the exact plan input represented by a mutation receipt.
 func (p TADPlanInput) Matches(other TADPlanInput) bool {
 	return p.Actor == other.Actor && p.Source == other.Source && p.Instructions == other.Instructions &&
-		p.Environment == other.Environment && p.Capability == other.Capability && slices.Equal(p.Offsets, other.Offsets)
+		p.Environment == other.Environment && p.Capability == other.Capability && slices.Equal(p.Offsets, other.Offsets) && slices.Equal(p.Checks, other.Checks)
 }
 
 type TADPlan struct {
@@ -109,6 +110,7 @@ const (
 	TADRequested  TADState = "run_requested"
 	TADSkipped    TADState = "skipped"
 	TADSuperseded TADState = "superseded"
+	TADAttempted  TADState = "attempted"
 )
 
 type TADJob struct {
@@ -117,12 +119,13 @@ type TADJob struct {
 	State    TADState  `json:"state"`
 	Revision uint64    `json:"revision"`
 	Decision uint64    `json:"decision_version"`
+	Run      RunID     `json:"run_id,omitempty"`
 	Notice   InboxID   `json:"inbox_id,omitempty"`
 }
 
 func (j TADJob) valid() bool {
 	if !validTADTime(j.Due) || !validTADTime(j.Intent) || j.Revision == 0 ||
-		j.Decision >= j.Revision || j.Notice != "" && !j.Notice.Valid() {
+		j.Decision >= j.Revision || (j.Run != "") != (j.State == TADAttempted) || j.Notice != "" && !j.Notice.Valid() {
 		return false
 	}
 	switch j.State {
@@ -132,6 +135,8 @@ func (j TADJob) valid() bool {
 		return j.Notice.Valid()
 	case TADRequested, TADSkipped:
 		return j.Decision > 0 && j.Notice == ""
+	case TADAttempted:
+		return j.Run.Valid() && j.Notice == ""
 	case TADSuperseded:
 		return j.Notice == ""
 	default:
@@ -183,12 +188,32 @@ type TADView struct {
 	Plan          *TADPlan     `json:"plan,omitempty"`
 	Schedule      *TADSchedule `json:"schedule,omitempty"`
 	BlockedReason string       `json:"blocked_reason,omitempty"`
+	ExecutionGap  string       `json:"execution_gap,omitempty"`
+	Attempts      []TADAttempt `json:"attempts,omitempty"`
 }
 
 func (v TADView) Valid() bool {
-	return v.ProjectID.Valid() && v.TaskID.Valid() && v.TaskRevision > 0 && v.Source.Valid() &&
-		(v.Plan == nil || v.Plan.Valid() && v.Plan.ProjectID == v.ProjectID && v.Plan.TaskID == v.TaskID) &&
-		(v.Schedule == nil || v.Schedule.Valid() && v.Schedule.Subject.Owner == v.ProjectID && v.Schedule.Subject.Task == v.TaskID)
+	if !v.ProjectID.Valid() || !v.TaskID.Valid() || v.TaskRevision == 0 || !v.Source.Valid() ||
+		(v.Plan != nil && (!v.Plan.Valid() || v.Plan.ProjectID != v.ProjectID || v.Plan.TaskID != v.TaskID)) {
+		return false
+	}
+	if v.Schedule == nil {
+		return len(v.Attempts) == 0
+	}
+	if !v.Schedule.Valid() || v.Schedule.Subject.Owner != v.ProjectID || v.Schedule.Subject.Task != v.TaskID {
+		return false
+	}
+	next := 0
+	for i, job := range v.Schedule.Jobs {
+		if job.State != TADAttempted {
+			continue
+		}
+		if next >= len(v.Attempts) || !v.Attempts[next].valid() || !v.Attempts[next].matches(*v.Schedule, i+1) {
+			return false
+		}
+		next++
+	}
+	return next == len(v.Attempts)
 }
 
 type TADAction string

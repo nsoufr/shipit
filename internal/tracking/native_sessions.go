@@ -167,6 +167,21 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	if last != nil && last.Held() {
 		return nativeSelection{}, ErrNativeBusy
 	}
+	// The reservation observation fences new managed attempts and eligibility
+	// phantoms between this scan and the native launch commit.
+	active, err := readActiveReservation(records, owner, task)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nativeSelection{}, err
+	}
+	if active.claim.ID != "" {
+		run, _, err := readRun(records, owner, runIDForClaim(active.claim.ID))
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nativeSelection{}, err
+		}
+		if run.TAD || active.claim.TAD {
+			return nativeSelection{}, ErrNativeBusy
+		}
+	}
 	baseline, err := readLatestQABaseline(records, owner, task)
 	if err != nil || baseline.RunID != "" && baseline.Outcome == "" {
 		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
@@ -183,11 +198,6 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	if run != "" {
 		selected.target, selected.bundle, err = selectableNativeTarget(records, owner, task, run)
 		return selected, err
-	}
-	// A new eligible batch completion advances the reservation head. Observe
-	// it to fence eligibility phantoms between this scan and launch commit.
-	if _, _, err := readReservationHead(records); err != nil {
-		return nativeSelection{}, err
 	}
 	unavailable := ErrNativeMissing
 	err = eachNativeAttempt(records.view, owner, task, func(row HarnessExecution) (bool, error) {
@@ -272,7 +282,7 @@ func selectableNativeTarget(db recordGetter, owner project.ID, task TaskID, id R
 func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID, requirePublication bool) (NativeTarget, RunResources, error) {
 	run, binding, err := readRun(db, owner, id)
 	switch {
-	case errors.Is(err, ErrNotFound), err == nil && (run.TaskID != task || run.HarnessAdapter == ""):
+	case errors.Is(err, ErrNotFound), err == nil && (run.TaskID != task || run.HarnessAdapter == "" || run.TAD):
 		return NativeTarget{}, RunResources{}, ErrNativeMissing
 	case err != nil:
 		return NativeTarget{}, RunResources{}, err

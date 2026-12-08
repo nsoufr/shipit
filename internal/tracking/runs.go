@@ -51,6 +51,7 @@ type Run struct {
 	QASpecialized          QASpecializedKind `json:"qa_specialized,omitempty"`
 	QABaseline             bool              `json:"qa_baseline,omitempty"`
 	Build                  bool              `json:"build,omitempty"`
+	TAD                    bool              `json:"tad,omitempty"`
 	Investigation          bool              `json:"investigation,omitempty"`
 	LastInvestigationRetry RunID             `json:"last_investigation_retry,omitempty"`
 }
@@ -90,7 +91,7 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 			return err
 		}
 		if run.ID != "" {
-			if run.Investigation != (investigation != nil) || run.Build != (build != nil) || run.qaStage() != (qa != nil) {
+			if run.TAD || run.Investigation != (investigation != nil) || run.Build != (build != nil) || run.qaStage() != (qa != nil) {
 				return ErrConflict
 			}
 			if investigation != nil {
@@ -191,6 +192,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	var investigation Investigation
 	var build Build
 	var qa QABaseline
+	var tad TADAttempt
 	var controlTime time.Time
 	var observed eligibilityRecords
 	err := l.db.ReadRecords(func(view store.RecordView) error {
@@ -224,6 +226,11 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		}
 		if binding.claim.Revision != 1 || binding.task.Revision != run.TaskRevision {
 			return ErrConflict
+		}
+		if run.TAD {
+			controlTime = binding.control.UpdatedAt
+			tad, err = checkTADLaunch(&observed, binding, run, resources, launch)
+			return err
 		}
 		graph, _, err := readTaskGraph(&observed, owner)
 		if err != nil {
@@ -314,6 +321,11 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 			}
 			changes, events = append(changes, change), append(events, event...)
 		}
+	}
+	if run.TAD {
+		tad.LaunchAt = at
+		change, event := deliveryWrite(tadAttempts(owner), string(run.ID), tad)
+		changes, events = append(changes, change), append(events, event)
 	}
 	result, err := l.publishRun(run, observed.conditions, changes, launch, events...)
 	return result, err == nil, err

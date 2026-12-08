@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
@@ -128,7 +129,16 @@ func dispatchTAD(ctx context.Context, local *tracking.Local, cfg Config, r reque
 	switch r.Method {
 	case tadInspect:
 		return track(ctx, r.Params, func(p tadScheduleRequest) (tracking.TADView, error) {
-			return local.InspectTAD(p.ProjectID, p.TaskID, p.Schedule)
+			view, err := local.InspectTAD(p.ProjectID, p.TaskID, p.Schedule)
+			if err == nil && view.Schedule != nil && view.BlockedReason == "" && view.ExecutionGap == "" {
+				settings, configErr := tadSettings(cfg.ConfigFile)
+				if configErr != nil {
+					view.ExecutionGap = "Restore the daemon configuration to enable monitoring."
+				} else {
+					_, _, view.ExecutionGap = tadRoute(local, settings, p.ProjectID, *view.Schedule)
+				}
+			}
+			return view, err
 		})
 	case tadPublish:
 		return track(ctx, r.Params, func(p tadPlanRequest) (tracking.TADPlan, error) {
@@ -160,32 +170,40 @@ func tadSettings(path string) (config.Config, error) {
 }
 
 type tadWorker struct {
+	builder
 	local      *tracking.Local
 	configFile string
 	startup    time.Time
 }
 
 func (w *tadWorker) sweep(ctx context.Context) error {
+	_, err := w.reconcileTADSchedule(ctx)
+	return err
+}
+
+func (w *tadWorker) reconcileTADSchedule(ctx context.Context) (config.Config, error) {
 	settings, err := tadSettings(w.configFile)
 	if err != nil {
-		return err
+		return config.Config{}, err
 	}
 	if err := w.local.ReconcileTAD(ctx, w.startup, settings); err != nil {
-		return err
+		return config.Config{}, err
 	}
 	w.startup = time.Time{}
-	return nil
+	return settings, nil
 }
 
 func (w *tadWorker) loop(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	var attempts sync.WaitGroup
+	defer attempts.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if err := w.sweep(ctx); err != nil && ctx.Err() == nil {
+			if err := w.tick(ctx, &attempts); err != nil && ctx.Err() == nil {
 				log.Print("shipit: TAD scheduling could not read or update local state")
 			}
 		}

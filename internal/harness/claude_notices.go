@@ -47,7 +47,7 @@ func (d *claudeDecoder) notice(line []byte, subtype string) bool {
 		d.failed = d.failed || n.Prevent || n.Tag == "settings_not_in_effect"
 		return n.Content != nil && oneOf(n.Level, "info", "notice", "suggestion", "warning")
 	case "permission_denied":
-		d.failed = true
+		d.failed = d.failed || !d.partialToolDenials
 		return validClaudeID(n.Tool) && validClaudeID(n.ToolID)
 	case "model_refusal_fallback":
 		d.failed = d.failed || d.requested != ""

@@ -179,7 +179,11 @@ func TestTADSchedulingCLISmoke(t *testing.T) {
 	}
 	stop(syscall.SIGTERM)
 	restarted := startCLIDaemon(t, f.command(t, "daemon"), f.run)
-	defer restarted(syscall.SIGTERM)
+	defer func() {
+		if restarted != nil {
+			restarted(syscall.SIGTERM)
+		}
+	}()
 	after := show().Schedule
 	if after.Jobs[0].State != tracking.TADMissed || after.Jobs[0].Decision != 1 ||
 		after.Jobs[1].State != tracking.TADSkipped || after.Jobs[2].State != tracking.TADScheduled {
@@ -188,6 +192,60 @@ func TestTADSchedulingCLISmoke(t *testing.T) {
 	record := successJSON[tracking.Task](t, f, append([]string{"task", "get"}, scope...)...)
 	if record.Phase != tracking.PhaseQA || record.Delivery.State != tracking.DeliveryDeployed {
 		t.Fatalf("monitoring changed delivery or QA history: %+v", record)
+	}
+
+	checksPath := filepath.Join(f.root, "monitoring-checks.json")
+	newPlanFlags := append([]string(nil), planFlags...)
+	for i, flag := range newPlanFlags {
+		switch flag {
+		case "--plan-version":
+			newPlanFlags[i+1] = "1"
+		case "--capability":
+			newPlanFlags[i+1] = tracking.TADShellCapability
+		}
+	}
+	if bad := call("plan", append(newPlanFlags, "--checks-file", checksPath)...); bad.code == 0 {
+		t.Fatalf("a missing checks file authorized execution: %+v", bad)
+	}
+	if bad := call("plan", append(newPlanFlags, "--checks-file", f.root)...); bad.code == 0 {
+		t.Fatalf("a directory was accepted as a checks file: %+v", bad)
+	}
+	sessionOK(t, os.WriteFile(checksPath, []byte(`[{"unreviewed":true}]`), 0600))
+	if bad := call("plan", append(newPlanFlags, "--checks-file", checksPath)...); bad.code == 0 {
+		t.Fatalf("an unknown checks field authorized execution: %+v", bad)
+	}
+	const approved = `[{"id":"health","service":"api","command":"fixture-health","expected":"healthy","defect":"regressed"}]`
+	sessionOK(t, os.WriteFile(checksPath, []byte(approved), 0600))
+	p = call("plan", append(newPlanFlags, "--checks-file", checksPath)...)
+	if p.code != 0 || !strings.Contains(p.out, `Check "health" on "api" runs "fixture-health"`) {
+		t.Fatalf("CLI failed to publish reviewed check bytes: %+v", p)
+	}
+	v2 := show()
+	if v2.Schedule.PlanVersion != 2 || len(v2.Plan.Checks) != 1 ||
+		!strings.Contains(v2.ExecutionGap, "roles.tad") || len(v2.Attempts) != 0 {
+		t.Fatalf("unconfigured role did not show an actionable setup gap: %+v", v2)
+	}
+	request := call("run", "--schedule-id", v2.Schedule.ID, "--window", "1", "--revision",
+		strconv.FormatUint(v2.Schedule.Jobs[0].Revision, 10), "--actor", "Fixture operator")
+	if request.code != 0 {
+		t.Fatalf("fixture could not record run intent: %+v", request)
+	}
+	restarted(syscall.SIGTERM)
+	restarted = nil
+	db, err = store.Open(filepath.Join(f.data, "shipit.db"))
+	sessionOK(t, err)
+	local = tracking.NewLocal(db, nil)
+	pending, err := local.Reservations(settings).BeginTAD(owner, task.ID, v2.Schedule.ID, 1, config.Route{Harness: config.Codex})
+	sessionOK(t, err)
+	sessionOK(t, db.Close())
+	restarted = startCLIDaemon(t, f.command(t, "daemon"), f.run)
+	actual := show()
+	human := call("list")
+	if len(actual.Attempts) != 1 || actual.Attempts[0].RunID != pending.RunID ||
+		actual.Attempts[0].Outcome != tracking.TADInconclusive || !actual.Attempts[0].ObservedAt.IsZero() ||
+		human.code != 0 || !strings.Contains(human.out, string(pending.RunID)) ||
+		!strings.Contains(human.out, "before monitoring launch was authorized") {
+		t.Fatalf("CLI confused an interrupted prepared attempt with a real observation: %+v, %+v", actual, human)
 	}
 	t.Log("real daemon and bbolt restart preserved released source, delivery, original due times, and unsent monitoring intent")
 }
@@ -240,5 +298,23 @@ func TestTADCLIArgumentRejection(t *testing.T) {
 	result := fixture.call(t, append([]string{"tad", "list"}, scope...)...)
 	if result.code == 0 || result.out != "" || !strings.Contains(strings.ToLower(result.errOut), "configuration") {
 		t.Fatalf("invalid settings produced a successful view: %+v", result)
+	}
+}
+
+func TestTADHumanShowsObservedScopeNativeEvidenceAndDefect(t *testing.T) {
+	now := time.Date(2026, 1, 20, 15, 0, 0, 0, time.UTC)
+	reading := &tracking.TADReading{Deployment: "rollout", Revision: strings.Repeat("f", 40), Environment: "production", Service: "api", Value: "regressed"}
+	attempt := tracking.TADAttempt{Window: 2, RunID: "run_fixture", Route: config.Route{Harness: config.ClaudeCode, Model: "selected"},
+		ReservedAt: now, LaunchAt: now, ObservedAt: now, Outcome: tracking.TADDefect,
+		Evidence: &tracking.InboxArtifactRef{ID: "native-fixture", Version: 1}, Readings: []tracking.TADObservation{
+			{Check: "health", ToolID: "toolu_check", Outcome: tracking.TADDefect, Reading: reading, DefectTask: "defect-fixture"},
+		}}
+	var out strings.Builder
+	formatTADAttempt(&out, attempt)
+	for _, want := range []string{"Window 2 run run_fixture", "claude-code", "Launch intent", "Observed at", "Native evidence native-fixture version 1",
+		"toolu_check", `Observed "regressed" for service "api" in "production", deployment "rollout"`, "Linked Backlog task defect-fixture"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in %s", want, out.String())
+		}
 	}
 }

@@ -119,7 +119,7 @@ func decodeReservation(namespace, key string, data []byte) (Reservation, error) 
 	claim := raw.Reservation
 	if !claim.ID.Valid() || string(claim.ID) != key || !claim.ProjectID.Valid() ||
 		reservationNamespace(claim.ProjectID) != namespace || !claim.TaskID.Valid() || claim.TaskRevision == 0 ||
-		claim.QASpecialized != "" && (!claim.QASpecialized.valid() || claim.QACorrectness) ||
+		claim.TAD && claim.qaRunningStage() || claim.QASpecialized != "" && (!claim.QASpecialized.valid() || claim.QACorrectness) ||
 		!decodeExecutionTime(raw.ReservedAt, &claim.ReservedAt) {
 		return Reservation{}, store.ErrCorrupt
 	}
@@ -185,7 +185,7 @@ func readClaimTask(view recordGetter, head reservationHead, claim Reservation) (
 	}
 	// Later task revisions may change eligibility without invalidating the claim.
 	if task.Revision == claim.TaskRevision &&
-		(claim.ReservedAt.Before(task.UpdatedAt) || !eligibilityStatus(task, claim.qaRunningStage()) || task.Stopped) {
+		(claim.ReservedAt.Before(task.UpdatedAt) || (!claim.TAD && !eligibilityStatus(task, claim.qaRunningStage())) || task.Stopped) {
 		return Task{}, store.ErrCorrupt
 	}
 	return task, nil

@@ -2,6 +2,7 @@ package tracking
 
 import (
 	json "encoding/json/v2"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -61,6 +62,16 @@ func (l *Local) InspectTAD(owner project.ID, id TaskID, scheduleID string) (TADV
 		}
 		if schedule.ID != "" {
 			result.Schedule = &schedule
+			for i, job := range schedule.Jobs {
+				if job.State != TADAttempted {
+					continue
+				}
+				attempt, err := readTADAttempt(view, owner, job.Run)
+				if err != nil || !attempt.matches(schedule, i+1) {
+					return errors.Join(store.ErrCorrupt, err)
+				}
+				result.Attempts = append(result.Attempts, attempt)
+			}
 		}
 		switch {
 		case task.Stopped:
@@ -77,6 +88,8 @@ func (l *Local) InspectTAD(owner project.ID, id TaskID, scheduleID string) (TADV
 			result.BlockedReason = "Monitoring schedule is superseded or its source has changed."
 		case len(schedule.Gaps) != 0:
 			result.BlockedReason = "Monitoring setup is incomplete."
+		default:
+			result.ExecutionGap = tadExecutionGap(plan, delivery)
 		}
 		return nil
 	})

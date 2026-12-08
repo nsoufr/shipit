@@ -25,3 +25,27 @@ The scheduler considers unsent windows strictly before the initial receipt confi
 A missed window with complete setup has an inbox entry. Use `shipit tad run`, `skip` or `reschedule` with the task, schedule ID, one-based window number, window revision, and actor. For reschedule, pass a future RFC 3339 time with `--at`. Paused projects, stopped tasks, and stale subjects, plans or window revisions reject decisions. Generic inbox resolution leaves a window's intent untouched.
 
 Run records intent at the actual time of the decision. Skip ends the window. Reschedule stores the new intent time. If an unsent intent falls before a later startup cutoff, it needs a fresh decision. Use `shipit tad history` for paged decision records. Scheduling and decisions consume no execution slot and produce no observation, attempt, test result or defect.
+
+## Execute reviewed checks
+
+Set the local project's `roles.tad` to an existing Codex or Claude route. An explicit model is passed to that provider. Shipit needs the registered checkout and its trusted `build_scm` credential to fetch the exact deployed commit. It leaves a setup gap when the route, checkout, or credential is missing. A failed exact fetch ends the attempt with a gap.
+
+Publish the plan with `--capability native-shell --checks-file checks.json` and the usual source, revision, environment, and review flags. Keep the reviewed procedure in `--instructions`. The checks file is a JSON array of up to eight entries with unique IDs and commands.
+
+```json
+[
+  {
+    "id": "health",
+    "service": "api",
+    "command": "/usr/local/bin/read-production-health",
+    "expected": "healthy",
+    "defect": "regressed"
+  }
+]
+```
+
+Review each command as a non-mutating production query. The procedure relies on the approved command and the provider's existing permission controls. The query must obtain its identifiers and value from the monitored system and print one JSON object with `deployment_id`, `revision`, `environment`, `service`, and `value`. Expected and defect values must differ. A free-form legacy plan still shows its schedule and decision history and needs reviewed executable checks before deployment monitoring can run.
+
+The native role runs the approved foreground check in an owned checkout of the exact deployed revision. The daemon matches the native tool execution, complete output, reviewed signatures, and deployment scope. Missing or malformed evidence, nonzero exit, permission denial, unavailable credentials, and drift leave the affected check inconclusive. In a partial window, a separately evidenced defect can still create a linked Backlog task. Repeated observations of the same reviewed check and failure against the same deployment retain distinct evidence and reuse that defect task and its inbox entry.
+
+`shipit tad list` shows the original due time, requested intent, launch intent, recorded observation time, outcomes, native evidence references, and any linked defect task. The observation timestamp records when the supervised execution finished and made its tool evidence available. A successful reservation followed by restart before launch records an inconclusive attempt. An uncertain process keeps ownership and prevents another attempt on the task. Shipit does not automatically repeat a consumed window. Other due windows with independent authority remain eligible once ownership permits them. New execution authority requires a newly reviewed plan or a decision on a separately missed, unsent window. Delivery stays complete and no automatic repair or rollback runs.

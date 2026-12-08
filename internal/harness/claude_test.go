@@ -545,3 +545,58 @@ func TestClaudeResultFailureEvidence(t *testing.T) {
 		line(3, "result", "success", claudeSuccessFields(0)))
 	claudeRequireResult(t, invocation, ResultSuccess, claudeSessionA)
 }
+
+func TestClaudePartialToolDenialsPreserveGlobalFailureGates(t *testing.T) {
+	adapter := Claude{path: "/trusted/claude"}
+	_, err := adapter.Invocation(ClaudeRequest{
+		Prompt: "fixture", Timeout: time.Second, ReadOnly: true, PartialToolDenials: true,
+	})
+	if !errors.Is(err, ErrClaudeInvocation) {
+		t.Fatalf("partial denials bypassed unavailable read-only permissions: %v", err)
+	}
+	for _, scenario := range []string{
+		"verified denial", "top-level failure", "model mismatch", "invalid denial", "no terminal record",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			invocation, err := (Claude{path: "/trusted/claude"}).Invocation(ClaudeRequest{
+				Prompt: "fixture", Model: claudeSonnet, Timeout: time.Second, PartialToolDenials: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := claudeSonnet
+			if scenario == "model mismatch" {
+				model = "claude-haiku-5-5"
+			}
+			claudeRequireProgress(t, invocation,
+				testClaudeLine(t, claudeSessionA, 1, "system", "init", claudeInitFields(model)))
+			fields := claudeSuccessFields(0)
+			denial := claudeFields{"tool_name": "Bash", "tool_use_id": "toolu_fixture", "tool_input": claudeFields{}}
+			fields["permission_denials"] = []claudeFields{denial}
+			switch scenario {
+			case "top-level failure":
+				fields["is_error"] = true
+			case "invalid denial":
+				delete(denial, "tool_use_id")
+				if result := invocation.Decode(testClaudeLine(t, claudeSessionA, 2, "result", "success", fields)); result.Kind != EventMalformed {
+					t.Fatalf("invalid denial attributed an observation: %+v", result)
+				}
+				if got, complete := invocation.Finalize(); got != nil || complete {
+					t.Fatalf("malformed stream finalized as %+v, %t", got, complete)
+				}
+				return
+			case "no terminal record":
+				if got, complete := invocation.Finalize(); got != nil || complete {
+					t.Fatalf("incomplete stream finalized as %+v, %t", got, complete)
+				}
+				return
+			}
+			claudeRequireProgress(t, invocation, testClaudeLine(t, claudeSessionA, 2, "result", "success", fields))
+			want := ResultFailure
+			if scenario == "verified denial" {
+				want = ResultSuccess
+			}
+			claudeRequireResult(t, invocation, want, claudeSessionA)
+		})
+	}
+}

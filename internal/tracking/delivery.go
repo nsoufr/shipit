@@ -93,6 +93,8 @@ func readLeafDelivery(db recordGetter, subject DeliverySubject) (DeliveryOutcome
 type deliveryProof struct {
 	DeliveryOutcome
 	environments []string
+	services     []string
+	targets      []DeliveryTarget
 }
 
 // readDeliveryReceipt validates the immutable attempt and historical accepted
@@ -127,7 +129,7 @@ func readDeliveryReceipt(db recordGetter, receipt deliveryReceipt) (deliveryProo
 	}
 	return deliveryProof{DeliveryOutcome: DeliveryOutcome{State: DeliveryDeployed, Attempt: run.ID, DeploymentID: fact.ID,
 		Revision: fact.Revision, ObservedAt: fact.ObservedAt, ActualAt: fact.ActualAt, TimeSource: source,
-		Evidence: run.Result.Evidence[0]}, environments: candidate.Environments}, nil
+		Evidence: run.Result.Evidence[0]}, environments: candidate.Environments, services: candidate.Services, targets: run.Result.Targets}, nil
 }
 
 func deliveryChildren(graph taskGraph, parent TaskID) []TaskID {
