@@ -4,7 +4,7 @@ Each task follows Sol implementation with TDD → one fresh Astra adversarial re
 
 States: pending, implementing, reviewing, fixing, accepted, blocked. Evidence and accepted commit are recorded below each task as work proceeds.
 
-Native validation runner: the user selected an existing Mac via SSH for Task 44. The Mac has been found on the local network and SSH is enabled; temporary key authorization is being established. Native execution is not yet verified. Synthetic launchd tests and Darwin cross-compilation do not establish native support.
+Native validation: Linux user-systemd passed in Task44. The user explicitly deferred native macOS verification; do not resume SSH troubleshooting or require Mac validation to proceed with Linux rollout. Darwin cross-builds do not establish native support.
 
 | ID | State | Atomic outcome |
 |---|---|---|
@@ -53,8 +53,8 @@ Native validation runner: the user selected an existing Mac via SSH for Task 44.
 | 42 | accepted | Phase-tab kanban TUI, metrics, keyboard and resizing |
 | 43 | accepted | TUI evidence, inbox actions and native-session return |
 | 43a | accepted | User-requested Todoist OAuth2 browser login, secure credential lifecycle and renewal |
-| 44 | implementing | Packaging, native-platform validation and full workflow recovery |
-| 45 | pending | One-time Kurumin Todoist cutover and reconciliation |
+| 44 | accepted | Packaging, native-platform validation and full workflow recovery |
+| 45 | implementing | One-time Kurumin Todoist cutover and reconciliation |
 
 ## Task 01
 
@@ -1113,3 +1113,16 @@ Run the actual Linux user-systemd lifecycle with isolated owned resources, real 
 Select a bounded integrated installed-artifact journey covering accepted setup/workflow/recovery, TUI terminal handoff/restoration and delivery/TAD/metrics/report/inbox semantics. Reuse existing deterministic fixtures rather than rerunning every old task as a separate gate. Resolve the recorded harness/nested-capacity documentation and Todoist delivery/TAD representation questions against the actual supported model and PRODUCT; do not invent provider quotas or historical authority. Propose any concrete missing behavior before changing production, and report material unresolved contract gaps instead of declaring release support.
 
 Use TDD, exact100 all authored production Go including actualmain, source-compatible preflight/race/vet/format/gosec/HOST recursive fixture and all47 existing smokes. Add meaningful release/integration validation where it proves new behavior. One fresh Sol implementation, one fresh Astra adversarial review, at most one separate Sol correction and one full HOST Make→Docker gate per clean candidate. Preserve the12-minute full CLI race budget and10-minute other modes, raw failures, frozen helpers, source/security/platform/resource/digest audits. No real Todoist consent/account migration or paid model calls as validation; cutover remains45. Linux native validation is required for Task 44 acceptance.
+
+
+- Task44 accepted at `071ecc29f550fdd21e0d83b7c49af74ad41e3fa0`: reproducible four-platform local release artifacts, exact source/compiler/checksum provenance, packaged workflow journey and practical setup/update/rollback documentation. Native Linux user-systemd lifecycle passed in an isolated rootless Fedora45 guest; the corrected binaries are byte-identical to those executed natively. Native macOS is deferred by the user's explicit instruction; Darwin cross-builds remain distinct from native proof.
+- One Astra review and one separate Sol correction fixed incomplete checksum inventories passing the packaged journey. The unchanged original probe now rejects missing Linux checksums before staging; duplicate/extra/malformed/wrong-digest controls reject and the valid seven-fixture journey passes.
+- Root independently verified20,925/20,925 statements,15,006 blocks,805,318,842 raw hits,199 sources,1,173 actual-main entries,47 smokes,gosec zero/four inherited annotations,race/vet/format/build,four platform inventories,two Darwin headers and84 absent Docker containers. Native guest/image absence,449 tracked files,137 frozen helpers and245 final evidence hashes verified. Finalmanifest5041db11133ccb75c626a532ab02d9d496ab35b94d643f0a8ff98650ada71729. See ignored44/coordinator-acceptance.md and siblingtask-44-fix1/44/fix1/report.md. No real user runtime or provider mutation occurred as validation.
+
+## Task 45
+
+Complete the one-time Kurumin Todoist cutover and reconciliation using the accepted Linux release. First preserve the real local binary/configuration/data and reconcile its existing service path, then establish usable local CLI/TUI and daemon health. Keep operational rollout separate from synthetic validation. Normal Todoist OAuth consent remains a user browser action; do not request manual tokens or export connector credentials.
+
+Review the concrete existing-board mapping before binding: preserve provider IDs/comments/links/native hierarchy and uncertain historical approval, delivery and monitoring. Test the actual initial synchronization of advanced legacy sections with synthetic resources before exposing the real board to projection. Propose the smallest correction if it would silently reset placement; do not build a generic importer or invent workflow authority. New children retain the approved flat-item/parent-link representation. Refresh the snapshot at cutover because the board remains active.
+
+Binding and synchronization can write independently of execution pause. Keep scheduling paused until migration reconciliation, role routing, deployment-probe validation and required human acceptance are complete. Read ignored45 preparation files. Apply the existing one-Sol/one-Astra/at-most-one-Sol-correction protocol with TDD and exact coverage/security/smoke requirements for any code changes. Mac validation remains deferred. Do not mark live migration complete while required consent or reconciliation is outstanding.
