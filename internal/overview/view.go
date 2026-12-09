@@ -265,7 +265,12 @@ func (m *Model) cardLine(card tracking.OverviewCard) string {
 
 // shortID is the leading characters of a task ID.
 func shortID(id tracking.TaskID) string {
-	return ansi.Truncate(safe(string(id)), idWidth, "")
+	return shortText(string(id))
+}
+
+// shortText is the leading idWidth characters of an identifier or revision.
+func shortText(s string) string {
+	return ansi.Truncate(safe(s), idWidth, "")
 }
 
 // boardMarker is the selection prefix of the project picker.

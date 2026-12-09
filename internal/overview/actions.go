@@ -129,8 +129,7 @@ func taskActions(d *detailState, base intent, pr string) []intent {
 			t.ID, t.Revision, plan.ArtifactID, plan.Version, pr)
 		return next
 	}
-	if d.panel == preview && d.data.artifact.Size <= previewLimit && d.graphReady() && !t.ExternalReview &&
-		len(d.data.graph.ChildIDs) == 0 && t.Phase == tracking.PhaseShaping && t.Status == tracking.StatusWaitingForUser {
+	if d.panel == preview && d.data.artifact.Size <= previewLimit && d.releasable() {
 		next := makeAction("Release reviewed plan", tracking.Release, tracking.PlanVersion{ArtifactID: d.data.artifact.ID, Version: d.data.artifact.Version})
 		next.decision.Review.GraphRevision = d.data.graph.GraphRevision
 		next.subject += " · graph " + next.decision.Review.GraphRevision
@@ -146,6 +145,14 @@ func taskActions(d *detailState, base intent, pr string) []intent {
 		}
 	}
 	return append(actions, makeAction("Stop", tracking.Stop, t.Plan))
+}
+
+// releasable reports whether the canonical task and its verified graph let
+// a reviewed plan preview offer Release. Summary uses it for its Next row.
+func (d *detailState) releasable() bool {
+	t := d.data.task
+	return !t.Stopped && !t.ExternalReview && d.graphReady() && len(d.data.graph.ChildIDs) == 0 &&
+		t.Phase == tracking.PhaseShaping && t.Status == tracking.StatusWaitingForUser
 }
 
 func (d *detailState) graphReady() bool {

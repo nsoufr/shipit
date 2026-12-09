@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -123,16 +124,51 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	if !strings.HasPrefix(raw[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint)+"  "+paint("tab", sgrBold)) {
 		t.Fatalf("hint keys are not bold with faint labels: %q", raw[23])
 	}
-	text := visible(m)
-	for _, want := range []string{
+	// The first screen names the task, its state and project, then its report.
+	for i, want := range []string{
 		"Task        task-1 · revision 4",
-		"Phase       shaping",
-		"Status      waiting_for_user",
-		"Graph       " + f.graph.GraphRevision,
+		"Phase       Shaping",
+		"Status      ◆ Waiting for user",
+		"Project     Fixture project · aaaaaaaa",
+		"",
+		"Original report " + strings.Repeat("─", 120-len("Original report")-1),
+		"Original report text",
+		"",
+		"Current description " + strings.Repeat("─", 120-len("Current description")-1),
+		"Changed scope",
+		"",
+		"Relationships " + strings.Repeat("─", 120-len("Relationships")-1),
+		"Graph       bbbbbbbb",
 		"Parent      parent-1",
 		"Children    child-1, child-2",
 		"Depends on  dep-1",
 		"Dependents  none",
+	} {
+		if rows[2+i] != want {
+			t.Fatalf("row %d = %q, want %q; screen %q", 2+i, rows[2+i], want, rows)
+		}
+	}
+	for _, want := range []string{
+		paint("Task        ", sgrFaint) + "task-1",
+		paint("Status      ", sgrFaint) + paint("◆", sgrYellow) + " Waiting for user",
+		paint("Relationships", sgrBold) + paint(" "+strings.Repeat("─", 120-len("Relationships")-1), sgrFaint),
+	} {
+		contains(t, view, want)
+	}
+	if strings.Contains(visible(m), f.graph.GraphRevision) {
+		t.Fatalf("Summary shows the full graph revision instead of its short form: %q", visible(m))
+	}
+	assertOnlyStyles(t, view)
+	// Release and delivery are below the fold and stay reachable by scrolling.
+	for range 20 {
+		key(m, tea.KeyDown, 0)
+	}
+	text := visible(m)
+	for _, want := range []string{
+		"Release " + strings.Repeat("─", 120-len("Release")-1),
+		"PR          none",
+		"Plan        none released",
+		"Delivery " + strings.Repeat("─", 120-len("Delivery")-1),
 		"Deployment  prod-7 · revision rev · attempt a1",
 		"Actual      2026-12-09 08:26:00Z (34m ago)",
 		"Observed    2026-12-09 08:59:15Z (45s ago)",
@@ -140,24 +176,174 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	} {
 		contains(t, text, want)
 	}
-	for _, want := range []string{
-		paint("Task        ", sgrFaint) + "task-1",
-		paint("Relationships", sgrBold),
-		paint("Delivery", sgrBold),
-	} {
-		contains(t, view, want)
-	}
-	assertOnlyStyles(t, view)
-	// The report sections are below the fold and stay reachable by scrolling.
-	for range 20 {
-		key(m, tea.KeyDown, 0)
-	}
-	contains(t, m.View().Content, paint("Original report", sgrBold))
-	contains(t, m.View().Content, paint("Current description", sgrBold))
-	contains(t, visible(m), "Changed scope")
+	contains(t, m.View().Content, paint("Delivery", sgrBold))
 	if rows := detailScreen(m); rows[23] != "? keys  tab view  a actions  esc back" {
 		t.Fatalf("hints are not pinned while scrolled: %q", rows[23])
 	}
+}
+
+// Status and phase use the board's names; values the overview does not
+// know are shown as recorded. The project row names the board when known.
+func TestTaskSummaryNamesStatusPhaseAndProject(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.value.Phase, f.value.Status = tracking.PhaseBuild, tracking.StatusFailed
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	contains(t, visible(m), "Phase       Build")
+	contains(t, m.View().Content, paint("Status      ", sgrFaint)+paint("✕", sgrRed)+" Failed")
+	f.value.Status = tracking.StatusRunning
+	apply(m, key(m, 'r', 0))
+	contains(t, m.View().Content, paint("Status      ", sgrFaint)+"◐ Running")
+	f.value.Phase, f.value.Status = "mystery\x1b[31m", "odd"
+	apply(m, key(m, 'r', 0))
+	contains(t, visible(m), "Phase       mystery [31m")
+	contains(t, visible(m), "Status      odd\n")
+	assertOnlyStyles(t, m.View().Content)
+	// Without the matching board the project is its short ID alone.
+	m.saved.board.ProjectID = another
+	contains(t, visible(m), "Project     aaaaaaaa\n")
+	m.saved.board.ProjectID, m.hasData = owner, false
+	contains(t, visible(m), "Project     aaaaaaaa\n")
+}
+
+// Empty relationships collapse to one row; PR and plan say none rather
+// than showing zero values, and zero versions are omitted.
+func TestTaskSummaryCollapsesEmptyRelationshipsAndRelease(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	m.height = 60
+	text := visible(m)
+	contains(t, text, "Relationships "+strings.Repeat("─", 120-len("Relationships")-1)+"\nnone · graph bbbbbbbb\n")
+	contains(t, text, "PR          none\n")
+	contains(t, text, "Plan        none released\n")
+	for _, absent := range []string{"Parent ", "Children ", "Depends on ", "Dependents ", "head generation", "decision 0"} {
+		if strings.Contains(text, absent) {
+			t.Fatalf("empty summary shows %q: %q", absent, text)
+		}
+	}
+	f.value.PR = tracking.PRRevision{Identity: "owner/repo#7", Revision: "cccc"}
+	f.value.Plan = tracking.PlanVersion{ArtifactID: "released", Version: 6}
+	apply(m, key(m, 'r', 0))
+	text = visible(m)
+	contains(t, text, `PR          PR "owner/repo#7" · head "cccc"`+"\n")
+	contains(t, text, "Plan        released/6\n")
+	f.value.PRHeadRevision, f.value.DecisionVersion = 2, 3
+	apply(m, key(m, 'r', 0))
+	text = visible(m)
+	contains(t, text, `PR          PR "owner/repo#7" · head "cccc" · head generation 2`+"\n")
+	contains(t, text, "Plan        released/6 · decision 3\n")
+	f.value.BuildDecisionVersion = 5
+	apply(m, key(m, 'r', 0))
+	contains(t, visible(m), "Plan        released/6 · decision 3 · Build decision 5\n")
+	// Any relationship restores the full rows.
+	f.graph.DependentIDs = []tracking.TaskID{"later"}
+	apply(m, key(m, 'r', 0))
+	text = visible(m)
+	contains(t, text, "Graph       bbbbbbbb\nParent      none\nChildren    none\nDepends on  none\nDependents  later\n")
+	if strings.Contains(text, "none · graph") {
+		t.Fatalf("collapsed row shown with relationships: %q", text)
+	}
+	f.graphErr = errors.New("unverified")
+	apply(m, key(m, 'r', 0))
+	contains(t, visible(m), "Relationships "+strings.Repeat("─", 120-len("Relationships")-1)+"\nRelationship evidence unavailable\n")
+}
+
+// Next points to the release path only when the action chooser would offer
+// Release from a reviewed plan preview.
+func TestTaskSummaryNextRowFollowsReleaseConditions(t *testing.T) {
+	const next = "Next        release a reviewed plan: Artifacts › ⏎ › a"
+	for _, tc := range []struct {
+		name  string
+		edit  func(*interactionFixture)
+		shown bool
+	}{
+		{"shaping waiting", func(*interactionFixture) {}, true},
+		{"external review", func(f *interactionFixture) { f.value.ExternalReview = true }, false},
+		{"stopped", func(f *interactionFixture) { f.value.Stopped = true }, false},
+		{"build phase", func(f *interactionFixture) { f.value.Phase = tracking.PhaseBuild }, false},
+		{"failed", func(f *interactionFixture) { f.value.Status = tracking.StatusFailed }, false},
+		{"graph unavailable", func(f *interactionFixture) { f.graphErr = errors.New("unverified") }, false},
+		{"parent", func(f *interactionFixture) { f.graph.ChildIDs = []tracking.TaskID{"child"} }, false},
+	} {
+		f := newInteractionFixture(t)
+		tc.edit(f)
+		m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+		rows := detailScreen(m)
+		if got := rows[5] == next; got != tc.shown {
+			t.Errorf("%s: Next row shown=%v, want %v: %q", tc.name, got, tc.shown, rows[2:8])
+		}
+		if tc.shown && rows[6] != "Project     Fixture project · aaaaaaaa" {
+			t.Errorf("%s: Next is not between Status and Project: %q", tc.name, rows[2:8])
+		}
+	}
+}
+
+// Prose wraps at word boundaries within 100 columns; long tokens still
+// break, and exact values keep hard wrapping at the full width.
+func TestProseRowsWrapAtWordsWithinProseWidth(t *testing.T) {
+	lines, _, _ := layoutRows([]detailRow{proseRow("aaaa bbbb shipit cc")}, 12)
+	equal(t, strings.Join(lines, "|"), "aaaa bbbb|shipit cc")
+	lines, _, _ = layoutRows([]detailRow{proseRow(strings.Repeat("x", 25))}, 10)
+	equal(t, strings.Join(lines, "|"), "xxxxxxxxxx|xxxxxxxxxx|xxxxx")
+	lines, _, _ = layoutRows([]detailRow{textRow("aaaa bbbb shipit cc"), fieldRow("Graph", strings.Repeat("g", 30))}, 24)
+	equal(t, ansi.Strip(strings.Join(lines, "|")), "aaaa bbbb shipit cc|Graph       gggggggggggg|            gggggggggggg|            gggggg")
+	lines, _, _ = layoutRows([]detailRow{textRow("aaaa bbbb shipit cc")}, 12)
+	equal(t, strings.Join(lines, "|"), "aaaa bbbb sh|ipit cc")
+	long := strings.Repeat("report words ", 30)
+	lines, _, _ = layoutRows([]detailRow{proseRow(long), textRow(long)}, 120)
+	if len(lines) != 4+4 {
+		t.Fatalf("unexpected layout %q", lines)
+	}
+	for i, line := range lines[:4] {
+		if w := ansi.StringWidth(line); w > proseWidth || !strings.HasSuffix(strings.TrimSpace(line), "words") && !strings.HasSuffix(strings.TrimSpace(line), "report") {
+			t.Fatalf("prose line %d is %d columns or split a word: %q", i, w, lines)
+		}
+	}
+	if ansi.StringWidth(lines[4]) != 120 {
+		t.Fatalf("exact text did not use the full width: %q", lines)
+	}
+
+	// The report from the screenshot keeps "shipit" whole.
+	f := newInteractionFixture(t)
+	f.value.OriginalReport = strings.Repeat("word ", 19) + "ran shipit --json task get and saw nothing"
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	contains(t, visible(m), "\n"+strings.Repeat("word ", 19)+"ran\nshipit --json task get and saw nothing\n")
+}
+
+// Comments, previews and inbox messages and hints are prose.
+func TestEvidenceProseWrapsAtWords(t *testing.T) {
+	prose := strings.Repeat("evidence shipit ", 20)
+	check := func(m *Model) {
+		t.Helper()
+		found := 0
+		for _, line := range detailScreen(m) {
+			if !strings.Contains(line, "evidence shipit") {
+				continue
+			}
+			found++
+			if ansi.StringWidth(line) > proseWidth {
+				t.Fatalf("prose line exceeds %d columns: %q", proseWidth, line)
+			}
+			for _, word := range strings.Fields(line) {
+				if word != "evidence" && word != "shipit" && word != "hint" {
+					t.Fatalf("prose split a word: %q", line)
+				}
+			}
+		}
+		if found < 4 {
+			t.Fatalf("prose not wrapped onto several lines: %q", detailScreen(m))
+		}
+	}
+	f := newInteractionFixture(t)
+	f.comment.Body, f.exportBody = prose, prose
+	f.item.Message, f.item.ActionHint = prose, "hint "+prose
+	check(openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: comments}))
+	f.artifact.Size = int64(len(prose))
+	f.exportMeta = f.artifact
+	check(openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: preview, artifact: f.artifact}))
+	m := openFixture(t, f, detailLocation{owner: owner, panel: inboxEntry, entry: f.item.ID})
+	m.height = 60
+	check(m)
+	contains(t, visible(m), "\nhint evidence shipit")
 }
 
 func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {

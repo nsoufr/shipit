@@ -39,8 +39,29 @@ version. The preview verifies artifacts up to 32 KiB and renders terminal-safe
 text. Larger artifacts show their recorded size and digest. Export their exact
 version with `shipit task artifact export`.
 
-Summary shows task relationships, released plan and PR revision alongside
-delivery evidence and its time source. Artifacts and linked inbox entries keep
+Summary opens with the task ID and revision, its phase, its status with the
+board’s glyph and name, and its project. The project row shows the board name
+and the first eight characters of the project ID, or only the short ID when
+the board belongs to another project. When the task is in Shaping, waiting for
+the user, not stopped, not an external review, and its verified relationship
+graph has no children, a Next row points to the release path: open Artifacts,
+preview the plan with Enter and press a. This is the same condition that lets
+a plan preview offer Release, and the row records no decision. The original
+report and, when it changed, the current description follow. Below them,
+Relationships, Release and Delivery each start after a blank line with a bold
+heading and a faint rule to the edge, like the board’s status headers.
+Relationships show the first eight characters of the graph revision. Without a
+parent, children, dependencies or dependents they collapse to `none · graph`
+and the short revision. Release shows `none` without a linked PR and
+`none released` without a released plan. Head generation, decision and Build
+decision numbers appear only when they are recorded. The Release confirmation
+keeps the full graph revision in its subject. Delivery shows the delivery
+evidence and its time source.
+
+Reports, descriptions, comments, artifact previews and inbox messages and
+hints wrap at word boundaries within 100 columns, and break a word only when it
+is longer than a line. IDs, revisions and decision subjects keep exact wrapping
+at the full terminal width. Artifacts and linked inbox entries keep
 QA reports, findings and verification gaps available by version. Monitoring
 shows its own schedule, window decisions, attempts and evidence gaps. If a
 source QA report is linked, press e to preview its exact version.
