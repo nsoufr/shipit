@@ -329,7 +329,7 @@ func waitNativeChild(cmd *exec.Cmd) (tracking.NativeSessionState, *int) {
 	code := cmd.ProcessState.ExitCode()
 	// Initialization creates a private process group. The known child must
 	// be reaped and its original group absent. Never signal a group after Wait.
-	if !errors.Is(unix.Kill(-cmd.Process.Pid, 0), unix.ESRCH) {
+	if !defaultGroupWait.gone(cmd.Process.Pid) {
 		return tracking.NativeUncertain, &code
 	}
 	return tracking.NativeExited, &code

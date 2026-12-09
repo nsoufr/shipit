@@ -17,7 +17,6 @@ import (
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/scm"
 	"github.com/contribyard/shipit/internal/tracking"
-	"golang.org/x/sys/unix"
 )
 
 const deliveryTimeout = 20 * time.Second
@@ -240,7 +239,7 @@ func (w *deliveryWorker) probe(ctx context.Context, launch tracking.DeliveryLaun
 	canceled := ctx.Err() != nil
 	cancel()
 	<-done
-	if process.cmd.ProcessState == nil || !errors.Is(unix.Kill(-process.cmd.Process.Pid, 0), unix.ESRCH) {
+	if process.cmd.ProcessState == nil || !defaultGroupWait.gone(process.cmd.Process.Pid) {
 		return false, "process-stop-unconfirmed", nil
 	}
 	if canceled || process.interrupted != nil {
