@@ -52,7 +52,9 @@ func TestOverviewCLISmoke(t *testing.T) {
 	send("\x1b[C\r")
 	expect("Comments")
 	send("\x1b")
-	expect("A fixture card")
+	// The detail breadcrumb also names the task, so wait for the expanded
+	// metrics row that only the board draws before sending the next key.
+	expect(" impl · ")
 	send("\t")
 	expect("Shaping 0")
 	send("\x1b[Z")
