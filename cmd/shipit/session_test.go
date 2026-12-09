@@ -431,6 +431,11 @@ func TestSessionCLIProcessReceipts(t *testing.T) {
 					return err
 				}
 				_, err = fmt.Fprintf(conn, "{\"version\":1,\"result\":%s}\n", blob)
+				// A client given a non-terminal descriptor reports an uncertain
+				// reply and may hang up before this final frame is written.
+				if tt.label == "bad descriptor" && (errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
+					return nil
+				}
 				return err
 			})
 			cmd := peer.command(t, "--json", "session", "open", "--project-id", string(owner), string(task))

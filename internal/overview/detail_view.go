@@ -3,6 +3,7 @@ package overview
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,15 +19,33 @@ const labelWidth = 12
 
 // detailRow is one logical detail line. Its prefix keeps a fixed visible width and
 // continuation lines are indented beneath it. Selected rows anchor scrolling.
+// Prose rows wrap at words within proseWidth columns; other rows keep exact
+// hard wrapping at the full width. A ruled row is a section heading drawn
+// like the board's status headers, with a faint rule to the edge.
 type detailRow struct {
 	prefix   string
 	body     string
 	selected bool
+	prose    bool
+	ruled    bool
 }
+
+// proseWidth bounds the line length of evidence prose on wide terminals.
+const proseWidth = 100
 
 func textRow(s string) detailRow { return detailRow{body: s} }
 
+// proseRow is recorded text that reads as sentences: reports, comments,
+// previews and inbox messages. IDs and subjects stay in exact rows.
+func proseRow(s string) detailRow { return detailRow{body: s, prose: true} }
+
 func headingRow(s string) detailRow { return detailRow{body: paint(s, sgrBold)} }
+
+// sectionRows separates a Summary section with a blank line and a ruled
+// heading.
+func sectionRows(name string) []detailRow {
+	return []detailRow{textRow(""), {body: name, ruled: true}}
+}
 
 func fieldRow(label, value string) detailRow {
 	return detailRow{prefix: paint(fmt.Sprintf("%-*s", labelWidth, label), sgrFaint), body: value}
@@ -53,7 +72,17 @@ func layoutRows(rows []detailRow, width int) (lines []string, first, last int) {
 	first, last = -1, -1
 	for _, r := range rows {
 		indent := ansi.StringWidth(r.prefix)
-		parts := balance(strings.Split(ansi.Hardwrap(r.body, max(1, width-indent), true), "\n"))
+		limit := max(1, width-indent)
+		var wrapped string
+		switch {
+		case r.ruled:
+			wrapped = paint(r.body, sgrBold) + paint(" "+strings.Repeat("─", max(0, limit-ansi.StringWidth(r.body)-1)), sgrFaint)
+		case r.prose:
+			wrapped = ansi.Wrap(r.body, min(limit, proseWidth), "")
+		default:
+			wrapped = ansi.Hardwrap(r.body, limit, true)
+		}
+		parts := balance(strings.Split(wrapped, "\n"))
 		if r.selected && first < 0 {
 			first = len(lines)
 		}
@@ -120,10 +149,7 @@ func (m *Model) breadcrumb(d *detailState) string {
 	case inboxEntry:
 		crumbs = append(crumbs, "Inbox", safe(string(d.data.entry.Kind)))
 	default:
-		if board := m.saved.board; m.hasData && board.ProjectID == d.owner {
-			crumbs = append(crumbs, safe(board.Name))
-		}
-		crumbs = append(crumbs, safe(d.data.task.Title))
+		crumbs = append(crumbs, m.boardName(d), safe(d.data.task.Title))
 		switch d.panel {
 		case versions:
 			crumbs = append(crumbs, "Artifact versions")
@@ -142,6 +168,15 @@ func (m *Model) breadcrumb(d *detailState) string {
 		}
 	}
 	return paint(ansi.Truncate(strings.Join(shown, " / "), m.width, "…"), sgrBold)
+}
+
+// boardName is the displayed project name when the board snapshot belongs to
+// the detail's project, and empty otherwise.
+func (m *Model) boardName(d *detailState) string {
+	if board := m.saved.board; m.hasData && board.ProjectID == d.owner {
+		return safe(board.Name)
+	}
+	return ""
 }
 
 func (d *detailState) tabs() string {
@@ -228,7 +263,7 @@ func (m *Model) detailFrame(d *detailState) (body []string, start, space int) {
 		body, first, last = d.confirmation.lines(m.width)
 		start, follow = d.confirmation.scroll, true
 	default:
-		rows := d.contents()
+		rows := d.contents(m.boardName(d))
 		if d.data.next != "" {
 			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
 		}
@@ -348,14 +383,14 @@ func (d *detailState) recorded(p tracking.Provenance, at time.Time) detailRow {
 	return fieldRow("Recorded", d.when(at)+" · "+provenanceText(p))
 }
 
-func (d *detailState) contents() []detailRow {
+func (d *detailState) contents(boardName string) []detailRow {
 	switch d.panel {
 	case inbox:
 		return d.inboxRows()
 	case inboxEntry:
 		return d.entryRows()
 	case summary:
-		return d.taskRows()
+		return d.taskRows(boardName)
 	case monitoring:
 		return d.monitoringRows()
 	case native:
@@ -368,7 +403,7 @@ func (d *detailState) contents() []detailRow {
 		}
 		return []detailRow{fieldRow("Artifact", fmt.Sprintf("%s · %s/%d", safe(item.Title), item.ID, item.Version)),
 			fieldRow("Provenance", provenanceText(item.Provenance)+" · "+stamp(item.RecordedAt)), fieldRow("Integrity", integrity),
-			textRow(""), textRow(evidenceText(d.data.body))}
+			textRow(""), proseRow(evidenceText(d.data.body))}
 	default:
 		return d.historyRows()
 	}
@@ -413,9 +448,9 @@ func (d *detailState) entryRows() []detailRow {
 	for i, item := range entry.Artifacts {
 		rows = append(rows, recordRow(i == d.index, fmt.Sprintf("%s/%d", item.ID, item.Version)))
 	}
-	rows = append(rows, headingRow("Message"), textRow(evidenceText(entry.Message)))
+	rows = append(rows, headingRow("Message"), proseRow(evidenceText(entry.Message)))
 	if entry.ActionHint != "" {
-		rows = append(rows, headingRow("Recorded hint"), textRow(evidenceText(entry.ActionHint)))
+		rows = append(rows, headingRow("Recorded hint"), proseRow(evidenceText(entry.ActionHint)))
 	}
 	rows = append(rows, fieldRow("Read", read), fieldRow("Resolution", resolution))
 	if entry.Resolution != nil && entry.Resolution.Note != "" {
@@ -447,35 +482,67 @@ func taskList(list []tracking.TaskID) string {
 	return strings.Join(parts, ", ")
 }
 
-func (d *detailState) taskRows() []detailRow {
+// taskRows is the Summary: identity and state, the reports, then
+// relationships, release and delivery evidence in ruled sections.
+func (d *detailState) taskRows(boardName string) []detailRow {
 	t := d.data.task
 	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", t.ID, t.Revision)),
-		fieldRow("Phase", string(t.Phase)), fieldRow("Status", string(t.Status)), fieldRow("Project", string(t.ProjectID))}
+		fieldRow("Phase", phaseName(t.Phase)), fieldRow("Status", statusName(t.Status))}
+	if d.releasable() {
+		rows = append(rows, fieldRow("Next", "release a reviewed plan: Artifacts › ⏎ › a"))
+	}
+	projectID := shortText(string(t.ProjectID))
+	if boardName != "" {
+		projectID = boardName + " · " + projectID
+	}
+	rows = append(rows, fieldRow("Project", projectID))
 	if t.ExternalReview {
 		rows = append(rows, textRow("External PR review · QA decisions with PR source or recovery use shipit task retry-qa"))
 	}
 	if t.Stopped {
 		rows = append(rows, textRow(paint("Task stopped", sgrRed)))
 	}
-	rows = append(rows, headingRow("Relationships"))
-	if d.graphReady() {
-		graph := d.data.graph
+	rows = append(append(rows, sectionRows("Original report")...), proseRow(evidenceText(t.OriginalReport)))
+	if t.Description != t.OriginalReport {
+		rows = append(append(rows, sectionRows("Current description")...), proseRow(evidenceText(t.Description)))
+	}
+	rows = append(rows, sectionRows("Relationships")...)
+	graph := d.data.graph
+	switch {
+	case !d.graphReady():
+		rows = append(rows, textRow("Relationship evidence unavailable"))
+	case graph.ParentID == "" && len(graph.ChildIDs)+len(graph.DependencyIDs)+len(graph.DependentIDs) == 0:
+		rows = append(rows, textRow("none · graph "+shortText(graph.GraphRevision)))
+	default:
 		parent := []tracking.TaskID{}
 		if graph.ParentID != "" {
 			parent = append(parent, graph.ParentID)
 		}
-		rows = append(rows, fieldRow("Graph", graph.GraphRevision), fieldRow("Parent", taskList(parent)), fieldRow("Children", taskList(graph.ChildIDs)),
+		rows = append(rows, fieldRow("Graph", shortText(graph.GraphRevision)), fieldRow("Parent", taskList(parent)), fieldRow("Children", taskList(graph.ChildIDs)),
 			fieldRow("Depends on", taskList(graph.DependencyIDs)), fieldRow("Dependents", taskList(graph.DependentIDs)))
-	} else {
-		rows = append(rows, textRow("Relationship evidence unavailable"))
 	}
 	if t.Split.ParentID != "" {
 		rows = append(rows, fieldRow("Split from", fmt.Sprintf("%s · shared plan %s/%d", t.Split.ParentID, t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)))
 	}
-	pr, _ := prSubject(t.PR)
-	rows = append(rows, headingRow("Release"), fieldRow("PR", fmt.Sprintf("%s · head generation %d", pr, t.PRHeadRevision)),
-		fieldRow("Plan", fmt.Sprintf("%s/%d · decision %d · Build decision %d", t.Plan.ArtifactID, t.Plan.Version, t.DecisionVersion, t.BuildDecisionVersion)),
-		headingRow("Delivery"))
+	pr := "none"
+	if t.PR != (tracking.PRRevision{}) {
+		pr, _ = prSubject(t.PR)
+		if t.PRHeadRevision > 0 {
+			pr += fmt.Sprintf(" · head generation %d", t.PRHeadRevision)
+		}
+	}
+	plan := "none released"
+	if t.Plan.ArtifactID != "" {
+		plan = fmt.Sprintf("%s/%d", t.Plan.ArtifactID, t.Plan.Version)
+	}
+	if t.DecisionVersion > 0 {
+		plan += fmt.Sprintf(" · decision %d", t.DecisionVersion)
+	}
+	if t.BuildDecisionVersion > 0 {
+		plan += fmt.Sprintf(" · Build decision %d", t.BuildDecisionVersion)
+	}
+	rows = append(append(rows, sectionRows("Release")...), fieldRow("PR", pr), fieldRow("Plan", plan))
+	rows = append(rows, sectionRows("Delivery")...)
 	delivery := t.Delivery
 	switch {
 	case delivery.State == "":
@@ -490,11 +557,23 @@ func (d *detailState) taskRows() []detailRow {
 	if delivery.Reason != "" || delivery.Evidence != "" {
 		rows = append(rows, fieldRow("Reason", evidenceText(delivery.Reason)), fieldRow("Evidence", evidenceText(delivery.Evidence)))
 	}
-	rows = append(rows, headingRow("Original report"), textRow(evidenceText(t.OriginalReport)))
-	if t.Description != t.OriginalReport {
-		rows = append(rows, headingRow("Current description"), textRow(evidenceText(t.Description)))
-	}
 	return rows
+}
+
+// phaseName is the board's tab name of a phase, or the recorded value.
+func phaseName(phase tracking.Phase) string {
+	if i := slices.Index(phases, phase); i >= 0 {
+		return phaseNames[i]
+	}
+	return safe(string(phase))
+}
+
+// statusName is the board's glyph and name of a status, or the recorded value.
+func statusName(status tracking.Status) string {
+	if i := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == status }); i >= 0 {
+		return paint(boardStatuses[i].glyph, boardStatuses[i].style...) + " " + boardStatuses[i].name
+	}
+	return safe(string(status))
 }
 
 func (d *detailState) historyRows() []detailRow {
@@ -504,7 +583,7 @@ func (d *detailState) historyRows() []detailRow {
 			nestedRow(d.recorded(item.Provenance, item.RecordedAt)))
 	}
 	for _, item := range d.data.comments {
-		rows = append(rows, fieldRow("Comment", string(item.ID)), d.recorded(item.Provenance, item.RecordedAt), textRow(evidenceText(item.Body)))
+		rows = append(rows, fieldRow("Comment", string(item.ID)), d.recorded(item.Provenance, item.RecordedAt), proseRow(evidenceText(item.Body)))
 	}
 	for _, item := range d.data.decisions {
 		pr, _ := prSubject(item.PR)
