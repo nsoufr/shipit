@@ -30,7 +30,7 @@ Read PRODUCT.md and the current task in TODO.md before changing code. The produc
 
 
 
-## Task44 accepted / Task45 active
+## Implementation accepted through Task45
 
 Task35 is accepted at `45fd7db616390edb937c8d2c72422634a6c0e8f9`: accepted-script runtime delivery evidence, parent aggregates and production dependency proofs across admission/launch. One Astra and one separate Sol correction fixed historical provenance, late ancestors, explicit material gap accounting and same-task ownership/peer selection. Final15187/15187 statements,146sources,940actualmain,38smokes,gosec0/four inherited annotations,four platform inventories/two Darwin headers and76containers absent independently verified. All9 original inputs/9 named executions and4 reviewer containers verified. See Task35 in TODO and ignored `artifacts/validation/35/coordinator-acceptance.md`.
 
@@ -88,3 +88,7 @@ Task 44 at the end of TODO is active. Read the ignored 44 preparation files and 
 
 
 Task44 accepted at071ecc29f550fdd21e0d83b7c49af74ad41e3fa0; read its acceptance and Task45 contract at the end of TODO. One Astra/one separate Sol correction fixed complete checksum inventory enforcement. Root verified exact20,925statements,199sources,1,173main,47smokes,gosec0/four,84Dockercontainers absent and nativeLinux rootless systemd lifecycle. Four released binaries are identical to the original native-tested binaries; Mac explicitly deferred. Task45 is active: inspect ignored45 preparation before production or real provider actions. Preserve legacy board placement and source authority, normal OAuth consent, private rollback snapshot, and separation of migration from execution enablement.
+
+Task45 is now accepted at `5c4bed1ca5fbbe926a3f9eb5e522738790d319c0`; this supersedes the earlier active-task notes. All 45 principal tasks and refinements22a/43a are accepted for the authorized Linux scope. One Astra and one separate Sol correction preserved original-board placement holds across rebinding and made current native-parent placement authoritative, including Backlog and no section. Root verified20,978/20,978 statements,199 sources,1,173 actual-main hits,47 smokes,gosec0/four inherited annotations,four platform inventories,two Darwin headers,seven packaged journey fixtures and82 absent validation containers. See ignored45/coordinator-acceptance.md.
+
+The real Linux runtime now uses the accepted45 executable. OAuth is connected and the Kurumin Todoist cutover is complete:59 original tasks and154 task comments preserved,60 mapped tasks including the user's first local task,9 legacy sections retained,4 canonical sections added. The project note remains remote. Preserve the30 explicit historical placement holds and all original provider identities/history. Do not interpret migration as permission to resolve these decisions, release plans, accept a deployment probe, configure paid roles or enable execution. Execution remains paused. Native macOS remains deferred. User backups and credentials are private operational data, never validation fixtures; inspect the ignored45 receipts before further runtime changes.
