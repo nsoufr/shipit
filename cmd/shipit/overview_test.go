@@ -54,7 +54,10 @@ func TestOverviewCLISmoke(t *testing.T) {
 	send("\t")
 	expect("Shaping 0")
 	send("\x1b[Z")
-	expect("Backlog 1")
+	// Counts are hidden while the phase loads, so wait for the rewritten later
+	// tabs and the Backlog card instead of a "Backlog 1" written in one piece.
+	expect("Shaping 0")
+	expect("A fixture card")
 	resize(4, 18)
 	expect("Terminal too small")
 	resize(22, 120)
@@ -164,7 +167,11 @@ func TestOverviewCLIRecoveryAndInterrupt(t *testing.T) {
 	send("r")
 	expect("Chosen fixture")
 	send("\x1b[B\r")
-	expect("Backlog 0")
+	// The renderer redraws only changed cells. When the first board frame is
+	// drawn before the phase counts arrive, "Backlog 0" is never written as one
+	// piece, but adding the counts shifts and rewrites every later tab.
+	expect("Shaping 0")
+	expect("no cards on this page")
 	expect("live · as of")
 	stop(syscall.SIGTERM)
 	send("r")
