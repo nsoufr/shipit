@@ -39,7 +39,7 @@ func (g groupWait) gone(pid int) bool {
 		switch {
 		case errors.Is(err, unix.ESRCH):
 			return true
-		case err != nil && !errors.Is(err, unix.EPERM), waited >= g.budget:
+		case err != nil && !errors.Is(err, unix.EPERM), waited >= g.budget, g.interval <= 0:
 			return false
 		}
 		g.sleep(g.interval)

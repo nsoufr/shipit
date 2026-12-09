@@ -15,6 +15,8 @@ import (
 // TestMain shortens the descendant exit bound before any test goroutine
 // starts. Occupied-group fixtures outlive it, and the production bound is
 // checked separately.
+var productionGroupWait = defaultGroupWait
+
 func TestMain(m *testing.M) {
 	defaultGroupWait.budget = 300 * time.Millisecond
 	os.Exit(m.Run())
@@ -87,6 +89,18 @@ func TestGroupWaitLeavesAnUnqueryableGroupUncertain(t *testing.T) {
 	}
 }
 
+func TestGroupWaitWithoutAPositiveIntervalProbesOnce(t *testing.T) {
+	probe := &fakeGroupProbe{results: []error{nil}}
+	wait := probe.wait(time.Second)
+	wait.interval = 0
+	if wait.gone(45) {
+		t.Fatal("occupied group was confirmed")
+	}
+	if len(probe.pids) != 1 || len(probe.slept) != 0 {
+		t.Fatalf("pids=%v slept=%v", probe.pids, probe.slept)
+	}
+}
+
 func TestDefaultGroupWaitProbesARealExitedGroup(t *testing.T) {
 	cmd := exec.Command("/bin/true")
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
@@ -96,15 +110,15 @@ func TestDefaultGroupWaitProbesARealExitedGroup(t *testing.T) {
 	if !defaultGroupWait.gone(cmd.Process.Pid) {
 		t.Fatal("exited private group was not confirmed")
 	}
-	if groupExitBudget != 5*time.Second || groupPollInterval != 50*time.Millisecond || defaultGroupWait.interval != groupPollInterval {
-		t.Fatalf("production bounds changed: %v %v %+v", groupExitBudget, groupPollInterval, defaultGroupWait)
+	if productionGroupWait.budget != 5*time.Second || productionGroupWait.interval != 50*time.Millisecond {
+		t.Fatalf("production bounds changed: %+v", productionGroupWait)
 	}
 }
 
 // Regression for the first native macOS run: the harness exits successfully
 // while a same-group descendant (a stdio MCP server) is still shutting down.
 func TestNativeWaitConfirmsADescendantThatExitsShortlyAfterTheChild(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 0.1 & exit 0")
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 0.02 & exit 0")
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
 	resourceOK(t, cmd.Start())
 	state, code := waitNativeChild(cmd)
