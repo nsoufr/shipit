@@ -151,11 +151,18 @@ func (m *Model) boardView() []string {
 	return append(fill(lines, m.height-stripRows), m.selectedStrip()...)
 }
 
-// selectedStrip describes the selected card below the list.
+// selectedStrip describes the selected card or collapsed status below the
+// list, with the keys that act on it.
 func (m *Model) selectedStrip() []string {
 	line := ""
 	if m.hasData {
 		line = paint("No card selected", sgrFaint)
+	}
+	keys := hints("?", "keys", "⏎", "details", "space", "collapse", "i", "inbox", "q", "quit")
+	if i := slices.IndexFunc(m.sections(), m.holds); i >= 0 && m.heading != "" {
+		s := m.sections()[i]
+		line = paint(fmt.Sprintf("%s · %d collapsed", s.name, len(s.cards)), sgrFaint)
+		keys = hints("?", "keys", "⏎", "expand", "i", "inbox", "q", "quit")
 	}
 	if i := slices.IndexFunc(m.saved.board.Cards, m.selected); i >= 0 {
 		card := m.saved.board.Cards[i]
@@ -168,8 +175,7 @@ func (m *Model) selectedStrip() []string {
 			line += "  " + summary
 		}
 	}
-	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line,
-		hints("?", "keys", "⏎", "details", "i", "inbox", "q", "quit")}
+	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line, keys}
 }
 
 // tabs labels every phase with its whole-project count when the daemon
@@ -207,8 +213,8 @@ func (m *Model) tabs() string {
 }
 
 // boardRows is one full-width list: a header for every status with cards
-// on this page, in display order, followed by its cards. The list scrolls
-// to keep the selected card visible. View draws the board only from 8 rows,
+// on this page, in display order, followed by its cards unless the status
+// is collapsed. The list scrolls to keep the selected row visible. View draws the board only from 8 rows,
 // which leaves at least one row of space.
 func (m *Model) boardRows(space int) []string {
 	sections := m.sections()
@@ -218,7 +224,13 @@ func (m *Model) boardRows(space int) []string {
 	var rows []string
 	focus := 0
 	for _, s := range sections {
+		if m.heading == s.status {
+			focus = len(rows)
+		}
 		rows = append(rows, m.sectionHeader(s))
+		if m.collapsed[s.status] {
+			continue
+		}
 		for _, card := range s.cards {
 			if m.selected(card) {
 				focus = len(rows)
@@ -231,13 +243,26 @@ func (m *Model) boardRows(space int) []string {
 }
 
 // sectionHeader is the glyph, the bold status name (cyan when the section
-// holds the selection), its count on this page and a rule to the edge.
+// holds the selection), its count on this page, a ▸ when collapsed and a
+// rule to the edge. A selected collapsed header is reversed like a card.
 func (m *Model) sectionHeader(s section) string {
+	count := fmt.Sprintf(" %d", len(s.cards))
+	if m.collapsed[s.status] {
+		count += " ▸"
+	}
+	if m.heading == s.status {
+		style := []sgr{sgrReverse, sgrBold}
+		if m.loadErr != nil {
+			style = []sgr{sgrReverse, sgrFaint}
+		}
+		head := s.glyph + " " + s.name + count
+		return paint(head+" "+strings.Repeat("─", max(0, m.width-ansi.StringWidth(head)-1)), style...)
+	}
 	name := []sgr{sgrBold}
 	if slices.ContainsFunc(s.cards, m.selected) {
 		name = append(name, sgrCyan)
 	}
-	head := paint(s.glyph, s.style...) + " " + paint(s.name, name...) + paint(fmt.Sprintf(" %d", len(s.cards)), sgrFaint)
+	head := paint(s.glyph, s.style...) + " " + paint(s.name, name...) + paint(count, sgrFaint)
 	return head + paint(" "+strings.Repeat("─", max(0, m.width-ansi.StringWidth(head)-1)), sgrFaint)
 }
 

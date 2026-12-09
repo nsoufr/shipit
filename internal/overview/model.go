@@ -79,6 +79,12 @@ type Model struct {
 	resume        tea.Cmd
 	help          bool
 	metricsOpen   bool
+	// heading is the selected status header of a collapsed section. At most
+	// one of card and heading is set.
+	heading tracking.Status
+	// collapsed statuses show only their header on every phase and page
+	// until they are expanded again. It is display state of this session.
+	collapsed map[tracking.Status]bool
 	// counts are the latest whole-project phase counts of the open project.
 	// They stay visible while another phase of the same project loads.
 	counts map[tracking.Phase]int
@@ -173,14 +179,21 @@ func (m *Model) save(msg loaded) {
 	}
 	m.counts = msg.board.PhaseCounts
 	if first {
-		m.card = ""
-		if cards := m.sequence(); len(cards) > 0 {
-			m.card = cards[0].TaskID
+		m.card, m.heading = "", ""
+		if stops := m.stops(); len(stops) > 0 {
+			m.focus(stops[0])
 		}
 		return
 	}
-	if !slices.ContainsFunc(msg.board.Cards, m.selected) {
+	// A refresh keeps the selection by task ID. A card that moved into a
+	// collapsed status hands the selection to that status header.
+	if i := slices.IndexFunc(msg.board.Cards, m.selected); i < 0 {
 		m.card = ""
+	} else if status := msg.board.Cards[i].Status; m.collapsed[status] {
+		m.card, m.heading = "", status
+	}
+	if !slices.ContainsFunc(m.sections(), func(s section) bool { return s.status == m.heading }) {
+		m.heading = ""
 	}
 }
 
@@ -189,7 +202,7 @@ func (m *Model) open(next location) tea.Cmd {
 		m.counts = nil
 	}
 	m.selection, m.hasData, m.loadErr = next, false, nil
-	m.card, m.project, m.saved = "", "", loaded{}
+	m.card, m.heading, m.project, m.saved = "", "", "", loaded{}
 	return m.load()
 }
 
@@ -247,9 +260,13 @@ func (m *Model) pickerKey(key string) tea.Cmd {
 func (m *Model) boardKey(key string) tea.Cmd {
 	switch key {
 	case "enter":
-		if m.hasData && m.loadErr == nil && m.card != "" {
+		if m.heading != "" {
+			m.toggle()
+		} else if m.hasData && m.loadErr == nil && m.card != "" {
 			return m.openDetail(detailLocation{owner: m.selection.owner, task: m.card})
 		}
+	case "space":
+		m.toggle()
 	case "i":
 		return m.openDetail(detailLocation{owner: m.selection.owner, panel: inbox})
 	case "m":
@@ -263,15 +280,30 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		return m.open(location{owner: m.selection.owner, phase: (m.selection.phase + step + len(phases)) % len(phases)})
 	case "left", "right":
 		if sections := m.sections(); len(sections) > 0 {
-			index := slices.IndexFunc(sections, func(s section) bool { return slices.ContainsFunc(s.cards, m.selected) })
-			m.card = sections[move(index, len(sections), key)].cards[0].TaskID
+			m.focus(m.first(sections[move(slices.IndexFunc(sections, m.holds), len(sections), key)]))
 		}
 	case "up", "down":
-		if cards := m.sequence(); len(cards) > 0 {
-			m.card = cards[move(slices.IndexFunc(cards, m.selected), len(cards), key)].TaskID
+		if stops := m.stops(); len(stops) > 0 {
+			m.focus(stops[move(slices.IndexFunc(stops, m.focused), len(stops), key)])
 		}
 	}
 	return nil
+}
+
+// toggle collapses the section holding the selection and selects its
+// header, or expands a selected collapsed header and selects its first card.
+func (m *Model) toggle() {
+	sections := m.sections()
+	i := slices.IndexFunc(sections, m.holds)
+	if i < 0 {
+		return
+	}
+	s := sections[i]
+	if m.collapsed == nil {
+		m.collapsed = map[tracking.Status]bool{}
+	}
+	m.collapsed[s.status] = !m.collapsed[s.status]
+	m.focus(m.first(s))
 }
 
 func move(index, count int, key string) int {
@@ -302,13 +334,52 @@ func (m *Model) sections() []section {
 	return sections
 }
 
-// sequence is every card of the page in display order.
-func (m *Model) sequence() []tracking.OverviewCard {
-	var cards []tracking.OverviewCard
+// stop is one selectable row of the board: a card, or the header of a
+// collapsed status when card is empty.
+type stop struct {
+	card   tracking.TaskID
+	status tracking.Status
+}
+
+// stops is every selectable row of the page in display order: the cards of
+// expanded statuses and the headers of collapsed ones.
+func (m *Model) stops() []stop {
+	var stops []stop
 	for _, s := range m.sections() {
-		cards = append(cards, s.cards...)
+		if m.collapsed[s.status] {
+			stops = append(stops, stop{status: s.status})
+			continue
+		}
+		for _, card := range s.cards {
+			stops = append(stops, stop{card.TaskID, s.status})
+		}
 	}
-	return cards
+	return stops
+}
+
+// first is the row a section is entered on: its header when collapsed,
+// otherwise its first card.
+func (m *Model) first(s section) stop {
+	if m.collapsed[s.status] {
+		return stop{status: s.status}
+	}
+	return stop{s.cards[0].TaskID, s.status}
+}
+
+func (m *Model) focus(s stop) {
+	m.card, m.heading = s.card, ""
+	if s.card == "" {
+		m.heading = s.status
+	}
+}
+
+func (m *Model) focused(s stop) bool {
+	return s.card == m.card && (s.card != "" || s.status == m.heading)
+}
+
+// holds reports whether a section holds the selected card or header.
+func (m *Model) holds(s section) bool {
+	return (m.heading != "" && s.status == m.heading) || slices.ContainsFunc(s.cards, m.selected)
 }
 
 func (m *Model) selected(card tracking.OverviewCard) bool {

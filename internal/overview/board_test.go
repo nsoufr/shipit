@@ -148,7 +148,7 @@ func TestBoardDesktopLayout(t *testing.T) {
 	equal(t, plain[21], strings.Repeat("─", 120))
 	equal(t, plain[22], "task-w1 · rev 1 · Waiting for user")
 	equal(t, styled[22], paint("task-w1 · rev 1 · Waiting for user", sgrFaint))
-	equal(t, plain[23], "? keys  ⏎ details  i inbox  q quit")
+	equal(t, plain[23], "? keys  ⏎ details  space collapse  i inbox  q quit")
 	contains(t, styled[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint))
 
 	// Down walks every card in display order, crossing sections.
@@ -231,6 +231,119 @@ func TestBoardListNavigation(t *testing.T) {
 	for _, code := range []rune{tea.KeyLeft, tea.KeyRight, tea.KeyUp, tea.KeyDown} {
 		walk(code, "")
 	}
+}
+
+// Space collapses the status holding the selection to its header, which
+// becomes a selectable row; Space or Enter on that header expands it again.
+func TestBoardCollapseStatuses(t *testing.T) {
+	m := desktopBoard(t, boardSnapshot())
+	space := func() tea.Cmd { return key(m, tea.KeySpace, 0) }
+	at := func(card tracking.TaskID, heading tracking.Status) {
+		t.Helper()
+		equal(t, m.card, card)
+		equal(t, m.heading, heading)
+	}
+	rule := func(head string) string {
+		return paint(" "+strings.Repeat("─", 120-ansi.StringWidth(head)-1), sgrFaint)
+	}
+	key(m, tea.KeyDown, 0)
+	if space() != nil {
+		t.Fatal("collapse returned a command")
+	}
+	at("", tracking.StatusBlocked)
+	styled, plain := screen(t, m)
+	equal(t, plain[6], heading("■ Blocked 1 ▸"))
+	equal(t, styled[6], paint(heading("■ Blocked 1 ▸"), sgrReverse, sgrBold))
+	equal(t, plain[7], heading("◐ Running 2"))
+	equal(t, plain[22], "Blocked · 1 collapsed")
+	equal(t, styled[22], paint("Blocked · 1 collapsed", sgrFaint))
+	equal(t, plain[23], "? keys  ⏎ expand  i inbox  q quit")
+
+	// Up and Down stop on the collapsed header instead of its cards.
+	key(m, tea.KeyUp, 0)
+	at("task-w1", "")
+	styled, _ = screen(t, m)
+	equal(t, styled[6], paint("■", sgrYellow)+" "+paint("Blocked", sgrBold)+paint(" 1 ▸", sgrFaint)+rule("■ Blocked 1 ▸"))
+	key(m, tea.KeyDown, 0)
+	at("", tracking.StatusBlocked)
+	key(m, tea.KeyDown, 0)
+	at("task-r1", "")
+	// Left and Right enter a collapsed status on its header.
+	key(m, tea.KeyLeft, 0)
+	at("", tracking.StatusBlocked)
+	key(m, tea.KeyRight, 0)
+	at("task-r1", "")
+	key(m, tea.KeyLeft, 0)
+	key(m, tea.KeyLeft, 0)
+	at("task-w1", "")
+	key(m, tea.KeyRight, 0)
+	at("", tracking.StatusBlocked)
+
+	// Enter on a collapsed header expands it without opening details.
+	if key(m, tea.KeyEnter, 0) != nil {
+		t.Fatal("expanding a header opened details")
+	}
+	at("task-b1", "")
+	_, plain = screen(t, m)
+	equal(t, plain[6], heading("■ Blocked 1"))
+	equal(t, plain[7], listed("  ", "Block one", "task-b1"))
+
+	// Space on any card collapses its own status; Space on the header
+	// expands it and selects its first card.
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyDown, 0)
+	at("task-r2", "")
+	space()
+	at("", tracking.StatusRunning)
+	space()
+	at("task-r1", "")
+
+	// A stale board reverses the selected header faint.
+	space()
+	m.loadErr = daemon.ErrUnavailable
+	styled, _ = screen(t, m)
+	equal(t, styled[8], paint(heading("◐ Running 2 ▸"), sgrReverse, sgrFaint))
+	m.loadErr = nil
+
+	// Without a selection Space does nothing.
+	m.card, m.heading = "", ""
+	space()
+	at("", "")
+
+	// Refreshes: a selected card that moves into a collapsed status hands
+	// the selection to its header, and a header without cards is dropped.
+	key(m, tea.KeyRight, 0)
+	at("task-w1", "")
+	for range 4 {
+		key(m, tea.KeyRight, 0)
+	}
+	at("task-c1", "")
+	space()
+	key(m, tea.KeyUp, 0)
+	at("task-q1", "")
+	refreshed := boardSnapshot()
+	refreshed.Cards[0].Status = tracking.StatusComplete
+	m.save(loaded{location: m.selection, board: refreshed})
+	at("", tracking.StatusComplete)
+	_, plain = screen(t, m)
+	contains(t, strings.Join(plain, "\n"), heading("✓ Complete 2 ▸"))
+	refreshed.Cards = refreshed.Cards[1:5]
+	m.save(loaded{location: m.selection, board: refreshed})
+	at("", "")
+	equal(t, m.collapsed[tracking.StatusComplete], true)
+
+	// Collapsed statuses stay collapsed on another phase, which opens on a
+	// collapsed header when that status comes first.
+	key(m, tea.KeyUp, 0)
+	space()
+	at("", tracking.StatusWaitingForUser)
+	m.open(location{owner: owner, phase: 2})
+	at("", "")
+	m.save(loaded{location: m.selection, board: boardSnapshot()})
+	at("", tracking.StatusWaitingForUser)
+	_, plain = screen(t, m)
+	equal(t, plain[4], heading("◆ Waiting for user 1 ▸"))
+	equal(t, plain[5], heading("■ Blocked 1"))
 }
 
 // The list scrolls silently to keep the selected card visible, without
@@ -411,7 +524,7 @@ func TestBoardHelpOverlay(t *testing.T) {
 	for _, want := range []string{"Tab / Shift-Tab", "Expand or collapse metrics", "Open the project inbox", "Previous or next page"} {
 		contains(t, text, want)
 	}
-	for _, want := range []string{"Move through every card", "Jump to the previous or next status"} {
+	for _, want := range []string{"Move through every card", "Jump to the previous or next status", "Collapse or expand the selected status"} {
 		contains(t, text, want)
 	}
 	// Keys other than close and quit are ignored while the overlay is open.
