@@ -54,7 +54,7 @@ func (m *Model) actions(d *detailState) *confirmation {
 	case inboxEntry:
 		e := d.data.entry
 		base.revision = e.Revision
-		base.subject = fmt.Sprintf("Inbox %s · revision %d · %s", e.ID, e.Revision, e.Kind)
+		base.subject = fmt.Sprintf("Inbox %s · revision %d · %s", e.ID, e.Revision, safe(string(e.Kind)))
 		if e.Read == nil {
 			read := base
 			read.label, read.read = "Acknowledge read", true

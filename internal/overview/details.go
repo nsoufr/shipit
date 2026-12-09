@@ -87,6 +87,7 @@ type detailState struct {
 	pages        []string
 	index        int
 	scroll       int
+	free         bool // the operator scrolled since the selection last moved
 	loading      bool
 	confirmation *confirmation
 	busy         bool
@@ -295,18 +296,18 @@ func (m *Model) detailKey(key string) tea.Cmd {
 				step = -1
 			}
 			d.panel = panel((int(d.panel) + step + len(detailTabs)) % len(detailTabs))
-			d.cursor, d.pages, d.data, d.scroll, d.index = "", nil, detailPage{}, 0, 0
+			d.cursor, d.pages, d.data, d.scroll, d.index, d.free = "", nil, detailPage{}, 0, 0, false
 			return m.loadDetail()
 		}
 	case "pgup", "pgdown":
 		return m.detailPageKey(key)
 	case "left", "right":
-		d.scroll = scrollBy(d.scroll, key, 1)
+		m.scrollDetail(key, 1)
 	case "up", "down":
 		if d.itemCount() != 0 {
-			d.index = move(d.index, d.itemCount(), key)
+			m.selectDetail(key)
 		} else {
-			d.scroll = scrollBy(d.scroll, key, 1)
+			m.scrollDetail(key, 1)
 		}
 	case "a", "enter", "v", "t", "e":
 		if !d.loading && d.data.err == nil {
@@ -334,10 +335,10 @@ func (m *Model) detailPageKey(key string) tea.Cmd {
 	case key == "pgdown" && d.data.next != "" && !d.loading:
 		d.cursor, d.pages = d.data.next, append(d.pages, d.cursor)
 	default:
-		d.scroll = scrollBy(d.scroll, key, max(1, m.height-5))
+		m.scrollDetail(key, max(1, m.height-5))
 		return nil
 	}
-	d.data, d.scroll, d.index = detailPage{}, 0, 0
+	d.data, d.scroll, d.index, d.free = detailPage{}, 0, 0, false
 	return m.loadDetail()
 }
 
@@ -390,7 +391,7 @@ func (m *Model) ReturnFromNative(err error, message string) {
 	m.handoff = NativeHandoff{}
 	m.inFlight = false
 	d := m.detail()
-	d.busy, d.data, d.index, d.scroll = false, detailPage{}, 0, 0
+	d.busy, d.data, d.index, d.scroll, d.free = false, detailPage{}, 0, 0, false
 	d.output = actionOutcome(err, "Native session returned")
 	if message != "" {
 		d.output = message

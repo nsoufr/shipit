@@ -118,7 +118,7 @@ func (m *Model) breadcrumb(d *detailState) string {
 	case inbox:
 		crumbs = append(crumbs, "Inbox")
 	case inboxEntry:
-		crumbs = append(crumbs, "Inbox", string(d.data.entry.Kind))
+		crumbs = append(crumbs, "Inbox", safe(string(d.data.entry.Kind)))
 	default:
 		if board := m.saved.board; m.hasData && board.ProjectID == d.owner {
 			crumbs = append(crumbs, safe(board.Name))
@@ -194,31 +194,7 @@ func (m *Model) detailView() []string {
 	if d.output != "" {
 		lines = append(lines, d.output)
 	}
-	space := max(1, m.height-len(lines)-1)
-	var body []string
-	start, first, last := d.scroll, -1, -1
-	switch {
-	case d.busy || d.loading:
-		body = []string{"Loading current evidence…"}
-	case d.data.err != nil:
-		body = []string{evidenceError(d.data.err)}
-	case d.confirmation != nil:
-		body, first, last = d.confirmation.lines(m.width)
-		start = d.confirmation.scroll
-	default:
-		rows := d.contents()
-		if d.data.next != "" {
-			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
-		}
-		body, first, last = layoutRows(rows, m.width)
-	}
-	// Scrolling stops once the last line is on screen.
-	start = clamp(start, 0, max(0, len(body)-space))
-	if first >= 0 {
-		// Keep the selected record on screen while allowing local scrolling;
-		// its first line wins when the record is taller than the space.
-		start = min(max(start, last-space+1), first)
-	}
+	body, start, space := m.detailFrame(d)
 	body = body[start:min(len(body), start+space)]
 	for len(body) < space {
 		body = append(body, "")
@@ -229,6 +205,56 @@ func (m *Model) detailView() []string {
 		lines[i] = ansi.Truncate(line, m.width, "")
 	}
 	return lines
+}
+
+// detailFrame lays out the detail body and returns its first visible line and
+// the number of body rows. Scrolling stops once the last line is on screen.
+// Unless the operator scrolled since the selection last moved, the view moves
+// only as far as needed to show the selected record; its first line wins
+// when the record is taller than the space.
+func (m *Model) detailFrame(d *detailState) (body []string, start, space int) {
+	header := 2
+	if d.output != "" {
+		header++
+	}
+	space = max(1, m.height-header-1)
+	start, first, last, follow := d.scroll, -1, -1, !d.free
+	switch {
+	case d.busy || d.loading:
+		body = []string{"Loading current evidence…"}
+	case d.data.err != nil:
+		body = []string{evidenceError(d.data.err)}
+	case d.confirmation != nil:
+		body, first, last = d.confirmation.lines(m.width)
+		start, follow = d.confirmation.scroll, true
+	default:
+		rows := d.contents()
+		if d.data.next != "" {
+			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
+		}
+		body, first, last = layoutRows(rows, m.width)
+	}
+	start = clamp(start, 0, max(0, len(body)-space))
+	if follow && first >= 0 {
+		start = min(max(start, last-space+1), first)
+	}
+	return body, start, space
+}
+
+// scrollDetail moves the view from where it is on screen and stops at
+// either end, so the selection no longer pulls the view back.
+func (m *Model) scrollDetail(key string, step int) {
+	d := m.detail()
+	body, start, space := m.detailFrame(d)
+	d.scroll, d.free = clamp(scrollBy(start, key, step), 0, max(0, len(body)-space)), true
+}
+
+// selectDetail moves the selection and lets the view follow it from the
+// position currently on screen.
+func (m *Model) selectDetail(key string) {
+	d := m.detail()
+	_, d.scroll, _ = m.detailFrame(d)
+	d.index, d.free = move(d.index, d.itemCount(), key), false
 }
 
 func evidenceError(err error) string {
@@ -358,9 +384,9 @@ func (d *detailState) inboxRows() []detailRow {
 		if entry.Read != nil {
 			dot, message = paint("○", sgrFaint), safe(entry.Message)
 		}
-		state := fmt.Sprintf("%s · open", entry.Kind)
+		state := safe(string(entry.Kind)) + " · open"
 		if entry.Resolution != nil {
-			state = fmt.Sprintf("%s · resolved · %s", entry.Kind, entry.Resolution.Disposition)
+			state = fmt.Sprintf("%s · resolved · %s", safe(string(entry.Kind)), safe(string(entry.Resolution.Disposition)))
 		}
 		selected := i == d.index
 		rows = append(rows, detailRow{prefix: selectionMark(selected) + dot + " ", body: message, selected: selected},
@@ -376,23 +402,24 @@ func (d *detailState) entryRows() []detailRow {
 		read = fmt.Sprintf("by %s · %s", safe(entry.Read.Actor), d.when(entry.Read.At))
 	}
 	if r := entry.Resolution; r != nil {
-		resolution = fmt.Sprintf("%s by %s · %s", r.Disposition, safe(r.Actor), d.when(r.At))
+		resolution = fmt.Sprintf("%s by %s · %s", safe(string(r.Disposition)), safe(r.Actor), d.when(r.At))
 	}
-	rows := []detailRow{fieldRow("Entry", fmt.Sprintf("%s · revision %d", entry.ID, entry.Revision)), fieldRow("Kind", string(entry.Kind)),
-		fieldRow("Read", read), fieldRow("Resolution", resolution)}
-	if entry.Resolution != nil && entry.Resolution.Note != "" {
-		rows = append(rows, fieldRow("Note", evidenceText(entry.Resolution.Note)))
-	}
-	rows = append(rows, fieldRow("Project", string(entry.ProjectID)), fieldRow("Task", string(entry.TaskID)),
-		fieldRow("Created", d.when(entry.CreatedAt)), fieldRow("Source", provenanceText(entry.Provenance)), headingRow("Message"), textRow(evidenceText(entry.Message)))
-	if entry.ActionHint != "" {
-		rows = append(rows, headingRow("Recorded hint"), textRow(evidenceText(entry.ActionHint)))
-	}
+	rows := []detailRow{fieldRow("Entry", fmt.Sprintf("%s · revision %d", entry.ID, entry.Revision)), fieldRow("Kind", safe(string(entry.Kind))),
+		fieldRow("Project", string(entry.ProjectID)), fieldRow("Task", string(entry.TaskID)),
+		fieldRow("Created", d.when(entry.CreatedAt)), fieldRow("Source", provenanceText(entry.Provenance))}
 	if len(entry.Artifacts) != 0 {
 		rows = append(rows, headingRow("Evidence"))
 	}
 	for i, item := range entry.Artifacts {
 		rows = append(rows, recordRow(i == d.index, fmt.Sprintf("%s/%d", item.ID, item.Version)))
+	}
+	rows = append(rows, headingRow("Message"), textRow(evidenceText(entry.Message)))
+	if entry.ActionHint != "" {
+		rows = append(rows, headingRow("Recorded hint"), textRow(evidenceText(entry.ActionHint)))
+	}
+	rows = append(rows, fieldRow("Read", read), fieldRow("Resolution", resolution))
+	if entry.Resolution != nil && entry.Resolution.Note != "" {
+		rows = append(rows, fieldRow("Note", evidenceText(entry.Resolution.Note)))
 	}
 	return rows
 }

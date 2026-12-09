@@ -38,7 +38,8 @@ func (m *Model) typing() bool {
 
 var (
 	quitKeys    = []string{"?", "Show or hide keys", "q / Ctrl-C", "Quit"}
-	detailPages = []string{"PgUp / PgDn", "Previous or next page of records"}
+	detailPages = []string{"← →", "Scroll a line", "PgUp / PgDn", "Previous or next page of records, or scroll a page"}
+	scrollKeys  = []string{"← →", "Scroll a line", "PgUp / PgDn", "Scroll a page"}
 )
 
 func (m *Model) helpKeys() (string, []string) {
@@ -65,15 +66,16 @@ func (m *Model) helpKeys() (string, []string) {
 		keys := append([]string{"↑ ↓", "Select an entry", "⏎ Enter", "Read the selected entry"}, detailPages...)
 		return "Inbox", append(keys, "r", "Reload", "Esc", "Back to the board")
 	case inboxEntry:
-		return "Inbox entry", append([]string{"↑ ↓", "Select evidence", "⏎ Enter", "Preview the selected evidence",
-			"t", "Open the entry's task", "a", "Choose an action"}, back...)
+		keys := append([]string{"↑ ↓", "Select evidence, or scroll without evidence"}, scrollKeys...)
+		keys = append(keys, "⏎ Enter", "Preview the selected evidence", "t", "Open the entry's task", "a", "Choose an action")
+		return "Inbox entry", append(keys, back...)
 	case versions:
 		keys := append([]string{"↑ ↓", "Select a version", "⏎ Enter", "Preview the selected version"}, detailPages...)
 		return "Artifact versions", append(keys, back...)
 	case preview:
-		return "Artifact preview", append([]string{"↑ ↓ ← →", "Scroll", "PgUp / PgDn", "Scroll a page", "a", "Choose an action"}, back...)
+		return "Artifact preview", append([]string{"↑ ↓ ← →", "Scroll a line", "PgUp / PgDn", "Scroll a page", "a", "Choose an action"}, back...)
 	}
-	keys := append([]string{"Tab / Shift-Tab", "Next or previous section", "↑ ↓", "Select a record or scroll", "← →", "Scroll"}, detailPages...)
+	keys := append([]string{"Tab / Shift-Tab", "Next or previous section", "↑ ↓", "Select a record, or scroll without records"}, detailPages...)
 	switch d.panel {
 	case artifacts:
 		keys = append(keys, "⏎ Enter", "Preview the selected version", "v", "Browse versions of the selected artifact")

@@ -545,3 +545,167 @@ func slicesWithPrefix(rows []string, first, last string) []string {
 	}
 	return nil
 }
+
+// An inbox entry whose long message follows selectable evidence keeps every
+// line reachable by the scroll keys, from its header to the last message line.
+func TestInboxEntryLongMessageEveryLineReachable(t *testing.T) {
+	f := newInteractionFixture(t)
+	var lines []string
+	for i := 1; i <= 60; i++ {
+		lines = append(lines, fmt.Sprintf("message line %02d", i))
+	}
+	f.item.Message = strings.Join(lines, "\n")
+	m := openFixture(t, f, detailLocation{owner: owner, entry: f.item.ID, panel: inboxEntry})
+	wants := []string{"Entry       inbox-1", "Kind        findings", "Read        unread", "Resolution  open",
+		"message line 01", "message line 30", "message line 60", "evidence/2", "Never execute this hint"}
+	seen := map[string]bool{}
+	record := func() {
+		text := visible(m)
+		for _, want := range wants {
+			if strings.Contains(text, want) {
+				seen[want] = true
+			}
+		}
+	}
+	record()
+	for _, k := range []rune{tea.KeyLeft, tea.KeyUp, tea.KeyPgUp, tea.KeyHome} {
+		for range 100 {
+			key(m, k, 0)
+			record()
+		}
+	}
+	for _, k := range []rune{tea.KeyRight, tea.KeyDown, tea.KeyPgDown} {
+		for range 100 {
+			key(m, k, 0)
+			record()
+		}
+	}
+	for _, want := range wants {
+		if !seen[want] {
+			t.Errorf("never visible at 120x24: %q", want)
+		}
+	}
+	// The view returns from the bottom to the top.
+	for range 100 {
+		key(m, tea.KeyLeft, 0)
+	}
+	contains(t, visible(m), "Entry       inbox-1")
+}
+
+// The entry keeps the header fields, then its evidence, then the message,
+// recorded hint and the read and resolution receipts.
+func TestInboxEntryRowOrder(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := openFixture(t, f, detailLocation{owner: owner, entry: f.item.ID, panel: inboxEntry})
+	m.height = 40
+	text := visible(m)
+	at := -1
+	for _, want := range []string{"Entry ", "Kind ", "Project ", "Task ", "Created ", "Source ", "Evidence", "› evidence/2",
+		"Message", "Findings message", "Recorded hint", "Never execute this hint", "Read ", "Resolution "} {
+		next := strings.Index(text, want)
+		if next <= at {
+			t.Fatalf("%q out of order in %q", want, text)
+		}
+		at = next
+	}
+}
+
+// Monitoring attempts listed after the selectable windows are reachable.
+func TestMonitoringAttemptsBelowSelectionReachable(t *testing.T) {
+	f := newInteractionFixture(t)
+	jobs := []tracking.TADJob{{Due: fakeNow, Intent: fakeNow, State: tracking.TADSkipped, Revision: 1}}
+	var attempts []tracking.TADAttempt
+	for i := 1; i <= 20; i++ {
+		attempts = append(attempts, tracking.TADAttempt{Window: 1, RunID: tracking.RunID(fmt.Sprintf("run-%02d", i)), Reason: "reason"})
+	}
+	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision,
+		Schedule: &tracking.TADSchedule{ID: "schedule", Jobs: jobs}, Attempts: attempts}
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring})
+	seen := false
+	for _, k := range []rune{tea.KeyRight, tea.KeyDown, tea.KeyPgDown} {
+		for range 100 {
+			key(m, k, 0)
+			if strings.Contains(visible(m), "run-20") {
+				seen = true
+			}
+		}
+	}
+	if !seen {
+		t.Fatalf("last attempt run-20 never reachable; screen:\n%s", visible(m))
+	}
+	// Moving the selection brings it back on screen.
+	key(m, tea.KeyUp, 0)
+	contains(t, visible(m), "› Window 1 · skipped")
+	// Scrolling past either end stops there, so one key moves the view back.
+	for range 100 {
+		key(m, tea.KeyPgDown, 0)
+	}
+	key(m, tea.KeyLeft, 0)
+	contains(t, visible(m), "run-20")
+	for range 100 {
+		key(m, tea.KeyPgUp, 0)
+	}
+	key(m, tea.KeyRight, 0)
+	if text := visible(m); strings.Contains(text, "Task        task-1") || !strings.Contains(text, "Schedule") {
+		t.Fatalf("view did not stop at the top: %q", text)
+	}
+}
+
+// After manual scrolling hides the selection, moving it scrolls only as far
+// as needed to show it again.
+func TestSelectionMoveAfterManualScrollShowsTheSelection(t *testing.T) {
+	f := newInteractionFixture(t)
+	jobs := make([]tracking.TADJob, 30)
+	for i := range jobs {
+		jobs[i] = tracking.TADJob{Due: fakeNow, Intent: fakeNow, State: tracking.TADSkipped, Revision: uint64(i + 1)}
+	}
+	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision, Schedule: &tracking.TADSchedule{ID: "schedule", Jobs: jobs}}
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring})
+	for range 40 {
+		key(m, tea.KeyRight, 0)
+	}
+	if strings.Contains(visible(m), "Window 1 ") {
+		t.Fatalf("manual scrolling did not move past the selection: %q", visible(m))
+	}
+	key(m, tea.KeyDown, 0)
+	rows := detailScreen(m)
+	if !strings.HasPrefix(rows[2], "› Window 2 · skipped") {
+		t.Fatalf("selection is not the first visible row: %q", rows)
+	}
+	// Moving within the visible range does not scroll.
+	key(m, tea.KeyDown, 0)
+	if rows := detailScreen(m); !strings.HasPrefix(rows[2], "  Window 2 · skipped") {
+		t.Fatalf("view scrolled while the selection stayed visible: %q", rows)
+	}
+}
+
+// Provider text shaped like SGR or OSC sequences never reaches the terminal
+// as an escape sequence in inbox and detail views.
+func TestDetailViewsNeverEmitInjectedEscapes(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.item.Kind = tracking.InboxKind(injected)
+	f.item.Message = injected
+	f.item.ActionHint = injected
+	f.value.Title = injected
+	f.artifact.Title = injected
+	f.comment.Body = injected
+	f.item.Read = &tracking.InboxRead{Actor: injected, At: fakeNow}
+	for _, at := range []detailLocation{
+		{owner: owner, panel: inbox},
+		{owner: owner, panel: inboxEntry, entry: f.item.ID},
+		{owner: owner, task: f.value.ID, panel: summary},
+		{owner: owner, task: f.value.ID, panel: comments},
+		{owner: owner, task: f.value.ID, panel: artifacts},
+		{owner: owner, task: f.value.ID, panel: versions, artifact: f.artifact},
+	} {
+		m := openFixture(t, f, at)
+		m.saved.board.Name = injected
+		assertNoInjectedEscapes(t, m.View().Content)
+	}
+	// The reviewed subject names the entry kind as plain text.
+	m := openFixture(t, f, detailLocation{owner: owner, panel: inboxEntry, entry: f.item.ID})
+	key(m, 'a', 0)
+	key(m, tea.KeyEnter, 0)
+	contains(t, visible(m), "Subject  Inbox inbox-1 · revision 3 ·  [31mevil")
+	assertNoInjectedEscapes(t, m.View().Content)
+}

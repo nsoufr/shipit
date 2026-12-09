@@ -158,13 +158,15 @@ func TestBoardTabsKeepWidthAndDegradeWithoutCounts(t *testing.T) {
 	_, plain = screen(t, m)
 	equal(t, plain[1], " Backlog   Shaping   Build   QA   Ship   TAD ")
 
-	// Counts survive a phase switch while the next phase loads.
+	// The next phase shows counts once its own snapshot loads.
 	m = desktopBoard(t, boardSnapshot())
 	cmd := key(m, tea.KeyTab, 0)
 	_, plain = screen(t, m)
-	equal(t, plain[1], " Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
+	equal(t, plain[1], " Backlog   Shaping   Build   QA   Ship   TAD ")
 	equal(t, strings.HasSuffix(plain[0], "Loading…"), true)
 	apply(m, cmd)
+	_, plain = screen(t, m)
+	equal(t, plain[1], " Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
 	// A different project never shows another project's counts.
 	m.open(location{owner: another})
 	_, plain = screen(t, m)
@@ -317,13 +319,17 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 		title string
 		keys  []string
 	}{
-		{detailLocation{panel: summary}, "Keys · Summary", []string{"Choose an action", "Next or previous section"}},
+		{detailLocation{panel: summary}, "Keys · Summary", []string{"Choose an action", "Next or previous section",
+			"Select a record, or scroll without records", "Scroll a line", "Previous or next page of records, or scroll a page"}},
+		{detailLocation{panel: native}, "Keys · Native", []string{"Select a record, or scroll without records", "Scroll a line"}},
 		{detailLocation{panel: artifacts}, "Keys · Artifacts", []string{"Browse versions of the selected artifact", "Preview the selected version"}},
 		{detailLocation{panel: monitoring}, "Keys · Monitoring", []string{"Preview the linked QA report"}},
-		{detailLocation{panel: inbox}, "Keys · Inbox", []string{"Read the selected entry", "Back to the board"}},
-		{detailLocation{panel: inboxEntry}, "Keys · Inbox entry", []string{"Open the entry's task", "Preview the selected evidence"}},
-		{detailLocation{panel: versions}, "Keys · Artifact versions", []string{"Preview the selected version"}},
-		{detailLocation{panel: preview}, "Keys · Artifact preview", []string{"Scroll", "Choose an action"}},
+		{detailLocation{panel: inbox}, "Keys · Inbox", []string{"Read the selected entry", "Back to the board", "Scroll a line",
+			"Previous or next page of records, or scroll a page"}},
+		{detailLocation{panel: inboxEntry}, "Keys · Inbox entry", []string{"Open the entry's task", "Preview the selected evidence",
+			"Select evidence, or scroll without evidence", "Scroll a line", "Scroll a page"}},
+		{detailLocation{panel: versions}, "Keys · Artifact versions", []string{"Preview the selected version", "Scroll a line"}},
+		{detailLocation{panel: preview}, "Keys · Artifact preview", []string{"Scroll a line", "Scroll a page", "Choose an action"}},
 	} {
 		at := c.at
 		at.owner, at.task = owner, f.value.ID
@@ -366,4 +372,48 @@ func TestBoardSmallSizesStaySane(t *testing.T) {
 	}
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 19, Height: 30})
 	contains(t, m.View().Content, "Terminal too small")
+}
+
+// Phase counts belong to the snapshot on screen: none while the current
+// request has no data, and faint like the stale board after a failed refresh.
+func TestPhaseCountsFollowTheDisplayedSnapshot(t *testing.T) {
+	fail := false
+	m := desktopBoard(t, boardSnapshot())
+	m.reader = fakeReader{board: func(context.Context, tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
+		if fail {
+			return tracking.OverviewSnapshot{}, daemon.ErrUnavailable
+		}
+		return boardSnapshot(), nil
+	}}
+	styled, plain := screen(t, m)
+	contains(t, plain[1], " Ship 6 ")
+	contains(t, styled[1], paint(" Ship 6 ", sgrReverse, sgrBold))
+
+	// A refresh failure keeps the last snapshot and its counts, rendered faint.
+	fail = true
+	apply(m, m.load())
+	styled, plain = screen(t, m)
+	contains(t, plain[0], "daemon disconnected")
+	contains(t, styled[1], paint(" Ship 6 ", sgrReverse, sgrFaint))
+	contains(t, styled[1], paint(" Backlog 1 ", sgrFaint))
+
+	// Another phase has no data until it loads, so no counts are shown.
+	cmd := key(m, tea.KeyTab, 0)
+	_, plain = screen(t, m)
+	if strings.Contains(plain[1], "Ship 6") || strings.Contains(plain[1], "Backlog 1") {
+		t.Fatalf("counts shown while the phase is loading: %q", plain[1])
+	}
+	apply(m, cmd)
+	_, plain = screen(t, m)
+	contains(t, plain[0], "daemon disconnected")
+	if strings.Contains(plain[1], "Ship 6") || strings.Contains(plain[1], "Backlog 1") {
+		t.Fatalf("counts from an older snapshot remain without data: %q", plain[1])
+	}
+	contains(t, plain[1], " Ship ")
+
+	fail = false
+	apply(m, m.load())
+	styled, _ = screen(t, m)
+	contains(t, styled[1], paint(" Ship 6 ", sgrFaint))
+	contains(t, styled[1], paint(" TAD 0 ", sgrReverse, sgrBold))
 }

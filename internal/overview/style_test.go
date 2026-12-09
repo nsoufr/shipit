@@ -3,6 +3,7 @@ package overview
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"regexp"
 	"slices"
@@ -24,6 +25,65 @@ func TestPaintWrapsOnlyStyledText(t *testing.T) {
 	equal(t, paint("› ", sgrReverse, sgrBold, sgrCyan), "\x1b[7;1;36m› \x1b[m")
 	equal(t, boardMarker(true), paint("› ", sgrCyan))
 	equal(t, boardMarker(false), "  ")
+}
+
+// injected is provider text shaped like SGR, OSC 8 hyperlink and blink
+// sequences, including a red SGR that the overview itself also uses.
+const injected = "\x1b[31mevil\x1b[38;5;196mred\x1b]8;;https://example.invalid\x07link\x1b]8;;\x1b\\\x1b[5;1mblink\x1b[m"
+
+// ownParameters are the only SGR parameters paint emits.
+var ownParameters = []string{string(sgrBold), string(sgrFaint), string(sgrUnderline), string(sgrReverse),
+	string(sgrRed), string(sgrGreen), string(sgrYellow), string(sgrCyan)}
+
+// assertNoInjectedEscapes proves every escape in the view is an SGR made of
+// the overview's own parameters and that the injected text was displayed as
+// plain text, never as one of those sequences.
+func assertNoInjectedEscapes(t *testing.T, view string) {
+	t.Helper()
+	for rest := view; ; {
+		at := strings.IndexByte(rest, '\x1b')
+		if at < 0 {
+			break
+		}
+		rest = rest[at:]
+		match := sgrSequence.FindStringSubmatch(rest)
+		if match == nil || !strings.HasPrefix(rest, match[0]) {
+			t.Fatalf("non-SGR escape %q in %q", rest[:min(len(rest), 12)], view)
+		}
+		for _, param := range strings.Split(match[1], ";") {
+			if param != "" && !slices.Contains(ownParameters, param) {
+				t.Fatalf("injected SGR parameter %q in %q", match[0], view)
+			}
+		}
+		rest = rest[len(match[0]):]
+	}
+	for _, forbidden := range []string{"\x1b[31mevil", "\x1b]8;", "\x1b[38;5;196m", "\x1b[5;1m"} {
+		if strings.Contains(view, forbidden) {
+			t.Fatalf("injected sequence %q reached the view: %q", forbidden, view)
+		}
+	}
+	if !strings.Contains(view, "[31mevil") {
+		t.Fatalf("injected text was not displayed: %q", view)
+	}
+}
+
+func TestBoardNeverEmitsInjectedEscapes(t *testing.T) {
+	s := boardSnapshot()
+	s.Name = injected
+	for i := range s.Cards {
+		s.Cards[i].Title, s.Cards[i].Summary = injected, injected
+	}
+	m := desktopBoard(t, s)
+	for _, open := range []bool{false, true} {
+		m.metricsOpen = open
+		assertNoInjectedEscapes(t, m.View().Content)
+	}
+	m.loadErr = errors.New("stale")
+	assertNoInjectedEscapes(t, m.View().Content)
+	projects := New(t.Context(), fakeReader{}, "", false)
+	_, _ = projects.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	projects.save(loaded{projects: tracking.Page[tracking.Project]{Items: []tracking.Project{{ID: owner, Name: injected}}}})
+	assertNoInjectedEscapes(t, projects.View().Content)
 }
 
 // lockedBuffer is a concurrency-safe non-terminal program output.

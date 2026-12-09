@@ -170,12 +170,21 @@ func (m *Model) selectedStrip() []string {
 
 // tabs labels every phase with its whole-project count when the daemon
 // supplied one. Labels never change with the selection, so the row keeps
-// its width.
+// its width. Counts belong to the displayed snapshot: they are absent while
+// the current request has no data and faint, like the board, when stale.
 func (m *Model) tabs() string {
+	counts := m.counts
+	if !m.hasData {
+		counts = nil
+	}
+	selected := []sgr{sgrReverse, sgrBold}
+	if m.loadErr != nil {
+		selected = []sgr{sgrReverse, sgrFaint}
+	}
 	labels := make([]string, len(phases))
 	for i, name := range phaseNames {
 		labels[i] = " " + name + " "
-		if n, ok := m.counts[phases[i]]; ok {
+		if n, ok := counts[phases[i]]; ok {
 			labels[i] = fmt.Sprintf(" %s %d ", name, n)
 		}
 	}
@@ -185,7 +194,7 @@ func (m *Model) tabs() string {
 	}
 	for i := range labels {
 		if i == m.selection.phase {
-			labels[i] = paint(labels[i], sgrReverse, sgrBold)
+			labels[i] = paint(labels[i], selected...)
 		} else {
 			labels[i] = paint(labels[i], sgrFaint)
 		}

@@ -242,7 +242,8 @@ func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
 	}
 	m.selection.phase = len(phases) - 1
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 20, Height: 12})
-	contains(t, m.View().Content, paint(" TAD ", sgrReverse, sgrBold))
+	// The selected tab is faint while the snapshot is stale.
+	contains(t, m.View().Content, paint(" TAD ", sgrReverse, sgrFaint))
 	if out := safe("A\u2028B\u0085C\u2029D\u2066👩‍💻" + strings.Repeat("日", 260)); !strings.HasPrefix(out, "A B C D👩‍💻") || len([]rune(out)) != 256 {
 		t.Fatalf("unsafe or unbounded Unicode text %q", out)
 	}
