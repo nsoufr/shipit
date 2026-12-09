@@ -47,9 +47,11 @@ func TestOverviewCLISmoke(t *testing.T) {
 	expect("Expand or collapse metrics")
 	send("?")
 	expect("A fixture card")
-	send("\x1b[C")
-	expect("No card selected")
-	send("\x1b[D")
+	// The only status section has no neighbour, so Right keeps the card
+	// selected and Enter still opens it.
+	send("\x1b[C\r")
+	expect("Comments")
+	send("\x1b")
 	expect("A fixture card")
 	send("\t")
 	expect("Shaping 0")

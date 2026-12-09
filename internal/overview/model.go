@@ -12,7 +12,32 @@ import (
 )
 
 var phases = []tracking.Phase{tracking.PhaseBacklog, tracking.PhaseShaping, tracking.PhaseBuild, tracking.PhaseQA, tracking.PhaseShip, tracking.PhaseTAD}
-var statuses = []tracking.Status{tracking.StatusQueued, tracking.StatusRunning, tracking.StatusWaitingForUser, tracking.StatusBlocked, tracking.StatusFailed, tracking.StatusComplete}
+
+// statusLabel is how the board shows one status: its glyph, glyph style and
+// name. The glyph and name always appear together, so NO_COLOR stays readable.
+type statusLabel struct {
+	status tracking.Status
+	glyph  string
+	style  []sgr
+	name   string
+}
+
+// boardStatuses is the display order of the board list: who has to act
+// first. It changes neither tracking.Status values nor the daemon.
+var boardStatuses = []statusLabel{
+	{tracking.StatusWaitingForUser, "◆", []sgr{sgrYellow}, "Waiting for user"},
+	{tracking.StatusFailed, "✕", []sgr{sgrRed}, "Failed"},
+	{tracking.StatusBlocked, "■", []sgr{sgrYellow}, "Blocked"},
+	{tracking.StatusRunning, "◐", nil, "Running"},
+	{tracking.StatusQueued, "○", []sgr{sgrFaint}, "Queued"},
+	{tracking.StatusComplete, "✓", []sgr{sgrGreen}, "Complete"},
+}
+
+// section is one status of the board list with its cards on this page.
+type section struct {
+	statusLabel
+	cards []tracking.OverviewCard
+}
 
 type Reader interface {
 	Overview(context.Context, tracking.OverviewRequest) (tracking.OverviewSnapshot, error)
@@ -45,7 +70,6 @@ type Model struct {
 	hasData       bool
 	loadErr       error
 	width, height int
-	column        int
 	card          tracking.TaskID
 	project       project.ID
 	interactions  interactions
@@ -149,22 +173,15 @@ func (m *Model) save(msg loaded) {
 	}
 	m.counts = msg.board.PhaseCounts
 	if first {
-		m.column, m.card = 0, ""
-		for i, status := range statuses {
-			if cards := m.cards(status); len(cards) > 0 {
-				m.column, m.card = i, cards[0].TaskID
-				break
-			}
+		m.card = ""
+		if cards := m.sequence(); len(cards) > 0 {
+			m.card = cards[0].TaskID
 		}
 		return
 	}
-	for _, card := range msg.board.Cards {
-		if card.TaskID == m.card {
-			m.column = slices.Index(statuses, card.Status)
-			return
-		}
+	if !slices.ContainsFunc(msg.board.Cards, m.selected) {
+		m.card = ""
 	}
-	m.card = ""
 }
 
 func (m *Model) open(next location) tea.Cmd {
@@ -172,7 +189,7 @@ func (m *Model) open(next location) tea.Cmd {
 		m.counts = nil
 	}
 	m.selection, m.hasData, m.loadErr = next, false, nil
-	m.card, m.project, m.column, m.saved = "", "", 0, loaded{}
+	m.card, m.project, m.saved = "", "", loaded{}
 	return m.load()
 }
 
@@ -245,16 +262,13 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		m.pages = nil
 		return m.open(location{owner: m.selection.owner, phase: (m.selection.phase + step + len(phases)) % len(phases)})
 	case "left", "right":
-		m.column = move(m.column, len(statuses), key)
-		m.card = ""
-		if cards := m.cards(statuses[m.column]); len(cards) > 0 {
-			m.card = cards[0].TaskID
+		if sections := m.sections(); len(sections) > 0 {
+			index := slices.IndexFunc(sections, func(s section) bool { return slices.ContainsFunc(s.cards, m.selected) })
+			m.card = sections[move(index, len(sections), key)].cards[0].TaskID
 		}
 	case "up", "down":
-		cards := m.cards(statuses[m.column])
-		if len(cards) > 0 {
-			index := slices.IndexFunc(cards, func(card tracking.OverviewCard) bool { return card.TaskID == m.card })
-			m.card = cards[move(index, len(cards), key)].TaskID
+		if cards := m.sequence(); len(cards) > 0 {
+			m.card = cards[move(slices.IndexFunc(cards, m.selected), len(cards), key)].TaskID
 		}
 	}
 	return nil
@@ -270,14 +284,35 @@ func move(index, count int, key string) int {
 	return min(count-1, index+1)
 }
 
-func (m *Model) cards(status tracking.Status) []tracking.OverviewCard {
-	var cards []tracking.OverviewCard
-	for _, card := range m.saved.board.Cards {
-		if card.Status == status {
-			cards = append(cards, card)
+// sections lists the statuses that have cards on this page, in display
+// order, each with its cards in page order.
+func (m *Model) sections() []section {
+	var sections []section
+	for _, label := range boardStatuses {
+		var cards []tracking.OverviewCard
+		for _, card := range m.saved.board.Cards {
+			if card.Status == label.status {
+				cards = append(cards, card)
+			}
+		}
+		if len(cards) > 0 {
+			sections = append(sections, section{label, cards})
 		}
 	}
+	return sections
+}
+
+// sequence is every card of the page in display order.
+func (m *Model) sequence() []tracking.OverviewCard {
+	var cards []tracking.OverviewCard
+	for _, s := range m.sections() {
+		cards = append(cards, s.cards...)
+	}
 	return cards
+}
+
+func (m *Model) selected(card tracking.OverviewCard) bool {
+	return card.TaskID == m.card
 }
 
 func clamp(n, minimum, maximum int) int {

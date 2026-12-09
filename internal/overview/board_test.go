@@ -75,11 +75,17 @@ func equal[T comparable](t *testing.T, got, want T) {
 	}
 }
 
-func row(cells ...string) string {
-	for i, cell := range cells {
-		cells[i] = cell + strings.Repeat(" ", 27-ansi.StringWidth(cell))
-	}
-	return strings.Join(cells, " │ ")
+// heading is a status section header at the 120-cell reference width:
+// glyph, name, page count and a rule to the right edge.
+func heading(head string) string {
+	return head + " " + strings.Repeat("─", 120-ansi.StringWidth(head)-1)
+}
+
+// listed is one card row: the 2-cell selection column, the attention
+// gutter, the title and the right-aligned short task ID.
+func listed(gutter, title, id string) string {
+	left := "  " + gutter + title
+	return left + strings.Repeat(" ", 120-ansi.StringWidth(left)-ansi.StringWidth(id)) + id
 }
 
 func TestBoardDesktopLayout(t *testing.T) {
@@ -103,44 +109,165 @@ func TestBoardDesktopLayout(t *testing.T) {
 	contains(t, styled[2], paint("! gaps", sgrYellow))
 	contains(t, styled[2], paint("m", sgrBold)+" "+paint("more", sgrFaint))
 
-	// Four 27-column status lanes with a hidden-column marker.
-	equal(t, plain[4], row("Queued 1", "Running 2", "Waiting for user 1", "Blocked 1"+strings.Repeat(" ", 16)+"2›"))
-	contains(t, styled[4], paint("Queued", sgrBold, sgrCyan)+paint(" 1", sgrFaint))
-	contains(t, styled[4], paint("Running", sgrBold)+paint(" 2", sgrFaint))
-	contains(t, styled[4], paint("2›", sgrFaint))
-	rule := strings.Repeat("─", 27)
-	equal(t, plain[5], row(rule, rule, rule, rule))
-	contains(t, styled[5], paint(rule, sgrFaint))
-	contains(t, styled[5], paint(" │ ", sgrFaint))
-	equal(t, plain[6], row("›   Queue one", "  ! Run one", "    Wait one", "    Block one"))
-	contains(t, styled[6], paint("› ", sgrCyan)+"  "+paint("Queue one", sgrBold))
-	contains(t, styled[6], "  "+paint("!", sgrBold, sgrYellow)+" Run one")
-	equal(t, plain[7], row("", "    Run two", "", ""))
-	for _, line := range plain[8:20] {
-		equal(t, strings.TrimSpace(line), "")
+	// One full-width list: statuses with cards on this page, who has to act
+	// first, each under a section header. Failed has no cards and is hidden.
+	want := []string{
+		heading("◆ Waiting for user 1"),
+		listed("  ", "Wait one", "task-w1"),
+		heading("■ Blocked 1"),
+		listed("  ", "Block one", "task-b1"),
+		heading("◐ Running 2"),
+		listed("! ", "Run one", "task-r1"),
+		listed("  ", "Run two", "task-r2"),
+		heading("○ Queued 1"),
+		listed("  ", "Queue one", "task-q1"),
+		heading("✓ Complete 1"),
+		listed("  ", "Done one", "task-c1"),
 	}
+	for i, line := range want {
+		equal(t, plain[4+i], line)
+	}
+	for _, line := range plain[4+len(want) : 21] {
+		equal(t, line, "")
+	}
+	// The section holding the selection has a cyan name; glyphs keep their
+	// own colour and every label keeps its glyph without colour.
+	rule := func(head string) string {
+		return paint(" "+strings.Repeat("─", 120-ansi.StringWidth(head)-1), sgrFaint)
+	}
+	equal(t, styled[4], paint("◆", sgrYellow)+" "+paint("Waiting for user", sgrBold, sgrCyan)+paint(" 1", sgrFaint)+rule("◆ Waiting for user 1"))
+	equal(t, styled[6], paint("■", sgrYellow)+" "+paint("Blocked", sgrBold)+paint(" 1", sgrFaint)+rule("■ Blocked 1"))
+	equal(t, styled[8], "◐ "+paint("Running", sgrBold)+paint(" 2", sgrFaint)+rule("◐ Running 2"))
+	equal(t, styled[11], paint("○", sgrFaint)+" "+paint("Queued", sgrBold)+paint(" 1", sgrFaint)+rule("○ Queued 1"))
+	equal(t, styled[13], paint("✓", sgrGreen)+" "+paint("Complete", sgrBold)+paint(" 1", sgrFaint)+rule("✓ Complete 1"))
+	// The selected row is reversed across the full width, without a glyph.
+	equal(t, styled[5], paint(listed("  ", "Wait one", "task-w1"), sgrReverse, sgrBold))
+	equal(t, styled[9], "  "+paint("!", sgrBold, sgrYellow)+" Run one"+strings.Repeat(" ", 120-11-7)+paint("task-r1", sgrFaint))
 
-	// The selected-card strip is pinned to the bottom four rows.
-	equal(t, plain[20], strings.Repeat("─", 120))
-	equal(t, plain[21], "Queue one  task-q1 · rev 3 · Queued")
-	contains(t, styled[21], paint("Queue one", sgrBold)+paint("  task-q1 · rev 3 · Queued", sgrFaint))
-	equal(t, plain[22], "Delivered · external PR")
-	contains(t, styled[22], paint("Delivered · external PR", sgrFaint))
+	// The slim strip is pinned to the bottom three rows.
+	equal(t, plain[21], strings.Repeat("─", 120))
+	equal(t, plain[22], "task-w1 · rev 1 · Waiting for user")
+	equal(t, styled[22], paint("task-w1 · rev 1 · Waiting for user", sgrFaint))
 	equal(t, plain[23], "? keys  ⏎ details  i inbox  q quit")
 	contains(t, styled[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint))
 
-	// Moving right past the window hides earlier columns on the left.
-	for range 5 {
-		key(m, tea.KeyRight, 0)
+	// Down walks every card in display order, crossing sections.
+	key(m, tea.KeyDown, 0)
+	styled, plain = screen(t, m)
+	equal(t, m.card, "task-b1")
+	equal(t, styled[5], "    Wait one"+strings.Repeat(" ", 120-12-7)+paint("task-w1", sgrFaint))
+	equal(t, styled[7], paint(listed("  ", "Block one", "task-b1"), sgrReverse, sgrBold))
+	contains(t, styled[4], paint("Waiting for user", sgrBold)+paint(" 1", sgrFaint))
+	contains(t, styled[6], paint("Blocked", sgrBold, sgrCyan))
+	equal(t, plain[22], "task-b1 · rev 1 · Blocked")
+
+	// The strip shows the summary after the faint identity in normal weight.
+	for range 3 {
+		key(m, tea.KeyDown, 0)
 	}
 	styled, plain = screen(t, m)
-	equal(t, plain[4], row("‹2 Waiting for user 1", "Blocked 1", "Failed 0", "Complete 1"))
-	contains(t, styled[4], paint("‹2 ", sgrFaint))
-	contains(t, styled[4], paint("Complete", sgrBold, sgrCyan))
-	equal(t, plain[6], row("    Wait one", "    Block one", "— empty", "›   Done one"))
-	contains(t, styled[6], paint("— empty", sgrFaint))
-	equal(t, plain[21], "Done one  task-c1 · rev 1 · Complete")
-	equal(t, plain[22], "")
+	equal(t, m.card, "task-q1")
+	equal(t, plain[22], "task-q1 · rev 3 · Queued  Delivered · external PR")
+	equal(t, styled[22], paint("task-q1 · rev 3 · Queued", sgrFaint)+"  Delivered · external PR")
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyDown, 0)
+	equal(t, m.card, "task-c1")
+	_, plain = screen(t, m)
+	equal(t, plain[22], "task-c1 · rev 1 · Complete")
+
+	// A stale board reverses the selected row faint, like the selected tab.
+	m.loadErr = daemon.ErrUnavailable
+	styled, _ = screen(t, m)
+	equal(t, styled[14], paint(listed("  ", "Done one", "task-c1"), sgrReverse, sgrFaint))
+}
+
+// Left and Right jump to the first card of the previous or next status that
+// has cards; Up and Down walk every card and stop at either end.
+func TestBoardListNavigation(t *testing.T) {
+	m := desktopBoard(t, boardSnapshot())
+	walk := func(code rune, want ...tracking.TaskID) {
+		t.Helper()
+		for _, id := range want {
+			key(m, code, 0)
+			equal(t, m.card, id)
+		}
+	}
+	equal(t, m.card, "task-w1")
+	walk(tea.KeyUp, "task-w1")
+	walk(tea.KeyRight, "task-b1", "task-r1", "task-q1", "task-c1", "task-c1")
+	walk(tea.KeyUp, "task-q1", "task-r2")
+	walk(tea.KeyLeft, "task-b1", "task-w1", "task-w1")
+	walk(tea.KeyDown, "task-b1", "task-r1", "task-r2", "task-q1", "task-c1", "task-c1")
+
+	// Without a selection every arrow starts from the first card.
+	for _, code := range []rune{tea.KeyUp, tea.KeyDown, tea.KeyLeft, tea.KeyRight} {
+		m.card = ""
+		walk(code, "task-w1")
+	}
+
+	// Display order is who has to act first, whatever the page order.
+	snapshot := boardSnapshot()
+	snapshot.Cards = append(snapshot.Cards, tracking.OverviewCard{TaskID: "task-f1", Revision: 2, Title: "Fail one",
+		Status: tracking.StatusFailed, Attention: true})
+	m = desktopBoard(t, snapshot)
+	styled, plain := screen(t, m)
+	equal(t, plain[6], heading("✕ Failed 1"))
+	equal(t, styled[6], paint("✕", sgrRed)+" "+paint("Failed", sgrBold)+paint(" 1", sgrFaint)+
+		paint(" "+strings.Repeat("─", 120-11), sgrFaint))
+	equal(t, plain[7], listed("! ", "Fail one", "task-f1"))
+	walk(tea.KeyRight, "task-f1", "task-b1")
+	walk(tea.KeyUp, "task-f1", "task-w1")
+
+	// A page whose cards are all in one status starts on its first card.
+	snapshot.Cards = []tracking.OverviewCard{{TaskID: "task-x1", Title: "Only", Status: tracking.StatusComplete}}
+	m = desktopBoard(t, snapshot)
+	equal(t, m.card, "task-x1")
+	walk(tea.KeyLeft, "task-x1")
+	walk(tea.KeyRight, "task-x1")
+
+	// Left and Right without cards are no-ops.
+	snapshot.Cards = nil
+	m = desktopBoard(t, snapshot)
+	for _, code := range []rune{tea.KeyLeft, tea.KeyRight, tea.KeyUp, tea.KeyDown} {
+		walk(code, "")
+	}
+}
+
+// The list scrolls silently to keep the selected card visible, without
+// counters or more-markers.
+func TestBoardListScrollsToSelection(t *testing.T) {
+	m := desktopBoard(t, boardSnapshot())
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 12})
+	_, plain := screen(t, m)
+	// Header, tabs and metrics, then six list rows above the 3-row strip.
+	equal(t, plain[3], heading("◆ Waiting for user 1"))
+	equal(t, plain[8], listed("! ", "Run one", "task-r1"))
+	equal(t, plain[9], strings.Repeat("─", 120))
+	key(m, tea.KeyRight, 0)
+	key(m, tea.KeyRight, 0)
+	key(m, tea.KeyRight, 0)
+	key(m, tea.KeyRight, 0)
+	equal(t, m.card, "task-c1")
+	_, plain = screen(t, m)
+	for i, line := range []string{
+		listed("! ", "Run one", "task-r1"),
+		listed("  ", "Run two", "task-r2"),
+		heading("○ Queued 1"),
+		listed("  ", "Queue one", "task-q1"),
+		heading("✓ Complete 1"),
+		listed("  ", "Done one", "task-c1"),
+	} {
+		equal(t, plain[3+i], line)
+	}
+	equal(t, plain[10], "task-c1 · rev 1 · Complete")
+	// Long titles end with an ellipsis ten cells before the short ID.
+	snapshot := boardSnapshot()
+	snapshot.Cards[3].Title = strings.Repeat("Long title ", 20)
+	snapshot.Cards[3].TaskID = "0123456789abcdef0123456789abcdef"
+	m = desktopBoard(t, snapshot)
+	_, plain = screen(t, m)
+	equal(t, plain[5], "    "+ansi.Truncate(strings.Repeat("Long title ", 20), 106, "…")+"  01234567")
+	equal(t, plain[22], "01234567 · rev 1 · Waiting for user")
 }
 
 func TestBoardTabsKeepWidthAndDegradeWithoutCounts(t *testing.T) {
@@ -181,7 +308,8 @@ func TestBoardMetricsExpandAndStates(t *testing.T) {
 	equal(t, plain[3], "to Dec 09 15:04Z   m less")
 	contains(t, styled[2], paint("! evidence gaps", sgrYellow))
 	contains(t, styled[2], paint("Deploys ", sgrFaint)+paint("2", sgrBold))
-	equal(t, plain[5], row("Queued 1", "Running 2", "Waiting for user 1", "Blocked 1"+strings.Repeat(" ", 16)+"2›"))
+	equal(t, plain[5], heading("◆ Waiting for user 1"))
+	equal(t, plain[6], listed("  ", "Wait one", "task-w1"))
 
 	// Stale metrics stay labelled in both forms.
 	m.loadErr = daemon.ErrUnavailable
@@ -243,7 +371,8 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 	equal(t, strings.HasSuffix(plain[0], "‹ p3  ✕ daemon disconnected · stale since 15:04:05Z"), true)
 	contains(t, styled[0], paint("✕ daemon disconnected", sgrRed))
 	equal(t, plain[1], " Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
-	contains(t, plain[6], "Queue one")
+	equal(t, plain[5], listed("  ", "Wait one", "task-w1"))
+	equal(t, plain[22], "task-w1 · rev 1 · Waiting for user")
 	fail = fmt.Errorf("secret provider detail")
 	apply(m, key(m, 'r', 0))
 	_, plain = screen(t, m)
@@ -267,7 +396,8 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 	styled, plain = screen(t, m)
 	equal(t, plain[4], "no cards on this page")
 	equal(t, styled[4], paint("no cards on this page", sgrFaint))
-	equal(t, plain[21], "No card selected")
+	equal(t, plain[22], "No card selected")
+	equal(t, styled[22], paint("No card selected", sgrFaint))
 }
 
 func TestBoardHelpOverlay(t *testing.T) {
@@ -281,9 +411,13 @@ func TestBoardHelpOverlay(t *testing.T) {
 	for _, want := range []string{"Tab / Shift-Tab", "Expand or collapse metrics", "Open the project inbox", "Previous or next page"} {
 		contains(t, text, want)
 	}
+	for _, want := range []string{"Move through every card", "Jump to the previous or next status"} {
+		contains(t, text, want)
+	}
 	// Keys other than close and quit are ignored while the overlay is open.
 	key(m, tea.KeyRight, 0)
-	equal(t, m.column, 0)
+	key(m, tea.KeyDown, 0)
+	equal(t, m.card, "task-w1")
 	_, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	equal(t, m.View().Content, before)
 	_, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})

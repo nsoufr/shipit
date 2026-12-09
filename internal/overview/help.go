@@ -48,8 +48,8 @@ func (m *Model) helpKeys() (string, []string) {
 			return "Projects", []string{"↑ ↓", "Choose a project", "⏎ Enter", "Open the selected project",
 				"PgUp / PgDn", "Previous or next page", "r", "Refresh now"}
 		}
-		return "Board", []string{"Tab / Shift-Tab", "Next or previous phase", "← →", "Move across status columns",
-			"↑ ↓", "Select a card", "⏎ Enter", "Open the selected task", "i", "Open the project inbox",
+		return "Board", []string{"Tab / Shift-Tab", "Next or previous phase", "↑ ↓", "Move through every card",
+			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task", "i", "Open the project inbox",
 			"m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page", "p / Esc", "Choose another project",
 			"r", "Refresh now"}
 	}

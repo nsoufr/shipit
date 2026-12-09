@@ -74,26 +74,31 @@ func TestOverviewModelRefreshAndNavigation(t *testing.T) {
 	if _, ok := initial[1]().(refreshTick); !ok {
 		t.Fatal("initial refresh did not schedule a tick")
 	}
-	contains(t, plainView(m), "›   One")
+	// Running acts before Queued, so the first card in display order is three.
+	equal(t, m.card, "three")
+	contains(t, plainView(m), "◐ Running 1")
 	key(m, tea.KeyDown, 0)
-	contains(t, plainView(m), "›   Two")
+	key(m, tea.KeyDown, 0)
+	equal(t, m.card, "two")
 	cards[0], cards[1] = cards[1], cards[0]
 	cards[0].Status = tracking.StatusBlocked
 	apply(m, key(m, 'r', 0))
-	if m.card != "two" || statuses[m.column] != tracking.StatusBlocked {
-		t.Fatalf("refresh changed card identity: %s in %s", m.card, statuses[m.column])
-	}
+	// The selection follows the task ID into its new section.
+	equal(t, m.card, "two")
+	contains(t, plainView(m), "■ Blocked 1")
+	contains(t, plainView(m), "two · rev 0 · Blocked")
 	cards = cards[1:]
 	apply(m, key(m, 'r', 0))
 	contains(t, plainView(m), "No card selected")
+	equal(t, m.card, "")
+	key(m, tea.KeyRight, 0)
+	equal(t, m.card, "three")
+	key(m, tea.KeyRight, 0)
+	key(m, tea.KeyRight, 0)
+	equal(t, m.card, "one")
 	key(m, tea.KeyLeft, 0)
 	key(m, tea.KeyUp, 0)
-	key(m, tea.KeyLeft, 0)
-	key(m, tea.KeyRight, 0)
-	key(m, tea.KeyLeft, 0)
-	if m.card != "three" || m.column != 1 {
-		t.Fatal("horizontal navigation did not select the running column")
-	}
+	equal(t, m.card, "three")
 	m.card = ""
 	key(m, tea.KeyUp, 0)
 	key(m, tea.KeyPgUp, 0)
@@ -223,7 +228,8 @@ func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
 	contains(t, plainView(m), "Delivered 0·0·0")
 	contains(t, plainView(m), "TAD 0/0  ! gaps")
 	contains(t, m.View().Content, "Monitoring · next")
-	contains(t, plainView(m), "› ! Esc")
+	contains(t, plainView(m), "\n  ! Esc")
+	contains(t, m.View().Content, "\x1b[7;1m  ! Esc")
 	m.loadErr = daemon.ErrUnavailable
 	contains(t, plainView(m), "! gaps  stale")
 	for width := 20; width <= 190; width += 7 {

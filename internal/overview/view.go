@@ -14,11 +14,13 @@ import (
 )
 
 var phaseNames = []string{"Backlog", "Shaping", "Build", "QA", "Ship", "TAD"}
-var statusNames = []string{"Queued", "Running", "Waiting for user", "Blocked", "Failed", "Complete"}
 
 // stripRows is the selected-card strip pinned to the bottom of the board:
-// a rule, the card title, its summary and the key hints.
-const stripRows = 4
+// a rule, the card identity with its summary, and the key hints.
+const stripRows = 3
+
+// idWidth is the number of task ID characters shown on rows and the strip.
+const idWidth = 8
 
 func (m *Model) View() tea.View {
 	var lines []string
@@ -149,22 +151,24 @@ func (m *Model) boardView() []string {
 	return append(fill(lines, m.height-stripRows), m.selectedStrip()...)
 }
 
-// selectedStrip describes the selected card below the columns.
+// selectedStrip describes the selected card below the list.
 func (m *Model) selectedStrip() []string {
-	title, summary := "", ""
+	line := ""
 	if m.hasData {
-		title = paint("No card selected", sgrFaint)
+		line = paint("No card selected", sgrFaint)
 	}
-	if i := slices.IndexFunc(m.saved.board.Cards, func(card tracking.OverviewCard) bool { return card.TaskID == m.card }); i >= 0 {
+	if i := slices.IndexFunc(m.saved.board.Cards, m.selected); i >= 0 {
 		card := m.saved.board.Cards[i]
-		status := string(card.Status)
-		if index := slices.Index(statuses, card.Status); index >= 0 {
-			status = statusNames[index]
+		status := safe(string(card.Status))
+		if index := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == card.Status }); index >= 0 {
+			status = boardStatuses[index].name
 		}
-		title = paint(safe(card.Title), sgrBold) + paint(fmt.Sprintf("  %s · rev %d · %s", safe(string(card.TaskID)), card.Revision, status), sgrFaint)
-		summary = paint(safe(card.Summary), sgrFaint)
+		line = paint(fmt.Sprintf("%s · rev %d · %s", shortID(card.TaskID), card.Revision, status), sgrFaint)
+		if summary := safe(card.Summary); summary != "" {
+			line += "  " + summary
+		}
 	}
-	return []string{paint(strings.Repeat("─", m.width), sgrFaint), title, summary,
+	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line,
 		hints("?", "keys", "⏎", "details", "i", "inbox", "q", "quit")}
 }
 
@@ -202,99 +206,69 @@ func (m *Model) tabs() string {
 	return strings.Join(labels[start:], " ")
 }
 
+// boardRows is one full-width list: a header for every status with cards
+// on this page, in display order, followed by its cards. The list scrolls
+// to keep the selected card visible. View draws the board only from 8 rows,
+// which leaves at least one row of space.
 func (m *Model) boardRows(space int) []string {
-	if space <= 0 {
-		return nil
-	}
-	if len(m.saved.board.Cards) == 0 {
+	sections := m.sections()
+	if len(sections) == 0 {
 		return []string{paint("no cards on this page", sgrFaint)}
 	}
-	count := clamp((m.width+3)/29, 1, len(statuses))
-	start := clamp(m.column-count+1, 0, len(statuses)-count)
-	width := (m.width - 3*(count-1)) / count
-	columns := make([][]string, count)
-	for i, status := range statuses[start : start+count] {
-		index := start + i
-		cards := m.cards(status)
-		hiddenLeft, hiddenRight := 0, 0
-		if i == 0 {
-			hiddenLeft = start
-		}
-		if i == count-1 {
-			hiddenRight = len(statuses) - start - count
-		}
-		columns[i] = []string{columnHeader(statusNames[index], len(cards), index == m.column, hiddenLeft, hiddenRight, width),
-			paint(strings.Repeat("─", width), sgrFaint)}
-		if len(cards) == 0 {
-			columns[i] = append(columns[i], paint("— empty", sgrFaint))
-		}
-		visible := max(0, space-2)
-		focus := slices.IndexFunc(cards, func(card tracking.OverviewCard) bool { return card.TaskID == m.card })
-		first := max(0, focus-visible+1)
-		for _, card := range cards[min(len(cards), first):min(len(cards), first+visible)] {
-			columns[i] = append(columns[i], m.cardLine(card, width))
-		}
-	}
-	separator := paint(" │ ", sgrFaint)
-	rows := make([]string, 0, space)
-	for row := range space {
-		cells := make([]string, count)
-		hasContent := false
-		for col, column := range columns {
-			if row < len(column) {
-				cells[col] = ansi.Truncate(column[row], width, "…")
-				hasContent = true
+	var rows []string
+	focus := 0
+	for _, s := range sections {
+		rows = append(rows, m.sectionHeader(s))
+		for _, card := range s.cards {
+			if m.selected(card) {
+				focus = len(rows)
 			}
-			cells[col] += strings.Repeat(" ", width-ansi.StringWidth(cells[col]))
+			rows = append(rows, m.cardLine(card))
 		}
-		if !hasContent {
-			break
-		}
-		rows = append(rows, strings.Join(cells, separator))
 	}
-	return rows
+	start := max(0, focus-space+1)
+	return rows[start:min(len(rows), start+space)]
 }
 
-// columnHeader shows the status name and its count on this page, with
-// faint markers for status columns hidden to either side.
-func columnHeader(name string, count int, focused bool, hiddenLeft, hiddenRight, width int) string {
-	left, right, total := "", "", fmt.Sprintf(" %d", count)
-	if hiddenLeft > 0 {
-		left = fmt.Sprintf("‹%d ", hiddenLeft)
+// sectionHeader is the glyph, the bold status name (cyan when the section
+// holds the selection), its count on this page and a rule to the edge.
+func (m *Model) sectionHeader(s section) string {
+	name := []sgr{sgrBold}
+	if slices.ContainsFunc(s.cards, m.selected) {
+		name = append(name, sgrCyan)
 	}
-	if hiddenRight > 0 {
-		right = fmt.Sprintf("%d›", hiddenRight)
-	}
-	room := width - ansi.StringWidth(left+total+right)
-	if right != "" {
-		room--
-	}
-	style := []sgr{sgrBold}
-	if focused {
-		style = append(style, sgrCyan)
-	}
-	text := paint(left, sgrFaint) + paint(ansi.Truncate(name, max(0, room), "…"), style...) + paint(total, sgrFaint)
-	if right != "" {
-		text += strings.Repeat(" ", max(1, width-ansi.StringWidth(text)-ansi.StringWidth(right))) + paint(right, sgrFaint)
-	}
-	return text
+	head := paint(s.glyph, s.style...) + " " + paint(s.name, name...) + paint(fmt.Sprintf(" %d", len(s.cards)), sgrFaint)
+	return head + paint(" "+strings.Repeat("─", max(0, m.width-ansi.StringWidth(head)-1)), sgrFaint)
 }
 
-// cardLine is the selection marker, the attention gutter and the title.
-func (m *Model) cardLine(card tracking.OverviewCard, width int) string {
-	selected := card.TaskID == m.card
-	gutter := "  "
+// cardLine is a 2-cell selection column, the attention gutter, the title
+// and the right-aligned short task ID. The selected row is reversed across
+// the full width, and faint like the selected tab while the board is stale.
+func (m *Model) cardLine(card tracking.OverviewCard) string {
+	gutter, title, id := "  ", ansi.Truncate(safe(card.Title), max(0, m.width-14), "…"), shortID(card.TaskID)
+	if card.Attention {
+		gutter = "! "
+	}
+	pad := strings.Repeat(" ", max(0, m.width-4-ansi.StringWidth(title)-ansi.StringWidth(id)))
+	if m.selected(card) {
+		style := []sgr{sgrReverse, sgrBold}
+		if m.loadErr != nil {
+			style = []sgr{sgrReverse, sgrFaint}
+		}
+		return paint("  "+gutter+title+pad+id, style...)
+	}
 	if card.Attention {
 		gutter = paint("!", sgrBold, sgrYellow) + " "
 	}
-	title := ansi.Truncate(safe(card.Title), max(0, width-4), "…")
-	if selected {
-		title = paint(title, sgrBold)
-	}
-	return boardMarker(selected) + gutter + title
+	return "  " + gutter + title + pad + paint(id, sgrFaint)
 }
 
-// boardMarker is the selection prefix of board cards and the project picker.
+// shortID is the leading characters of a task ID.
+func shortID(id tracking.TaskID) string {
+	return ansi.Truncate(safe(string(id)), idWidth, "")
+}
+
+// boardMarker is the selection prefix of the project picker.
 func boardMarker(selected bool) string {
 	if selected {
 		return paint("› ", sgrCyan)
