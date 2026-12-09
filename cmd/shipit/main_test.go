@@ -14,7 +14,8 @@ func TestCLI(t *testing.T) {
 		stderr string
 		code   int
 	}{
-		{name: "no arguments", stdout: usage},
+		{name: "no arguments opens overview", stderr: "shipit: Open overview in a foreground terminal with terminal input and output.\n", code: 4},
+		{name: "removed overview command", args: []string{"overview"}, stderr: argumentError, code: 2},
 		{name: "help command", args: []string{"help"}, stdout: usage},
 		{name: "help short option", args: []string{"-h"}, stdout: usage},
 		{name: "help long option", args: []string{"--help"}, stdout: usage},

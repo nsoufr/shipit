@@ -29,7 +29,7 @@ func TestOverviewCLISmoke(t *testing.T) {
 	successJSON[tracking.Project](t, f, append([]string{"project", "create", "--name", "Overview Fixture"}, scope...)...)
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "A fixture card"}, scope...)...)
 
-	cmd := f.command(t, "overview")
+	cmd := f.command(t)
 	cmd.Dir = repo
 	expect, send, resize, wait := runOverviewTTY(t, cmd)
 	expect("A fixture card")
@@ -160,7 +160,7 @@ func runOverviewTTY(t *testing.T, cmd *exec.Cmd) (expect, send func(string), res
 
 func TestOverviewCLIRecoveryAndInterrupt(t *testing.T) {
 	f := newCLIFixture(t)
-	cmd := f.command(t, "overview")
+	cmd := f.command(t)
 	expect, send, _, wait := runOverviewTTY(t, cmd)
 	expect("daemon disconnected")
 	stop := f.startDaemon(t, "daemon")
@@ -192,31 +192,23 @@ func TestOverviewCLIRecoveryAndInterrupt(t *testing.T) {
 
 func TestOverviewCLIArguments(t *testing.T) {
 	f := newCLIFixture(t)
-	if got := f.call(t, "overview", "--help"); got.code != 0 || !strings.Contains(got.out, "shipit [global options] overview") {
-		t.Fatalf("overview help: %+v", got)
-	}
-	jsonError(t, f.call(t, "--json", "overview"), 2, "invalid_arguments")
+	jsonError(t, f.call(t, "--json"), 2, "invalid_arguments")
 	for _, args := range [][]string{
-		{"--repo", ""}, {"--project-id", ""}, {"--repo", "/tmp", "--project-id", "id"}, {"extra"}, {"--unknown"},
+		{"overview"}, {"overview", "--help"}, {"overview", "--project-id", strings.Repeat("a", 64)},
+		{"--project-id", strings.Repeat("a", 64)}, {"--repo", f.root}, {"--unknown"},
 	} {
-		if got := f.call(t, append([]string{"overview"}, args...)...); got.code != 2 || got.out != "" {
-			t.Fatalf("overview accepted bad arguments %v: %+v", args, got)
+		if got := f.call(t, args...); got.code != 2 || got.out != "" {
+			t.Fatalf("bare overview accepted removed arguments %v: %+v", args, got)
 		}
 	}
-	if got := f.call(t, "--runtime-dir", "relative", "overview"); got.code != 1 || got.out != "" {
+	if got := f.call(t, "--runtime-dir", "relative"); got.code != 1 || got.out != "" {
 		t.Fatalf("overview accepted relative runtime: %+v", got)
-	}
-	if got := f.call(t, "overview", "--project-id", "bad"); got.code != 4 || got.out != "" {
-		t.Fatalf("overview accepted invalid project ID: %+v", got)
-	}
-	if got := f.call(t, "overview", "--repo", f.root); got.code == 0 || got.out != "" {
-		t.Fatalf("overview accepted explicit non-repository: %+v", got)
 	}
 	master, slave, err := pty.Open()
 	sessionOK(t, err)
 	defer master.Close()
 	defer slave.Close()
-	withTerminalOutput := f.command(t, "overview")
+	withTerminalOutput := f.command(t)
 	withTerminalOutput.Stdout = slave
 	var stderr bytes.Buffer
 	withTerminalOutput.Stderr = &stderr
@@ -225,7 +217,7 @@ func TestOverviewCLIArguments(t *testing.T) {
 	if !errors.As(err, &exit) || exit.ExitCode() != 4 || !strings.Contains(stderr.String(), "foreground terminal") {
 		t.Fatalf("overview accepted terminal output alone: %v, %q", err, stderr.String())
 	}
-	if got := f.call(t, "overview"); got.code != 4 || !strings.Contains(got.errOut, "terminal") || got.out != "" {
+	if got := f.call(t); got.code != 4 || !strings.Contains(got.errOut, "terminal") || got.out != "" {
 		t.Fatalf("overview without a terminal: %+v", got)
 	}
 }

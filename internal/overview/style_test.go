@@ -116,7 +116,7 @@ func sgrParameters(output string) []string {
 }
 
 // runBoardProgram drives the real Bubble Tea program and renderer used by
-// shipit overview until the loaded board is drawn.
+// bare shipit until the loaded board is drawn.
 func runBoardProgram(t *testing.T, output io.Writer, read func() string, env []string) string {
 	t.Helper()
 	snapshot := boardSnapshot()

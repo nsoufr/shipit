@@ -13,7 +13,10 @@ import (
 	"github.com/contribyard/shipit/internal/daemon"
 )
 
-const rootHelp = `Usage: shipit [global options] <command>
+const rootHelp = `Usage: shipit [global options] [<command>]
+
+Run shipit with no command to open the overview, the control center for your
+AI development work.
 
 Commands
   init         Register a repository and install personal harness skills
@@ -28,7 +31,6 @@ Commands
   inbox        Create, view, read or resolve local inbox entries
   session      Open or inspect a native task session
   help         Show this help
-  overview     Open the interactive project board
   metrics      Read persisted project flow and delivery metrics
   report       View daily reports and configure inbox delivery
   tad          Inspect monitoring and decide missed windows

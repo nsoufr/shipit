@@ -92,7 +92,7 @@ shipit task create --title "Fix search pagination" --original-report "Page 2 omi
 shipit task list
 shipit task get --task-id TASK_ID
 shipit inbox list --unread --unresolved
-shipit overview
+shipit    # open the overview
 shipit report daily --timezone America/Sao_Paulo
 ```
 

@@ -1,6 +1,6 @@
 # Overview
 
-Run `shipit overview` in a foreground terminal. Shipit opens the registered project for the current Git worktree. Outside a registered worktree it shows the local project picker. Use `--project-id ID` or `--repo DIR` to open a specific project, and press `p` to switch projects at any time.
+Run `shipit` with no command in a foreground terminal. Shipit opens the registered project for the current Git worktree. Outside a registered worktree it shows the local project picker. Press `p` to switch projects at any time.
 
 | Key | Action |
 | --- | --- |

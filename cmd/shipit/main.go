@@ -100,7 +100,7 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 	case opts.version:
 		return nil, argumentError
 	case root.NArg() == 0:
-		return helpText(rootHelp), nil
+		return overviewCommand(ctx, *opts)
 	}
 
 	commandName, rest := root.Arg(0), root.Args()[1:]
@@ -119,8 +119,6 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return daemonCommand(ctx, *opts, host.platform, commandName, rest)
 	case "service":
 		return serviceCommand(ctx, *opts, host, rest)
-	case "overview":
-		return overviewCommand(ctx, *opts, rest)
 	case "metrics":
 		return metricsCommand(ctx, *opts, rest)
 	case "report":

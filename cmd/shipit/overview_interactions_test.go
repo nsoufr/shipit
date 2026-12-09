@@ -27,8 +27,11 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	get := func() tracking.InboxEntry {
 		return successJSON[tracking.InboxEntry](t, f, scope("inbox", "get", "--entry-id", string(entry.ID))...)
 	}
-	cmd := f.command(t, scope("overview")...)
+	// Outside a registered worktree, bare shipit opens the project picker.
+	cmd := f.command(t)
 	expect, send, _, wait := runOverviewTTY(t, cmd)
+	expect("Interaction Fixture")
+	send("\x1b[B\r")
 	expect("Decision card")
 	send("\r")
 	expect("Original report")
@@ -94,7 +97,9 @@ func TestOverviewLegacyReleaseKeepsCurrentGraph(t *testing.T) {
 	sessionOK(t, os.WriteFile(planFile, []byte("Legacy reviewed plan contents"), 0600))
 	plan := successJSON[tracking.ArtifactVersion](t, f, scope("task", "artifact", "create",
 		"--title", "Legacy plan", "--input", planFile)...)
-	expect, send, _, wait := runOverviewTTY(t, f.command(t, "overview", "--project-id", owner))
+	expect, send, _, wait := runOverviewTTY(t, f.command(t))
+	expect("Legacy project")
+	send("\x1b[B\r")
 	expect("live · as of")
 	send("\t")
 	expect(task.Title)
@@ -135,7 +140,9 @@ func TestOverviewNativeAndReleaseCLISmoke(t *testing.T) {
 	}
 	ready := func() (*exec.Cmd, func(string), func(string), func(int)) {
 		t.Helper()
-		cmd := f.command(t, "overview", "--project-id", owner)
+		// The registered worktree selects its project automatically.
+		cmd := f.command(t)
+		cmd.Dir = repo
 		expect, send, _, wait := runOverviewTTY(t, cmd)
 		expect("live · as of")
 		send("\t")
@@ -216,7 +223,8 @@ func TestOverviewNativeAndReleaseCLISmoke(t *testing.T) {
 	if planIndex < 0 || planIndex >= 8 {
 		t.Fatalf("plan unavailable on fixture artifact page: %+v", page)
 	}
-	cmd = f.command(t, "overview", "--project-id", owner)
+	cmd = f.command(t)
+	cmd.Dir = repo
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect("live · as of")
 	send("\t")

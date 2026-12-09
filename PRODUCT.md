@@ -67,7 +67,7 @@ Use a durable remote-operation journal, reconciliation and supported Sync comman
 
 ## TUI and metrics
 
-`shipit overview`: project selection, phase tabs, a full-width card list grouped into status sections, compact metrics. Sections are ordered by who has to act (waiting for user, failed, blocked, running, queued, complete) and empty statuses are not drawn. Tab/Shift-Tab changes phase; Up/Down move through every card; Left/Right jump between status sections; Enter opens details/evidence/actions. Inbox is separate from phases. Support terminal resizing, native-session handoff/return, and keyboard decisions.
+`shipit` (no command) opens the overview, the control center for AI development work: project selection, phase tabs, a full-width card list grouped into status sections, compact metrics. Sections are ordered by who has to act (waiting for user, failed, blocked, running, queued, complete) and empty statuses are not drawn. Tab/Shift-Tab changes phase; Up/Down move through every card; Left/Right jump between status sections; Enter opens details/evidence/actions. Inbox is separate from phases. Support terminal resizing, native-session handoff/return, and keyboard decisions.
 
 Persist flow and delivery metrics: throughput, lead time, build-to-delivery cycle time, phase/queue/user wait, WIP, blocked time, rework, deployment frequency, TAD coverage/results, production defects and verified recovery time. Separate implementation tasks, parent aggregation and outside PR reviews. Count deployments by deployment identity, not included PR count. Never invent missing historical timing. Token/cost accounting is deferred.
 
