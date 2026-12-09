@@ -37,7 +37,9 @@ outcome, output availability, and whether the exact capacity claim was released.
 The process outcome and its audit event commit together after waiting. When
 the daemon confirms either local start failure or reaping its direct child with
 an absent private process group, the same transaction releases the exact
-claim. Cancellation targets the direct child through its process handle. Pipe
+claim. After reaping the direct child, the daemon probes that group with
+signal 0, never a real signal, every 50 milliseconds for up to five seconds
+so descendants such as stdio MCP servers can finish exiting. Cancellation targets the direct child through its process handle. Pipe
 draining has a separate short wait bound. Adapters must keep descendants that
 use run resources in the private group and await them before exit. An occupied
 or unqueryable group leaves ownership uncertain. A daemon restart does no PID
@@ -222,7 +224,8 @@ state. The daemon accepts up to four simultaneous native attachments so
 metadata requests can still reach it.
 
 A committed known start failure or a reaped direct child with an absent
-original private group releases the exact hold. Cancellation still needs this
+original private group releases the exact hold. The group is probed for up to
+five seconds after the reap. Cancellation still needs this
 proof. A remaining or unqueryable group leaves an `uncertain` hold, even
 when an exit code was observed. A daemon crash or loss of its terminal commit
 leaves `launch_intended` durable, which can represent a live attempt or a

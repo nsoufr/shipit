@@ -14,7 +14,6 @@ import (
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
-	"golang.org/x/sys/unix"
 )
 
 const harnessPipeWait = 250 * time.Millisecond
@@ -210,10 +209,11 @@ func (r *Runner) wait(run tracking.Run, process *harnessProcess, invocation harn
 func harnessCompletion(process *harnessProcess, invocation harness.Invocation, stdout harnessCapture, waitErr error) tracking.HarnessCompletion {
 	state := process.cmd.ProcessState
 	// Wait establishes the direct child's termination. During this same
-	// execution, ESRCH for its original private group also establishes that
+	// execution, ESRCH for its original private group, probed until a short
+	// bound while descendants finish exiting, also establishes that
 	// no same-group descendants remain. A live or unqueryable group remains
 	// uncertain. Never send a signal to a numeric group after Wait.
-	confirmed := state != nil && errors.Is(unix.Kill(-process.cmd.Process.Pid, 0), unix.ESRCH)
+	confirmed := state != nil && defaultGroupWait.gone(process.cmd.Process.Pid)
 	completion := tracking.HarnessCompletion{}
 	if state != nil {
 		code := state.ExitCode()

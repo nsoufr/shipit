@@ -337,7 +337,7 @@ func waitNativeState(t *testing.T, c Client, owner project.ID, task tracking.Tas
 // A provider can leave the original group occupied. This is process evidence
 // for retention even though its own successful exit can already be reported.
 func TestNativeWaitRetainsOccupiedGroup(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 0.6 & exit 0")
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 3 & exit 0")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	resourceOK(t, cmd.Start())
 	state, code := waitNativeChild(cmd)
