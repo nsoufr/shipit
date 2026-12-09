@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/daemon"
@@ -90,6 +91,8 @@ type detailState struct {
 	confirmation *confirmation
 	busy         bool
 	output       string
+	// now is the display clock for relative ages; tests inject a fake.
+	now func() time.Time
 }
 
 const previewLimit = 32 * 1024
@@ -170,7 +173,12 @@ func (m *Model) openDetail(at detailLocation) tea.Cmd {
 	if m.interactions == nil {
 		return nil
 	}
-	m.details = append(m.details, detailState{detailLocation: at})
+	// Nested views share the clock of the view that opened them.
+	now := time.Now
+	if len(m.details) != 0 {
+		now = m.detail().now
+	}
+	m.details = append(m.details, detailState{detailLocation: at, now: now})
 	return m.loadDetail()
 }
 

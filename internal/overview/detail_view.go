@@ -13,60 +13,222 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-func (m *Model) detailView() []string {
-	d := m.detail()
-	var heading, keys string
+// labelWidth is the left column of aligned label/value rows.
+const labelWidth = 12
+
+// detailRow is one logical detail line. Its prefix keeps a fixed visible width and
+// continuation lines are indented beneath it. Selected rows anchor scrolling.
+type detailRow struct {
+	prefix   string
+	body     string
+	selected bool
+}
+
+func textRow(s string) detailRow { return detailRow{body: s} }
+
+func headingRow(s string) detailRow { return detailRow{body: paint(s, sgrBold)} }
+
+func fieldRow(label, value string) detailRow {
+	return detailRow{prefix: paint(fmt.Sprintf("%-*s", labelWidth, label), sgrFaint), body: value}
+}
+
+func nestedRow(r detailRow) detailRow {
+	r.prefix = "  " + r.prefix
+	return r
+}
+
+func recordRow(selected bool, body string) detailRow {
+	return detailRow{prefix: selectionMark(selected), body: body, selected: selected}
+}
+
+func selectionMark(selected bool) string {
+	if selected {
+		return paint("›", sgrBold, sgrCyan) + " "
+	}
+	return "  "
+}
+
+// layout wraps rows to the width and reports the line span of the selection.
+func layoutRows(rows []detailRow, width int) (lines []string, first, last int) {
+	first, last = -1, -1
+	for _, r := range rows {
+		indent := ansi.StringWidth(r.prefix)
+		parts := balance(strings.Split(ansi.Hardwrap(r.body, max(1, width-indent), true), "\n"))
+		if r.selected && first < 0 {
+			first = len(lines)
+		}
+		for i, part := range parts {
+			lead := r.prefix
+			if i > 0 {
+				lead = strings.Repeat(" ", indent)
+			}
+			lines = append(lines, lead+part)
+		}
+		if r.selected {
+			last = len(lines) - 1
+		}
+	}
+	return lines, first, last
+}
+
+// balance closes every style at the end of its line and reopens it on the
+// next one, so a wrapped styled span never bleeds into neighbouring rows.
+func balance(lines []string) []string {
+	active := ""
+	for i, line := range lines {
+		if line == "" {
+			continue
+		}
+		open := active
+		for rest := line; ; {
+			start := strings.Index(rest, "\x1b[")
+			if start < 0 {
+				break
+			}
+			end := strings.IndexByte(rest[start:], 'm')
+			active = rest[start : start+end+1]
+			if active == "\x1b[m" {
+				active = ""
+			}
+			rest = rest[start+end+1:]
+		}
+		line = open + line
+		if active != "" {
+			line += "\x1b[m"
+		}
+		lines[i] = line
+	}
+	return lines
+}
+
+// keyHint is one pinned key hint: a bold key and its faint label.
+type keyHint struct{ key, label string }
+
+func detailHints(hints ...keyHint) string {
+	parts := make([]string, len(hints))
+	for i, hint := range hints {
+		parts[i] = paint(hint.key, sgrBold) + " " + paint(hint.label, sgrFaint)
+	}
+	return strings.Join(parts, "  ")
+}
+
+func (m *Model) breadcrumb(d *detailState) string {
+	crumbs := []string{"Shipit"}
 	switch d.panel {
 	case inbox:
-		heading, keys = "Inbox", "↑↓ Select · Enter Read · PgUp/PgDn · Esc Board · r Refresh · q Quit"
+		crumbs = append(crumbs, "Inbox")
 	case inboxEntry:
-		heading, keys = "Inbox entry", "↑↓ Evidence · Enter Preview · t Task · a Actions · Esc Back · q Quit"
-	case versions:
-		heading, keys = "Artifact versions", "↑↓ Select · Enter Preview · PgUp/PgDn · Esc Back · q Quit"
-	case preview:
-		heading, keys = "Artifact preview", "↑↓ / PgUp/PgDn Scroll · a Actions · Esc Back · q Quit"
+		crumbs = append(crumbs, "Inbox", string(d.data.entry.Kind))
 	default:
-		heading, keys = detailTabs[d.panel], "Tab View · ↑↓ / PgUp/PgDn · Enter Preview · v Versions · a Actions · Esc Back"
+		if board := m.saved.board; m.hasData && board.ProjectID == d.owner {
+			crumbs = append(crumbs, safe(board.Name))
+		}
+		crumbs = append(crumbs, safe(d.data.task.Title))
+		switch d.panel {
+		case versions:
+			crumbs = append(crumbs, "Artifact versions")
+		case preview:
+			title := d.data.artifact.Title
+			if title == "" {
+				title = d.artifact.Title
+			}
+			crumbs = append(crumbs, safe(title))
+		}
 	}
-	lines := []string{"Shipit  /  " + heading, keys}
+	var shown []string
+	for _, crumb := range crumbs {
+		if crumb != "" {
+			shown = append(shown, crumb)
+		}
+	}
+	return paint(ansi.Truncate(strings.Join(shown, " / "), m.width, "…"), sgrBold)
+}
+
+func (d *detailState) tabs() string {
+	if d.panel > native {
+		return ""
+	}
+	tabs := make([]string, len(detailTabs))
+	for i, name := range detailTabs {
+		tabs[i] = paint(" "+name+" ", sgrFaint)
+		if panel(i) == d.panel {
+			tabs[i] = paint(" "+name+" ", sgrReverse, sgrBold)
+		}
+	}
+	return strings.Join(tabs, " ")
+}
+
+func (d *detailState) hints() string {
+	if c := d.confirmation; c != nil {
+		switch {
+		case !c.chosen:
+			return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "select"}, keyHint{"⏎", "review"}, keyHint{"esc", "cancel"})
+		case len(c.values) < len(c.inputs):
+			// Typed characters belong to the input, so ? is not a key here.
+			return detailHints(keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
+		default:
+			return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
+		}
+	}
+	switch d.panel {
+	case inbox:
+		return detailHints(keyHint{"?", "keys"}, keyHint{"⏎", "read"}, keyHint{"esc", "board"}, keyHint{"q", "quit"})
+	case inboxEntry:
+		return detailHints(keyHint{"?", "keys"}, keyHint{"⏎", "preview"}, keyHint{"t", "task"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+	case versions:
+		return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "select"}, keyHint{"⏎", "preview"}, keyHint{"esc", "back"})
+	case preview:
+		return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "scroll"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+	case artifacts:
+		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"⏎", "preview"}, keyHint{"v", "versions"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+	case monitoring:
+		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"e", "report"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+	default:
+		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+	}
+}
+
+func (m *Model) detailView() []string {
+	d := m.detail()
+	lines := []string{m.breadcrumb(d), d.tabs()}
 	if d.output != "" {
 		lines = append(lines, d.output)
 	}
-	if d.busy || d.loading {
-		return append(lines, "Loading current evidence…")
-	}
-	if d.data.err != nil {
-		return append(lines, evidenceError(d.data.err))
-	}
+	space := max(1, m.height-len(lines)-1)
 	var body []string
-	if d.confirmation != nil {
-		confirmation := d.confirmation
-		body = confirmation.lines(m.height - len(lines))
-		if confirmation.chosen {
-			last := len(body) - 1
-			lines = append(lines, body[last])
-			body = body[:last]
-		}
-	} else {
-		body = d.contents()
+	start, first, last := d.scroll, -1, -1
+	switch {
+	case d.busy || d.loading:
+		body = []string{"Loading current evidence…"}
+	case d.data.err != nil:
+		body = []string{evidenceError(d.data.err)}
+	case d.confirmation != nil:
+		body, first, last = d.confirmation.lines(m.width)
+		start = d.confirmation.scroll
+	default:
+		rows := d.contents()
 		if d.data.next != "" {
-			body = append(body, "More records on PgDn")
+			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
 		}
+		body, first, last = layoutRows(rows, m.width)
 	}
-	wrapped := strings.Split(ansi.Hardwrap(strings.Join(body, "\n"), m.width, true), "\n")
-	start := clamp(d.scroll, 0, max(0, len(wrapped)-1))
-	if d.confirmation != nil {
-		start = clamp(d.confirmation.scroll, 0, max(0, len(wrapped)-1))
-	} else if d.itemCount() != 0 && d.index >= 0 {
-		// Keep the selected record on screen, while still allowing page-local scrolling.
-		for i, line := range wrapped {
-			if strings.HasPrefix(line, "> ") {
-				start = max(start, i-max(0, m.height-len(lines)-1))
-				break
-			}
-		}
+	// Scrolling stops once the last line is on screen.
+	start = clamp(start, 0, max(0, len(body)-space))
+	if first >= 0 {
+		// Keep the selected record on screen while allowing local scrolling;
+		// its first line wins when the record is taller than the space.
+		start = min(max(start, last-space+1), first)
 	}
-	return append(lines, wrapped[start:]...)
+	body = body[start:min(len(body), start+space)]
+	for len(body) < space {
+		body = append(body, "")
+	}
+	lines = append(append(lines, body...), d.hints())
+	// Truncation keeps escape sequences, so cut lines still reset their style.
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, m.width, "")
+	}
+	return lines
 }
 
 func evidenceError(err error) string {
@@ -80,11 +242,40 @@ func evidenceError(err error) string {
 	}
 }
 
+// stamp is the exact UTC time used in decision subjects and preview provenance.
 func stamp(at time.Time) string {
 	if at.IsZero() {
 		return "unknown"
 	}
 	return at.UTC().Format(time.RFC3339Nano)
+}
+
+// when is the display time: UTC seconds and age relative to the detail clock.
+func (d *detailState) when(at time.Time) string {
+	if at.IsZero() {
+		return "unknown"
+	}
+	age := d.now().Sub(at)
+	future := age < 0
+	if future {
+		age = -age
+	}
+	var short string
+	switch {
+	case age < time.Minute:
+		short = fmt.Sprintf("%ds", age/time.Second)
+	case age < time.Hour:
+		short = fmt.Sprintf("%dm", age/time.Minute)
+	case age < 24*time.Hour:
+		short = fmt.Sprintf("%dh", age/time.Hour)
+	default:
+		short = fmt.Sprintf("%dd", age/(24*time.Hour))
+	}
+	relative := short + " ago"
+	if future {
+		relative = "in " + short
+	}
+	return at.UTC().Format("2006-01-02 15:04:05Z") + " (" + relative + ")"
 }
 
 // Keep report line breaks while removing terminal-control and bidi-formatting
@@ -96,7 +287,7 @@ func evidenceText(s string) string {
 		case r == '\n':
 		case r == '\t', unicode.IsControl(r), unicode.Is(unicode.Zl, r), unicode.Is(unicode.Zp, r):
 			r = ' '
-		case unicode.Is(unicode.Cf, r) && r != '\u200d' && r != '\u200c':
+		case unicode.Is(unicode.Cf, r) && r != '‍' && r != '‌':
 			continue
 		}
 		if clean.Len()+utf8.RuneLen(r) > previewLimit {
@@ -108,11 +299,30 @@ func evidenceText(s string) string {
 	return clean.String()
 }
 
-func provenance(p tracking.Provenance, at time.Time) string {
-	return fmt.Sprintf("Source %s · author %s · reference %s · %s", p.Source, safe(p.Author), safe(p.Reference), stamp(at))
+// provenanceText names the recorded source, author and reference, omitting
+// parts that were not recorded.
+func provenanceText(p tracking.Provenance) string {
+	var parts []string
+	if p.Source != "" {
+		parts = append(parts, string(p.Source))
+	}
+	if p.Author != "" {
+		parts = append(parts, "author "+safe(p.Author))
+	}
+	if p.Reference != "" {
+		parts = append(parts, "reference "+safe(p.Reference))
+	}
+	if len(parts) == 0 {
+		return "unknown source"
+	}
+	return strings.Join(parts, " · ")
 }
 
-func (d *detailState) contents() []string {
+func (d *detailState) recorded(p tracking.Provenance, at time.Time) detailRow {
+	return fieldRow("Recorded", d.when(at)+" · "+provenanceText(p))
+}
+
+func (d *detailState) contents() []detailRow {
 	switch d.panel {
 	case inbox:
 		return d.inboxRows()
@@ -130,55 +340,61 @@ func (d *detailState) contents() []string {
 		if item.Size > previewLimit {
 			integrity = fmt.Sprintf("Metadata only · %d bytes · recorded SHA-256 %s", item.Size, item.SHA256)
 		}
-		return []string{fmt.Sprintf("%s · %s/%d", safe(item.Title), item.ID, item.Version), provenance(item.Provenance, item.RecordedAt),
-			integrity, evidenceText(d.data.body)}
+		return []detailRow{fieldRow("Artifact", fmt.Sprintf("%s · %s/%d", safe(item.Title), item.ID, item.Version)),
+			fieldRow("Provenance", provenanceText(item.Provenance)+" · "+stamp(item.RecordedAt)), fieldRow("Integrity", integrity),
+			textRow(""), textRow(evidenceText(d.data.body))}
 	default:
 		return d.historyRows()
 	}
 }
 
-func (d *detailState) inboxRows() []string {
+func (d *detailState) inboxRows() []detailRow {
 	if len(d.data.inbox) == 0 {
-		return []string{"No inbox entries on this page"}
+		return []detailRow{textRow("No inbox entries on this page")}
 	}
-	var lines []string
+	var rows []detailRow
 	for i, entry := range d.data.inbox {
-		lines = append(lines, fmt.Sprintf("%s%s · %s · %s", marker(i == d.index), entry.Kind, inboxState(entry), safe(entry.Message)))
+		dot, message := paint("●", sgrCyan), paint(safe(entry.Message), sgrBold)
+		if entry.Read != nil {
+			dot, message = paint("○", sgrFaint), safe(entry.Message)
+		}
+		state := fmt.Sprintf("%s · open", entry.Kind)
+		if entry.Resolution != nil {
+			state = fmt.Sprintf("%s · resolved · %s", entry.Kind, entry.Resolution.Disposition)
+		}
+		selected := i == d.index
+		rows = append(rows, detailRow{prefix: selectionMark(selected) + dot + " ", body: message, selected: selected},
+			detailRow{prefix: "    ", body: paint(state, sgrFaint), selected: selected})
 	}
-	return lines
+	return rows
 }
 
-func inboxState(entry tracking.InboxEntry) string {
-	read, resolution := "unread", "unresolved"
-	if entry.Read != nil {
-		read = "read"
-	}
-	if entry.Resolution != nil {
-		resolution = string(entry.Resolution.Disposition)
-	}
-	return read + " / " + resolution
-}
-
-func (d *detailState) entryRows() []string {
+func (d *detailState) entryRows() []detailRow {
 	entry := d.data.entry
-	lines := []string{fmt.Sprintf("%s · revision %d · %s", entry.ID, entry.Revision, inboxState(entry)),
-		fmt.Sprintf("Project %s", entry.ProjectID),
-		fmt.Sprintf("Task %s · %s", entry.TaskID, entry.Kind), provenance(entry.Provenance, entry.CreatedAt)}
-	for i, item := range entry.Artifacts {
-		lines = append(lines, fmt.Sprintf("%sEvidence %s/%d", marker(i == d.index), item.ID, item.Version))
-	}
-	lines = append(lines, evidenceText(entry.Message))
-	if entry.ActionHint != "" {
-		lines = append(lines, "Recorded hint", evidenceText(entry.ActionHint))
-	}
+	read, resolution := "unread", "open"
 	if entry.Read != nil {
-		lines = append(lines, fmt.Sprintf("Read by %s · %s", safe(entry.Read.Actor), stamp(entry.Read.At)))
+		read = fmt.Sprintf("by %s · %s", safe(entry.Read.Actor), d.when(entry.Read.At))
 	}
-	if entry.Resolution != nil {
-		lines = append(lines, fmt.Sprintf("Resolved by %s · %s", safe(entry.Resolution.Actor), stamp(entry.Resolution.At)),
-			evidenceText(entry.Resolution.Note))
+	if r := entry.Resolution; r != nil {
+		resolution = fmt.Sprintf("%s by %s · %s", r.Disposition, safe(r.Actor), d.when(r.At))
 	}
-	return lines
+	rows := []detailRow{fieldRow("Entry", fmt.Sprintf("%s · revision %d", entry.ID, entry.Revision)), fieldRow("Kind", string(entry.Kind)),
+		fieldRow("Read", read), fieldRow("Resolution", resolution)}
+	if entry.Resolution != nil && entry.Resolution.Note != "" {
+		rows = append(rows, fieldRow("Note", evidenceText(entry.Resolution.Note)))
+	}
+	rows = append(rows, fieldRow("Project", string(entry.ProjectID)), fieldRow("Task", string(entry.TaskID)),
+		fieldRow("Created", d.when(entry.CreatedAt)), fieldRow("Source", provenanceText(entry.Provenance)), headingRow("Message"), textRow(evidenceText(entry.Message)))
+	if entry.ActionHint != "" {
+		rows = append(rows, headingRow("Recorded hint"), textRow(evidenceText(entry.ActionHint)))
+	}
+	if len(entry.Artifacts) != 0 {
+		rows = append(rows, headingRow("Evidence"))
+	}
+	for i, item := range entry.Artifacts {
+		rows = append(rows, recordRow(i == d.index, fmt.Sprintf("%s/%d", item.ID, item.Version)))
+	}
+	return rows
 }
 
 func prSubject(pr tracking.PRRevision) (string, bool) {
@@ -193,159 +409,222 @@ func prSubject(pr tracking.PRRevision) (string, bool) {
 	return fmt.Sprintf("PR %+q · head %+q", pr.Identity, pr.Revision), true
 }
 
-func (d *detailState) taskRows() []string {
+func taskList(list []tracking.TaskID) string {
+	if len(list) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(list))
+	for i, id := range list {
+		parts[i] = string(id)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (d *detailState) taskRows() []detailRow {
 	t := d.data.task
-	lines := []string{safe(t.Title), fmt.Sprintf("Task %s · revision %d · %s / %s", t.ID, t.Revision, t.Phase, t.Status),
-		fmt.Sprintf("Project %s", t.ProjectID)}
+	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", t.ID, t.Revision)),
+		fieldRow("Phase", string(t.Phase)), fieldRow("Status", string(t.Status)), fieldRow("Project", string(t.ProjectID))}
 	if t.ExternalReview {
-		lines = append(lines, "External PR review · QA decisions with PR source or recovery use shipit task retry-qa")
+		rows = append(rows, textRow("External PR review · QA decisions with PR source or recovery use shipit task retry-qa"))
 	}
 	if t.Stopped {
-		lines = append(lines, "Task stopped")
+		rows = append(rows, textRow(paint("Task stopped", sgrRed)))
 	}
+	rows = append(rows, headingRow("Relationships"))
 	if d.graphReady() {
 		graph := d.data.graph
-		lines = append(lines, "Graph "+graph.GraphRevision, fmt.Sprintf("Parent %s · children %v", graph.ParentID, graph.ChildIDs),
-			fmt.Sprintf("Dependencies %v · dependents %v", graph.DependencyIDs, graph.DependentIDs))
+		parent := []tracking.TaskID{}
+		if graph.ParentID != "" {
+			parent = append(parent, graph.ParentID)
+		}
+		rows = append(rows, fieldRow("Graph", graph.GraphRevision), fieldRow("Parent", taskList(parent)), fieldRow("Children", taskList(graph.ChildIDs)),
+			fieldRow("Depends on", taskList(graph.DependencyIDs)), fieldRow("Dependents", taskList(graph.DependentIDs)))
 	} else {
-		lines = append(lines, "Relationship evidence unavailable")
+		rows = append(rows, textRow("Relationship evidence unavailable"))
 	}
 	if t.Split.ParentID != "" {
-		lines = append(lines, fmt.Sprintf("Split parent %s · shared plan %s/%d", t.Split.ParentID, t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version))
+		rows = append(rows, fieldRow("Split from", fmt.Sprintf("%s · shared plan %s/%d", t.Split.ParentID, t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)))
 	}
 	pr, _ := prSubject(t.PR)
-	lines = append(lines, fmt.Sprintf("%s · head generation %d", pr, t.PRHeadRevision),
-		fmt.Sprintf("Released plan %s/%d · decision %d · Build decision %d", t.Plan.ArtifactID, t.Plan.Version, t.DecisionVersion, t.BuildDecisionVersion))
+	rows = append(rows, headingRow("Release"), fieldRow("PR", fmt.Sprintf("%s · head generation %d", pr, t.PRHeadRevision)),
+		fieldRow("Plan", fmt.Sprintf("%s/%d · decision %d · Build decision %d", t.Plan.ArtifactID, t.Plan.Version, t.DecisionVersion, t.BuildDecisionVersion)),
+		headingRow("Delivery"))
 	delivery := t.Delivery
 	switch {
 	case delivery.State == "":
-		lines = append(lines, "No recorded delivery evidence")
+		rows = append(rows, textRow("No recorded delivery evidence"))
 	case delivery.Aggregate:
-		lines = append(lines, fmt.Sprintf("Aggregate delivery · %s · observed %s", delivery.State, stamp(delivery.ObservedAt)))
+		rows = append(rows, fieldRow("State", fmt.Sprintf("Aggregate delivery · %s", delivery.State)), fieldRow("Observed", d.when(delivery.ObservedAt)))
 	default:
-		lines = append(lines, fmt.Sprintf("Delivery %s · deployment %s · revision %s · attempt %s", delivery.State,
-			safe(delivery.DeploymentID), delivery.Revision, delivery.Attempt),
-			fmt.Sprintf("Actual %s · observed %s · time source %s", stamp(delivery.ActualAt), stamp(delivery.ObservedAt), safe(delivery.TimeSource)))
+		rows = append(rows, fieldRow("State", string(delivery.State)), fieldRow("Deployment", fmt.Sprintf("%s · revision %s · attempt %s", safe(delivery.DeploymentID), delivery.Revision, delivery.Attempt)),
+			fieldRow("Actual", d.when(delivery.ActualAt)),
+			fieldRow("Observed", d.when(delivery.ObservedAt)), fieldRow("Time source", safe(delivery.TimeSource)))
 	}
 	if delivery.Reason != "" || delivery.Evidence != "" {
-		lines = append(lines, evidenceText(delivery.Reason), evidenceText(delivery.Evidence))
+		rows = append(rows, fieldRow("Reason", evidenceText(delivery.Reason)), fieldRow("Evidence", evidenceText(delivery.Evidence)))
 	}
-	lines = append(lines, "Original report", evidenceText(t.OriginalReport))
+	rows = append(rows, headingRow("Original report"), textRow(evidenceText(t.OriginalReport)))
 	if t.Description != t.OriginalReport {
-		lines = append(lines, "Current description", evidenceText(t.Description))
+		rows = append(rows, headingRow("Current description"), textRow(evidenceText(t.Description)))
 	}
-	return lines
+	return rows
 }
 
-func (d *detailState) historyRows() []string {
-	lines := []string{fmt.Sprintf("Task %s · page %d", d.task, len(d.pages)+1)}
+func (d *detailState) historyRows() []detailRow {
+	rows := []detailRow{textRow(paint(fmt.Sprintf("Page %d", len(d.pages)+1), sgrFaint))}
 	for i, item := range d.data.artifacts {
-		lines = append(lines, fmt.Sprintf("%s%s · %s/%d · %d bytes", marker(i == d.index), safe(item.Title), item.ID, item.Version, item.Size),
-			provenance(item.Provenance, item.RecordedAt))
+		rows = append(rows, recordRow(i == d.index, fmt.Sprintf("%s · %s/%d · %d bytes", safe(item.Title), item.ID, item.Version, item.Size)),
+			nestedRow(d.recorded(item.Provenance, item.RecordedAt)))
 	}
 	for _, item := range d.data.comments {
-		lines = append(lines, fmt.Sprintf("Comment %s · %s", item.ID, provenance(item.Provenance, item.RecordedAt)), evidenceText(item.Body))
+		rows = append(rows, fieldRow("Comment", string(item.ID)), d.recorded(item.Provenance, item.RecordedAt), textRow(evidenceText(item.Body)))
 	}
 	for _, item := range d.data.decisions {
 		pr, _ := prSubject(item.PR)
-		lines = append(lines, fmt.Sprintf("Decision %d · %s · %s · %s", item.Version, item.Action, safe(item.Actor), stamp(item.RecordedAt)),
-			fmt.Sprintf("Task revision %d · plan %s/%d · %s", item.ReviewedRevision, item.Plan.ArtifactID, item.Plan.Version, pr))
+		rows = append(rows, fieldRow("Decision", fmt.Sprintf("%d · %s · %s", item.Version, item.Action, safe(item.Actor))),
+			fieldRow("Recorded", d.when(item.RecordedAt)),
+			fieldRow("Reviewed", fmt.Sprintf("task revision %d · plan %s/%d · %s", item.ReviewedRevision, item.Plan.ArtifactID, item.Plan.Version, pr)))
 		if item.Handoff != nil {
-			lines = append(lines, fmt.Sprintf("Reviewed source %s · graph %s", item.Handoff.SourceCommit, item.Handoff.GraphRevision))
+			rows = append(rows, fieldRow("Source", fmt.Sprintf("commit %s · graph %s", item.Handoff.SourceCommit, item.Handoff.GraphRevision)))
 		}
 		if item.PRSource != "" {
-			lines = append(lines, "PR source "+item.PRSource)
+			rows = append(rows, fieldRow("PR source", item.PRSource))
 		}
 	}
-	if len(lines) == 1 {
-		lines = append(lines, "No records on this page")
+	if len(rows) == 1 {
+		rows = append(rows, textRow("No records on this page"))
 	}
-	return lines
+	return rows
 }
 
-func (d *detailState) monitoringRows() []string {
+func (d *detailState) monitoringRows() []detailRow {
 	view := d.data.monitoring
-	lines := []string{fmt.Sprintf("Task %s · revision %d · monitoring plan %d", view.TaskID, view.TaskRevision, view.PlanVersion)}
+	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d · monitoring plan %d", view.TaskID, view.TaskRevision, view.PlanVersion))}
 	if view.BlockedReason != "" {
-		lines = append(lines, evidenceText(view.BlockedReason))
+		rows = append(rows, fieldRow("Blocked", evidenceText(view.BlockedReason)))
 	}
 	if view.Source.QAReport.ID != "" {
-		lines = append(lines, fmt.Sprintf("QA source %s · run %s · report %s/%d · e Preview", view.Source.PRSource, view.Source.QARun, view.Source.QAReport.ID, view.Source.QAReport.Version))
+		rows = append(rows, fieldRow("QA source", fmt.Sprintf("%s · run %s · report %s/%d · e preview", view.Source.PRSource, view.Source.QARun, view.Source.QAReport.ID, view.Source.QAReport.Version)))
 	}
 	if view.ExecutionGap != "" {
-		lines = append(lines, evidenceText(view.ExecutionGap))
+		rows = append(rows, fieldRow("Gap", evidenceText(view.ExecutionGap)))
 	}
 	if s := view.Schedule; s != nil {
-		lines = append(lines, fmt.Sprintf("Schedule %s · plan %d · deployment %s", s.ID, s.PlanVersion, safe(s.DeploymentID)),
-			fmt.Sprintf("Anchor %s · %s", stamp(s.Anchor), s.AnchorSource))
+		rows = append(rows, headingRow("Schedule"), fieldRow("Schedule", fmt.Sprintf("%s · plan %d · deployment %s", s.ID, s.PlanVersion, safe(s.DeploymentID))),
+			fieldRow("Anchor", fmt.Sprintf("%s · %s", d.when(s.Anchor), s.AnchorSource)))
 		if source := s.Source; source.ReleaseDecision != 0 {
-			lines = append(lines, fmt.Sprintf("Release source %s/%d · decision %d", source.ReleasePlan.ArtifactID, source.ReleasePlan.Version, source.ReleaseDecision))
+			rows = append(rows, fieldRow("Source", fmt.Sprintf("release %s/%d · decision %d", source.ReleasePlan.ArtifactID, source.ReleasePlan.Version, source.ReleaseDecision)))
 		} else if source.PRSource != "" {
-			lines = append(lines, fmt.Sprintf("PR source %s · QA run %s · report %s/%d", source.PRSource, source.QARun, source.QAReport.ID, source.QAReport.Version))
+			rows = append(rows, fieldRow("Source", fmt.Sprintf("PR %s · QA run %s · report %s/%d", source.PRSource, source.QARun, source.QAReport.ID, source.QAReport.Version)))
 		}
 		for i, job := range s.Jobs {
-			lines = append(lines, fmt.Sprintf("%sWindow %d · %s · revision %d · due %s", marker(i == d.index), i+1, job.State, job.Revision, stamp(job.Due)),
-				fmt.Sprintf("  Intent %s · decision %d · inbox %s", stamp(job.Intent), job.Decision, job.Notice))
+			selected := i == d.index
+			intent := nestedRow(fieldRow("Intent", fmt.Sprintf("%s · decision %d · inbox %s", d.when(job.Intent), job.Decision, job.Notice)))
+			intent.selected = selected
+			rows = append(rows, recordRow(selected, fmt.Sprintf("Window %d · %s · revision %d · due %s", i+1, job.State, job.Revision, d.when(job.Due))), intent)
 		}
 		for _, gap := range s.Gaps {
-			lines = append(lines, "Setup gap · "+evidenceText(gap))
+			rows = append(rows, fieldRow("Setup gap", evidenceText(gap)))
 		}
 		for _, a := range view.Attempts {
-			lines = append(lines, fmt.Sprintf("Window %d · run %s · outcome %s · observed %s", a.Window, a.RunID, a.Outcome, stamp(a.ObservedAt)),
-				evidenceText(a.Reason))
+			rows = append(rows, fieldRow("Attempt", fmt.Sprintf("window %d · run %s · outcome %s · observed %s", a.Window, a.RunID, a.Outcome, d.when(a.ObservedAt))),
+				nestedRow(fieldRow("Reason", evidenceText(a.Reason))))
 			if a.Evidence != nil {
-				lines = append(lines, fmt.Sprintf("Native evidence %s/%d", a.Evidence.ID, a.Evidence.Version))
+				rows = append(rows, nestedRow(fieldRow("Evidence", fmt.Sprintf("native %s/%d", a.Evidence.ID, a.Evidence.Version))))
 			}
 		}
 	}
-	return lines
+	return rows
 }
 
-func (d *detailState) nativeRows() []string {
+func (d *detailState) nativeRows() []detailRow {
 	status := d.data.native
-	lines := []string{fmt.Sprintf("Task %s · revision %d", status.TaskID, d.data.task.Revision)}
+	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", status.TaskID, d.data.task.Revision))}
 	if last := status.Last; last != nil {
-		lines = append(lines, fmt.Sprintf("Last attempt %s · %s · %s", last.AttemptID, last.Adapter, last.State))
+		rows = append(rows, fieldRow("Attempt", fmt.Sprintf("%s · %s · %s", last.AttemptID, last.Adapter, last.State)))
 		if last.Held() {
-			lines = append(lines, "Native ownership is held. Inspect shipit session status.")
+			rows = append(rows, textRow("Native ownership is held. Inspect shipit session status."))
 		}
 	}
+	rows = append(rows, headingRow("Verified runs"))
 	for i, candidate := range status.Candidates {
-		lines = append(lines, marker(i == d.index)+"Run "+string(candidate))
+		rows = append(rows, recordRow(i == d.index, "Run "+string(candidate)))
 	}
 	if len(status.Candidates) == 0 {
-		lines = append(lines, "No verified continuation with a ready workspace")
+		rows = append(rows, textRow("No verified continuation with a ready workspace"))
 	}
 	if status.MoreCandidates {
-		lines = append(lines, "More runs are available through shipit session open --run-id.")
+		rows = append(rows, textRow("More runs are available through shipit session open --run-id."))
 	}
-	return lines
+	return rows
 }
 
-func (c *confirmation) lines(height int) []string {
+// confirmationWidth bounds the decision box on wide terminals.
+const confirmationWidth = 66
+
+// lines renders the action chooser or, once chosen, a box with the exact
+// subject the daemon re-checks. The subject is wrapped, never truncated.
+func (c *confirmation) lines(width int) ([]string, int, int) {
 	if !c.chosen {
-		lines := []string{"Choose action · ↑↓ Select · Enter Review · Esc Cancel"}
+		rows := []detailRow{headingRow("Choose action")}
 		if c.output != "" {
-			lines = append(lines, c.output)
+			rows = append(rows, textRow(c.output))
 		}
-		start := max(0, c.index-max(0, height-len(lines)-1))
-		for index, item := range c.items[start:] {
-			lines = append(lines, marker(index+start == c.index)+item.label)
+		for index, item := range c.items {
+			rows = append(rows, recordRow(index == c.index, item.label))
 		}
-		return lines
+		return layoutRows(rows, width)
 	}
 	item := c.items[c.index]
-	lines := []string{item.label, item.subject}
-	if len(c.values) < len(c.inputs) {
-		index := len(c.values)
-		lines = append(lines, c.inputs[index], "> "+c.text+"_", "Enter Continue · Esc Cancel")
-		if c.output != "" {
-			lines = append(lines[:len(lines)-1], c.output, lines[len(lines)-1])
+	outer := max(12, min(confirmationWidth, width))
+	inner := outer - 4
+	title := ansi.Truncate(item.label, outer-6, "…")
+	styles := []sgr{sgrBold}
+	if item.decision.Action == tracking.Stop || item.decision.Action == tracking.ReturnToShaping {
+		styles = append(styles, sgrRed)
+	}
+	lines := []string{"┌─ " + paint(title, styles...) + " " + strings.Repeat("─", outer-5-ansi.StringWidth(title)) + "┐"}
+	add := func(content string) {
+		lines = append(lines, "│ "+content+strings.Repeat(" ", max(0, inner-ansi.StringWidth(content)))+" │")
+	}
+	labelled := func(label, value string) {
+		for i, part := range strings.Split(ansi.Hardwrap(value, inner-9, true), "\n") {
+			if i == 0 {
+				add(paint(fmt.Sprintf("%-8s", label), sgrFaint) + " " + part)
+			} else {
+				add(strings.Repeat(" ", 9) + part)
+			}
 		}
-		return lines
 	}
+	// Prose wraps at words; typed input wraps exactly like the subject.
+	plain := func(value string, wrap func(string, int) string, styles ...sgr) {
+		for _, part := range balance(strings.Split(wrap(paint(value, styles...), inner), "\n")) {
+			add(part)
+		}
+	}
+	words := func(s string, limit int) string { return ansi.Wrap(s, limit, "") }
+	exact := func(s string, limit int) string { return ansi.Hardwrap(s, limit, true) }
+	labelled("Subject", item.subject)
 	for i, value := range c.values {
-		lines = append(lines, c.inputs[i]+" · "+value)
+		if value == "" {
+			value = paint("(blank)", sgrFaint)
+		}
+		labelled(c.inputs[i].label, value)
 	}
-	return append(lines, "y Confirm · Esc Cancel")
+	collecting := len(c.values) < len(c.inputs)
+	if collecting {
+		plain(c.inputs[len(c.values)].prompt, words)
+		plain("> "+c.text+"_", exact)
+		if c.output != "" {
+			plain(c.output, words, sgrYellow)
+		}
+	}
+	labelled("Check", "the daemon re-checks this subject before it applies")
+	add("")
+	if collecting {
+		add(paint("⏎", sgrBold) + " continue   " + paint("esc", sgrBold) + " cancel")
+	} else {
+		add(paint("y", sgrBold) + " confirm   " + paint("esc", sgrBold) + " cancel")
+	}
+	return append(lines, "└"+strings.Repeat("─", outer-2)+"┘"), -1, -1
 }

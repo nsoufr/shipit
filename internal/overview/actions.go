@@ -35,7 +35,7 @@ type confirmation struct {
 	index  int
 	scroll int
 	chosen bool
-	inputs []string
+	inputs []inputField
 	values []string
 	text   string
 	output string
@@ -252,18 +252,21 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	}
 }
 
-func (i intent) fields() []string {
+// inputField is one operator input: its prompt and its short review label.
+type inputField struct{ label, prompt string }
+
+func (i intent) fields() []inputField {
 	if i.session.RunID != "" {
 		return nil
 	}
-	fields := []string{"Actor (audit label)"}
+	fields := []inputField{{"Actor", "Actor (audit label)"}}
 	switch {
 	case i.decision.Action == tracking.Release:
-		return append(fields, "Reviewed source commit (blank only for legacy unbound projects)")
+		return append(fields, inputField{"Commit", "Reviewed source commit (blank only for legacy unbound projects)"})
 	case i.resolution.Disposition != "":
-		return append(fields, "Resolution note (optional)")
+		return append(fields, inputField{"Note", "Resolution note (optional)"})
 	case i.tad.Action == tracking.TADReschedule:
-		return append(fields, "New time (RFC3339 with timezone)")
+		return append(fields, inputField{"Time", "New time (RFC3339 with timezone)"})
 	default:
 		return fields
 	}
