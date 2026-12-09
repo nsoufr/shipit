@@ -43,8 +43,8 @@ func TestBoardOpensCanonicalTaskDetails(t *testing.T) {
 		t.Fatal("Enter on a displayed delivery did not request its canonical task")
 	}
 	apply(m, cmd)
-	contains(t, m.View().Content, "External review")
-	contains(t, m.View().Content, "qa")
+	contains(t, visible(m), "External review")
+	contains(t, visible(m), "qa")
 	key(m, tea.KeyEscape, 0)
 	if m.card != id || m.selection.phase != 4 {
 		t.Fatalf("return changed board location: %+v/%s", m.selection, m.card)
@@ -184,16 +184,16 @@ func TestDetailEvidencePagesAndExplicitPreview(t *testing.T) {
 	m.height, m.width = 50, 160
 	at := detailLocation{owner: owner, task: f.value.ID}
 	apply(m, m.openDetail(at))
-	contains(t, m.View().Content, f.value.Description)
-	contains(t, m.View().Content, f.graph.GraphRevision)
+	contains(t, visible(m), f.value.Description)
+	contains(t, visible(m), f.graph.GraphRevision)
 	f.graphErr = errors.New("secret unverified graph")
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Relationship evidence unavailable")
+	contains(t, visible(m), "Relationship evidence unavailable")
 	apply(m, key(m, tea.KeyTab, 0))
-	contains(t, m.View().Content, "secondsafe")
-	contains(t, m.View().Content, "More records on PgDn")
+	contains(t, visible(m), "secondsafe")
+	contains(t, visible(m), "More records on PgDn")
 	apply(m, key(m, tea.KeyPgDown, 0))
-	contains(t, m.View().Content, "No records on this page")
+	contains(t, visible(m), "No records on this page")
 	apply(m, key(m, tea.KeyPgUp, 0))
 	if !reflect.DeepEqual(f.requests, []tracking.PageRequest{{Limit: 8}, {Cursor: "next-comments", Limit: 8}, {Limit: 8}}) {
 		t.Fatalf("bad pagination: %+v", f.requests)
@@ -204,39 +204,40 @@ func TestDetailEvidencePagesAndExplicitPreview(t *testing.T) {
 	key(m, tea.KeyRight, 0)
 	key(m, tea.KeyLeft, 0)
 	apply(m, key(m, tea.KeyTab, 0))
-	contains(t, m.View().Content, "QA evidence  ]")
+	contains(t, visible(m), "QA evidence  ]")
 	apply(m, key(m, 'v', 0))
-	contains(t, m.View().Content, "Artifact versions")
+	contains(t, visible(m), "Artifact versions")
 	apply(m, key(m, tea.KeyEnter, 0))
-	contains(t, m.View().Content, "Verified preview")
-	contains(t, m.View().Content, f.artifact.SHA256)
-	if len(f.writes) != 0 || strings.Contains(m.View().Content, "\x1b") {
+	contains(t, visible(m), "Verified preview")
+	contains(t, visible(m), f.artifact.SHA256)
+	assertOnlyStyles(t, m.View().Content)
+	if len(f.writes) != 0 {
 		t.Fatalf("preview changed workflow or emitted a control: %q %+v", m.View().Content, f.writes)
 	}
 	f.exportMeta.Version++
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Evidence changed")
+	contains(t, visible(m), "Evidence changed")
 	f.exportMeta = f.artifact
 	f.exportBody = strings.Repeat("x", previewLimit+1)
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Evidence unavailable or unverified")
+	contains(t, visible(m), "Evidence unavailable or unverified")
 	f.artifact.Size = previewLimit + 1
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Metadata only")
-	contains(t, m.View().Content, "Preview exceeds")
+	contains(t, visible(m), "Metadata only")
+	contains(t, visible(m), "Preview exceeds")
 	key(m, tea.KeyEscape, 0)
 	key(m, tea.KeyEscape, 0)
 	apply(m, key(m, tea.KeyTab, 0))
-	contains(t, m.View().Content, "Decision 2")
-	contains(t, m.View().Content, "Reviewed source")
-	contains(t, m.View().Content, "PR source intake-ref")
+	contains(t, visible(m), "Decision    2 · repair")
+	contains(t, visible(m), "Source      commit "+strings.Repeat("a", 40))
+	contains(t, visible(m), "PR source   intake-ref")
 	key(m, 'a', 0)
-	contains(t, m.View().Content, "Open the task summary")
+	contains(t, visible(m), "Open the task summary")
 	key(m, tea.KeyEnter, 0)
 	key(m, tea.KeyEscape, 0)
 	f.err = daemon.ErrUnavailable
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Daemon disconnected")
+	contains(t, visible(m), "Daemon disconnected")
 	if key(m, 'a', 0) != nil || m.detail().confirmation != nil {
 		t.Fatal("actions survived an unavailable read")
 	}
@@ -251,10 +252,11 @@ func TestInboxDetailsKeepImmutableEvidenceAndIndependentDecisions(t *testing.T) 
 	m := New(t.Context(), f, owner, false)
 	f.noEntries = true
 	apply(m, key(m, 'i', 0))
-	contains(t, m.View().Content, "No inbox entries")
+	contains(t, visible(m), "No inbox entries")
 	f.noEntries = false
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "unread / unresolved")
+	contains(t, visible(m), "● Findings message")
+	contains(t, visible(m), "findings · open")
 	cmd := key(m, tea.KeyEnter, 0)
 	key(m, tea.KeyEscape, 0)
 	apply(m, cmd)
@@ -262,20 +264,20 @@ func TestInboxDetailsKeepImmutableEvidenceAndIndependentDecisions(t *testing.T) 
 		t.Fatal("late entry reply replaced inbox")
 	}
 	apply(m, key(m, tea.KeyEnter, 0))
-	contains(t, m.View().Content, f.item.ActionHint)
+	contains(t, visible(m), f.item.ActionHint)
 	apply(m, key(m, tea.KeyEnter, 0))
-	contains(t, m.View().Content, "Verified preview")
+	contains(t, visible(m), "Verified preview")
 	key(m, tea.KeyEscape, 0)
 	apply(m, key(m, 't', 0))
-	contains(t, m.View().Content, f.value.Title)
+	contains(t, visible(m), f.value.Title)
 	key(m, tea.KeyEscape, 0)
 	key(m, 'a', 0)
-	contains(t, m.View().Content, "Acknowledge read")
+	contains(t, visible(m), "Acknowledge read")
 	key(m, tea.KeyEnter, 0)
 	enterText(m, "reader")
 	key(m, tea.KeyEnter, 0)
 	apply(m, apply(m, key(m, 'y', 0)))
-	contains(t, m.View().Content, "Decision recorded")
+	contains(t, visible(m), "Decision recorded")
 	if len(f.writes) != 1 || !f.writes[0].read || f.writes[0].resolution.Actor != "reader" {
 		t.Fatalf("read lost exact actor or became resolution: %+v", f.writes)
 	}
@@ -294,14 +296,14 @@ func TestInboxDetailsKeepImmutableEvidenceAndIndependentDecisions(t *testing.T) 
 	key(m, tea.KeyEnter, 0)
 	key(m, tea.KeyPgDown, 0)
 	key(m, tea.KeyPgUp, 0)
-	contains(t, m.View().Content, "actor")
+	contains(t, visible(m), "actor")
 	f.writeErr = daemon.ErrUncertainWrite
 	submit := key(m, 'y', 0)
 	if key(m, 'y', 0) != nil || key(m, tea.KeyEscape, 0) != nil {
 		t.Fatal("decision was reentrant")
 	}
 	apply(m, apply(m, submit))
-	contains(t, m.View().Content, "Outcome uncertain")
+	contains(t, visible(m), "Outcome uncertain")
 	want := intent{at: detailLocation{owner: owner, entry: f.item.ID}, revision: 3,
 		resolution: tracking.InboxResolutionInput{Actor: "actor", Note: "exact note", Disposition: tracking.InboxDismissed}}
 	if !reflect.DeepEqual(f.writes, []intent{want}) {
@@ -310,8 +312,8 @@ func TestInboxDetailsKeepImmutableEvidenceAndIndependentDecisions(t *testing.T) 
 	f.item.Read = &tracking.InboxRead{Actor: "reader"}
 	f.item.Resolution = &tracking.InboxResolution{InboxResolutionInput: want.resolution}
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Read by reader")
-	contains(t, m.View().Content, "Resolved by actor")
+	contains(t, visible(m), "Read        by reader")
+	contains(t, visible(m), "dismissed by actor")
 	key(m, 'a', 0)
 	if len(m.detail().confirmation.items) != 0 {
 		t.Fatal("resolved inbox offered another decision")
@@ -327,8 +329,8 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "exact production", Evidence: "Proof"}
 	f.value.ExternalReview = true
 	apply(m, m.openDetail(at))
-	contains(t, m.View().Content, "External PR review")
-	contains(t, m.View().Content, "exact production")
+	contains(t, visible(m), "External PR review")
+	contains(t, visible(m), "exact production")
 	key(m, 'a', 0)
 	if got := m.detail().confirmation.items; len(got) != 1 || got[0].decision.Action != tracking.Stop {
 		t.Fatalf("an external review offered implementation: %+v", got)
@@ -338,7 +340,7 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	f.value.Delivery.Aggregate = true
 	f.value.Plan = tracking.PlanVersion{ArtifactID: "released", Version: 6}
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Aggregate delivery")
+	contains(t, visible(m), "Aggregate delivery")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
 	if len(items) != 3 || items[0].decision.Action != tracking.Repair || items[1].decision.Action != tracking.ReturnToShaping {
@@ -347,7 +349,7 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	key(m, tea.KeyEnter, 0)
 	key(m, tea.KeyEnter, 0)
 	key(m, 'y', 0)
-	contains(t, m.View().Content, "Enter a nonempty actor")
+	contains(t, visible(m), "Enter a nonempty actor")
 	enterText(m, "reviewer")
 	key(m, tea.KeyEnter, 0)
 	f.writeErr = tracking.ErrConflict
@@ -356,10 +358,10 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	if len(f.writes) != 1 || f.writes[0].revision != f.value.Revision || f.writes[0].decision != want {
 		t.Fatalf("repair did not retain reviewed subjects: %+v", f.writes)
 	}
-	contains(t, m.View().Content, "Subject changed")
+	contains(t, visible(m), "Subject changed")
 	f.value.Stopped = true
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Task stopped")
+	contains(t, visible(m), "Task stopped")
 	key(m, 'a', 0)
 	if len(m.detail().confirmation.items) != 0 {
 		t.Fatal("stopped task still has actions")
@@ -387,13 +389,13 @@ func TestMissedMonitoringSelectsExactNoticeAndWindow(t *testing.T) {
 	}
 	key(m, tea.KeyEscape, 0)
 	apply(m, key(m, 't', 0))
-	contains(t, m.View().Content, "> Window 2")
-	contains(t, m.View().Content, "QA source")
-	contains(t, m.View().Content, "PR source schedule-source")
-	contains(t, m.View().Content, "Setup gap")
-	contains(t, m.View().Content, "Native evidence")
+	contains(t, visible(m), "› Window 2")
+	contains(t, visible(m), "QA source")
+	contains(t, visible(m), "Source      PR schedule-source")
+	contains(t, visible(m), "Setup gap")
+	contains(t, visible(m), "Evidence    native proof/1")
 	apply(m, key(m, 'e', 0))
-	contains(t, m.View().Content, "Verified preview")
+	contains(t, visible(m), "Verified preview")
 	key(m, tea.KeyEscape, 0)
 	f.monitor.Schedule.Gaps = nil
 	apply(m, key(m, 'r', 0))
@@ -413,7 +415,7 @@ func TestMissedMonitoringSelectsExactNoticeAndWindow(t *testing.T) {
 	enterText(m, "tomorrow")
 	key(m, tea.KeyEnter, 0)
 	key(m, 'y', 0)
-	contains(t, m.View().Content, "Enter a date and time")
+	contains(t, visible(m), "Enter a date and time")
 	enterText(m, "operator")
 	key(m, tea.KeyEnter, 0)
 	enterText(m, "2026-12-09T10:00:00-03:00")
@@ -427,11 +429,11 @@ func TestMissedMonitoringSelectsExactNoticeAndWindow(t *testing.T) {
 	f.monitor.BlockedReason = "Current monitoring is blocked"
 	f.monitor.Schedule.Source = tracking.TADSource{ReleasePlan: tracking.PlanVersion{ArtifactID: "plan", Version: 1}, ReleaseDecision: 2}
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, f.monitor.BlockedReason)
-	contains(t, m.View().Content, "Release source plan/1")
+	contains(t, visible(m), f.monitor.BlockedReason)
+	contains(t, visible(m), "Source      release plan/1")
 	f.monitor.TaskRevision--
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Evidence changed")
+	contains(t, visible(m), "Evidence changed")
 }
 
 func TestNativeReviewAndReturnRetainExactRun(t *testing.T) {
@@ -440,12 +442,12 @@ func TestNativeReviewAndReturnRetainExactRun(t *testing.T) {
 	m.height, m.width = 40, 150
 	at := detailLocation{owner: owner, task: f.value.ID, panel: native}
 	apply(m, m.openDetail(at))
-	contains(t, m.View().Content, "No verified continuation")
+	contains(t, visible(m), "No verified continuation")
 	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"first", "second"}, MoreCandidates: true}
 	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Native ownership is held")
-	contains(t, m.View().Content, "More runs")
+	contains(t, visible(m), "Native ownership is held")
+	contains(t, visible(m), "More runs")
 	key(m, 'a', 0)
 	if len(m.detail().confirmation.items) != 0 {
 		t.Fatal("held native ownership offered a launch")
@@ -468,18 +470,18 @@ func TestNativeReviewAndReturnRetainExactRun(t *testing.T) {
 	}
 	f.status.Candidates = []tracking.RunID{"different"}
 	m.ReturnFromNative(daemon.ErrNativeReply, "")
-	contains(t, m.View().Content, "Outcome uncertain")
-	contains(t, m.View().Content, "Loading current evidence")
+	contains(t, visible(m), "Outcome uncertain")
+	contains(t, visible(m), "Loading current evidence")
 	if m.Handoff().RunID != "" {
 		t.Fatal("return would replay launch")
 	}
 	loaded := m.Init()().(tea.BatchMsg)
 	apply(m, loaded[0])
-	contains(t, m.View().Content, "Run different")
+	contains(t, visible(m), "Run different")
 	m.ReturnFromNative(tracking.ErrNativeBusy, "")
-	contains(t, m.View().Content, "Native ownership is held")
+	contains(t, visible(m), "Native ownership is held")
 	m.ReturnFromNative(daemon.ErrNativeTerminal, "Foreground terminal unavailable")
-	contains(t, m.View().Content, "Foreground terminal unavailable")
+	contains(t, visible(m), "Foreground terminal unavailable")
 }
 
 func TestReleaseRequiresAnExplicitReviewedPreview(t *testing.T) {
@@ -489,7 +491,7 @@ func TestReleaseRequiresAnExplicitReviewedPreview(t *testing.T) {
 	at := detailLocation{owner: owner, task: f.value.ID, artifact: f.artifact, panel: preview}
 	f.artifactErr = tracking.ErrNotFound
 	apply(m, m.openDetail(at))
-	contains(t, m.View().Content, "Evidence changed")
+	contains(t, visible(m), "Evidence changed")
 	f.artifactErr = nil
 	f.value.Split = tracking.SplitOrigin{ParentID: "parent", SharedPlan: tracking.PlanVersion{ArtifactID: "shared", Version: 2}}
 	apply(m, key(m, 'r', 0))
@@ -500,7 +502,7 @@ func TestReleaseRequiresAnExplicitReviewedPreview(t *testing.T) {
 	enterText(m, "a")
 	key(m, tea.KeyEnter, 0)
 	key(m, 'y', 0)
-	contains(t, m.View().Content, "Enter the full reviewed source commit")
+	contains(t, visible(m), "Enter the full reviewed source commit")
 	enterText(m, "reviewer")
 	key(m, tea.KeyEnter, 0)
 	commit := strings.Repeat("a", 40)
@@ -515,7 +517,7 @@ func TestReleaseRequiresAnExplicitReviewedPreview(t *testing.T) {
 	}
 	key(m, tea.KeyEscape, 0)
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
-	contains(t, m.View().Content, "Split parent parent")
+	contains(t, visible(m), "Split from  parent")
 }
 
 func TestDetailFailuresAndMissingSelectionRemainReadOnly(t *testing.T) {
@@ -552,7 +554,7 @@ func TestDetailFailuresAndMissingSelectionRemainReadOnly(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 	f.err = daemon.ErrUnavailable
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
-	contains(t, m.View().Content, "Daemon disconnected")
+	contains(t, visible(m), "Daemon disconnected")
 	f.err = nil
 	f.writeErr = daemon.ErrUnavailable
 	apply(m, key(m, 'r', 0))
@@ -564,16 +566,16 @@ func TestDetailFailuresAndMissingSelectionRemainReadOnly(t *testing.T) {
 	}
 	key(m, tea.KeyEnter, 0)
 	apply(m, apply(m, key(m, 'y', 0)))
-	contains(t, m.View().Content, "Reconnect and review current evidence")
+	contains(t, visible(m), "Reconnect and review current evidence")
 	f.writeErr = tracking.ErrTransition
 	key(m, 'a', 0)
 	key(m, tea.KeyEnter, 0)
 	enterText(m, "actor")
 	key(m, tea.KeyEnter, 0)
 	apply(m, apply(m, key(m, 'y', 0)))
-	contains(t, m.View().Content, "Action denied or failed")
+	contains(t, visible(m), "Action denied or failed")
 	apply(m, key(m, tea.KeyTab, tea.ModShift))
-	contains(t, m.View().Content, "No verified continuation")
+	contains(t, visible(m), "No verified continuation")
 	if result := key(m, 'q', 0); result == nil {
 		t.Fatal("detail quit key was ignored")
 	}
@@ -595,8 +597,15 @@ func TestDecisionPRSubjectsEscapeTerminalFormattingAndPreserveAuthority(t *testi
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
 	assertEscaped := func() {
 		t.Helper()
-		view := m.View().Content
-		if strings.ContainsAny(view, "\u202e\u2069") || !strings.Contains(view, `"owner/\u202erepo#7"`) ||
+		view := visible(m)
+		if c := m.detail().confirmation; c != nil && c.chosen {
+			// The confirmation box wraps the subject; reassemble its exact characters.
+			view = boxSubject(t, screen(m), confirmationWidth)
+			if view != c.items[c.index].subject {
+				t.Fatalf("confirmation changed the subject: %q", view)
+			}
+		}
+		if strings.ContainsAny(m.View().Content, "\u202e\u2069") || !strings.Contains(view, `"owner/\u202erepo#7"`) ||
 			!strings.Contains(view, `"head\u2069ref"`) {
 			t.Fatalf("unsafe or incomplete PR subject: %q", view)
 		}
@@ -617,5 +626,5 @@ func TestDecisionPRSubjectsEscapeTerminalFormattingAndPreserveAuthority(t *testi
 	if len(m.detail().confirmation.items) != 0 {
 		t.Fatal("oversized PR subject became actionable without complete review")
 	}
-	contains(t, m.View().Content, "inspect it with the task CLI")
+	contains(t, visible(m), "inspect it with the task CLI")
 }

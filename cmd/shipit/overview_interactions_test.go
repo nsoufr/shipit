@@ -47,7 +47,7 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	send("\r")
 	expect("Actor (audit label)")
 	send("overview tester\r")
-	expect("y Confirm")
+	expect("confirm")
 	send("y")
 	expect("Decision recorded")
 	read := get()
@@ -61,7 +61,7 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	send("new resolver\r")
 	expect("Resolution note")
 	send("reviewed here\r")
-	expect("y Confirm")
+	expect("confirm")
 	successJSON[tracking.InboxEntry](t, f, scope("inbox", "resolve", "--entry-id", string(entry.ID), "--revision", "2",
 		"--actor", "other actor", "--disposition", "dismissed")...)
 	send("y")
@@ -111,7 +111,7 @@ func TestOverviewLegacyReleaseKeepsCurrentGraph(t *testing.T) {
 	send("legacy reviewer\r")
 	expect("Reviewed source commit")
 	send("\r")
-	expect("y Confirm")
+	expect("confirm")
 	send("y")
 	expect("Decision recorded")
 	got := successJSON[tracking.Task](t, f, scope("task", "get")...)
@@ -147,7 +147,7 @@ func TestOverviewNativeAndReleaseCLISmoke(t *testing.T) {
 		send("a")
 		expect("Open native session")
 		send("\r")
-		expect("y Confirm")
+		expect("confirm")
 		return cmd, expect, send, wait
 	}
 	_, expect, send, wait := ready()
@@ -236,7 +236,7 @@ func TestOverviewNativeAndReleaseCLISmoke(t *testing.T) {
 		send("interactive reviewer\r")
 		expect("Reviewed source commit")
 		send(commit + "\r")
-		expect("y Confirm")
+		expect("confirm")
 	}
 	confirmRelease()
 	nextPlanFile := filepath.Join(t.TempDir(), "reviewed.md")
@@ -250,7 +250,7 @@ func TestOverviewNativeAndReleaseCLISmoke(t *testing.T) {
 		t.Fatalf("stale artifact decision changed the task: %+v", current)
 	}
 	send("\x1b")
-	expect("> Reviewed plan")
+	expect("›\x1b[m Reviewed plan")
 	send("r")
 	expect(plan.Title)
 	// The previous version disappeared from the refreshed page. Select the
