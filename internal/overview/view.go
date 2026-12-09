@@ -285,14 +285,6 @@ func (m *Model) cardLine(card tracking.OverviewCard, width int) string {
 	return boardMarker(selected) + gutter + title
 }
 
-// marker is the selection prefix of detail and confirmation lists.
-func marker(selected bool) string {
-	if selected {
-		return "> "
-	}
-	return "  "
-}
-
 // boardMarker is the selection prefix of board cards and the project picker.
 func boardMarker(selected bool) string {
 	if selected {

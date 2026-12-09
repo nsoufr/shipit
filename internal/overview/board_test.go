@@ -344,7 +344,7 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 	contains(t, help(), "Confirm the displayed subject")
 
 	// While an audit input is active, ? is typed rather than opening keys.
-	d.confirmation.inputs = []string{"Actor (audit label)"}
+	d.confirmation.inputs = []inputField{{label: "Actor", prompt: "Actor (audit label)"}}
 	_, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	equal(t, m.help, false)
 	equal(t, d.confirmation.text, "?")

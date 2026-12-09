@@ -17,7 +17,7 @@ var fakeNow = time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 var escapeSequence = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 // screen returns the visible layout of the current view, one entry per row.
-func screen(m *Model) []string {
+func detailScreen(m *Model) []string {
 	return strings.Split(ansi.Strip(m.View().Content), "\n")
 }
 
@@ -99,7 +99,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "prod-7", Revision: "rev", Attempt: "a1",
 		ActualAt: fakeNow.Add(-34 * time.Minute), ObservedAt: fakeNow.Add(-45 * time.Second), TimeSource: "probe"}
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
-	rows := screen(m)
+	rows := detailScreen(m)
 	if len(rows) != 24 {
 		t.Fatalf("details do not fill the 24-row terminal: %d rows %q", len(rows), rows)
 	}
@@ -155,7 +155,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	contains(t, m.View().Content, paint("Original report", sgrBold))
 	contains(t, m.View().Content, paint("Current description", sgrBold))
 	contains(t, visible(m), "Changed scope")
-	if rows := screen(m); rows[23] != "? keys  tab view  a actions  esc back" {
+	if rows := detailScreen(m); rows[23] != "? keys  tab view  a actions  esc back" {
 		t.Fatalf("hints are not pinned while scrolled: %q", rows[23])
 	}
 }
@@ -163,19 +163,19 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := openFixture(t, f, detailLocation{owner: owner, panel: inbox})
-	rows := screen(m)
+	rows := detailScreen(m)
 	if rows[0] != "Shipit / Inbox" || rows[23] != "? keys  ⏎ read  esc board  q quit" {
 		t.Fatalf("inbox frame = %q / %q", rows[0], rows[23])
 	}
 	apply(m, key(m, tea.KeyEnter, 0))
 	fixedClock(m)
-	rows = screen(m)
+	rows = detailScreen(m)
 	if rows[0] != "Shipit / Inbox / findings" || !strings.HasPrefix(rows[23], "? keys  ⏎ preview  t task  a actions  esc back") {
 		t.Fatalf("entry frame = %q / %q", rows[0], rows[23])
 	}
 	apply(m, key(m, tea.KeyEnter, 0))
 	fixedClock(m)
-	rows = screen(m)
+	rows = detailScreen(m)
 	if rows[0] != "Shipit / Fixture project / Original task / QA evidence  ]" || rows[23] != "? keys  ↑↓ scroll  a actions  esc back" {
 		t.Fatalf("preview frame = %q / %q", rows[0], rows[23])
 	}
@@ -188,31 +188,31 @@ func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 	// While a preview loads, its breadcrumb names the selected version.
 	m.openDetail(detailLocation{owner: owner, task: f.value.ID, panel: preview, artifact: tracking.ArtifactVersion{ID: "plan", Version: 3, Title: "Plan v3"}})
-	if rows := screen(m); rows[0] != "Shipit / Fixture project / Plan v3" || rows[2] != "Loading current evidence…" {
+	if rows := detailScreen(m); rows[0] != "Shipit / Fixture project / Plan v3" || rows[2] != "Loading current evidence…" {
 		t.Fatalf("loading preview frame = %q", rows[:3])
 	}
 
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: artifacts})
-	if rows := screen(m); rows[23] != "? keys  tab view  ⏎ preview  v versions  a actions  esc back" {
+	if rows := detailScreen(m); rows[23] != "? keys  tab view  ⏎ preview  v versions  a actions  esc back" {
 		t.Fatalf("artifact hints = %q", rows[23])
 	}
 	apply(m, key(m, 'v', 0))
-	if rows := screen(m); rows[0] != "Shipit / Fixture project / Original task / Artifact versions" ||
+	if rows := detailScreen(m); rows[0] != "Shipit / Fixture project / Original task / Artifact versions" ||
 		rows[23] != "? keys  ↑↓ select  ⏎ preview  esc back" || rows[1] != "" {
 		t.Fatalf("versions frame = %q", rows)
 	}
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring})
-	if rows := screen(m); rows[23] != "? keys  tab view  e report  a actions  esc back" {
+	if rows := detailScreen(m); rows[23] != "? keys  tab view  e report  a actions  esc back" {
 		t.Fatalf("monitoring hints = %q", rows[23])
 	}
 	// Without a matching board snapshot the project segment is omitted.
 	m.saved.board.ProjectID = another
-	if rows := screen(m); rows[0] != "Shipit / Original task" {
+	if rows := detailScreen(m); rows[0] != "Shipit / Original task" {
 		t.Fatalf("breadcrumb borrowed another project's name: %q", rows[0])
 	}
 	m.saved.board.ProjectID, f.value.Title = owner, strings.Repeat("long title ", 20)
 	apply(m, key(m, 'r', 0))
-	if rows := screen(m); ansi.StringWidth(rows[0]) != 120 || !strings.HasSuffix(rows[0], "…") {
+	if rows := detailScreen(m); ansi.StringWidth(rows[0]) != 120 || !strings.HasSuffix(rows[0], "…") {
 		t.Fatalf("breadcrumb was not truncated to the width: %q", rows[0])
 	}
 }
@@ -220,7 +220,7 @@ func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 func TestInboxRowsSeparateReadStateFromResolution(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := openFixture(t, f, detailLocation{owner: owner, panel: inbox})
-	rows := screen(m)
+	rows := detailScreen(m)
 	if rows[2] != "› ● Findings message" || rows[3] != "    findings · open" {
 		t.Fatalf("unread row = %q / %q", rows[2], rows[3])
 	}
@@ -234,7 +234,7 @@ func TestInboxRowsSeparateReadStateFromResolution(t *testing.T) {
 	f.item.Read = &tracking.InboxRead{Actor: "reader", At: fakeNow}
 	f.item.Resolution = &tracking.InboxResolution{InboxResolutionInput: tracking.InboxResolutionInput{Disposition: tracking.InboxDismissed}}
 	apply(m, key(m, 'r', 0))
-	rows = screen(m)
+	rows = detailScreen(m)
 	if rows[2] != "› ○ Findings message" || rows[3] != "    findings · resolved · dismissed" {
 		t.Fatalf("read row = %q / %q", rows[2], rows[3])
 	}
@@ -242,7 +242,7 @@ func TestInboxRowsSeparateReadStateFromResolution(t *testing.T) {
 	// Read and resolution are independent: an unread entry can be resolved.
 	f.item.Read = nil
 	apply(m, key(m, 'r', 0))
-	if rows := screen(m); rows[2] != "› ● Findings message" || rows[3] != "    findings · resolved · dismissed" {
+	if rows := detailScreen(m); rows[2] != "› ● Findings message" || rows[3] != "    findings · resolved · dismissed" {
 		t.Fatalf("resolution changed the read marker: %q", rows[2:4])
 	}
 	// A wrapped unread message keeps its style on every line and never bleeds.
@@ -254,12 +254,12 @@ func TestInboxRowsSeparateReadStateFromResolution(t *testing.T) {
 	if !strings.HasPrefix(raw[3], "    \x1b[1m") || !strings.HasSuffix(raw[3], "\x1b[m") {
 		t.Fatalf("wrapped continuation lost its style: %q", raw[3])
 	}
-	if rows := screen(m); rows[5] != "    findings · resolved · dismissed" {
+	if rows := detailScreen(m); rows[5] != "    findings · resolved · dismissed" {
 		t.Fatalf("wrapped message displaced the state line: %q", rows[2:5])
 	}
 	// Moving the selection away leaves no pointer.
 	m.detail().index = -1
-	if rows := screen(m); !strings.HasPrefix(rows[2], "  ● unread") {
+	if rows := detailScreen(m); !strings.HasPrefix(rows[2], "  ● unread") {
 		t.Fatalf("unselected row = %q", rows[2])
 	}
 }
@@ -318,7 +318,7 @@ func TestSelectedRecordStaysVisibleFarDownThePage(t *testing.T) {
 		key(m, tea.KeyDown, 0)
 	}
 	contains(t, visible(m), "› Window 30 · skipped")
-	if rows := screen(m); !strings.HasPrefix(rows[22], "  ") || !strings.Contains(rows[22], "Intent") {
+	if rows := detailScreen(m); !strings.HasPrefix(rows[22], "  ") || !strings.Contains(rows[22], "Intent") {
 		t.Fatalf("the selected record's second line is not on screen: %q", rows)
 	}
 	for range 29 {
@@ -387,7 +387,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	f.value.Plan = tracking.PlanVersion{ArtifactID: "released", Version: 6}
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	key(m, 'a', 0)
-	rows := screen(m)
+	rows := detailScreen(m)
 	contains(t, visible(m), "Choose action")
 	contains(t, visible(m), "› Request repair")
 	contains(t, visible(m), "  Return to shaping")
@@ -397,7 +397,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	}
 	key(m, tea.KeyEnter, 0)
 	item := m.detail().confirmation.items[0]
-	rows = screen(m)
+	rows = detailScreen(m)
 	box := slicesWithPrefix(rows, "┌", "└")
 	if len(box) == 0 || box[0] != "┌─ Request repair "+strings.Repeat("─", 66-5-len("Request repair"))+"┐" {
 		t.Fatalf("box top = %q", box)
@@ -428,7 +428,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	contains(t, visible(m), "│ Actor    operator")
 	contains(t, visible(m), "│ y confirm   esc cancel")
 	contains(t, m.View().Content, paint("y", sgrBold)+" confirm   "+paint("esc", sgrBold)+" cancel")
-	if rows := screen(m); rows[23] != "? keys  ↑↓ scroll  esc cancel" {
+	if rows := detailScreen(m); rows[23] != "? keys  ↑↓ scroll  esc cancel" {
 		t.Fatalf("confirm hints = %q", rows[23])
 	}
 	key(m, tea.KeyEscape, 0)
@@ -450,7 +450,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	m.width = 40
 	key(m, 'a', 0)
 	key(m, tea.KeyEnter, 0)
-	rows = screen(m)
+	rows = detailScreen(m)
 	for _, row := range slicesWithPrefix(rows, "┌", "└") {
 		if ansi.StringWidth(row) != 40 {
 			t.Fatalf("narrow box row is not 40 columns: %q", row)

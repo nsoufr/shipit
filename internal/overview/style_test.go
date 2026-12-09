@@ -24,8 +24,6 @@ func TestPaintWrapsOnlyStyledText(t *testing.T) {
 	equal(t, paint("› ", sgrReverse, sgrBold, sgrCyan), "\x1b[7;1;36m› \x1b[m")
 	equal(t, boardMarker(true), paint("› ", sgrCyan))
 	equal(t, boardMarker(false), "  ")
-	// Detail views keep their own selection prefix.
-	equal(t, marker(true), "> ")
 }
 
 // lockedBuffer is a concurrency-safe non-terminal program output.

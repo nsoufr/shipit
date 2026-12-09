@@ -600,7 +600,7 @@ func TestDecisionPRSubjectsEscapeTerminalFormattingAndPreserveAuthority(t *testi
 		view := visible(m)
 		if c := m.detail().confirmation; c != nil && c.chosen {
 			// The confirmation box wraps the subject; reassemble its exact characters.
-			view = boxSubject(t, screen(m), confirmationWidth)
+			view = boxSubject(t, detailScreen(m), confirmationWidth)
 			if view != c.items[c.index].subject {
 				t.Fatalf("confirmation changed the subject: %q", view)
 			}
