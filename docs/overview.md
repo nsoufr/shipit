@@ -9,15 +9,22 @@ Run `shipit overview` in a foreground terminal. Shipit opens the registered proj
 | Up / Down | Select cards in the current column or projects in the picker |
 | Enter | Open the selected project or task details |
 | i | Open the project inbox |
+| m | Expand or collapse the metrics row |
 | Page Up / Page Down | Browse the previous or next range of records |
+| p / Esc | Choose another project |
 | r | Refresh immediately |
+| ? | Show or hide the keys for the current view |
 | q / Ctrl-C | Exit |
 
-Columns and cards scroll into view as you move. The board refreshes in the background and keeps the selected task by its ID when it remains on the page. Each page scans a bounded range of task IDs. A sparse page can have no cards for the current phase while later pages still contain tasks.
+The header names the project and shows the page and connection state on the right: `p1 ›` when later pages exist, `‹ p2 ›` in the middle and `‹ p3` on the last page, followed by `● live · as of` the snapshot time in UTC. When the daemon disconnects the header shows `✕ daemon disconnected · stale since` the last snapshot time and the stale board stays visible. Each phase tab shows how many cards that phase displays across every page of the project. The daemon counts them in the same read as the page, up to 2,000 tasks. Larger projects, older daemons and incomplete count reads show tabs without numbers rather than estimates. The snapshot reply carries the counts in an optional `phase_counts` member. Current clients accept replies without it. Older clients reject unknown reply members, so upgrade the CLI and daemon together.
+
+Columns and cards scroll into view as you move. At least four status columns fit a 120-column terminal; `‹N` and `N›` mark columns hidden to either side. An exclamation point beside a card marks attention. The strip at the bottom shows the selected card’s title, task ID, revision, status and summary. The board refreshes in the background and keeps the selected task by its ID when it remains on the page. Each page scans a bounded range of task IDs. A sparse page can have no cards for the current phase while later pages still contain tasks.
+
+The overview uses bold, faint and reverse text with the terminal’s own ANSI colours. With `NO_COLOR` set it keeps the attributes and drops colour, and output that is not a terminal is plain text.
 
 The Ship tab displays confirmed deliveries in Complete, including external PRs and aggregates whose workflow positions are recorded independently. A current, confirmed delivery with a matching monitoring schedule also has an independent TAD card. Its column reflects the current monitoring windows, with the next recorded window intent, latest result, and setup or outcome gaps shown for the selected card. An exclamation point marks cards with a setup or execution gap or skipped, failed or incomplete windows. Monitoring does not contribute another delivery to throughput.
 
-Metrics cover the preceding seven days through the most recent UTC minute boundary. They report implementation, parent and external PR deliveries separately. Deployment counts use unique deployment identities. TAD coverage is covered windows out of eligible due windows. Lag, evidence gaps, unavailable metrics and stale data are shown explicitly. The board keeps its last successful page visible when the daemon disconnects and refreshes when it returns.
+Metrics cover the preceding seven days through the most recent UTC minute boundary. The collapsed row shows deliveries as implementation·parent·external PR, WIP, TAD coverage and a gap marker; press m for the labelled populations, deployments and the metric window. They report implementation, parent and external PR deliveries separately. Deployment counts use unique deployment identities. TAD coverage is covered windows out of eligible due windows. Lag, evidence gaps, unavailable metrics and stale data are shown explicitly. The board keeps its last successful page visible when the daemon disconnects and refreshes when it returns.
 
 The dashboard reads the local daemon for both tracking backends. Viewing or navigating it does not change workflow, require provider access, or start a harness. Inbox entries are also available through `shipit inbox`. Overview is interactive and requires terminal input and output. Other Shipit commands continue to provide structured JSON.
 

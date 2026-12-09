@@ -53,6 +53,11 @@ type Model struct {
 	generation    uint64
 	handoff       NativeHandoff
 	resume        tea.Cmd
+	help          bool
+	metricsOpen   bool
+	// counts are the latest whole-project phase counts of the open project.
+	// They stay visible while another phase of the same project loads.
+	counts map[tracking.Phase]int
 }
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {
@@ -125,7 +130,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.detail().inputText(msg.Content)
 		}
 	case tea.KeyPressMsg:
-		return m, m.keyPress(msg)
+		return m, m.press(msg)
 	}
 	return m, nil
 }
@@ -142,6 +147,7 @@ func (m *Model) save(msg loaded) {
 		}
 		return
 	}
+	m.counts = msg.board.PhaseCounts
 	if first {
 		m.column, m.card = 0, ""
 		for i, status := range statuses {
@@ -162,6 +168,9 @@ func (m *Model) save(msg loaded) {
 }
 
 func (m *Model) open(next location) tea.Cmd {
+	if next.owner != m.selection.owner {
+		m.counts = nil
+	}
 	m.selection, m.hasData, m.loadErr = next, false, nil
 	m.card, m.project, m.column, m.saved = "", "", 0, loaded{}
 	return m.load()
@@ -226,6 +235,8 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		}
 	case "i":
 		return m.openDetail(detailLocation{owner: m.selection.owner, panel: inbox})
+	case "m":
+		m.metricsOpen = !m.metricsOpen
 	case "tab", "shift+tab":
 		step := 1
 		if key == "shift+tab" {

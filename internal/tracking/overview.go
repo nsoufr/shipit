@@ -15,7 +15,12 @@ import (
 const (
 	overviewPageSize   = 250
 	overviewTitleBytes = 1024
+	// overviewCountLimit bounds the whole-project task scan behind the
+	// per-phase counts. Larger projects publish no counts.
+	overviewCountLimit = 2000
 )
+
+var overviewPhases = []Phase{PhaseBacklog, PhaseShaping, PhaseBuild, PhaseQA, PhaseShip, PhaseTAD}
 
 var ErrOverviewLimit = errors.New("overview exceeds its relationship or evidence read budget")
 
@@ -29,7 +34,7 @@ type OverviewRequest struct {
 
 func (q OverviewRequest) Valid() bool {
 	return q.ProjectID.Valid() &&
-		slices.Contains([]Phase{PhaseBacklog, PhaseShaping, PhaseBuild, PhaseQA, PhaseShip, PhaseTAD}, q.Phase) &&
+		slices.Contains(overviewPhases, q.Phase) &&
 		(q.After == "" || q.After.Valid())
 }
 
@@ -49,6 +54,10 @@ type OverviewSnapshot struct {
 	Cards   []OverviewCard `json:"cards"`
 	Next    TaskID         `json:"next,omitempty"`
 	Metrics *MetricsReport `json:"metrics,omitempty"`
+	// PhaseCounts holds the number of cards each phase displays across all
+	// pages, read in the same transaction as Cards. It is absent from older
+	// daemons and whenever the bounded count read cannot complete.
+	PhaseCounts map[Phase]int `json:"phase_counts,omitempty"`
 }
 
 func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
@@ -65,6 +74,9 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 		}
 		previous = card.TaskID
 	}
+	if !validPhaseCounts(s.PhaseCounts, q.Phase, len(s.Cards)) {
+		return false
+	}
 	if r := s.Metrics; r != nil {
 		end := s.At.UTC().Truncate(time.Minute)
 		return r.ProjectID == q.ProjectID && r.To.Equal(end) && r.From.Equal(end.Add(-7*24*time.Hour)) &&
@@ -72,6 +84,29 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 			r.CaughtUp == (r.EvidenceWatermark == r.SourceWatermark) && r.CaughtUp == (r.MetricsValues != nil)
 	}
 	return true
+}
+
+// validPhaseCounts accepts absent counts or exactly one bounded count per
+// phase. Every task has one placement before TAD, and a TAD card always
+// belongs to a task displayed as delivered in Ship.
+func validPhaseCounts(counts map[Phase]int, phase Phase, cards int) bool {
+	if counts == nil {
+		return true
+	}
+	if len(counts) != len(overviewPhases) {
+		return false
+	}
+	tasks := 0
+	for _, p := range overviewPhases {
+		n, ok := counts[p]
+		if !ok || n < 0 || n > overviewCountLimit {
+			return false
+		}
+		if p != PhaseTAD {
+			tasks += n
+		}
+	}
+	return tasks <= overviewCountLimit && counts[PhaseTAD] <= counts[PhaseShip] && counts[phase] >= cards
 }
 
 func (l *Local) Overview(ctx context.Context, q OverviewRequest) (OverviewSnapshot, error) {
@@ -82,7 +117,11 @@ func (l *Local) Overview(ctx context.Context, q OverviewRequest) (OverviewSnapsh
 	boardCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
 	err := l.db.ReadRecords(func(view store.RecordView) error {
-		return readOverview(boardCtx, view, &result)
+		if err := readOverview(boardCtx, view, &result); err != nil {
+			return err
+		}
+		result.PhaseCounts = overviewCounts(boardCtx, view, q.ProjectID, overviewCountLimit)
+		return nil
 	})
 	if err != nil {
 		return OverviewSnapshot{}, err
@@ -175,6 +214,49 @@ func readOverview(ctx context.Context, view store.RecordView, result *OverviewSn
 	}
 }
 
+// overviewCounts places every project task with the same rules as the
+// board. It uses its own evidence budget and returns nil, never a partial
+// count, when the scan exceeds limit tasks or any read fails.
+func overviewCounts(ctx context.Context, view store.RecordView, owner project.ID, limit int) map[Phase]int {
+	db := &overviewReader{Context: ctx, RecordView: view, remaining: 16 << 20}
+	graph, _, err := readTaskGraph(db, owner)
+	if err != nil {
+		return nil
+	}
+	counts := make(map[Phase]int, len(overviewPhases))
+	for _, p := range overviewPhases {
+		counts[p] = 0
+	}
+	namespace := taskNamespace(owner)
+	for after, scanned := "", 0; ; {
+		records, err := view.Scan(namespace, after, 8)
+		if err != nil {
+			return nil
+		}
+		for _, row := range records {
+			after, scanned = row.Key, scanned+1
+			if scanned > limit || db.consume(row.Value) != nil {
+				return nil
+			}
+			task, err := decodeTask(namespace, row.Key, row.Value)
+			if err != nil || validateSplitPublication(db, owner, task.ID, task) != nil {
+				return nil
+			}
+			placed, err := placeOverview(db, graph, task, true)
+			if err != nil {
+				return nil
+			}
+			counts[placed.phase]++
+			if placed.monitoring.TaskID != "" {
+				counts[PhaseTAD]++
+			}
+		}
+		if len(records) < 8 {
+			return counts
+		}
+	}
+}
+
 func overviewTitle(title string) string {
 	if len(title) <= overviewTitleBytes {
 		return title
@@ -190,32 +272,50 @@ func overviewCard(db recordGetter, graph taskGraph, task Task, phase Phase) (Ove
 	if phase != task.Phase && phase != PhaseShip && phase != PhaseTAD {
 		return OverviewCard{}, nil
 	}
-	delivery, err := inspectDeliveryGraph(db, task, graph)
-	if err != nil {
+	placed, err := placeOverview(db, graph, task, phase == PhaseTAD)
+	switch {
+	case err != nil:
 		return OverviewCard{}, err
-	}
-	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
-	if phase == PhaseTAD {
-		if delivery.State != DeliveryDeployed || delivery.Aggregate {
-			return OverviewCard{}, nil
-		}
-		return overviewMonitoring(db, task, delivery, card)
-	}
-	displayPhase := task.Phase
-	if delivery.State == DeliveryDeployed {
-		displayPhase = PhaseShip
-		card.Status, card.Summary = StatusComplete, "Delivered"
-		switch {
-		case delivery.Aggregate:
-			card.Summary += " · aggregate"
-		case task.ExternalReview:
-			card.Summary += " · external PR"
-		}
-	}
-	if phase != displayPhase {
+	case phase == PhaseTAD:
+		return placed.monitoring, nil
+	case phase != placed.phase:
 		return OverviewCard{}, nil
 	}
-	return card, nil
+	return placed.card, nil
+}
+
+// overviewPlacement is the single display placement of one task before TAD,
+// plus its independent monitoring card when one was requested and exists.
+type overviewPlacement struct {
+	phase      Phase
+	card       OverviewCard
+	monitoring OverviewCard
+}
+
+func placeOverview(db recordGetter, graph taskGraph, task Task, monitoring bool) (overviewPlacement, error) {
+	delivery, err := inspectDeliveryGraph(db, task, graph)
+	if err != nil {
+		return overviewPlacement{}, err
+	}
+	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
+	placed := overviewPlacement{phase: task.Phase, card: card}
+	if delivery.State != DeliveryDeployed {
+		return placed, nil
+	}
+	if monitoring && !delivery.Aggregate {
+		if placed.monitoring, err = overviewMonitoring(db, task, delivery, card); err != nil {
+			return overviewPlacement{}, err
+		}
+	}
+	placed.phase = PhaseShip
+	placed.card.Status, placed.card.Summary = StatusComplete, "Delivered"
+	switch {
+	case delivery.Aggregate:
+		placed.card.Summary += " · aggregate"
+	case task.ExternalReview:
+		placed.card.Summary += " · external PR"
+	}
+	return placed, nil
 }
 
 func overviewMonitoring(db recordGetter, task Task, delivery DeliveryOutcome, card OverviewCard) (OverviewCard, error) {

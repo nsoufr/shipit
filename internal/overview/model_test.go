@@ -42,6 +42,11 @@ func key(m *Model, code rune, mod tea.KeyMod) tea.Cmd {
 	return cmd
 }
 
+// plainView is the visible text with styling removed.
+func plainView(m *Model) string {
+	return ansi.Strip(m.View().Content)
+}
+
 func apply(m *Model, cmd tea.Cmd) tea.Cmd {
 	_, next := m.Update(cmd())
 	return next
@@ -69,9 +74,9 @@ func TestOverviewModelRefreshAndNavigation(t *testing.T) {
 	if _, ok := initial[1]().(refreshTick); !ok {
 		t.Fatal("initial refresh did not schedule a tick")
 	}
-	contains(t, m.View().Content, "> One")
+	contains(t, plainView(m), "›   One")
 	key(m, tea.KeyDown, 0)
-	contains(t, m.View().Content, "> Two")
+	contains(t, plainView(m), "›   Two")
 	cards[0], cards[1] = cards[1], cards[0]
 	cards[0].Status = tracking.StatusBlocked
 	apply(m, key(m, 'r', 0))
@@ -80,7 +85,7 @@ func TestOverviewModelRefreshAndNavigation(t *testing.T) {
 	}
 	cards = cards[1:]
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "No card selected")
+	contains(t, plainView(m), "No card selected")
 	key(m, tea.KeyLeft, 0)
 	key(m, tea.KeyUp, 0)
 	key(m, tea.KeyLeft, 0)
@@ -108,21 +113,20 @@ func TestOverviewModelRefreshAndNavigation(t *testing.T) {
 		t.Fatalf("wrong requested phase %s", called.Phase)
 	}
 	apply(m, key(m, tea.KeyTab, tea.ModShift))
-	contains(t, m.View().Content, "[Shaping]")
+	contains(t, m.View().Content, paint(" Shaping ", sgrReverse, sgrBold))
 	apply(m, key(m, tea.KeyPgDown, 0))
-	contains(t, m.View().Content, "Page 2")
+	contains(t, plainView(m), "‹ p2 ›")
 	if called.After != "more" {
 		t.Fatal("continuation was not used")
 	}
 	apply(m, key(m, tea.KeyPgUp, 0))
-	contains(t, m.View().Content, "Page 1")
+	contains(t, plainView(m), "p1 ›")
 	fail = daemon.ErrUnavailable
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Daemon disconnected")
-	contains(t, m.View().Content, "showing stale board")
+	contains(t, plainView(m), "✕ daemon disconnected · stale since 00:00:00Z")
 	fail = errors.New("secret provider error")
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "Snapshot unavailable")
+	contains(t, plainView(m), "✕ snapshot unavailable")
 	if strings.Contains(m.View().Content, "secret") {
 		t.Fatal("rendered raw error")
 	}
@@ -153,17 +157,17 @@ func TestOverviewPickerAndViewport(t *testing.T) {
 	apply(m, apply(m, m.load()))
 	contains(t, m.View().Content, "Shipit  /  Projects")
 	key(m, tea.KeyDown, 0)
-	contains(t, m.View().Content, "> Beta")
+	contains(t, plainView(m), "› Beta")
 	apply(m, key(m, tea.KeyPgDown, 0))
-	contains(t, m.View().Content, "Page 2")
+	contains(t, plainView(m), "‹ p2")
 	apply(m, key(m, tea.KeyPgUp, 0))
 	key(m, tea.KeyDown, 0)
 	apply(m, key(m, tea.KeyEnter, 0))
-	contains(t, m.View().Content, "Project is not registered")
+	contains(t, plainView(m), "✕ project is not registered")
 	apply(m, key(m, 'p', 0))
 	projects = nil
 	apply(m, key(m, 'r', 0))
-	contains(t, m.View().Content, "more on PgDn")
+	contains(t, plainView(m), "p1 ›")
 	apply(m, key(m, tea.KeyEsc, 0))
 	key(m, tea.KeyDown, 0)
 	key(m, tea.KeyEnter, 0)
@@ -179,9 +183,9 @@ func TestOverviewPickerAndViewport(t *testing.T) {
 	}
 	contains(t, m.View().Content, "No registered projects")
 	m.loadErr = daemon.ErrUnavailable
-	contains(t, m.View().Content, "Showing stale project list")
+	contains(t, plainView(m), "✕ daemon disconnected · showing stale list")
 	m.hasData = false
-	if strings.Contains(m.View().Content, "Page ") {
+	if strings.ContainsAny(plainView(m), "‹›") {
 		t.Fatal("unavailable picker showed a fabricated page")
 	}
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 8, Height: 1})
@@ -216,17 +220,18 @@ func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
 	contains(t, m.View().Content, "Metrics catching up")
 	report.CaughtUp, report.MetricsValues = true, &tracking.MetricsValues{}
 	report.History.WorkflowGaps = 1
-	contains(t, m.View().Content, "Delivered impl 0 / parent 0 / ext PR 0")
-	contains(t, m.View().Content, "TAD 0/0 covered · evidence gaps")
+	contains(t, plainView(m), "Delivered 0·0·0")
+	contains(t, plainView(m), "TAD 0/0  ! gaps")
 	contains(t, m.View().Content, "Monitoring · next")
-	contains(t, m.View().Content, "> ! Esc")
+	contains(t, plainView(m), "› ! Esc")
 	m.loadErr = daemon.ErrUnavailable
-	contains(t, m.View().Content, "7d UTC stale")
+	contains(t, plainView(m), "! gaps  stale")
 	for width := 20; width <= 190; width += 7 {
 		_, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: 8})
 		view := m.View()
 		lines := strings.Split(view.Content, "\n")
-		if !view.AltScreen || len(lines) > 8 || strings.ContainsAny(view.Content, "\x1b\u202e\a") {
+		// Only the overview's own SGR styling may reach the terminal.
+		if !view.AltScreen || len(lines) > 8 || strings.ContainsAny(sgrSequence.ReplaceAllString(view.Content, ""), "\x1b\u202e\a") {
 			t.Fatalf("unsafe view: %q", view.Content)
 		}
 		for _, line := range lines {
@@ -237,7 +242,7 @@ func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
 	}
 	m.selection.phase = len(phases) - 1
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 20, Height: 12})
-	contains(t, m.View().Content, "[TAD]")
+	contains(t, m.View().Content, paint(" TAD ", sgrReverse, sgrBold))
 	if out := safe("A\u2028B\u0085C\u2029D\u2066👩‍💻" + strings.Repeat("日", 260)); !strings.HasPrefix(out, "A B C D👩‍💻") || len([]rune(out)) != 256 {
 		t.Fatalf("unsafe or unbounded Unicode text %q", out)
 	}

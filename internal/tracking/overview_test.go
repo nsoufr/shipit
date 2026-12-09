@@ -273,6 +273,8 @@ func TestOverviewConfirmedDeliveryKeepsCanonicalPositions(t *testing.T) {
 	for _, phase := range []Phase{PhaseBacklog, PhaseShaping, PhaseBuild, PhaseQA, PhaseShip} {
 		s, err := f.local.Overview(t.Context(), OverviewRequest{ProjectID: owner, Phase: phase})
 		require(t, err)
+		// Both canonical positions differ from the single displayed placement.
+		assertEqual(t, s.PhaseCounts, allPhaseCounts(0, 0, 0, 0, 2, 0))
 		for _, card := range s.Cards {
 			assertEqual(t, phase, PhaseShip)
 			assertEqual(t, placements[card.TaskID], OverviewCard{})
@@ -304,6 +306,9 @@ func TestOverviewConfirmedDeliveryKeepsCanonicalPositions(t *testing.T) {
 	assertEqual(t, len(s.Cards), 1)
 	assertEqual(t, s.Cards[0].TaskID, child.ID)
 	assertEqual(t, s.Cards[0].Attention, true)
+	// Only the confirmed leaf delivery gains an independent monitoring card.
+	assertEqual(t, s.PhaseCounts, allPhaseCounts(0, 0, 0, 0, 2, 1))
+	assertEqual(t, s.Matches(OverviewRequest{ProjectID: owner, Phase: PhaseTAD}), true)
 }
 
 func TestOverviewMonitoringReportsExistingExecutionGap(t *testing.T) {

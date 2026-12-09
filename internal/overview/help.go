@@ -1,0 +1,95 @@
+package overview
+
+import (
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// press routes the key overlay before the current view. The overlay only
+// presents keys; it never reads or changes records.
+func (m *Model) press(msg tea.KeyPressMsg) tea.Cmd {
+	key := msg.String()
+	if m.help {
+		switch key {
+		case "?", "esc":
+			m.help = false
+		case "q", "ctrl+c":
+			return tea.Quit
+		}
+		return nil
+	}
+	if key == "?" && !m.typing() {
+		m.help = true
+		return nil
+	}
+	return m.keyPress(msg)
+}
+
+// typing reports whether a confirmation is collecting text, where ? is input.
+func (m *Model) typing() bool {
+	if len(m.details) == 0 {
+		return false
+	}
+	c := m.detail().confirmation
+	return c != nil && c.chosen && len(c.values) < len(c.inputs)
+}
+
+var (
+	quitKeys    = []string{"?", "Show or hide keys", "q / Ctrl-C", "Quit"}
+	detailPages = []string{"PgUp / PgDn", "Previous or next page of records"}
+)
+
+func (m *Model) helpKeys() (string, []string) {
+	if len(m.details) == 0 {
+		if m.selection.owner == "" {
+			return "Projects", []string{"↑ ↓", "Choose a project", "⏎ Enter", "Open the selected project",
+				"PgUp / PgDn", "Previous or next page", "r", "Refresh now"}
+		}
+		return "Board", []string{"Tab / Shift-Tab", "Next or previous phase", "← →", "Move across status columns",
+			"↑ ↓", "Select a card", "⏎ Enter", "Open the selected task", "i", "Open the project inbox",
+			"m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page", "p / Esc", "Choose another project",
+			"r", "Refresh now"}
+	}
+	d := m.detail()
+	if c := d.confirmation; c != nil {
+		if !c.chosen {
+			return "Actions", []string{"↑ ↓", "Choose an action", "⏎ Enter", "Review the selected action", "Esc", "Cancel"}
+		}
+		return "Review", []string{"y", "Confirm the displayed subject", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
+	}
+	back := []string{"r", "Reload", "Esc", "Back"}
+	switch d.panel {
+	case inbox:
+		keys := append([]string{"↑ ↓", "Select an entry", "⏎ Enter", "Read the selected entry"}, detailPages...)
+		return "Inbox", append(keys, "r", "Reload", "Esc", "Back to the board")
+	case inboxEntry:
+		return "Inbox entry", append([]string{"↑ ↓", "Select evidence", "⏎ Enter", "Preview the selected evidence",
+			"t", "Open the entry's task", "a", "Choose an action"}, back...)
+	case versions:
+		keys := append([]string{"↑ ↓", "Select a version", "⏎ Enter", "Preview the selected version"}, detailPages...)
+		return "Artifact versions", append(keys, back...)
+	case preview:
+		return "Artifact preview", append([]string{"↑ ↓ ← →", "Scroll", "PgUp / PgDn", "Scroll a page", "a", "Choose an action"}, back...)
+	}
+	keys := append([]string{"Tab / Shift-Tab", "Next or previous section", "↑ ↓", "Select a record or scroll", "← →", "Scroll"}, detailPages...)
+	switch d.panel {
+	case artifacts:
+		keys = append(keys, "⏎ Enter", "Preview the selected version", "v", "Browse versions of the selected artifact")
+	case monitoring:
+		keys = append(keys, "e", "Preview the linked QA report")
+	}
+	return detailTabs[d.panel], append(append(keys, "a", "Choose an action"), back...)
+}
+
+func (m *Model) helpView() []string {
+	title, keys := m.helpKeys()
+	keys = append(keys, quitKeys...)
+	lines := []string{paint("Keys · "+title, sgrBold), ""}
+	for i := 0; i+1 < len(keys); i += 2 {
+		name := keys[i] + strings.Repeat(" ", max(1, 18-ansi.StringWidth(keys[i])))
+		lines = append(lines, paint(name, sgrBold)+paint(keys[i+1], sgrFaint))
+	}
+	return append(fill(lines, m.height-1), hints("?", "close", "Esc", "close", "q", "quit"))
+}
