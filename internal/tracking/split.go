@@ -103,7 +103,7 @@ func (l *Local) SplitTask(owner project.ID, input SplitInput) (SplitReceipt, err
 			return ErrConflict
 		}
 		if parent.ExternalReview || parent.Stopped || parent.Phase != PhaseShaping || parent.Status != StatusWaitingForUser {
-			return ErrTransition
+			return cmp.Or(heldInvestigationClaim(view, parent), ErrTransition)
 		}
 		observed := eligibilityRecords{view: view}
 		head, _, err := readArtifactHead(&observed, owner, parent.ID, input.SharedPlan.ArtifactID)

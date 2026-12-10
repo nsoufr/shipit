@@ -134,15 +134,12 @@ func readInvestigationFailure(db recordGetter, task Task, id RunID, reviewedRevi
 	if retryVersion == 0 {
 		retryVersion = row.RetryVersion
 	}
-	subject := row.ProjectID == task.ProjectID && run.Investigation && run.TaskID == task.ID
-	switch {
-	case subject && row.Outcome == InvestigationInterrupted:
-		// Retrying would launch beside a process that may still own the
-		// claim and workspace. Only confirmed stops or no launch recover.
-		return row, raw, ErrInvestigationUnconfirmed
-	case !subject || !row.recoverable() || retryVersion == 0 || run.DecisionVersion != retryVersion-1 ||
+	// An interrupted run is refused earlier as ErrInvestigationUnconfirmed:
+	// retrying could launch beside a process that may still own the claim.
+	if row.ProjectID != task.ProjectID || !run.Investigation || run.TaskID != task.ID ||
+		!row.recoverable() || retryVersion == 0 || run.DecisionVersion != retryVersion-1 ||
 		row.TransitionRevision <= run.TaskRevision || row.TransitionRevision > reviewedRevision ||
-		row.TransitionRevision-run.TaskRevision < run.investigationFinalDistance():
+		row.TransitionRevision-run.TaskRevision < run.investigationFinalDistance() {
 		return row, raw, ErrInvestigationMismatch
 	}
 	return row, raw, nil

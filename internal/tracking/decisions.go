@@ -87,6 +87,11 @@ func (l *Local) recordDecision(owner project.ID, taskID TaskID, expectedRevision
 	if task.Stopped {
 		return Task{}, HumanDecision{}, ErrTransition
 	}
+	// Name the claim still held by an interrupted investigation, which only
+	// an operator's release-claim decision frees. Stop remains available.
+	if err := heldInvestigationClaim(l.db, task); err != nil && input.Action != Stop {
+		return Task{}, HumanDecision{}, err
+	}
 	if input.PR != task.PR {
 		return Task{}, HumanDecision{}, ErrConflict
 	}

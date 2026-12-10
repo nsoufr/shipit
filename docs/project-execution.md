@@ -161,9 +161,16 @@ specific failed investigation and must review a revision at or after its
 failure. An interrupted run with uncertain process ownership retains its
 claim and workspace. Inspect that run before proceeding. Its task can show
 `shaping` and `failed` with the run as `investigation_failure`, but
-return-to-shaping is refused with `investigation_unconfirmed` because a new
-attempt could run beside a live process. Shipit has no operation that
-confirms the stop later. A record that is not a published, unretried failure
+return-to-shaping, split, release and repair are refused with
+`investigation_unconfirmed` because a new attempt could run beside a live
+process. After confirming that the process no longer exists, the operator
+records `shipit task decision release-claim` for that run with a note. It
+releases the claim, resolves or requires the resolved `interrupted_run`
+entry, retains the owned workspace and moves the task to
+`shaping`/`waiting_for_user` in one transaction, after an automatic check
+for processes in the workspace (see [CLI](cli.md#releasing-an-interrupted-investigations-claim)).
+Startup recovery and harness readers accept a claim released by that
+recorded decision. A record that is not a published, unretried failure
 reached by the task's revisions returns `investigation_mismatch`. On restart, the
 daemon verifies the pinned report before
 reusing it for an unpublished handoff. Native selection requires the committed

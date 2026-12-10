@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/project"
@@ -28,6 +29,7 @@ const (
 	repairTask      = "decision repair"
 	retryQA         = "decision retry-qa"
 	returnToShaping = "decision return-to-shaping"
+	releaseClaim    = "decision release-claim"
 	stopTask        = "decision stop"
 	getDecision     = "decision get"
 	listDecisions   = "decision list"
@@ -56,6 +58,7 @@ var workflowUsage = map[string]string{
 	repairTask:      decisionHelp + subjectHelp,
 	retryQA:         decisionHelp + subjectHelp + " [--pr-source ID]",
 	returnToShaping: decisionHelp + subjectHelp,
+	releaseClaim:    decisionHelp + " --run-id RUN --note TEXT [--resolve-inbox] [--confirm-live]",
 	stopTask:        decisionHelp + subjectHelp,
 	getDecision:     evidenceScopeHelp + " --version N",
 	listDecisions:   evidenceScopeHelp + pageHelp,
@@ -64,7 +67,7 @@ var workflowUsage = map[string]string{
 var workflowGroups = map[string]string{
 	"relationship": "attach|detach|reparent|add-dependency|remove-dependency|get",
 	"workflow":     "step|observe-pr|create-external-review",
-	"decision":     "release|repair|retry-qa|return-to-shaping|stop|get|list",
+	"decision":     "release|repair|retry-qa|return-to-shaping|release-claim|stop|get|list",
 }
 
 var humanActions = map[string]tracking.DecisionAction{
@@ -85,6 +88,7 @@ type workflowOptions struct {
 	planID         string
 	planVersion    string
 	prSource       string
+	claim          tracking.ClaimReleaseInput
 	pr             tracking.PRRevision
 	plan           tracking.PlanVersion
 	review         tracking.ReleaseReview
@@ -152,11 +156,19 @@ func (opts *workflowOptions) workflowFlags(action string) flags {
 		f.text("cursor", &opts.page.Cursor)
 	}
 	human := humanActions[action] != ""
-	if human {
+	if human || action == releaseClaim {
 		f.text("actor", &opts.actor)
 	}
-	if human || action == reportStep || action == observePR {
+	if action == releaseClaim {
+		f.text("run-id", (*string)(&opts.claim.RunID))
+		f.text("note", &opts.claim.Note)
+		f.boolean("resolve-inbox", &opts.claim.ResolveInbox)
+		f.boolean("confirm-live", &opts.claim.ConfirmLive)
+	}
+	if human || action == releaseClaim || action == reportStep || action == observePR {
 		f.text("revision", &opts.revision)
+	}
+	if human || action == reportStep || action == observePR {
 		opts.prFlags(f)
 	}
 	if human || action == reportStep {
@@ -183,7 +195,8 @@ func (opts *workflowOptions) validateWorkflow(action string, f flags) (tracking.
 		f.Lookup("expected-parent-id") != nil && opts.expectedParent == "" ||
 		f.Lookup("parent-id") != nil && opts.parentID == "" ||
 		f.Lookup("prerequisite-id") != nil && opts.prerequisiteID == "" ||
-		action == reportStep && opts.step == "" || humanActions[action] != "" && opts.actor == "" {
+		action == reportStep && opts.step == "" || (humanActions[action] != "" || action == releaseClaim) && opts.actor == "" ||
+		action == releaseClaim && (opts.claim.RunID == "" || opts.claim.Note == "") {
 		return 0, argumentError
 	}
 	hasPR := f.seen["pr-id"]
@@ -254,8 +267,46 @@ func (opts workflowOptions) callWorkflow(ctx context.Context, client daemon.Clie
 		return client.GetTaskDecision(ctx, owner, task, opts.number)
 	case listDecisions:
 		return client.ListTaskDecisions(ctx, owner, task, opts.page)
+	case releaseClaim:
+		opts.claim.Actor = opts.actor
+		receipt, err := client.ReleaseInterruptedClaim(ctx, owner, task, opts.number, opts.claim)
+		if receipt.Refused != nil {
+			return nil, liveProcessProblem(*receipt.Refused)
+		}
+		return receipt, err
 	default:
 		input := tracking.DecisionInput{Action: humanActions[action], Actor: opts.actor, Plan: opts.plan, PR: opts.pr, Review: opts.review, PRSource: opts.prSource}
-		return client.RecordHumanDecision(ctx, owner, task, opts.number, input)
+		receipt, err := client.RecordHumanDecision(ctx, owner, task, opts.number, input)
+		return receipt, heldClaimProblem(ctx, client, owner, task, err)
 	}
+}
+
+// liveProcessProblem lists the processes found in the run's owned workspace.
+func liveProcessProblem(check tracking.ProcessCheck) problem {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Processes are still running in the run's owned workspace %s:", check.Directory)
+	for _, process := range check.Processes {
+		fmt.Fprintf(&b, " pid %d (%q);", process.PID, process.Command)
+	}
+	b.WriteString(" Shipit never signals them and cannot match them to the original launch. " +
+		"Stop them and retry, or add --confirm-live to record your attestation that releasing the claim is safe anyway.")
+	return problem{"claim_process_live", b.String(), 6}
+}
+
+// heldClaimProblem names the run and the exact release-claim command when a
+// decision is refused because an interrupted investigation holds its claim.
+func heldClaimProblem(ctx context.Context, client daemon.Client, owner project.ID, id tracking.TaskID, err error) error {
+	if !errors.Is(err, tracking.ErrInvestigationUnconfirmed) {
+		return err
+	}
+	task, readErr := client.GetTask(ctx, owner, id)
+	if readErr != nil || task.InvestigationFailure == "" {
+		return err
+	}
+	held := diagnose(err)
+	held.Message = fmt.Sprintf("Task %s at revision %d is in shaping/failed because investigation run %s was interrupted, "+
+		"and that run still holds its capacity claim and owned workspace. After confirming that its process no longer exists, run: "+
+		"shipit task decision release-claim --project-id %s --task-id %s --revision %d --run-id %s --actor LABEL --note TEXT --resolve-inbox",
+		task.ID, task.Revision, task.InvestigationFailure, owner, task.ID, task.Revision, task.InvestigationFailure)
+	return held
 }

@@ -119,8 +119,12 @@ func diagnose(err error) problem {
 	case errors.Is(err, tracking.ErrNotFound):
 		return problem{"not_found", "The requested record was not found in this scope.", 5}
 	case errors.Is(err, tracking.ErrInvestigationUnconfirmed):
-		return problem{"investigation_unconfirmed", "Shipit could not confirm that the failed investigation's process stopped, so its capacity claim and workspace stay held and another attempt cannot be queued. " +
-			"Inspect the run named by the task's investigation_failure, its interrupted_run inbox entry and its harness output artifacts.", 6}
+		return problem{"investigation_unconfirmed", "Shipit could not confirm that the failed investigation's process stopped, so its capacity claim and workspace stay held and the task cannot be returned to shaping, split, repaired or released. " +
+			"Inspect the run named by the task's investigation_failure, its interrupted_run inbox entry and its harness output artifacts, then record shipit task decision release-claim for that run.", 6}
+	case errors.Is(err, tracking.ErrClaimRunMismatch):
+		return problem{"claim_run_mismatch", "The run is not the task's interrupted investigation. Use the run named by the task's investigation_failure.", 6}
+	case errors.Is(err, tracking.ErrClaimInboxUnresolved):
+		return problem{"claim_inbox_unresolved", "The run's interrupted_run inbox entry is unresolved. Resolve it first, or add --resolve-inbox to resolve it with this decision and note.", 6}
 	case errors.Is(err, tracking.ErrInvestigationMismatch):
 		return problem{"investigation_mismatch", "The task's failed investigation record does not allow a retry: it is not a published failure, a retry was already recorded, or its failure revision does not match the task and decision history. " +
 			"Read the task and its decision list, and inspect the run named by investigation_failure.", 6}
@@ -278,6 +282,8 @@ func humanResult(value any) string {
 		return formatTask(result.Task) + fmt.Sprintf("  Current parent: %s\n", result.ParentID)
 	case daemon.DecisionReceipt:
 		return formatTask(result.Task) + formatDecision(result.Decision)
+	case daemon.ClaimReleaseReceipt:
+		return formatTask(result.Task) + formatClaimRelease(result.Release)
 	case tracking.HumanDecision:
 		return formatDecision(result)
 	case tracking.Page[tracking.HumanDecision]:
@@ -388,6 +394,19 @@ func formatDecision(d tracking.HumanDecision) string {
 			d.Handoff.Repository.CommonDir, d.Handoff.GraphRevision, d.Handoff.PrerequisiteIDs)
 	}
 	return text
+}
+
+func formatClaimRelease(r tracking.ClaimRelease) string {
+	text := fmt.Sprintf("Claim %s released for run %s by %q at %s (reviewed revision %d)\n  Note: %q\n  Process check: %s in %s\n",
+		r.ClaimID, r.RunID, r.Actor, r.RecordedAt.Format(time.RFC3339Nano), r.ReviewedRevision, r.Note,
+		r.ProcessCheck.Outcome, r.ProcessCheck.Directory)
+	for _, process := range r.ProcessCheck.Processes {
+		text += fmt.Sprintf("  Live process confirmed by the operator: pid %d (%q)\n", process.PID, process.Command)
+	}
+	if r.InboxResolved {
+		text += fmt.Sprintf("  Resolved inbox entry %s\n", r.InboxID)
+	}
+	return text + "  The run's owned workspace is retained.\n"
 }
 
 func formatSubjects(plan tracking.PlanVersion, pr tracking.PRRevision) string {

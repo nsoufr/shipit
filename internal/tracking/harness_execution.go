@@ -164,16 +164,19 @@ func readHarnessExecutionWithResources(db recordGetter, run Run, claim Reservati
 		return HarnessExecution{}, store.ErrCorrupt
 	}
 	*resources = bundle
+	// Without positive stop evidence the claim stays active, unless an
+	// operator's recorded release of this exact run accounts for it.
+	held := claim.Revision == 1 || !row.CapacityReleased && operatorReleasedClaim(db, row, claim)
 	if row.Completion == nil {
-		if claim.Revision != 1 || bundle.State != ResourcesReady || !row.FinishedAt.IsZero() || row.CapacityReleased {
+		if !held || bundle.State != ResourcesReady || !row.FinishedAt.IsZero() || row.CapacityReleased {
 			return HarnessExecution{}, store.ErrCorrupt
 		}
 		return row, nil
 	}
 	if !validInboxTime(row.FinishedAt) || row.FinishedAt.Before(row.IntendedAt) ||
 		row.CapacityReleased != (row.Completion.Outcome != HarnessUncertain) ||
-		row.CapacityReleased != (claim.Revision == 2 && claim.ReleasedBy == harnessReleaseActor) ||
-		!row.CapacityReleased && (claim.Revision != 1 || bundle.State != ResourcesReady) {
+		row.CapacityReleased && (claim.Revision != 2 || claim.ReleasedBy != harnessReleaseActor) ||
+		!row.CapacityReleased && (!held || bundle.State != ResourcesReady) {
 		return HarnessExecution{}, store.ErrCorrupt
 	}
 	if err := validateHarnessCompletion(db, row, *row.Completion); err != nil {

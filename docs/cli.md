@@ -430,6 +430,7 @@ records the supplied step. The caller verifies the evidence for it.
 | `task decision retry-qa` | `--revision N --actor LABEL`, with the linked PR subject and the current plan for an internal task |
 | `task decision return-to-shaping` | `--revision N --actor LABEL`, with the selected plan and any linked PR subject |
 | `task decision stop` | `--revision N --actor LABEL`, with any selected plan and linked PR subject |
+| `task decision release-claim` | `--revision N --actor LABEL --run-id RUN --note TEXT`, with optional `--resolve-inbox` and `--confirm-live` |
 | `task decision get` | `--version N` |
 | `task decision list` | Optional `--limit N` and `--cursor CURSOR` |
 
@@ -457,12 +458,57 @@ Reusing a consumed task revision returns `conflict`.
 
 Returning a task in shaping with a failed investigation names the recovery
 precondition that blocks another attempt. Both use exit code 6 and leave
-the task, its decisions and the run unchanged.
+the task, its decisions and the run unchanged. While an interrupted
+investigation holds its claim, `release`, `repair`, `retry-qa` and
+`task split` are refused with `investigation_unconfirmed` too. The human
+message names the run, the current revision and the `release-claim`
+command. Stop remains available.
 
 | JSON error code | Meaning |
 | --- | --- |
-| `investigation_unconfirmed` | The run named by the task's `investigation_failure` was interrupted without confirmed process termination. Its capacity claim and owned workspace stay held. Inspect its `interrupted_run` inbox entry and harness output artifacts. |
+| `investigation_unconfirmed` | The run named by the task's `investigation_failure` was interrupted without confirmed process termination. Its capacity claim and owned workspace stay held. Inspect its `interrupted_run` inbox entry and harness output artifacts, then record `release-claim`. |
 | `investigation_mismatch` | That run's record is not a published failure, a retry was already recorded for it, or its failure revision does not match the task and decision history. Read the task and decision list. |
+
+### Releasing an interrupted investigation's claim
+
+`task decision release-claim` is the operator's attestation that the
+process of the interrupted investigation named by the task's
+`investigation_failure` no longer exists. `--run-id` must name that run and
+`--note` records what the operator checked (up to 2048 bytes). The run's
+`interrupted_run` inbox entry must already be resolved, or `--resolve-inbox`
+resolves it as acknowledged with the same actor and note in the same
+transaction.
+
+Before writing, the daemon checks for processes whose working directory is
+inside the run's Shipit-owned workspace directory, using `/proc` on Linux
+and `lsof` on macOS. The run recorded no process group or start time, so
+Shipit cannot match a PID to the original launch and never signals any
+process. When processes are found, the command records nothing and returns
+`claim_process_live` listing each PID and command. Stop them and retry, or
+add `--confirm-live` to record the release anyway with the observed
+processes. A check that cannot run is recorded as `unavailable` and does not
+block the attestation.
+
+One transaction releases the claim, resolves the inbox entry when
+requested, moves the task from `shaping`/`failed` to
+`shaping`/`waiting_for_user` at the next revision, clears
+`investigation_failure` and writes an immutable record with the actor,
+note, time, process check, live-process confirmation and inbox entry. No
+human decision version is consumed. Human-led shaping then continues:
+split, dependencies, release, or return to shaping for a new
+investigation. The owned workspace is retained in place under Shipit data
+and is never deleted by this command. Repeating the same `--revision`,
+actor and note returns the recorded release without checking again. Any
+other input for a released run returns `conflict`.
+
+| JSON error code | Meaning |
+| --- | --- |
+| `claim_run_mismatch` | `--run-id` is not the task's `investigation_failure`. |
+| `claim_inbox_unresolved` | The run's `interrupted_run` entry is unresolved and `--resolve-inbox` was not given. |
+| `claim_process_live` | Processes are running in the run's owned workspace and `--confirm-live` was not given. Nothing was written. |
+
+A task without an interrupted investigation returns `transition`. A stale
+revision returns `conflict`. All three specific codes use exit code 6.
 
 The local socket is restricted to the daemon's user. Any process running
 as that user can invoke these operations. The actor label is stored for

@@ -64,6 +64,8 @@ const (
 	failQASpecialized        WorkflowStep = "qa_specialized_failed"
 	failQueuedInvestigation  WorkflowStep = "queued_investigation_failed"
 	failRunningInvestigation WorkflowStep = "running_investigation_failed"
+	// An operator released the claim of an interrupted investigation.
+	releaseInterruptedInvestigation WorkflowStep = "interrupted_investigation_released"
 )
 
 // WorkflowBackend exposes deterministic operations. The caller must verify
@@ -87,21 +89,22 @@ type workflowPosition struct {
 }
 
 var workflowSteps = map[WorkflowStep]struct{ from, to workflowPosition }{
-	QueueShaping:             {workflowPosition{PhaseBacklog, StatusQueued}, workflowPosition{PhaseShaping, StatusQueued}},
-	StartShaping:             {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusRunning}},
-	AwaitShapingDecision:     {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusWaitingForUser}},
-	StartBuild:               {workflowPosition{PhaseBuild, StatusQueued}, workflowPosition{PhaseBuild, StatusRunning}},
-	ReportBuildFailure:       {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseBuild, StatusFailed}},
-	ReportBuildReady:         {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseQA, StatusQueued}},
-	StartQA:                  {workflowPosition{PhaseQA, StatusQueued}, workflowPosition{PhaseQA, StatusRunning}},
-	ReportQAFindings:         {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
-	ReportQAIncomplete:       {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
-	ReportQAPass:             {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseShip, StatusWaitingForUser}},
-	failQACorrectness:        {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
-	failQASpecialized:        {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
-	failQABaseline:           {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
-	failQueuedInvestigation:  {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusFailed}},
-	failRunningInvestigation: {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusFailed}},
+	QueueShaping:                    {workflowPosition{PhaseBacklog, StatusQueued}, workflowPosition{PhaseShaping, StatusQueued}},
+	StartShaping:                    {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusRunning}},
+	AwaitShapingDecision:            {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusWaitingForUser}},
+	StartBuild:                      {workflowPosition{PhaseBuild, StatusQueued}, workflowPosition{PhaseBuild, StatusRunning}},
+	ReportBuildFailure:              {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseBuild, StatusFailed}},
+	ReportBuildReady:                {workflowPosition{PhaseBuild, StatusRunning}, workflowPosition{PhaseQA, StatusQueued}},
+	StartQA:                         {workflowPosition{PhaseQA, StatusQueued}, workflowPosition{PhaseQA, StatusRunning}},
+	ReportQAFindings:                {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	ReportQAIncomplete:              {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	ReportQAPass:                    {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseShip, StatusWaitingForUser}},
+	failQACorrectness:               {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	failQASpecialized:               {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	failQABaseline:                  {workflowPosition{PhaseQA, StatusRunning}, workflowPosition{PhaseQA, StatusFailed}},
+	failQueuedInvestigation:         {workflowPosition{PhaseShaping, StatusQueued}, workflowPosition{PhaseShaping, StatusFailed}},
+	failRunningInvestigation:        {workflowPosition{PhaseShaping, StatusRunning}, workflowPosition{PhaseShaping, StatusFailed}},
+	releaseInterruptedInvestigation: {workflowPosition{PhaseShaping, StatusFailed}, workflowPosition{PhaseShaping, StatusWaitingForUser}},
 }
 
 // Destination returns the phase and status reached by a recognized reported step.
@@ -111,7 +114,8 @@ func (s WorkflowStep) Destination() (Phase, Status, bool) {
 }
 
 func (s WorkflowStep) reportable() bool {
-	return s != failQueuedInvestigation && s != failRunningInvestigation && s != failQABaseline && s != failQACorrectness && s != failQASpecialized
+	return s != failQueuedInvestigation && s != failRunningInvestigation && s != releaseInterruptedInvestigation &&
+		s != failQABaseline && s != failQACorrectness && s != failQASpecialized
 }
 
 func (s WorkflowStep) reportsBuildResult() bool {
@@ -221,6 +225,9 @@ func workflowStepResult(task Task, step WorkflowStep, to workflowPosition, pr PR
 	task.Phase, task.Status, task.PR = to.phase, to.status, pr
 	if step.reportsBuildResult() {
 		task.BuildDecisionVersion = 0
+	}
+	if step == releaseInterruptedInvestigation {
+		task.InvestigationFailure = ""
 	}
 	return task
 }

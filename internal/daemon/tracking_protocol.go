@@ -57,15 +57,18 @@ const (
 	// Specific return-to-shaping preconditions for a failed investigation.
 	codeInvestigationUnconfirmed errorCode = "investigation_unconfirmed"
 	codeInvestigationMismatch    errorCode = "investigation_mismatch"
-	codeCycle                    errorCode = "cycle"
-	codeTransition               errorCode = "transition"
-	codeCorruptStore             errorCode = "corrupt_store"
-	codeMetricsLimit             errorCode = "metrics_evidence_limit"
-	codeDailyCalendar            errorCode = "daily_calendar"
-	codeInvalidTransfer          errorCode = "invalid_transfer"
-	codeArtifactTooLarge         errorCode = "artifact_too_large"
-	codeArtifactContent          errorCode = "artifact_content"
-	codeInternal                 errorCode = "internal_error"
+	// Specific refusals of an operator's release of an interrupted claim.
+	codeClaimRunMismatch     errorCode = "claim_run_mismatch"
+	codeClaimInboxUnresolved errorCode = "claim_inbox_unresolved"
+	codeCycle                errorCode = "cycle"
+	codeTransition           errorCode = "transition"
+	codeCorruptStore         errorCode = "corrupt_store"
+	codeMetricsLimit         errorCode = "metrics_evidence_limit"
+	codeDailyCalendar        errorCode = "daily_calendar"
+	codeInvalidTransfer      errorCode = "invalid_transfer"
+	codeArtifactTooLarge     errorCode = "artifact_too_large"
+	codeArtifactContent      errorCode = "artifact_content"
+	codeInternal             errorCode = "internal_error"
 )
 
 var remoteErrors = map[errorCode]error{
@@ -79,6 +82,8 @@ var remoteErrors = map[errorCode]error{
 	codeConflict:                 tracking.ErrConflict,
 	codeInvestigationUnconfirmed: tracking.ErrInvestigationUnconfirmed,
 	codeInvestigationMismatch:    tracking.ErrInvestigationMismatch,
+	codeClaimRunMismatch:         tracking.ErrClaimRunMismatch,
+	codeClaimInboxUnresolved:     tracking.ErrClaimInboxUnresolved,
 	codeCycle:                    tracking.ErrCycle,
 	codeTransition:               tracking.ErrTransition,
 	codeCorruptStore:             store.ErrCorrupt,
@@ -178,7 +183,7 @@ func trackingPrefix(prefix []byte) bool {
 			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, projectRepositoryGet, taskCreate, taskGet, taskUpdate, taskList, taskSplit,
 				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
 				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
-				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
+				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList, decisionReleaseClaim:
 				return true
 			default:
 				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String()) || isTADMethod(method.String())
@@ -329,6 +334,10 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		})
 	case relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet:
 		return dispatchRelationship(ctx, local, req)
+	case decisionReleaseClaim:
+		return track(ctx, req.Params, func(p claimReleaseParams) (ClaimReleaseReceipt, error) {
+			return releaseClaim(local, p)
+		})
 	case externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
 		return dispatchWorkflow(ctx, local, req, configs...)
 	default:
@@ -379,6 +388,10 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeInvestigationUnconfirmed
 	case errors.Is(err, tracking.ErrInvestigationMismatch):
 		return nil, codeInvestigationMismatch
+	case errors.Is(err, tracking.ErrClaimRunMismatch):
+		return nil, codeClaimRunMismatch
+	case errors.Is(err, tracking.ErrClaimInboxUnresolved):
+		return nil, codeClaimInboxUnresolved
 	case errors.Is(err, tracking.ErrConflict):
 		return nil, codeConflict
 	case errors.Is(err, tracking.ErrCycle):

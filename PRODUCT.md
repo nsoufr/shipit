@@ -27,7 +27,7 @@ Phases are Backlog, Shaping, Build, QA, Ship, TAD. Status is separate from phase
 5. Ship: observe PR readiness, user-invoked merge or external merge, then deterministic deployment observation.
 6. TAD: scheduled verification of delivered changes. Delivery completes at deployment; monitoring has an independent lifecycle and does not double count throughput.
 
-Human decisions are versioned against the plan and, where applicable, PR SHA. Agent outputs do not grant approval. The user can request a repair, return to shaping, stop a task, or release work. Do not automatically close verification gaps.
+Human decisions are versioned against the plan and, where applicable, PR SHA. Agent outputs do not grant approval. The user can request a repair, return to shaping, stop a task, or release work. An interrupted investigation whose process stop Shipit could not confirm keeps its claim and workspace until the operator records an explicit, audited release-claim decision attesting that the process is gone; Shipit checks the workspace for live processes first, never signals them, retains the workspace and returns the task to waiting for the user in shaping. Do not automatically close verification gaps.
 
 Scheduler defaults: 20 executing tasks per project, no global cap unless configured. Waiting on users, CI, merge/deploy, or future TAD windows consumes no execution slot. Nested agent capacity is distinct from task concurrency. Respect harness capacity. Persist claims/run identities and recover without duplicate launches. Use isolated worktrees, databases, queues, storage and ports or serialize unsafe shared resource operations. Only clean owned resources.
 

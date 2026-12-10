@@ -284,7 +284,8 @@ func (opts trackingOptions) call(ctx context.Context, client daemon.Client, acti
 			Title: opts.title, OriginalReport: opts.report, Priority: priority, Labels: opts.labels,
 		})
 	case taskSplit:
-		return client.SplitTask(ctx, owner, opts.split)
+		receipt, err := client.SplitTask(ctx, owner, opts.split)
+		return receipt, heldClaimProblem(ctx, client, owner, opts.split.ParentID, err)
 	case taskGet:
 		return client.GetTask(ctx, owner, id)
 	case taskUpdate:
