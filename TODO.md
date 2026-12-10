@@ -55,6 +55,16 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 43a | accepted | User-requested Todoist OAuth2 browser login, secure credential lifecycle and renewal |
 | 44 | accepted | Packaging, native-platform validation and full workflow recovery |
 | 45 | accepted | One-time Kurumin Todoist cutover and reconciliation |
+| 49 | pending | Flow definition, repository trust and default-flow migration |
+| 50 | pending | Skill reports and free card moves through the CLI |
+| 51 | pending | Flow skills and project-level skills sync; board skill picker |
+| 52 | pending | Per-phase autopilot loop, concurrency and Shift+A |
+| 53 | pending | Supervised phase scripts and script-initiated skill runs |
+| 54 | pending | Per-phase watchers |
+| 55 | pending | Generic per-phase metrics and daily reports |
+| 56 | pending | Todoist sections follow the flow |
+| 57 | pending | Example flow; legacy orchestration leaves the core |
+| 58 | pending | Real runtime cutover to the default flow |
 
 ## Task 01
 
@@ -1166,3 +1176,65 @@ Harness data is untrusted input; the daemon stays the only database writer. Quot
 Add the Quota table, Tokens by vendor and model (in, out, cache reads, total, share; omit the model row for a single-model vendor), the collapsed warning row with a configurable threshold (default 80%), and change the `m` hint to `quota, throughput, tokens`. Token figures use one decimal and a unit (`58.1M`, `940.2K`); reset times are relative. Update docs/metrics.md and docs/overview.md, removing their "not yet implemented" notes once Tasks 46–48 have all landed.
 
 Test-first: malformed, oversized and duplicate records, session files that rotate or are truncated, a harness that never reports limits, stale snapshots, the threshold boundary, one model per vendor and formatting. Never real accounts, real harness stores or paid calls; synthetic session stores only. Process as in Task 46.
+
+## Flow framework (Tasks 49–58)
+
+Approved with the user on 2026-12-10; the contract is the "Flow framework" section of PRODUCT.md. Shipit orchestrates and skills decide. Each task lands usable on its own; the legacy daemon orchestration keeps working for the default flow until Task 57 removes it. Process for these tasks is not yet decided: confirm with the user before Task 49 starts (the Task 46–48 fast mode was decided for those tasks only).
+
+## Task 49 — Flow definition, repository trust and default-flow migration
+
+Define the flow schema: ordered phases with name, skills, worktree mode (isolated per card by default, or main worktree), optional autopilot (concurrency, skill, harness, default state, script), optional watchers and the done phase. Load named flows from the user configuration and an optional repository flow file that takes precedence for its project. Validate names, references and unknown fields with explicit errors.
+
+A repository flow is used only after `shipit flow accept` records the exact digests of the flow file and every referenced script and skill. Any later change pauses the affected phases' autopilot, scripts and watchers and creates one inbox item until accepted again. Provide `shipit flow show|validate|accept` in human and JSON forms.
+
+Generalize the phase from a fixed enum to a name validated against the project's flow, keeping the status set. Migrate existing projects and tasks to a default flow identical to the six current phases, with every autopilot off. Existing decisions, delivery, deployment and monitoring history stays readable; nothing is rewritten or fabricated. The board draws the flow's phases as tabs.
+
+Test-first: malformed and ambiguous flows, repository precedence, acceptance and change detection (flow, script and skill), migration of a real bbolt fixture with legacy history, and the board with a custom flow.
+
+## Task 50 — Skill reports and free card moves through the CLI
+
+Add `shipit task report` (status, summary, optional suggested destination phase and status, optional run identity) and `shipit task move` (any phase and status of the flow). Both are audited with actor, run, previous and new position and summary, and return structured JSON. A move is applied as requested; Shipit does not validate evidence or require a plan release, PR head or QA verdict for it. The board and `a` actions offer the same move. A run that ends without a report or crashes leaves the card failed in its phase with an inbox item. Existing human decisions stay available for the default flow until Task 57.
+
+Test-first: reports with and without destinations, unknown phases, stopped tasks, concurrent moves (revision conflicts), runs ending without a report, and audit content.
+
+## Task 51 — Flow skills and project-level skills sync; board skill picker
+
+Skills are `SKILL.md` files referenced by the flow. `shipit skills sync` installs them at project level for each enabled harness (Claude Code `.claude/skills`, Codex `.agents/skills`, verified against current official documentation) in the project's main worktree, and in each Shipit-owned worktree when it is created. Keep the conflict, backup and consent safety and the inline fallback when a harness lacks the current version. Never commit the files; list untracked installations in the repository's local Git exclude file, never `.gitignore`. Stop writing user-wide skills and document how to remove the previous user-wide `shipit-*` installation without touching unrelated skills.
+
+On the board, `s` runs the phase's only skill directly and opens a picker when the phase has several; the autopilot skill is listed first.
+
+Test-first: install, update, local edits and conflicts per harness, worktree creation, exclude-file handling, inline fallback, and the picker with one, several and no skills. Isolated temporary repositories only; never the user's real skill directories.
+
+## Task 52 — Per-phase autopilot loop, concurrency and Shift+A
+
+A deterministic loop per phase with a declared autopilot takes queued cards by highest priority then oldest creation, respecting dependencies, and runs the declared skill in the declared harness with the project's launch settings, up to the phase's concurrency (default 1). Reuse the persisted claims, run identities, owned worktrees and recovery without duplicate launches. A run without a report or that crashes follows Task 50. `default` sets a new project's initial state; `Shift+A` toggles the open phase tab's autopilot, or the selected card's phase on the Overview tab; the state persists in the daemon and the board marks it. For phases with a declared autopilot, the autopilot replaces the legacy daemon orchestration.
+
+Test-first: ordering and dependencies, concurrency limits, toggling during runs, restart recovery, worktree modes, synthetic harnesses, fake clock and real bbolt.
+
+## Task 53 — Supervised phase scripts and script-initiated skill runs
+
+While a phase's autopilot is on, run its declared script as a long-lived supervised process: start it, restart it with backoff after an unexpected exit, stop it when the autopilot turns off or the flow acceptance lapses. Add the CLI the script uses to run the phase skill with structured input, with or without a card; those runs count against the phase's concurrency. Arguments use an argument vector; the environment is the daemon user's plus scoped `SHIPIT_*` variables, never Shipit's own credentials. Retain bounded logs.
+
+Test-first: crash loops and backoff, stop on toggle, concurrency saturation, input limits, environment scoping, restart of the daemon.
+
+## Task 54 — Per-phase watchers
+
+Run each declared watcher for every card in its phase (optionally filtered by status) at its interval with a timeout, substituting `$task_id`, `$phase` and `$project_id` into its argument vector. The script calls the CLI to report or move; Shipit logs output and never interprets it. Avoid overlapping runs of the same watcher for the same card; repeated failures create one inbox item.
+
+Test-first: intervals with a fake clock, timeouts, overlap prevention, cards entering and leaving the phase, failure deduplication.
+
+## Task 55 — Generic per-phase metrics and daily reports
+
+Replace the delivery-specific metrics (including the Task 47 intervals) with time in each phase and status, throughput and queue per phase, lead time to the flow's done phase, and autopilot runs and failures. Persisted history stays readable; never invent missing timing. Daily reports and the overview metrics use the same figures.
+
+## Task 56 — Todoist sections follow the flow
+
+Map the flow's phases to Todoist sections, creating missing ones and never deleting existing sections. Preserve legacy sections, explicit placement holds and provider identities. Synthetic Todoist fixtures only.
+
+## Task 57 — Example flow; legacy orchestration leaves the core
+
+Ship the six-phase example flow with the bundled skills rewritten for reports and moves, and example watchers and scripts for PR observation, merge, deployment observation and post-deploy verification. Remove from the core the fixed transition table and human-decision gates, the investigation/build/QA/TAD orchestration and evidence validation, the deployment probe, TAD scheduling, `shipit merge` and `shipit pr-review` (a card with a linked PR replaces it), keeping their persisted history readable. Update README and docs.
+
+## Task 58 — Real runtime cutover to the default flow
+
+Upgrade the live runtime after checking for running work, with a private snapshot and rollback path. Migrate the Kurumin project to the default flow with every autopilot off, preserve its 60 mapped tasks, history and the 30 placement holds, and verify the board and Todoist sections. Enabling any autopilot is the user's decision.
