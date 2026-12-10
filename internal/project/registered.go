@@ -18,8 +18,24 @@ var ErrNoWorktree = errors.New("registered repository has no usable working tree
 // directory (the main worktree comes first) that is an existing absolute
 // top-level directory whose own common directory is still the registered one.
 func RegisteredWorktree(ctx context.Context, identity Identity) (Worktree, error) {
+	paths, err := ListedWorktrees(ctx, identity)
+	if err != nil {
+		return Worktree{}, err
+	}
+	for _, path := range paths {
+		if tree, err := VerifyWorktree(ctx, identity.ID, path); err == nil {
+			return tree, nil
+		}
+	}
+	return Worktree{}, ErrNoWorktree
+}
+
+// ListedWorktrees is every absolute non-bare working tree path Git lists
+// for a registered repository, the main worktree first. The listing is not
+// trusted: verify a path with VerifyWorktree before running anything there.
+func ListedWorktrees(ctx context.Context, identity Identity) ([]string, error) {
 	if !identity.VerifyCommonDir() {
-		return Worktree{}, ErrPath
+		return nil, ErrPath
 	}
 	// Git run inside the common directory uses it as the repository.
 	cmd := exec.CommandContext(ctx, "git", "worktree", "list", "--porcelain", "-z")
@@ -27,20 +43,31 @@ func RegisteredWorktree(ctx context.Context, identity Identity) (Worktree, error
 	cmd.Env = GitEnvironment(cmd.Environ())
 	out, err := cmd.Output()
 	if err != nil {
-		return Worktree{}, discoveryError(ctx, err)
+		return nil, discoveryError(ctx, err)
 	}
+	var paths []string
 	// Each attribute ends with NUL and an empty attribute ends each record.
 	for record := range strings.SplitSeq(string(out), "\x00\x00") {
 		fields := strings.Split(record, "\x00")
 		path, listed := strings.CutPrefix(fields[0], "worktree ")
-		if !listed || !filepath.IsAbs(path) || slices.Contains(fields[1:], "bare") {
-			continue
-		}
-		if tree, err := DiscoverWorktree(ctx, path); err == nil && tree.ID == identity.ID && sameDirectory(tree.Root, path) {
-			return tree, nil
+		if listed && filepath.IsAbs(path) && !slices.Contains(fields[1:], "bare") {
+			paths = append(paths, path)
 		}
 	}
-	return Worktree{}, ErrNoWorktree
+	return paths, nil
+}
+
+// VerifyWorktree checks that path is the top-level directory of a working
+// tree of the project, as Git reports it now.
+func VerifyWorktree(ctx context.Context, owner ID, path string) (Worktree, error) {
+	tree, err := DiscoverWorktree(ctx, path)
+	if err == nil && (tree.ID != owner || !sameDirectory(tree.Root, path)) {
+		err = ErrNoWorktree
+	}
+	if err != nil {
+		return Worktree{}, err
+	}
+	return tree, nil
 }
 
 // sameDirectory reports whether path resolves to the canonical root.

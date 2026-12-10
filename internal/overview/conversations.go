@@ -1,0 +1,188 @@
+package overview
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/conversations"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/sessionhost"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+// ConversationFinder lists a task's harness conversations in its project's
+// worktrees, newest first. It reads the harnesses' own stores and records
+// nothing.
+type ConversationFinder func(context.Context, project.ID, tracking.TaskID) ([]conversations.Conversation, error)
+
+// SetConversations supplies the conversation finder. Without one the
+// Conversations tab lists only daemon-recorded native runs.
+func (m *Model) SetConversations(find ConversationFinder) { m.finder = find }
+
+// Reopen is the explicit request, after review, to resume one of the
+// task's conversations in a new session.
+type Reopen struct {
+	ProjectID    project.ID
+	TaskID       tracking.TaskID
+	Conversation conversations.Conversation
+}
+
+// Reopen is nonzero only after a confirmed resume.
+func (m *Model) Reopen() Reopen { return m.reopen }
+
+type conversationsListed struct {
+	owner project.ID
+	task  tracking.TaskID
+	items []conversations.Conversation
+	err   error
+}
+
+// conversationTimeout bounds one read of the harness stores.
+const conversationTimeout = 3 * time.Second
+
+// listConversations reads the task's conversations with every task load.
+func (m *Model) listConversations(d *detailState) tea.Cmd {
+	if m.finder == nil || d.task == "" || d.panel > talks {
+		return nil
+	}
+	owner, task := d.owner, d.task
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, conversationTimeout)
+		defer cancel()
+		items, err := m.finder(ctx, owner, task)
+		return conversationsListed{owner, task, items, err}
+	}
+}
+
+// acceptConversations gives every open view of the task the new list.
+func (m *Model) acceptConversations(msg conversationsListed) {
+	for i := range m.details {
+		d := &m.details[i]
+		if d.owner == msg.owner && d.task == msg.task {
+			d.talks = &msg
+		}
+	}
+}
+
+// liveSession is the running session of a conversation, if any.
+func (m *Model) liveSession(d *detailState, c conversations.Conversation) (sessionhost.Session, bool) {
+	sessions := m.taskSessions(d.owner, d.task)
+	i := slices.IndexFunc(sessions, func(s sessionhost.Session) bool {
+		return s.Labels.Conversation == c.ID && s.Labels.Harness == c.Harness
+	})
+	if i < 0 {
+		return sessionhost.Session{}, false
+	}
+	return sessions[i], true
+}
+
+// conversationCount is how many conversations the task has, once read.
+func (d *detailState) conversationCount() int {
+	if d.talks == nil {
+		return 0
+	}
+	return len(d.talks.items)
+}
+
+// talkRows lists the task's conversations, newest first, then its
+// daemon-recorded native runs.
+func (m *Model) talkRows(d *detailState) []detailRow {
+	rows := []detailRow{headingRow("Conversations in this project's worktrees")}
+	switch {
+	case m.finder == nil:
+		rows = append(rows, textRow("Conversation discovery is unavailable here."))
+	case d.talks == nil:
+		rows = append(rows, textRow("Looking for conversations…"))
+	case d.talks.err != nil:
+		rows = append(rows, textRow("Conversations could not be read. Press r to reload."))
+	case len(d.talks.items) == 0:
+		rows = append(rows, textRow("No Claude or Codex conversation names this task in the project's worktrees."))
+	}
+	for i, c := range d.talkItems() {
+		selected := i == d.index
+		line := Harness(c.Harness).Name() + " · " + age(d.now(), c.Updated)
+		if _, live := m.liveSession(d, c); live {
+			line = paint("●", sgrGreen) + " " + line + " · " + paint("live", sgrGreen)
+		}
+		rows = append(rows, recordRow(selected, line))
+		if c.Summary != "" {
+			summary := nestedRow(textRow(paint("“"+safe(c.Summary)+"”", sgrFaint)))
+			summary.selected = selected
+			rows = append(rows, summary)
+		}
+		where := nestedRow(textRow(paint(safe(c.Dir)+" · "+safe(c.ID), sgrFaint)))
+		where.selected = selected
+		rows = append(rows, where)
+	}
+	rows = append(rows, headingRow("Daemon-recorded native runs"))
+	status := d.data.native
+	if last := status.Last; last != nil && last.Held() {
+		rows = append(rows, textRow("Native ownership is held. Inspect shipit session status."))
+	}
+	offset := len(d.talkItems())
+	for i, run := range status.Candidates {
+		rows = append(rows, recordRow(offset+i == d.index, "Native · run "+string(run)))
+	}
+	if len(status.Candidates) == 0 {
+		rows = append(rows, textRow("No verified continuation with a ready workspace"))
+	}
+	return rows
+}
+
+func (d *detailState) talkItems() []conversations.Conversation {
+	if d.talks == nil {
+		return nil
+	}
+	return d.talks.items
+}
+
+// talkKey handles Enter and r on the selected conversation or native run:
+// a live conversation is shown at once; another is reviewed, then resumed
+// in a new session; a native run takes its verified native review.
+func (m *Model) talkKey(d *detailState) tea.Cmd {
+	items := d.talkItems()
+	if d.index >= len(items) {
+		d.confirmation = m.actions(d)
+		if len(d.confirmation.items) > 0 {
+			d.confirmation.chosen = true
+		}
+		return nil
+	}
+	c := items[d.index]
+	if s, live := m.liveSession(d, c); live {
+		m.attach = s
+		return tea.Quit
+	}
+	request := Reopen{ProjectID: d.owner, TaskID: d.task, Conversation: c}
+	d.confirmation = &confirmation{chosen: true, background: m.sessions != nil, items: []intent{{
+		label:   "Resume " + Harness(c.Harness).Name() + " conversation",
+		subject: fmt.Sprintf("Conversation %s · task %s · updated %s", safe(c.ID), d.task, stamp(c.Updated)),
+		reopen:  request,
+	}}}
+	return nil
+}
+
+// reopenKey launches the reviewed resume with Enter or y.
+func (m *Model) reopenKey(d *detailState, item intent, key string) tea.Cmd {
+	if key != "enter" && key != "y" {
+		return nil
+	}
+	d.confirmation = nil
+	m.reopen = item.reopen
+	return tea.Quit
+}
+
+// reopenLines explain a resume in its review box.
+func reopenLines(c *confirmation, request Reopen) []string {
+	name := Harness(request.Conversation.Harness).Name()
+	where := " in " + safe(request.Conversation.Dir)
+	if c.background {
+		return []string{"Resumes " + name + where + " in a background session. Ctrl-b d returns here and leaves it running.",
+			"Shipit checks the directory is still a worktree of this project, records nothing and starts no daemon run."}
+	}
+	return []string{"Resumes " + name + where + " and returns on exit.",
+		"Shipit checks the directory is still a worktree of this project, records nothing and starts no background run."}
+}

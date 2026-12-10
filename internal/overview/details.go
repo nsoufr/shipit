@@ -44,13 +44,14 @@ const (
 	decisions
 	monitoring
 	native
+	talks
 	versions
 	preview
 	inbox
 	inboxEntry
 )
 
-var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Monitoring", "Native"}
+var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Monitoring", "Native", "Conversations"}
 
 type detailLocation struct {
 	owner    project.ID
@@ -103,6 +104,8 @@ type detailState struct {
 	folds map[foldKey]bool
 	// now is the display clock for relative ages; tests inject a fake.
 	now func() time.Time
+	// talks is the task's latest conversation list, nil until read.
+	talks *conversationsListed
 }
 
 const previewLimit = 32 * 1024
@@ -142,7 +145,7 @@ func (data *detailPage) readTaskSection(ctx context.Context, client interactions
 		if data.err == nil && data.task.Revision != data.monitoring.TaskRevision {
 			data.err = tracking.ErrConflict
 		}
-	case native:
+	case native, talks:
 		data.native, data.err = client.NativeStatus(ctx, at.owner, at.task)
 	case versions:
 		result, err := client.ListArtifactVersions(ctx, at.owner, at.task, at.artifact.ID, page)
@@ -205,11 +208,11 @@ func (m *Model) loadDetail() tea.Cmd {
 	d := m.detail()
 	at := d.detailLocation
 	d.loading, d.confirmation = true, nil
-	return func() tea.Msg {
+	return tea.Batch(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, detailTimeout)
 		defer cancel()
 		return detailLoaded{generation, readDetail(ctx, m.interactions, at)}
-	}
+	}, m.listConversations(d))
 }
 
 func (m *Model) acceptDetail(msg detailLoaded) {
@@ -264,6 +267,8 @@ func (d *detailState) itemCount() int {
 		}
 	case native:
 		return len(d.data.native.Candidates)
+	case talks:
+		return len(d.talkItems()) + len(d.data.native.Candidates)
 	case summary:
 		// A reload keeps the previous sections until it lands, so the
 		// selected header is restored by name.
@@ -296,6 +301,11 @@ func (d *detailState) itemID(index int) string {
 		return fmt.Sprintf("%s/%d/%d", schedule.ID, index+1, schedule.Jobs[index].Revision)
 	case summary:
 		return d.sections()[index].name
+	case talks:
+		if items := d.talkItems(); index < len(items) {
+			return "conversation/" + items[index].Harness + "/" + items[index].ID
+		}
+		return "native/" + string(d.data.native.Candidates[index-len(d.talkItems())])
 	default: // native
 		return string(d.data.native.Candidates[index])
 	}
@@ -318,6 +328,9 @@ func (m *Model) detailKey(key string) tea.Cmd {
 			m.attach = sessions[i]
 			return tea.Quit
 		}
+		if key != "x" && d.panel == talks && d.taskLoaded() && d.selectedID() != "" {
+			return m.talkKey(d)
+		}
 		if key == "r" && len(sessions) > 0 {
 			return m.returnKey(d, sessions)
 		}
@@ -333,14 +346,21 @@ func (m *Model) detailKey(key string) tea.Cmd {
 	case "r":
 		return m.loadDetail()
 	case "tab", "shift+tab":
-		if d.panel <= native {
+		if d.panel <= talks {
 			step := 1
 			if key == "shift+tab" {
 				step = -1
 			}
-			d.panel = panel((int(d.panel) + step + len(detailTabs)) % len(detailTabs))
-			d.cursor, d.pages, d.data, d.scroll, d.index, d.free = "", nil, detailPage{}, 0, 0, false
-			return m.loadDetail()
+			return m.showTab(d, panel((int(d.panel)+step+len(detailTabs))%len(detailTabs)))
+		}
+	case "v":
+		// v opens the task's conversations from every task tab but
+		// Artifacts, where it browses versions.
+		if d.panel < talks && d.panel != artifacts {
+			return m.showTab(d, talks)
+		}
+		if !d.loading && d.data.err == nil {
+			return m.openSelected(key)
 		}
 	case "pgup", "pgdown":
 		return m.detailPageKey(key)
@@ -360,7 +380,7 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		} else {
 			m.scrollDetail(key, 1)
 		}
-	case "a", "enter", "v", "t", "e":
+	case "a", "enter", "t", "e":
 		if key == "enter" && d.panel == summary && d.taskLoaded() {
 			m.foldSection(key)
 		} else if !d.loading && d.data.err == nil {
@@ -368,6 +388,13 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// showTab switches the task view to another tab and loads it.
+func (m *Model) showTab(d *detailState, to panel) tea.Cmd {
+	d.panel = to
+	d.cursor, d.pages, d.data, d.scroll, d.index, d.free = "", nil, detailPage{}, 0, 0, false
+	return m.loadDetail()
 }
 
 func scrollBy(scroll int, key string, step int) int {
@@ -448,8 +475,10 @@ func (m *Model) ReturnFromNative(err error, message string) {
 		success = m.dispatch.Harness.Name() + " session ended"
 	case m.attach.ID != "":
 		success = sessionHarness(m.attach) + " session ended"
+	case m.reopen.Conversation.ID != "":
+		success = Harness(m.reopen.Conversation.Harness).Name() + " session ended"
 	}
-	m.handoff, m.dispatch, m.attach = NativeHandoff{}, Dispatch{}, sessionhost.Session{}
+	m.handoff, m.dispatch, m.attach, m.reopen = NativeHandoff{}, Dispatch{}, sessionhost.Session{}, Reopen{}
 	m.inFlight = false
 	d := m.detail()
 	d.busy, d.data, d.index, d.scroll, d.free = false, detailPage{}, 0, 0, false

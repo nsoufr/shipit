@@ -183,6 +183,7 @@ func TestHostsRefuseInvalidSpecs(t *testing.T) {
 			func(s *Spec) { s.Labels.Harness = "Claude" },
 			func(s *Spec) { s.Labels.Project = strings.Repeat("a", 65) },
 			func(s *Spec) { s.Labels.Kind = "a;b" },
+			func(s *Spec) { s.Labels.Conversation = "-x" },
 		} {
 			spec := valid
 			spec.Labels = labels
@@ -406,7 +407,7 @@ func TestTmuxListsOnlyShipitSessionsAndKills(t *testing.T) {
 	}
 	first := start(labels)
 	codex := labels
-	codex.Harness, codex.Kind = "codex", "custom"
+	codex.Harness, codex.Kind, codex.Conversation = "codex", "resume", "0199a213-81c0-7800-8aa1-bbab2a035a53"
 	other := start(codex)
 	second := start(labels)
 	if first.ID != "shipit-01234567-claude-1" || second.ID != "shipit-01234567-claude-2" || other.ID != "shipit-01234567-codex-1" {
@@ -462,7 +463,7 @@ func TestTmuxArgumentsStayWhole(t *testing.T) {
 	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Ctrl-b d returns to Shipit ") {
 		t.Fatalf("options %q", args)
 	}
-	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 12 {
+	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 13 {
 		t.Fatalf("%d separators in %q", n, args)
 	}
 }

@@ -90,6 +90,10 @@ func (f cliFixture) command(t *testing.T, args ...string) *exec.Cmd {
 		// skills sync installs them here with explicit roots.
 		"SHIPIT_CLAUDE_SKILLS_DIR="+filepath.Join(f.root, "skills", "claude"),
 		"SHIPIT_CODEX_SKILLS_DIR="+filepath.Join(f.root, "skills", "codex"),
+		// The overview finds conversations in these stores, never in the
+		// person's own.
+		"SHIPIT_CLAUDE_CONFIG_DIR="+filepath.Join(f.root, "stores", "claude"),
+		"SHIPIT_CODEX_HOME="+filepath.Join(f.root, "stores", "codex"),
 	)
 	if coverage := os.Getenv("SHIPIT_COVERAGE_DIR"); coverage != "" {
 		cmd.Env = append(cmd.Env, "GOCOVERDIR="+coverage)

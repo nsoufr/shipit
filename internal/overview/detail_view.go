@@ -157,7 +157,7 @@ func (m *Model) breadcrumb(d *detailState) string {
 }
 
 func (d *detailState) tabs() string {
-	if d.panel > native {
+	if d.panel > talks {
 		return ""
 	}
 	tabs := make([]string, len(detailTabs))
@@ -208,6 +208,8 @@ func (d *detailState) hints(sessions bool) string {
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"⏎", "preview"}, {"v", "versions"}, workflow, {"esc", "back"}}
 	case monitoring:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"e", "report"}, workflow, {"esc", "back"}}
+	case talks:
+		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"⏎", "resume"}, {"esc", "back"}}
 	case summary:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"↑↓", "section"}, {"space", "fold"}, workflow, {"esc", "back"}}
 	default:
@@ -257,6 +259,9 @@ func (m *Model) detailFrame(d *detailState) (body []string, start, space int) {
 		start, follow = d.confirmation.scroll, true
 	default:
 		rows := d.contents()
+		if d.panel == talks {
+			rows = m.talkRows(d)
+		}
 		if d.data.next != "" {
 			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
 		}
@@ -655,7 +660,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			plain(c.output, words, sgrYellow)
 		}
 	}
-	launch := item.dispatch.TaskID != ""
+	launch, resume := item.dispatch.TaskID != "", item.reopen.Conversation.ID != ""
 	if launch {
 		if item.dispatch.Inline {
 			plain(inlineNote(item.dispatch.Harness), words, sgrFaint)
@@ -673,6 +678,10 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		}
 	} else if item.end.ID != "" {
 		plain("Ends the session and its harness. Work the harness has not saved is lost.", words, sgrFaint)
+	} else if resume {
+		for _, line := range reopenLines(c, item.reopen) {
+			plain(line, words, sgrFaint)
+		}
 	} else {
 		labelled("Check", "the daemon re-checks this subject before it applies")
 	}
@@ -684,6 +693,8 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		add(paint("⏎", sgrBold) + " continue   " + paint("esc", sgrBold) + " cancel")
 	case launch:
 		add(paint("⏎", sgrBold) + " launch   " + paint("h", sgrBold) + " harness   " + paint("esc", sgrBold) + " cancel")
+	case resume:
+		add(paint("⏎", sgrBold) + " resume   " + paint("esc", sgrBold) + " cancel")
 	default:
 		add(paint("y", sgrBold) + " confirm   " + paint("esc", sgrBold) + " cancel")
 	}

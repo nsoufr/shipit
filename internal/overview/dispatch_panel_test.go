@@ -129,7 +129,7 @@ func TestDispatchPanelFitsNarrowAndShortTerminals(t *testing.T) {
 		_, _ = m.Update(size)
 		rows = detailScreen(m)
 		equal(t, rows[1], ansi.Truncate("▌Dispatch → Claude   [s] Run shipit-shape   [c] Custom prompt   [h] Switch to Codex", size.Width, ""))
-		equal(t, strings.TrimSpace(rows[2]), "Summary   Comments   Artifacts   Decisions   Monitoring   Native"[:min(size.Width-1, 64)])
+		equal(t, strings.TrimSpace(rows[2]), "Summary   Comments   Artifacts   Decisions   Monitoring   Native   Conversations"[:min(size.Width-1, 80)])
 		equal(t, len(rows), size.Height)
 	}
 }

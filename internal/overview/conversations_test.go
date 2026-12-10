@@ -1,0 +1,179 @@
+package overview
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/conversations"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/sessionhost"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+const (
+	claudeTalk = "11111111-1111-4111-8111-111111111111"
+	codexTalk  = "22222222-2222-4222-8222-222222222222"
+)
+
+// talking opens the task with a finder that returns items, or err, and a
+// session host holding sessions.
+func talking(t *testing.T, f *interactionFixture, items []conversations.Conversation, err error, sessions ...sessionhost.Session) (*Model, *[]tracking.TaskID) {
+	t.Helper()
+	m, _ := withSessions(t, f, sessions...)
+	var asked []tracking.TaskID
+	m.SetConversations(func(_ context.Context, scope project.ID, task tracking.TaskID) ([]conversations.Conversation, error) {
+		if scope != owner {
+			t.Fatalf("wrong project %s", scope)
+		}
+		asked = append(asked, task)
+		return items, err
+	})
+	drain(m, m.loadDetail())
+	return m, &asked
+}
+
+func taskTalks() []conversations.Conversation {
+	return []conversations.Conversation{
+		{Harness: "claude", ID: claudeTalk, Dir: "/work/repo", Updated: fakeNow.Add(-12 * time.Minute), Summary: "/shipit-shape Shipit task task-1 \x1b[31mred"},
+		{Harness: "codex", ID: codexTalk, Dir: "/work/linked", Updated: fakeNow.Add(-49 * time.Hour)},
+	}
+}
+
+func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
+	f := newInteractionFixture(t)
+	live := running(f.value.ID, Claude, "shipit-task-1-claude-1", 12*time.Minute)
+	live.Labels.Conversation = claudeTalk
+	m, asked := talking(t, f, taskTalks(), nil, live)
+	if len(*asked) != 1 || (*asked)[0] != f.value.ID {
+		t.Fatalf("asked for %v", *asked)
+	}
+	// The dispatch panel counts them; v shows them.
+	contains(t, visible(m), "[v]  2 conversations · view and resume")
+	drain(m, key(m, 'v', 0))
+	screen := visible(m)
+	contains(t, screen, " Conversations ")
+	contains(t, screen, "Conversations in this project's worktrees")
+	contains(t, screen, "› ● Claude · 12m ago · live")
+	contains(t, screen, "“/shipit-shape Shipit task task-1  [31mred”")
+	contains(t, screen, "/work/repo · "+claudeTalk)
+	contains(t, screen, "  Codex · 2d ago")
+	contains(t, screen, "Daemon-recorded native runs")
+	contains(t, screen, "No verified continuation with a ready workspace")
+	contains(t, screen, "⏎ resume")
+	assertOnlyStyles(t, m.View().Content)
+	// Enter on a live conversation returns to its session at once.
+	quits(t, key(m, tea.KeyEnter, 0))
+	if m.Reattach() != live {
+		t.Fatalf("reattach %+v", m.Reattach())
+	}
+	m.ReturnFromNative(nil, "")
+	drain(m, m.resume)
+	fixedClock(m)
+	// Another is reviewed, then resumed in a new session.
+	key(m, tea.KeyDown, 0)
+	if cmd := key(m, 'r', 0); cmd != nil {
+		t.Fatal("r resumed without a review")
+	}
+	screen = visible(m)
+	contains(t, screen, "Resume Codex conversation")
+	contains(t, m.detail().confirmation.items[0].subject, "Conversation "+codexTalk+" · task task-1 · updated 2026-12-07T08:00:00Z")
+	contains(t, screen, "Resumes Codex in /work/linked in a background session.")
+	contains(t, screen, "⏎ resume   esc cancel")
+	if key(m, 'x', 0) != nil || m.Reopen().TaskID != "" {
+		t.Fatal("an unrelated key resumed")
+	}
+	quits(t, key(m, tea.KeyEnter, 0))
+	want := Reopen{ProjectID: owner, TaskID: f.value.ID, Conversation: taskTalks()[1]}
+	if m.Reopen() != want {
+		t.Fatalf("reopen %+v", m.Reopen())
+	}
+	m.ReturnFromNative(nil, "")
+	if m.Reopen().TaskID != "" || m.detail().output != "Codex session ended" {
+		t.Fatalf("after the session ended: %+v %q", m.Reopen(), m.detail().output)
+	}
+}
+
+func TestConversationsTabKeepsTheNativeRunsVerifiedPath(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"run-1"}}
+	m, _ := talking(t, f, taskTalks()[1:], nil)
+	drain(m, m.showTab(m.detail(), talks))
+	contains(t, visible(m), "Native · run run-1")
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyEnter, 0)
+	contains(t, visible(m), "Open native session")
+	_ = key(m, 'y', 0)
+	if got := m.Handoff(); got.RunID != "run-1" || got.TaskID != f.value.ID {
+		t.Fatalf("native handoff %+v", got)
+	}
+	// Held native ownership offers nothing.
+	m, _ = talking(t, f, taskTalks()[1:], nil)
+	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
+	drain(m, m.showTab(m.detail(), talks))
+	contains(t, visible(m), "Native ownership is held")
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyEnter, 0)
+	if c := m.detail().confirmation; c == nil || c.chosen || len(c.items) != 0 {
+		t.Fatalf("held ownership offered %+v", c)
+	}
+}
+
+func TestConversationsTabStates(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: talks})
+	contains(t, visible(m), "Conversation discovery is unavailable here.")
+	m, _ = talking(t, f, nil, errors.New("unreadable"))
+	drain(m, m.showTab(m.detail(), talks))
+	contains(t, visible(m), "Conversations could not be read. Press r to reload.")
+	if strings.Contains(visible(m), "[v]") {
+		t.Fatal("a failed read counted conversations")
+	}
+	m, _ = talking(t, f, nil, nil)
+	drain(m, m.showTab(m.detail(), talks))
+	contains(t, visible(m), "No Claude or Codex conversation names this task in the project's worktrees.")
+	m.detail().talks = nil
+	contains(t, visible(m), "Looking for conversations…")
+	// A list for another task changes nothing; one conversation is singular.
+	m.Update(conversationsListed{owner: owner, task: "task-2", items: taskTalks()})
+	if m.detail().talks != nil {
+		t.Fatal("another task's conversations were shown")
+	}
+	drain(m, m.showTab(m.detail(), summary))
+	m.Update(conversationsListed{owner: owner, task: f.value.ID, items: taskTalks()[:1]})
+	contains(t, visible(m), "[v]  1 conversation · view and resume")
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 12})
+	contains(t, visible(m), "[v] 1 conversation")
+	// v on Artifacts still browses versions; on the inbox it does nothing.
+	if m.listConversations(&detailState{detailLocation: detailLocation{owner: owner, panel: inbox}}) != nil {
+		t.Fatal("the inbox looked for conversations")
+	}
+	// Without background sessions, a resume runs in the foreground.
+	request := Reopen{Conversation: conversations.Conversation{Harness: "claude", Dir: "/w"}}
+	contains(t, strings.Join(reopenLines(&confirmation{}, request), "\n"), "Resumes Claude in /w and returns on exit.")
+}
+
+func TestConversationsHelp(t *testing.T) {
+	f := newInteractionFixture(t)
+	m, _ := talking(t, f, taskTalks()[1:], nil)
+	drain(m, m.showTab(m.detail(), talks))
+	key(m, '?', 0)
+	contains(t, visible(m), "Keys · Conversations")
+	contains(t, visible(m), "Return to the selected conversation while it runs, else review resuming it")
+	key(m, '?', 0)
+	key(m, tea.KeyEnter, 0)
+	key(m, '?', 0)
+	contains(t, visible(m), "Keys · Resume")
+	key(m, '?', 0)
+	key(m, tea.KeyEscape, 0)
+	// v from the Artifacts tab opens the selected artifact's versions, not
+	// the conversations.
+	drain(m, m.showTab(m.detail(), artifacts))
+	drain(m, key(m, 'v', 0))
+	if m.detail().panel != versions {
+		t.Fatalf("v on artifacts opened %v", m.detail().panel)
+	}
+}

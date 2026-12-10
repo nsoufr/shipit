@@ -33,6 +33,8 @@ type intent struct {
 	// attach returns to a running session; end ends one.
 	attach sessionhost.Session
 	end    sessionhost.Session
+	// reopen resumes a conversation.
+	reopen Reopen
 }
 
 type confirmation struct {
@@ -97,11 +99,16 @@ func (m *Model) actions(d *detailState) *confirmation {
 			}
 		}
 		c.output = "Actions require a current missed window. See monitoring status and setup evidence."
-	case native:
-		status := d.data.native
-		if d.selectedID() != "" && (status.Last == nil || !status.Last.Held()) {
+	case native, talks:
+		// The Conversations tab lists its native runs after the
+		// conversations.
+		status, run := d.data.native, d.index
+		if d.panel == talks {
+			run -= len(d.talkItems())
+		}
+		if d.selectedID() != "" && run >= 0 && (status.Last == nil || !status.Last.Held()) {
 			base.label = "Open native session"
-			base.session = NativeHandoff{ProjectID: d.owner, TaskID: t.ID, Revision: t.Revision, RunID: status.Candidates[d.index]}
+			base.session = NativeHandoff{ProjectID: d.owner, TaskID: t.ID, Revision: t.Revision, RunID: status.Candidates[run]}
 			if status.Last != nil {
 				base.session.Last = status.Last.AttemptID
 			}
@@ -251,6 +258,9 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	if c.items[c.index].dispatch.TaskID != "" {
 		return m.launchKey(d, c, key)
 	}
+	if item := c.items[c.index]; item.reopen.Conversation.ID != "" {
+		return m.reopenKey(d, item, key)
+	}
 	if key != "y" {
 		return nil
 	}
@@ -280,7 +290,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 type inputField struct{ label, prompt string }
 
 func (i intent) fields() []inputField {
-	if i.session.RunID != "" || i.end.ID != "" {
+	if i.session.RunID != "" || i.end.ID != "" || i.reopen.Conversation.ID != "" {
 		return nil
 	}
 	fields := []inputField{{"Actor", "Actor (audit label)"}}
@@ -297,7 +307,7 @@ func (i intent) fields() []inputField {
 }
 
 func (i intent) withInput(values []string) (intent, error) {
-	if i.session.RunID != "" || i.end.ID != "" {
+	if i.session.RunID != "" || i.end.ID != "" || i.reopen.Conversation.ID != "" {
 		return i, nil
 	}
 	actor := values[0]

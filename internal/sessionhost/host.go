@@ -39,8 +39,11 @@ type Labels struct {
 	Project string
 	Task    string
 	Harness string
-	// Kind is the phase skill the session started with, or custom.
+	// Kind is the phase skill the session started with, custom, or resume.
 	Kind string
+	// Conversation is the harness conversation's UUID when Shipit knows
+	// it: a Claude dispatch names it, and a resume reopens it. Optional.
+	Conversation string
 }
 
 // Spec is one session to start: the exact argument vector, environment and
@@ -108,7 +111,8 @@ func validLabel(s string) bool {
 }
 
 func (l Labels) valid() bool {
-	return validLabel(l.Project) && validLabel(l.Task) && validLabel(l.Harness) && validLabel(l.Kind)
+	return validLabel(l.Project) && validLabel(l.Task) && validLabel(l.Harness) && validLabel(l.Kind) &&
+		(l.Conversation == "" || validLabel(l.Conversation))
 }
 
 func (s Spec) validate() error {

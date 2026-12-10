@@ -1,0 +1,218 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+// conversationHarness is a fake Claude Code 2.1.341 that offers
+// --session-id, or a fake Codex. Launches record the working directory and
+// every argument, one per line; capability probes record nothing. It never
+// calls a model.
+const conversationHarness = `#!/bin/sh
+case "$1" in
+--version) echo '2.1.341 (Claude Code)'; exit 0;;
+--help) printf '%s\n' 'Usage: claude [options] [prompt]' '  --session-id <uuid>  Use a specific session ID' '  -r, --resume [value]  Resume'; exit 0;;
+esac
+{ pwd -P; printf '%s\n' "$@"; } > "$0.log"
+[ -t 0 ] && echo "FIXTURE HARNESS ${0##*/} on a terminal"
+read line
+exit 0
+`
+
+func storeLine(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	sessionOK(t, err)
+	return string(data) + "\n"
+}
+
+func storeFile(t *testing.T, path, body string, mod time.Time) {
+	t.Helper()
+	sessionOK(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	sessionOK(t, os.WriteFile(path, []byte(body), 0o600))
+	sessionOK(t, os.Chtimes(path, mod, mod))
+}
+
+func claudeSlug(dir string) string {
+	return regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(dir, "-")
+}
+
+// The task's conversations in the project's worktrees, recorded in the
+// harnesses' own stores, are listed on the task and resumed in background
+// sessions in their own directory. A new Claude dispatch names its
+// conversation up front. Shipit records nothing.
+func TestOverviewConversationsCLISmoke(t *testing.T) {
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatalf("tmux must be on PATH for the background session tests: %v", err)
+	}
+	f := newCLIFixture(t)
+	repo, linked := prepareOnboardingRepo(t, f)
+	owner, err := project.Discover(t.Context(), repo)
+	sessionOK(t, err)
+	root, err := filepath.EvalSymlinks(repo)
+	sessionOK(t, err)
+	linkedRoot, err := filepath.EvalSymlinks(linked)
+	sessionOK(t, err)
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
+	onboard := f.command(t, append([]string{"init", "--no-service", "--name", "Conversations Fixture"}, prepareOnboardingSkills(t, f)...)...)
+	onboard.Dir = repo
+	if got := runCommand(t, onboard); got.code != 0 {
+		t.Fatalf("onboarding: %#v", got)
+	}
+	scope := []string{"--project-id", string(owner.ID)}
+	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
+	successJSON[skillsSyncResult](t, f, syncSkillArgs(t, f)...)
+	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": conversationHarness, "codex": conversationHarness})
+	link := filepath.Join(bin, "tmux")
+	sessionOK(t, os.Symlink(tmux, link))
+	socket := filepath.Join(f.run, "tmux.sock")
+	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
+	listed := func() string {
+		out, _ := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{@shipit-task} #{@shipit-kind} #{@shipit-conversation}").Output()
+		return string(out)
+	}
+	launched := func(name string) []string {
+		t.Helper()
+		log, err := os.ReadFile(filepath.Join(bin, name+".log"))
+		sessionOK(t, err)
+		return strings.Split(strings.TrimSuffix(string(log), "\n"), "\n")
+	}
+
+	// The stores: a Claude conversation of the task in the main worktree,
+	// a Codex rollout of it in the linked worktree, and conversations of
+	// another task or in another directory, which are not the task's.
+	const claudeID, codexID = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	now := time.Now()
+	marker := "Shipit task " + string(task.ID) + " in project " + string(owner.ID)
+	claudeUser := func(dir, text string) string {
+		return storeLine(t, map[string]any{"type": "user", "cwd": dir, "timestamp": now.UTC().Format(time.RFC3339Nano),
+			"message": map[string]any{"role": "user", "content": text}})
+	}
+	projects := filepath.Join(f.root, "stores", "claude", "projects")
+	storeFile(t, filepath.Join(projects, claudeSlug(root), claudeID+".jsonl"), claudeUser(root, "/shipit-shape "+marker+"\x1b[2J"), now.Add(-time.Minute))
+	storeFile(t, filepath.Join(projects, claudeSlug(root), "33333333-3333-4333-8333-333333333333.jsonl"),
+		claudeUser(root, "Shipit task "+strings.Repeat("f", 32)+" in project"), now)
+	elsewhere := t.TempDir()
+	storeFile(t, filepath.Join(projects, claudeSlug(elsewhere), "44444444-4444-4444-8444-444444444444.jsonl"), claudeUser(elsewhere, marker), now)
+	storeFile(t, filepath.Join(f.root, "stores", "codex", "sessions", "2026", "12", "09", "rollout-2026-12-09T09-00-00-"+codexID+".jsonl"),
+		storeLine(t, map[string]any{"type": "session_meta", "payload": map[string]any{"id": codexID, "cwd": linkedRoot, "timestamp": now.UTC().Format(time.RFC3339Nano)}})+
+			storeLine(t, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": "Why does " + marker + " fail?"}}),
+		now.Add(-2*time.Hour))
+
+	cmd := f.command(t)
+	cmd.Dir = repo
+	cmd.Env = append(cmd.Env, "PATH="+bin)
+	expect, send, _, wait := runOverviewTTY(t, cmd)
+	detach := func() {
+		t.Helper()
+		time.Sleep(500 * time.Millisecond)
+		send("\x02")
+		time.Sleep(100 * time.Millisecond)
+		send("d")
+	}
+	expect("Broken login")
+	send("\r")
+	expect("2 conversations")
+	send("v")
+	expect("Conversations in this project's worktrees")
+	expect("Claude · 1m ago")
+	expect("“/shipit-shape Shipit task")
+	expect("Codex · 2h ago")
+	// Enter reviews resuming the newest, then resumes it in its directory.
+	send("\r")
+	expect("Resume Claude conversation")
+	send("\r")
+	expect("FIXTURE HARNESS claude on a terminal")
+	if got := launched("claude"); !reflect.DeepEqual(got, []string{root, "--resume", claudeID}) {
+		t.Fatalf("claude resumed with %q", got)
+	}
+	detach()
+	expect("Claude is still running")
+	if got := listed(); got != string(task.ID)+" resume "+claudeID+"\n" {
+		t.Fatalf("sessions %q", got)
+	}
+	// The running conversation is live; Enter on it returns to it.
+	expect("live")
+	time.Sleep(200 * time.Millisecond)
+	send("\x1b[A")
+	send("\r")
+	expect("Ctrl-b d returns to Shipit")
+	send("done\r")
+	expect("Claude session ended")
+	// The Codex rollout resumes in the linked worktree.
+	send("\x1b[B")
+	send("\r")
+	expect("Resume Codex conversation")
+	send("\r")
+	expect("FIXTURE HARNESS codex on a terminal")
+	send("done\r")
+	expect("Codex session ended")
+	if got := launched("codex"); !reflect.DeepEqual(got, []string{linkedRoot, "resume", codexID}) {
+		t.Fatalf("codex resumed with %q", got)
+	}
+	// Without the harness on PATH, the resume says so.
+	codex := filepath.Join(bin, "codex")
+	sessionOK(t, os.Rename(codex, codex+".off"))
+	send("\x1b[B")
+	send("\r")
+	expect("Resume Codex conversation")
+	send("\r")
+	expect("Codex is not on PATH.")
+	sessionOK(t, os.Rename(codex+".off", codex))
+	// A directory that is no longer a worktree of the project is refused.
+	sessionOK(t, os.RemoveAll(linked))
+	sessionOK(t, os.Remove(filepath.Join(bin, "codex.log")))
+	send("\x1b[B")
+	send("\r")
+	expect("Resume Codex conversation")
+	send("\r")
+	expect("no longer a worktree of this project")
+	if _, err := os.Stat(filepath.Join(bin, "codex.log")); !os.IsNotExist(err) {
+		t.Fatalf("codex ran: %v", err)
+	}
+	// A new Claude dispatch names its conversation, and its session maps
+	// to it.
+	send("s")
+	expect("Run shipit-investigate in Claude")
+	send("\r")
+	expect("FIXTURE HARNESS claude on a terminal")
+	got := launched("claude")
+	if len(got) != 4 || got[0] != root || got[1] != "--session-id" || !regexp.MustCompile(`^[0-9a-f-]{36}$`).MatchString(got[2]) ||
+		!strings.HasPrefix(got[3], "/shipit-investigate "+marker) {
+		t.Fatalf("claude dispatched with %q", got)
+	}
+	detach()
+	expect("Claude is still running")
+	if sessions := listed(); sessions != string(task.ID)+" shipit-investigate "+got[2]+"\n" {
+		t.Fatalf("sessions %q", sessions)
+	}
+	send("x")
+	expect("End Claude session")
+	send("y")
+	expect("Claude session ended")
+	send("q")
+	wait(0)
+
+	after := successJSON[tracking.Task](t, f, append([]string{"task", "get", "--task-id", string(task.ID)}, scope...)...)
+	if !reflect.DeepEqual(task, after) {
+		t.Fatalf("conversations changed the task: before %+v after %+v", task, after)
+	}
+	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(owner.ID), string(task.ID))
+	if status.Last != nil || len(status.Candidates) != 0 {
+		t.Fatalf("conversations recorded a native session: %+v", status)
+	}
+}

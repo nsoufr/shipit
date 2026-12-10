@@ -159,6 +159,8 @@ type offer struct {
 	sessions   []sessionhost.Session
 	now        time.Time
 	background string
+	// conversations is how many conversations the task has.
+	conversations int
 }
 
 // inlineNote explains a skill sent inline and how to install it.
@@ -211,7 +213,17 @@ func (o offer) row() string {
 	if len(o.sessions) > 0 {
 		parts = append(parts, dispatchMark("r", true)+" Return to "+sessionHarness(o.sessions[0]), dispatchMark("x", true)+" End")
 	}
+	if o.conversations > 0 {
+		parts = append(parts, dispatchMark("v", true)+" "+o.conversationCount())
+	}
 	return strings.Join(parts, "   ")
+}
+
+func (o offer) conversationCount() string {
+	if o.conversations == 1 {
+		return "1 conversation"
+	}
+	return fmt.Sprintf("%d conversations", o.conversations)
 }
 
 // panel frames each dispatch key on its own line. When this terminal cannot
@@ -256,6 +268,9 @@ func (o offer) panel(width int) []string {
 		s := o.sessions[0]
 		add(dispatchMark("r", true) + "  Return to a session " + paint(fmt.Sprintf("(%d running, newest %s %s)", n, sessionHarness(s), age(o.now, s.Started)), sgrFaint))
 		add(dispatchMark("x", true) + "  End a session")
+	}
+	if o.conversations > 0 {
+		add(dispatchMark("v", true) + "  " + o.conversationCount() + paint(" · view and resume", sgrFaint))
 	}
 	if o.skill != "" {
 		add(dispatchMark("s", enabled) + "  " + label("Run skill  ", enabled) + paint(o.skill, sgrBold) + label(o.mode(), enabled))
@@ -320,7 +335,7 @@ func (m *Model) detailActions(d *detailState) []string {
 		skill = phaseSkills[phase].skill
 	}
 	o := m.offerFor(d.owner, m.harnessFor(d.owner, phase), skill)
-	o.note, o.sessions, o.now, o.background = note, m.sessionTarget(d), d.now(), m.sessionNote
+	o.note, o.sessions, o.now, o.background, o.conversations = note, m.sessionTarget(d), d.now(), m.sessionNote, d.conversationCount()
 	if m.width < panelMinWidth || m.height < panelMinHeight {
 		return []string{o.row()}
 	}

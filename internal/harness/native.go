@@ -2,7 +2,9 @@ package harness
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,18 +87,70 @@ func nativeResumeArgs(adapter, session, dir, version, help string, env []string)
 // DispatchCommand opens an interactive harness in dir with one initial
 // prompt operand, exactly as a person would start it. The prompt is a
 // single argument, never shell text, and cannot be read as an option.
+// A Claude session can be given its conversation's UUID up front with
+// --session-id, when ClaudeSessionIDSupported says Claude takes one.
 // The session is not bound to a context: the person ends it.
-func DispatchCommand(adapter, dir, prompt string) (*exec.Cmd, error) {
-	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || prompt == "" || strings.HasPrefix(prompt, "-") {
+func DispatchCommand(adapter, dir, prompt, sessionID string) (*exec.Cmd, error) {
+	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || prompt == "" || strings.HasPrefix(prompt, "-") ||
+		sessionID != "" && (adapter != "claude" || NativeSessionID(sessionID) != sessionID) {
 		return nil, ErrNativeIncompatible
 	}
+	args := []string{prompt}
+	if sessionID != "" {
+		args = []string{"--session-id", sessionID, prompt}
+	}
+	return personCommand(adapter, dir, args)
+}
+
+// ResumeCommand reopens one of the person's own harness conversations, by
+// its exact UUID, interactively in dir: claude --resume <id> or codex
+// resume <id>.
+func ResumeCommand(adapter, dir, sessionID string) (*exec.Cmd, error) {
+	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || sessionID == "" || NativeSessionID(sessionID) != sessionID {
+		return nil, ErrNativeIncompatible
+	}
+	args := []string{"--resume", sessionID}
+	if adapter == "codex" {
+		args = []string{"resume", sessionID}
+	}
+	return personCommand(adapter, dir, args)
+}
+
+// personCommand runs the harness on PATH in dir with the person's
+// environment.
+func personCommand(adapter, dir string, args []string) (*exec.Cmd, error) {
 	path, err := exec.LookPath(adapter)
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrNativeUnavailable
 	}
-	cmd := localCommand(context.Background(), path, []string{prompt}, os.Environ())
+	cmd := localCommand(context.Background(), path, args, os.Environ())
 	cmd.Dir = dir
 	return cmd, nil
+}
+
+// ClaudeSessionIDSupported reports whether the claude on PATH is a
+// compatible Claude Code release whose help offers --session-id.
+func ClaudeSessionIDSupported(ctx context.Context) bool {
+	path, err := exec.LookPath("claude")
+	if err != nil || !filepath.IsAbs(path) {
+		return false
+	}
+	env := nativeCLIEnvironment(os.Environ(), "CLAUDE_CONFIG_DIR")
+	version, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "--version")
+	if _, incompatible := claudeBannerRelease(version); err != nil || incompatible != nil {
+		return false
+	}
+	help, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "--help")
+	_, offered := cliHelpOptions(claudeHelpOption, help)["--session-id"]
+	return err == nil && offered
+}
+
+// NewSessionID is a random version 4 UUID for a new conversation.
+func NewSessionID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 func ValidTerminal(term string) bool {

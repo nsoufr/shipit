@@ -89,7 +89,7 @@ func (m *Model) boardSession(task tracking.TaskID) string {
 
 // sessionTarget is the running sessions of the task a task tab shows.
 func (m *Model) sessionTarget(d *detailState) []sessionhost.Session {
-	if d.task == "" || d.panel > native {
+	if d.task == "" || d.panel > talks {
 		return nil
 	}
 	return m.taskSessions(d.owner, d.task)

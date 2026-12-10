@@ -27,6 +27,25 @@ func TestRegisteredWorktreeFindsTheMainWorktreeFromAnywhere(t *testing.T) {
 	if err != nil || rootErr != nil || tree.Root != root || tree.Identity != identity {
 		t.Fatalf("registered worktree = %+v, %v; want %q", tree, err, root)
 	}
+	// Every listed worktree is offered; a subdirectory or another project
+	// is no worktree of it.
+	listed, err := ListedWorktrees(t.Context(), identity)
+	linkedRoot, _ := filepath.EvalSymlinks(linked)
+	if err != nil || len(listed) != 2 || listed[0] != root || listed[1] != linkedRoot {
+		t.Fatalf("listed %q %v", listed, err)
+	}
+	if err := os.Mkdir(filepath.Join(linked, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyWorktree(t.Context(), identity.ID, filepath.Join(linkedRoot, "sub")); !errors.Is(err, ErrNoWorktree) {
+		t.Fatalf("subdirectory: %v", err)
+	}
+	if _, err := VerifyWorktree(t.Context(), commonDirID("/other"), linkedRoot); !errors.Is(err, ErrNoWorktree) {
+		t.Fatalf("another project: %v", err)
+	}
+	if tree, err := VerifyWorktree(t.Context(), identity.ID, linkedRoot); err != nil || tree.Root != linkedRoot {
+		t.Fatalf("linked worktree %+v %v", tree, err)
+	}
 
 	// A moved repository takes its common directory with it.
 	if err := os.Rename(repo, repo+" moved"); err != nil {

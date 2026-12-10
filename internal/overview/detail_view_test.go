@@ -118,7 +118,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 			t.Fatalf("dispatch panel row %d = %q, want %q", i, rows[1+i], want)
 		}
 	}
-	if rows[6] != " Summary   Comments   Artifacts   Decisions   Monitoring   Native " {
+	if rows[6] != " Summary   Comments   Artifacts   Decisions   Monitoring   Native   Conversations " {
 		t.Fatalf("tabs = %q", rows[6])
 	}
 	if rows[23] != "s run skill  c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back" {

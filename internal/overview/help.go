@@ -49,7 +49,8 @@ var (
 	workflowActions = "Workflow actions: decisions and native sessions"
 	// sessionKeys act on the task's running harness sessions; without one,
 	// r reloads.
-	sessionKeys = []string{"r", "Return to the running session, or reload without one", "x", "End a running session"}
+	sessionKeys = []string{"r", "Return to the running session, or reload without one", "x", "End a running session",
+		"v", "Show the task's harness conversations"}
 )
 
 func (m *Model) helpKeys() (string, []string) {
@@ -67,6 +68,9 @@ func (m *Model) helpKeys() (string, []string) {
 	if c := d.confirmation; c != nil {
 		if !c.chosen {
 			return "Workflow actions", []string{"↑ ↓", "Choose an action", "⏎ Enter", "Review the selected action", "Esc", "Cancel"}
+		}
+		if c.items[c.index].reopen.Conversation.ID != "" {
+			return "Resume", []string{"⏎ / y", "Resume the conversation in a new session", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 		}
 		if c.items[c.index].dispatch.TaskID != "" {
 			return "Launch", []string{"⏎ / y", "Open the harness with this request", "h", "Switch between Claude and Codex",
@@ -98,6 +102,8 @@ func (m *Model) helpKeys() (string, []string) {
 		keys = append(keys, "⏎ Enter", "Preview the selected version", "v", "Browse versions of the selected artifact")
 	case monitoring:
 		keys = append(keys, "e", "Preview the linked QA report")
+	case talks:
+		keys = append(keys, "⏎ / r", "Return to the selected conversation while it runs, else review resuming it")
 	}
 	keys = append(slices.Concat(dispatchKeys, sessionKeys, keys), "a", workflowActions)
 	return detailTabs[d.panel], append(keys, "Esc", "Back")

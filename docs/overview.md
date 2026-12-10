@@ -78,7 +78,7 @@ The board marks a card whose task has running sessions with the newest one's har
 
 A task can have several sessions, each dispatched separately. The overview reads the running sessions from tmux on its 5-second refresh cadence; while no session runs, this starts no process. Sessions are not recorded anywhere in Shipit: tmux is their only record, they change no workflow state, and they start no daemon execution. Ending Shipit leaves them running; reopen the overview to return to them.
 
-Sessions run on a tmux server of Shipit's own, at the socket `tmux.sock` in Shipit's runtime directory (`--runtime-dir` or `SHIPIT_RUNTIME_DIR`). Shipit never connects to your own tmux server or sessions, even when you run it inside tmux. The server reads no configuration file, so keys are tmux's defaults (prefix Ctrl-b) and Shipit sets only the session's status line and an Escape delay of 10 ms. The server exits with its last session. Each session's project, task, harness, skill and directory are tmux user options (`@shipit-project`, `@shipit-task`, `@shipit-harness`, `@shipit-kind`, `@shipit-dir`), and the overview lists only sessions that carry them.
+Sessions run on a tmux server of Shipit's own, at the socket `tmux.sock` in Shipit's runtime directory (`--runtime-dir` or `SHIPIT_RUNTIME_DIR`). Shipit never connects to your own tmux server or sessions, even when you run it inside tmux. The server reads no configuration file, so keys are tmux's defaults (prefix Ctrl-b) and Shipit sets only the session's status line and an Escape delay of 10 ms. The server exits with its last session. Each session's project, task, harness, skill and directory are tmux user options (`@shipit-project`, `@shipit-task`, `@shipit-harness`, `@shipit-kind`, `@shipit-conversation`, `@shipit-dir`), and the overview lists only sessions that carry them.
 
 The harness's arguments, environment and directory never pass through tmux, which limits a command to about 16 KiB and would read option and format syntax in it. Shipit writes them to a private launch file under `sessions/` in the runtime directory, and tmux runs `shipit session-exec` with that file. The launcher removes the file before the harness starts and runs the harness as the pane's foreground process, with the pane's `TERM`, `TMUX` and `TMUX_PANE`.
 
@@ -87,6 +87,37 @@ Without a usable tmux, the panel says `Background sessions need tmux; dispatch r
 ### Session hosts
 
 Background sessions sit behind a small interface, `sessionhost.Host` in `internal/sessionhost`: `Available`, `Start` from a spec of directory, argument vector, environment and labels, `List` of Shipit's sessions, `Attach` until the person detaches or the session ends, and `Kill`. Tmux implements it on the dedicated server; Foreground implements it by running each session in the terminal when attached and listing nothing. The overview sees only the interface. A future Shipit-owned host, such as pseudo-terminals the daemon holds, implements the same five operations, keeps the labels with each session for `List`, and replaces Tmux in `shipit`'s host selection without changes to the overview.
+
+## Conversations
+
+The task's Conversations tab, after Native, lists every Claude and Codex conversation of the task, newest first, whether Shipit dispatched it, resumed it, or you started it yourself; `v` opens it from any other task tab but Artifacts. The Dispatch panel counts them as `[v]  3 conversations · view and resume`.
+
+```
+Conversations in this project's worktrees
+› ● Claude · 12m ago · live
+    “/shipit-shape Shipit task 1a2b… in project …”
+    /home/you/dev/project · 0199a213-81c0-7800-8aa1-bbab2a035a53
+  Codex · 2d ago
+    “Why does Shipit task 1a2b… fail?”
+    /home/you/dev/project-linked · 0199b8f0-…
+Daemon-recorded native runs
+  Native · run 3c4d…
+```
+
+A conversation belongs to the task when its first user message names it with the dispatch marker, `Shipit task <task-id>` (every dispatch prompt starts with it, and a prompt you type can include it), and the harness recorded it in a working directory that Git lists as a worktree of the project's registered repository. Nothing about conversations is recorded in Shipit: the list is derived, on every task load, from the harnesses' own stores, read-only:
+
+- Claude: `projects/<directory slug>/<session-id>.jsonl` beneath `SHIPIT_CLAUDE_CONFIG_DIR`, else `CLAUDE_CONFIG_DIR`, else `~/.claude`. Only the slug directories of the project's worktrees are read.
+- Codex: `sessions/YYYY/MM/DD/rollout-*.jsonl` beneath `SHIPIT_CODEX_HOME`, else `CODEX_HOME`, else `~/.codex`, newest first.
+
+Transcripts are untrusted. Shipit opens only regular files beneath the store root, never through a symlink out of it and never a FIFO or device, at most 1,000 transcripts per harness per load, and only the first 512 KiB of each, stopping at the first user message. A transcript that has not changed since the last load is not read again. The summary is the first line of the first user message without terminal controls or bidirectional formatting, at most 120 characters.
+
+A Claude dispatch names its conversation up front with `--session-id <uuid>` when the `claude` on `PATH` is a compatible Claude Code 2.x release (2.1.337 or later) whose help offers the option; otherwise it starts as before and the conversation is still found in the store. The session carries the UUID as the tmux user option `@shipit-conversation`, and so does a resumed session, so the list marks a conversation that is running as `● … · live`.
+
+- Enter or `r` on a live conversation returns to its session at once.
+- Enter or `r` on any other conversation reviews `Resume Claude conversation`, naming the conversation and its directory; Enter or `y` resumes it in a new background session (foreground without tmux) in the directory it was recorded in: `claude --resume <id>` or `codex resume <id>`. The launch first checks with Git that the directory is still the top level of a worktree of this project and refuses otherwise: `The conversation's directory is no longer a worktree of this project, so Shipit will not resume it there.` Detaching, returning and ending work as for a dispatch. A resume records nothing and starts no daemon execution.
+- The daemon-recorded native runs listed below the conversations keep their verified path: Enter reviews **Open native session** with the same ownership checks as the Native tab, and held ownership offers nothing.
+
+Conversations a dispatch started in Codex are found once Codex has written them; their running session is not marked live, because Codex takes no conversation ID at launch.
 
 A dispatch is an interactive session started for you. Shipit records nothing about it and it changes no task, decision or native session record. It does not enable or start daemon execution. `shipit` can be started from any directory. The panel names the directory, home-abbreviated, as `In ~/dev/project`, and the review says `Opens Claude in ~/dev/project and returns on exit.` The overview checks up front, without recording anything, that the project has a registered repository it can verify and that the harness is on `PATH`. A project without one shows `This project has no registered repository. Run shipit init in its Git worktree.` A registered repository that is gone shows `project's registered repository at ~/dev/project is missing. Restore it there to dispatch.`, and one whose worktrees are all gone or replaced shows `... has no working tree that Git confirms. Restore one to dispatch.` When a check fails, the panel title says unavailable, the reason and what to do lead the panel, `s` and `c` are dimmed and pressing them shows the reason instead of a review; the board row shows the reason in place of `s` and `c`. `h` still switches to the other harness. The harness does not need the skill installed: Shipit carries the bundle. The overview reads, without side effects, whether the harness's personal root holds the intact current bundled version of the phase skill, verified by its receipt and digest as the installer does: `$CLAUDE_CONFIG_DIR/skills` (default `~/.claude/skills`) for Claude and `~/.agents/skills` for Codex. `SHIPIT_CLAUDE_SKILLS_DIR` and `SHIPIT_CODEX_SKILLS_DIR` name the root instead when the skills were installed with an explicit `--claude-skills-dir` or `--codex-skills-dir`. An installed skill shows `Run skill shipit-shape (installed in Claude)` and runs by name. A missing, edited, older or unrecognized skill shows `(sent inline)` with the note `Not installed in Claude, so Shipit sends its full text; run shipit skills sync to install.`, the board row shows `Run shipit-shape (inline)` and the review says the same. Nothing blocks `s`. The panel resolves the directory once per project and again after each dispatch. The launch resolves and verifies it again, refuses a directory other than the reviewed one, re-checks `PATH`, and the overview also reports and stays open when the harness cannot start or exits with a failure.
 

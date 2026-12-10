@@ -126,6 +126,10 @@ type Model struct {
 	sessionNote string
 	live        []sessionhost.Session
 	attach      sessionhost.Session
+	// finder lists a task's harness conversations; reopen is a confirmed
+	// resume of one.
+	finder ConversationFinder
+	reopen Reopen
 }
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {
@@ -218,6 +222,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.acceptDetail(msg)
 	case actionResult:
 		return m, m.acceptAction(msg)
+	case conversationsListed:
+		m.acceptConversations(msg)
 	case sessionsListed:
 		m.acceptSessions(msg)
 	case sessionEnded:

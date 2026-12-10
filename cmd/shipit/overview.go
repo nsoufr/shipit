@@ -8,12 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/conversations"
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/overview"
@@ -68,6 +70,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	model.SetRoles(session.roles)
 	model.SetDispatchCheck(session.dispatchCheck)
 	model.SetSkillInstalled(skillInstalled)
+	model.SetConversations(session.conversationFinder(os.Getenv))
 	host := session.sessionHost(model)
 	for {
 		size, err := foregroundSize(int(os.Stdin.Fd()))
@@ -77,8 +80,8 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(output),
 			tea.WithWindowSize(int(size.Col), int(size.Row)), tea.WithoutSignalHandler())
 		_, err = program.Run()
-		request, dispatch, attach := model.Handoff(), model.Dispatch(), model.Reattach()
-		if err != nil || ctx.Err() != nil || request.RunID == "" && dispatch.TaskID == "" && attach.ID == "" {
+		request, dispatch, attach, reopen := model.Handoff(), model.Dispatch(), model.Reattach(), model.Reopen()
+		if err != nil || ctx.Err() != nil || request.RunID == "" && dispatch.TaskID == "" && attach.ID == "" && reopen.TaskID == "" {
 			return errors.Join(ctx.Err(), err)
 		}
 		ending := sessionhost.Exited
@@ -87,6 +90,8 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 			attach, ending, err = runDispatch(ctx, session.client, host, dispatch)
 			// The next panel resolves the directory again.
 			session.targets.clear()
+		case reopen.TaskID != "":
+			attach, ending, err = runReopen(ctx, host, reopen)
 		case attach.ID != "":
 			ending, err = host.Attach(ctx, attach.ID, terminal)
 			if err != nil {
@@ -238,6 +243,40 @@ func skillInstalled(h overview.Harness, skill string) bool {
 	return skills.PersonalSkillCurrent(skills.Target(h), skill, os.Getenv("SHIPIT_"+strings.ToUpper(string(h))+"_SKILLS_DIR"))
 }
 
+// conversationFinder finds a task's conversations in the Claude and Codex
+// stores, among transcripts recorded in a worktree Git lists for the
+// project's registered repository. SHIPIT_CLAUDE_CONFIG_DIR and
+// SHIPIT_CODEX_HOME name the stores explicitly; otherwise CLAUDE_CONFIG_DIR
+// and CODEX_HOME, else ~/.claude and ~/.codex. The sources keep what each
+// transcript said while it is unchanged.
+func (session overviewSession) conversationFinder(getenv func(string) string) overview.ConversationFinder {
+	sources := []conversations.Source{
+		conversations.NewClaude(conversations.StoreRoot(getenv, "SHIPIT_CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", ".claude")),
+		conversations.NewCodex(conversations.StoreRoot(getenv, "SHIPIT_CODEX_HOME", "CODEX_HOME", ".codex")),
+	}
+	return func(ctx context.Context, owner project.ID, task tracking.TaskID) ([]conversations.Conversation, error) {
+		repository, err := session.client.GetProjectRepository(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		listed, err := project.ListedWorktrees(ctx, project.Identity{ID: owner, CommonDir: repository.CommonDir})
+		if err != nil {
+			return nil, err
+		}
+		// Harnesses record the physical directory; Git lists the path
+		// the worktree was added at.
+		dirs := listed
+		for _, dir := range listed {
+			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+				dirs = append(dirs, resolved)
+			}
+		}
+		slices.Sort(dirs)
+		dirs = slices.Compact(dirs)
+		return conversations.Find(ctx, sources, conversations.Query{Task: string(task), Dirs: dirs})
+	}
+}
+
 // runDispatch starts a fresh interactive harness session in a worktree of
 // the task's project, as if the person had started it there, and shows it
 // in this terminal until the person detaches from it or it exits. It
@@ -252,7 +291,13 @@ func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Hos
 	if homeDir(root) != request.Dir {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
 	}
-	cmd, err := harness.DispatchCommand(string(request.Harness), root, request.Prompt)
+	// A Claude that takes --session-id starts the conversation under an ID
+	// Shipit chose, so the running session maps to its transcript.
+	conversation := ""
+	if request.Harness == overview.Claude && harness.ClaudeSessionIDSupported(ctx) {
+		conversation = harness.NewSessionID()
+	}
+	cmd, err := harness.DispatchCommand(string(request.Harness), root, request.Prompt, conversation)
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}
@@ -260,10 +305,37 @@ func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Hos
 	if kind == "" {
 		kind = "custom"
 	}
-	task := string(request.TaskID)
-	started, err := host.Start(ctx, sessionhost.Spec{Dir: root, Argv: cmd.Args, Env: cmd.Env,
-		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: task, Harness: string(request.Harness), Kind: kind},
-		Title:  "task " + task[:min(8, len(task))] + " · " + name})
+	return startSession(ctx, host, name, sessionhost.Spec{Dir: root, Argv: cmd.Args, Env: cmd.Env,
+		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: string(request.TaskID), Harness: string(request.Harness), Kind: kind,
+			Conversation: conversation}})
+}
+
+// runReopen resumes one of a task's harness conversations in a new
+// session in its directory, once Git confirms that the directory is still
+// a worktree of the task's project. It records nothing and starts no
+// daemon execution.
+func runReopen(ctx context.Context, host sessionhost.Host, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
+	c := request.Conversation
+	name := overview.Harness(c.Harness).Name()
+	if _, err := project.VerifyWorktree(ctx, request.ProjectID, c.Dir); err != nil {
+		return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_worktree",
+			"The conversation's directory is no longer a worktree of this project, so Shipit will not resume it there.", 4}
+	}
+	cmd, err := harness.ResumeCommand(c.Harness, c.Dir, c.ID)
+	if err != nil {
+		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
+	}
+	return startSession(ctx, host, name, sessionhost.Spec{Dir: c.Dir, Argv: cmd.Args, Env: cmd.Env,
+		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: string(request.TaskID), Harness: c.Harness, Kind: "resume",
+			Conversation: c.ID}})
+}
+
+// startSession starts a harness session and shows it in this terminal
+// until the person detaches from it or it exits.
+func startSession(ctx context.Context, host sessionhost.Host, name string, spec sessionhost.Spec) (sessionhost.Session, sessionhost.Ending, error) {
+	task := spec.Labels.Task
+	spec.Title = "task " + task[:min(8, len(task))] + " · " + name
+	started, err := host.Start(ctx, spec)
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_start", "Shipit could not start a session for " + name + ". Check tmux and try again.", 1}
 	}
