@@ -16,17 +16,42 @@ import (
 func blockClaude(t *testing.T, m *Model, reason string) *[]Harness {
 	t.Helper()
 	var asked []Harness
-	m.SetDispatchCheck(func(id project.ID, h Harness) string {
+	m.SetDispatchCheck(func(id project.ID, h Harness) (string, string) {
 		if id != owner {
 			t.Fatalf("dispatch checked for %s", id)
 		}
 		asked = append(asked, h)
 		if h == Claude {
-			return reason
+			return "", reason
 		}
-		return ""
+		return "", ""
 	})
 	return &asked
+}
+
+// The panel and the review name the directory the harness starts in.
+func TestDispatchPanelAndReviewNameTheDirectory(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.value.Phase = tracking.PhaseBacklog
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	m.SetDispatchCheck(func(project.ID, Harness) (string, string) { return "~/dev/fixture\x1b[31m", "" })
+	rows := detailScreen(m)
+	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
+	equal(t, rows[2], "│ In ~/dev/fixture [31m"+strings.Repeat(" ", 42)+"│")
+	equal(t, rows[3], "│ [s]  Run skill  shipit-investigate"+strings.Repeat(" ", 29)+"│")
+	contains(t, m.View().Content, paint("In ~/dev/fixture [31m", sgrFaint))
+	assertOnlyStyles(t, m.View().Content)
+	key(m, 's', 0)
+	contains(t, visible(m), "Opens Claude in ~/dev/fixture [31m and returns on exit.")
+	key(m, tea.KeyEnter, 0)
+	// The request keeps the directory as checked; only the display is sanitized.
+	if got := m.Dispatch(); got.Dir != "~/dev/fixture\x1b[31m" || got.Skill != "shipit-investigate" {
+		t.Fatalf("dispatch = %+v", got)
+	}
+	// Without a known directory the review says it opens here.
+	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	key(m, 's', 0)
+	contains(t, visible(m), "Opens Claude here and returns on exit.")
 }
 
 // The dispatch panel is the featured block of the task details: pinned
@@ -87,11 +112,12 @@ func TestDispatchPanelFitsNarrowAndShortTerminals(t *testing.T) {
 		}
 	}
 	// The reason wraps inside the frame and a long title is cut to it.
-	blockClaude(t, m, "Start shipit from this project's Git worktree to dispatch.")
+	blockClaude(t, m, "This project has no registered repository. Run shipit init in its Git worktree.")
 	rows = detailScreen(m)
 	equal(t, rows[1], "╭─ Dispatch → Claude · unavailable ────╮")
-	equal(t, rows[2], "│ Start shipit from this project's Git │")
-	equal(t, rows[3], "│ worktree to dispatch.                │")
+	equal(t, rows[2], "│ This project has no registered       │")
+	equal(t, rows[3], "│ repository. Run shipit init in its   │")
+	equal(t, rows[4], "│ Git worktree.                        │")
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 32, Height: 24})
 	rows = detailScreen(m)
 	equal(t, rows[1], "╭─ Dispatch → Claude · unava… ─╮")
@@ -153,16 +179,16 @@ func TestUnavailableDispatchDisablesSkillAndPrompt(t *testing.T) {
 
 	// The board row says why instead of listing keys that would not work.
 	m = dispatchBoard(t, f, 1, nil)
-	blockClaude(t, m, "Start shipit from this project's Git worktree to dispatch.")
+	blockClaude(t, m, "No registered repository. Run shipit init.")
 	styled, plain := screen(t, m)
-	equal(t, plain[22], "▌Dispatch → Claude   ✕ Start shipit from this project's Git worktree to dispatch.   [h] Switch to Codex")
-	contains(t, styled[22], paint("✕ Start shipit from this project's Git worktree to dispatch.", sgrYellow))
+	equal(t, plain[22], "▌Dispatch → Claude   ✕ No registered repository. Run shipit init.   [h] Switch to Codex")
+	contains(t, styled[22], paint("✕ No registered repository. Run shipit init.", sgrYellow))
 	// A board key opens the task and explains rather than reviewing.
 	apply(m, key(m, 'c', 0))
 	if m.detail().confirmation != nil {
 		t.Fatal("a blocked board dispatch opened a review")
 	}
-	contains(t, visible(m), "Start shipit from this project's Git worktree to dispatch.")
+	contains(t, visible(m), "No registered repository. Run shipit init.")
 	if m.Dispatch().TaskID != "" || len(f.writes) != 0 {
 		t.Fatal("a blocked dispatch launched or recorded")
 	}
@@ -257,7 +283,7 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 	apply(m, m.Init()().(tea.BatchMsg)[0])
 
 	// A blocked terminal reports only its reason; the skill line is faint.
-	blockClaude(t, m, "Start shipit from this project's Git worktree to dispatch.")
+	blockClaude(t, m, "This project has no registered repository. Run shipit init in its Git worktree.")
 	key(m, 'h', 0)
 	panel := strings.Join(detailScreen(m)[:8], "\n")
 	if !strings.Contains(panel, "unavailable") || strings.Contains(panel, "Not installed") {

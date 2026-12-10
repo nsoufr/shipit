@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/overview"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/skills"
@@ -42,18 +43,23 @@ func dispatchPath(t *testing.T, f cliFixture, name string, scripts map[string]st
 
 func TestOverviewDispatchCLISmoke(t *testing.T) {
 	f := newCLIFixture(t)
-	repo, _ := prepareOnboardingRepo(t, f)
+	repo, linked := prepareOnboardingRepo(t, f)
 	owner, err := project.Discover(t.Context(), repo)
 	sessionOK(t, err)
 	root, err := filepath.EvalSymlinks(repo)
 	sessionOK(t, err)
-	sessionOK(t, os.MkdirAll(f.config, 0700))
-	sessionOK(t, os.WriteFile(filepath.Join(f.config, "config.json"),
-		[]byte(`{"version":1,"roles":{"investigate":{"harness":"codex"},"qa":{"harness":"claude-code"}}}`), 0600))
+	linkedRoot, err := filepath.EvalSymlinks(linked)
+	sessionOK(t, err)
 	stop := f.startDaemon(t, "daemon")
 	defer stop(syscall.SIGTERM)
 	scope := []string{"--project-id", string(owner.ID)}
-	successJSON[tracking.Project](t, f, append([]string{"project", "create", "--name", "Dispatch Fixture"}, scope...)...)
+	// shipit init registers the project and its repository.
+	onboard := f.command(t, append([]string{"init", "--no-service", "--name", "Dispatch Fixture",
+		"--global-role", "investigate=codex", "--global-role", "qa=claude-code"}, prepareOnboardingSkills(t, f)...)...)
+	onboard.Dir = repo
+	if got := runCommand(t, onboard); got.code != 0 {
+		t.Fatalf("onboarding: %#v", got)
+	}
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
 	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
 	// Installed skills run by name.
@@ -90,7 +96,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	expect(" launch ")
 	send("h")
 	// The renderer redraws only the changed cells of "Codex" to "Claude".
-	expect("laude here in the project worktree")
+	expect("laude in ")
 	send("\r")
 	expect("FIXTURE HARNESS claude on a terminal")
 	send("fail\r")
@@ -153,19 +159,60 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("q")
 	wait(0)
 
-	// Outside the project's worktree there is nowhere to run it, and the
-	// overview says so up front.
+	// Started in a linked worktree of the project, it runs there.
+	cmd = f.command(t)
+	cmd.Dir = linked
+	cmd.Env = append(cmd.Env, "PATH="+bin)
+	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect("Broken login")
+	send("\r")
+	expect("In " + linkedRoot)
+	send("s")
+	expect("Opens Codex in ")
+	send("\r")
+	expect("FIXTURE HARNESS codex on a terminal")
+	send("done\r")
+	expect("Codex session ended")
+	if dir, _ := launched("codex"); dir != linkedRoot {
+		t.Fatalf("codex launched in %q, want the linked worktree", dir)
+	}
+	send("q")
+	wait(0)
+
+	// Started anywhere else, it runs in the registered repository.
 	cmd = f.command(t)
 	cmd.Env = append(cmd.Env, "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect("Dispatch Fixture")
 	send("\r")
-	expect("✕ Start shipit from this project's Git worktree to dispatch.")
+	expect("Broken login")
+	send("\r")
+	expect("In " + root)
 	send("s")
-	expect("Dispatch → Codex · unavailable")
-	expect("Start shipit from this project's Git")
+	expect("Opens Codex in ")
+	send("\r")
+	expect("FIXTURE HARNESS codex on a terminal")
+	send("done\r")
+	expect("Codex session ended")
+	if dir, _ := launched("codex"); dir != root {
+		t.Fatalf("codex launched in %q, want the registered worktree", dir)
+	}
 	send("q")
 	wait(0)
+
+	// A registered repository that is gone blocks dispatch with the reason.
+	sessionOK(t, os.Rename(repo, repo+"-moved"))
+	cmd = f.command(t)
+	cmd.Env = append(cmd.Env, "PATH="+bin)
+	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect("Dispatch Fixture")
+	send("\r")
+	expect("✕ onboard-source's registered repository at " + root)
+	send("s")
+	expect("Dispatch → Codex · unavailable")
+	send("q")
+	wait(0)
+	sessionOK(t, os.Rename(repo+"-moved", repo))
 
 	after := successJSON[tracking.Task](t, f, append([]string{"task", "get", "--task-id", string(task.ID)}, scope...)...)
 	if !reflect.DeepEqual(task, after) {
@@ -177,22 +224,118 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	}
 }
 
-// The launch re-checks what the overview checked up front: a harness that
-// left PATH since, or a request for another project, never starts.
-func TestRunDispatchRechecksWorktreeAndPath(t *testing.T) {
+// A dispatch starts in the worktree of the task's project that shipit was
+// started in, else in the repository registered for the project, wherever
+// shipit was started.
+func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	f := newCLIFixture(t)
-	repo, _ := prepareOnboardingRepo(t, f)
+	repo, linked := prepareOnboardingRepo(t, f)
 	owner, err := project.Discover(t.Context(), repo)
 	sessionOK(t, err)
-	t.Chdir(repo)
+	root, err := filepath.EvalSymlinks(repo)
+	sessionOK(t, err)
+	linkedRoot, err := filepath.EvalSymlinks(linked)
+	sessionOK(t, err)
+	// Another project's bare repository has only a linked worktree, and a
+	// third project was created without a repository.
+	bare, tree, unboundRepo := filepath.Join(f.root, "other.git"), filepath.Join(f.root, "other-tree"), filepath.Join(f.root, "unbound")
+	gitFixture(t, f.root, "clone", "-q", "--bare", repo, bare)
+	gitFixture(t, bare, "worktree", "add", "--detach", "-q", tree)
+	gitFixture(t, f.root, "init", "-q", unboundRepo)
+	other, err := project.Discover(t.Context(), tree)
+	sessionOK(t, err)
+	treeRoot, err := filepath.EvalSymlinks(tree)
+	sessionOK(t, err)
+	unbound, err := project.Discover(t.Context(), unboundRepo)
+	sessionOK(t, err)
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
+	skillArgs := prepareOnboardingSkills(t, f)
+	for _, dir := range []string{repo, tree} {
+		cmd := f.command(t, append([]string{"init", "--no-service"}, skillArgs...)...)
+		cmd.Dir = dir
+		if got := runCommand(t, cmd); got.code != 0 {
+			t.Fatalf("onboarding %s: %#v", dir, got)
+		}
+	}
+	successJSON[tracking.Project](t, f, "project", "create", "--project-id", string(unbound.ID), "--name", "Unbound")
+	client := daemon.Client{RuntimeDir: f.run}
+	resolve := func(cwd string, id project.ID) (string, string) {
+		t.Helper()
+		t.Chdir(cwd)
+		return dispatchWorktree(t.Context(), client, id)
+	}
+	for _, tc := range []struct {
+		name, cwd    string
+		owner        project.ID
+		root, reason string
+	}{
+		{"main worktree", repo, owner.ID, root, ""},
+		{"linked worktree", linked, owner.ID, linkedRoot, ""},
+		{"unrelated directory", f.root, owner.ID, root, ""},
+		{"another project's worktree", tree, owner.ID, root, ""},
+		{"bare repository", f.root, other.ID, treeRoot, ""},
+		{"no registered repository", repo, unbound.ID, "", "This project has no registered repository. Run shipit init in its Git worktree."},
+	} {
+		if dir, reason := resolve(tc.cwd, tc.owner); dir != tc.root || reason != tc.reason {
+			t.Errorf("%s: %q %q, want %q %q", tc.name, dir, reason, tc.root, tc.reason)
+		}
+	}
+	// A listed worktree that is gone is not used.
+	sessionOK(t, os.RemoveAll(tree))
+	common, err := filepath.EvalSymlinks(bare)
+	sessionOK(t, err)
+	want := "other.git's registered repository at " + homeDir(common) + " has no working tree that Git confirms. Restore one to dispatch."
+	if dir, reason := resolve(f.root, other.ID); dir != "" || reason != want {
+		t.Errorf("removed worktree: %q %q", dir, reason)
+	}
+	if _, reason := dispatchWorktree(t.Context(), daemon.Client{RuntimeDir: filepath.Join(f.root, "no-daemon")}, owner.ID); reason !=
+		"Shipit could not read this project's registered repository. Check that the daemon is running." {
+		t.Errorf("without a daemon: %q", reason)
+	}
+
+	// The panel's check names the directory and caches it until the next
+	// dispatch; the launch always resolves again.
+	t.Setenv("PATH", dispatchPath(t, f, "claude-bin", map[string]string{"claude": dispatchHarness}))
+	session := overviewSession{client: client, targets: &dispatchTargets{}}
+	if dir, reason := session.dispatchCheck(owner.ID, overview.Claude); dir != homeDir(root) || reason != "" {
+		t.Fatalf("check: %q %q", dir, reason)
+	}
 	t.Setenv("PATH", dispatchPath(t, f, "git-only-bin", nil))
-	request := overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "/shipit-investigate brief"}
+	if dir, reason := session.dispatchCheck(owner.ID, overview.Codex); dir != homeDir(root) ||
+		reason != "Codex is not on PATH. Install it or add it to PATH, or press h to switch." {
+		t.Fatalf("check without Codex: %q %q", dir, reason)
+	}
+	request := overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "/shipit-investigate brief", Dir: homeDir(root)}
 	var known problem
-	if err := runDispatch(t.Context(), request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
+	if err := runDispatch(t.Context(), client, request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
 		t.Fatalf("missing harness: %v", err)
 	}
-	request.ProjectID = project.ID(strings.Repeat("f", 64))
-	if err := runDispatch(t.Context(), request); !errors.As(err, &known) || known.Code != "dispatch_worktree" {
-		t.Fatalf("another project: %v", err)
+	request.Dir = homeDir(linkedRoot)
+	if err := runDispatch(t.Context(), client, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
+		known.Message != "The project's directory changed since the review. Review the dispatch again." {
+		t.Fatalf("changed directory: %v", err)
+	}
+	sessionOK(t, os.Rename(repo, repo+"-moved"))
+	missing := "onboard-source's registered repository at " + homeDir(root) + " is missing. Restore it there to dispatch."
+	if dir, reason := session.dispatchCheck(owner.ID, overview.Claude); dir != homeDir(root) || reason == missing {
+		t.Fatalf("the panel check was not cached: %q %q", dir, reason)
+	}
+	request.Dir = homeDir(root)
+	if err := runDispatch(t.Context(), client, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
+		t.Fatalf("launch after the repository moved: %v", err)
+	}
+	session.targets.clear()
+	if dir, reason := session.dispatchCheck(owner.ID, overview.Claude); dir != "" || reason != missing {
+		t.Fatalf("check after the repository moved: %q %q", dir, reason)
+	}
+	sessionOK(t, os.Rename(repo+"-moved", repo))
+
+	home, _ := os.UserHomeDir()
+	if got := homeDir(home + "/dev/kurumin"); got != "~/dev/kurumin" {
+		t.Errorf("home path shown as %q", got)
+	}
+	if got := homeDir(home + "-other/dev"); got != home+"-other/dev" {
+		t.Errorf("sibling of home shown as %q", got)
 	}
 }

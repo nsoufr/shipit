@@ -88,7 +88,10 @@ within the current user manager. See [systemd](docs/systemd.md) and
 
 ## Daily use
 
-Run these commands in the registered worktree.
+Run the task and inbox commands in the registered worktree. The overview
+(`shipit` alone) runs from any directory: outside a registered worktree it
+opens the project picker, and its dispatch starts harnesses in the project's
+registered repository.
 
 ```sh
 shipit task create --title "Fix search pagination" --original-report "Page 2 omits results"

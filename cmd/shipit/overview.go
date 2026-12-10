@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +33,7 @@ type overviewSession struct {
 	watchCurrent bool
 	client       daemon.Client
 	settings     config.Config
+	targets      *dispatchTargets
 }
 
 // overviewCommand opens the overview for bare shipit. Its scope is automatic:
@@ -52,7 +54,8 @@ func overviewCommand(ctx context.Context, opts globalOptions) (any, error) {
 	// Without a registered worktree the overview opens the project picker. A
 	// canceled context ends the session as soon as it starts.
 	owner, _ := trackingOptions{}.project(resolveCtx)
-	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings}, nil
+	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings,
+		targets: &dispatchTargets{}}, nil
 }
 
 func (session overviewSession) run(ctx context.Context, stdout io.Writer) error {
@@ -79,7 +82,9 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 			return errors.Join(ctx.Err(), err)
 		}
 		if dispatch.TaskID != "" {
-			err = runDispatch(ctx, dispatch)
+			err = runDispatch(ctx, session.client, dispatch)
+			// The next panel resolves the directory again.
+			session.targets.clear()
 		} else {
 			review := tracking.NativeOpenReview{TaskRevision: request.Revision, LastAttempt: request.Last}
 			_, err = runNativeTerminal(ctx, session.client, request.ProjectID, request.TaskID, request.RunID, &review)
@@ -106,18 +111,90 @@ func (session overviewSession) roles(owner project.ID) map[string]overview.Harne
 	return roles
 }
 
-// dispatchCheck tells the overview up front, without side effects, why this
-// terminal cannot open the harness for a project's tasks: it was started
-// outside that project's Git worktree, or the harness is not on PATH.
-// runDispatch re-checks both before it launches.
-func (session overviewSession) dispatchCheck(owner project.ID, h overview.Harness) string {
-	if owner != session.owner {
-		return "Start shipit from this project's Git worktree to dispatch."
+// dispatchCheck tells the overview up front, without side effects, where
+// the harness for a project's tasks would start and why it cannot: the
+// project has no registered repository that Shipit can verify, or the
+// harness is not on PATH. runDispatch re-checks both before it launches.
+func (session overviewSession) dispatchCheck(owner project.ID, h overview.Harness) (string, string) {
+	root, reason := session.targets.get(owner, func() (string, string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return dispatchWorktree(ctx, session.client, owner)
+	})
+	if reason != "" {
+		return "", reason
 	}
 	if path, err := exec.LookPath(string(h)); err != nil || !filepath.IsAbs(path) {
-		return h.Name() + " is not on PATH. Install it or add it to PATH, or press h to switch."
+		return homeDir(root), h.Name() + " is not on PATH. Install it or add it to PATH, or press h to switch."
 	}
-	return ""
+	return homeDir(root), ""
+}
+
+// dispatchTargets remembers where each project's dispatches start for the
+// panel, so it does not ask the daemon and Git on every redraw.
+type dispatchTargets struct {
+	mu      sync.Mutex
+	targets map[project.ID][2]string
+}
+
+func (c *dispatchTargets) get(owner project.ID, resolve func() (string, string)) (string, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	target, ok := c.targets[owner]
+	if !ok {
+		target[0], target[1] = resolve()
+		if c.targets == nil {
+			c.targets = make(map[project.ID][2]string)
+		}
+		c.targets[owner] = target
+	}
+	return target[0], target[1]
+}
+
+func (c *dispatchTargets) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.targets = nil
+}
+
+// dispatchWorktree is the directory a dispatch for owner starts in, or why
+// there is none. The Git worktree shipit was started in wins when it belongs
+// to the project, since the person is working there. Otherwise it is the
+// project's registered repository, read from the daemon, at its main
+// worktree once Git confirms that it still belongs to that repository.
+func dispatchWorktree(ctx context.Context, client daemon.Client, owner project.ID) (string, string) {
+	if tree, err := project.DiscoverWorktree(ctx, ""); err == nil && tree.ID == owner {
+		return tree.Root, ""
+	}
+	repository, err := client.GetProjectRepository(ctx, owner)
+	if errors.Is(err, tracking.ErrNotFound) {
+		return "", "This project has no registered repository. Run shipit init in its Git worktree."
+	}
+	if err != nil {
+		return "", "Shipit could not read this project's registered repository. Check that the daemon is running."
+	}
+	tree, err := project.RegisteredWorktree(ctx, project.Identity{ID: owner, CommonDir: repository.CommonDir})
+	if err == nil {
+		return tree.Root, ""
+	}
+	location := repository.CommonDir
+	if filepath.Base(location) == ".git" {
+		location = filepath.Dir(location)
+	}
+	name := filepath.Base(location) + "'s registered repository at " + homeDir(location)
+	if errors.Is(err, project.ErrPath) {
+		return "", name + " is missing. Restore it there to dispatch."
+	}
+	return "", name + " has no working tree that Git confirms. Restore one to dispatch."
+}
+
+// homeDir abbreviates a path in the home directory for display.
+func homeDir(path string) string {
+	home, _ := os.UserHomeDir()
+	if rest, ok := strings.CutPrefix(path, home+"/"); ok && home != "" && home != "/" {
+		return "~/" + rest
+	}
+	return path
 }
 
 // skillInstalled reads, without side effects, whether the harness's
@@ -131,16 +208,20 @@ func skillInstalled(h overview.Harness, skill string) bool {
 }
 
 // runDispatch hands this terminal to a fresh interactive harness session in
-// the current worktree of the task's project, as if the person had started
-// it there, and takes the terminal back when it exits. It records nothing
-// and starts no daemon execution.
-func runDispatch(ctx context.Context, request overview.Dispatch) error {
+// a worktree of the task's project, as if the person had started it there,
+// and takes the terminal back when it exits. It resolves the directory
+// again and refuses one that is no longer the reviewed directory. It records
+// nothing and starts no daemon execution.
+func runDispatch(ctx context.Context, client daemon.Client, request overview.Dispatch) error {
 	name := request.Harness.Name()
-	tree, err := project.DiscoverWorktree(ctx, "")
-	if err != nil || tree.ID != request.ProjectID {
-		return problem{"dispatch_worktree", "Open shipit from this project's Git worktree to run a harness for its tasks.", 4}
+	root, reason := dispatchWorktree(ctx, client, request.ProjectID)
+	if reason != "" {
+		return problem{"dispatch_worktree", reason, 4}
 	}
-	cmd, err := harness.DispatchCommand(string(request.Harness), tree.Root, request.Prompt)
+	if homeDir(root) != request.Dir {
+		return problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
+	}
+	cmd, err := harness.DispatchCommand(string(request.Harness), root, request.Prompt)
 	if err != nil {
 		return problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}

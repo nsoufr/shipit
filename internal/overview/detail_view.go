@@ -653,7 +653,11 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		if item.dispatch.Inline {
 			plain(inlineNote(item.dispatch.Harness), words, sgrFaint)
 		}
-		plain("Opens "+item.dispatch.Harness.Name()+" here in the project worktree and returns on exit.", words, sgrFaint)
+		where := " here"
+		if item.dispatch.Dir != "" {
+			where = " in " + safe(item.dispatch.Dir)
+		}
+		plain("Opens "+item.dispatch.Harness.Name()+where+" and returns on exit.", words, sgrFaint)
 		plain("Shipit records nothing and starts no background run.", words, sgrFaint)
 	} else {
 		labelled("Check", "the daemon re-checks this subject before it applies")

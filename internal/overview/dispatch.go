@@ -52,6 +52,9 @@ type Dispatch struct {
 	// Inline sends the bundled skill's full text because the harness does
 	// not have its current version installed.
 	Inline bool
+	// Dir is the working directory shown in review. The launch resolves it
+	// again and refuses when it changed.
+	Dir    string
 	Prompt string
 }
 
@@ -96,17 +99,20 @@ func (m *Model) toggleHarness(owner project.ID, phase tracking.Phase) {
 	m.harnesses[phase] = next
 }
 
-// SetDispatchCheck supplies a side-effect-free check of whether this
-// terminal can open a harness for a project's tasks. It returns why not and
-// what to do, or nothing. Without it every dispatch is offered. The launch
-// re-checks either way.
-func (m *Model) SetDispatchCheck(check func(project.ID, Harness) string) { m.check = check }
+// SetDispatchCheck supplies a side-effect-free check of where a harness for
+// a project's tasks would run and whether it can: the directory, if known,
+// and why not and what to do, or nothing. Without it every dispatch is
+// offered with no directory shown. The launch re-checks either way.
+func (m *Model) SetDispatchCheck(check func(project.ID, Harness) (dir, blocked string)) {
+	m.check = check
+}
 
-func (m *Model) dispatchBlocked(owner project.ID, h Harness) string {
+func (m *Model) dispatchTarget(owner project.ID, h Harness) (dir, blocked string) {
 	if m.check == nil {
-		return ""
+		return "", ""
 	}
-	return safe(m.check(owner, h))
+	dir, blocked = m.check(owner, h)
+	return dir, safe(blocked)
 }
 
 // SetSkillInstalled supplies a side-effect-free check of whether a harness
@@ -122,7 +128,8 @@ func (m *Model) inlineSkill(h Harness, skill string) bool {
 
 // offerFor is the dispatch of a phase skill, or of none, in harness h.
 func (m *Model) offerFor(owner project.ID, h Harness, skill string) offer {
-	return offer{harness: h, skill: skill, blocked: m.dispatchBlocked(owner, h),
+	dir, blocked := m.dispatchTarget(owner, h)
+	return offer{harness: h, skill: skill, dir: dir, blocked: blocked,
 		checked: m.installed != nil, inline: m.inlineSkill(h, skill)}
 }
 
@@ -135,10 +142,12 @@ func (h Harness) other() Harness {
 
 // offer is what the dispatch panel and the board's action row present: the
 // harness, the phase skill or why there is none, whether the skill is
-// installed or sent inline, and why this terminal cannot dispatch at all.
+// installed or sent inline, where it runs, and why this terminal cannot
+// dispatch at all.
 type offer struct {
 	harness Harness
 	skill   string
+	dir     string
 	note    string
 	blocked string
 	checked bool
@@ -225,6 +234,8 @@ func (o offer) panel(width int) []string {
 	}
 	if !enabled {
 		prose(o.blocked, sgrYellow)
+	} else if o.dir != "" {
+		prose("In "+safe(o.dir), sgrFaint)
 	}
 	if o.skill != "" {
 		add(dispatchMark("s", enabled) + "  " + label("Run skill  ", enabled) + paint(o.skill, sgrBold) + label(o.mode(), enabled))
@@ -339,7 +350,8 @@ func (m *Model) dispatchKey(d *detailState, key string) {
 func (m *Model) dispatchReview(d *detailState, skill string) *confirmation {
 	t := d.data.task
 	h := m.harnessFor(d.owner, dispatchPhase(t.Phase))
-	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Inline: m.inlineSkill(h, skill)}
+	dir, _ := m.dispatchTarget(d.owner, h)
+	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Inline: m.inlineSkill(h, skill), Dir: dir}
 	c := &confirmation{chosen: true, items: []intent{dispatchIntent(t, request)}}
 	if skill == "" {
 		c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + request.Harness.Name() + " (Ctrl-J adds a line)"}}, promptLimit

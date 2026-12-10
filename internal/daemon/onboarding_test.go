@@ -228,6 +228,14 @@ func TestOnboardingConfigIdentityFollowsDirectoryTraversal(t *testing.T) {
 	if err != nil || got.Failure != "" || got.ConfigStatus != "published" || got.Registration != "created" {
 		t.Fatalf("equivalent path with symlink and parent segment: %+v %v", got, err)
 	}
+	// Any caller can read the registered repository back from the daemon.
+	if repository, err := client.GetProjectRepository(t.Context(), worktree.ID); err != nil ||
+		repository != (tracking.ProjectRepository{ProjectID: worktree.ID, CommonDir: worktree.CommonDir}) {
+		t.Fatalf("registered repository: %+v %v", repository, err)
+	}
+	if _, err := client.GetProjectRepository(t.Context(), project.ID(strings.Repeat("c", 64))); !errors.Is(err, tracking.ErrNotFound) {
+		t.Fatalf("unregistered project repository: %v", err)
+	}
 	if _, err := os.Lstat(cfg.ConfigFile); err != nil {
 		t.Fatalf("effective configuration was not published: %v", err)
 	}

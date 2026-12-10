@@ -45,6 +45,14 @@ func (c Client) ListProjects(ctx context.Context, page tracking.PageRequest) (tr
 	return callTracking(ctx, c, projectList, page, valid, false)
 }
 
+// GetProjectRepository reads the Git common directory registered for a
+// project. It may no longer exist: callers verify it before use.
+func (c Client) GetProjectRepository(ctx context.Context, id project.ID) (tracking.ProjectRepository, error) {
+	return callTracking(ctx, c, projectRepositoryGet, projectScope{id}, func(r tracking.ProjectRepository) bool {
+		return r.ProjectID == id && r.Valid()
+	}, false)
+}
+
 // CreateTask records the original report and initial description.
 func (c Client) CreateTask(ctx context.Context, owner project.ID, draft tracking.NewTask) (tracking.Task, error) {
 	return callTracking(ctx, c, taskCreate, newTaskDraft{projectScope{owner}, draft}, func(t tracking.Task) bool {

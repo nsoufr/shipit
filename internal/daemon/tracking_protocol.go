@@ -29,6 +29,9 @@ const (
 	taskList      = "task.list"
 )
 
+// projectRepositoryGet reads the Git common directory registered for a project.
+const projectRepositoryGet = "project.repository.get"
+
 var (
 	// ErrUncertainWrite means a mutation may have committed without a usable reply.
 	ErrUncertainWrite   = errors.New("daemon write outcome uncertain")
@@ -167,7 +170,7 @@ func trackingPrefix(prefix []byte) bool {
 				return false
 			}
 			switch method.String() {
-			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, taskCreate, taskGet, taskUpdate, taskList, taskSplit,
+			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, projectRepositoryGet, taskCreate, taskGet, taskUpdate, taskList, taskSplit,
 				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
 				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
 				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
@@ -295,6 +298,10 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		})
 	case projectList:
 		return track(ctx, req.Params, local.ListProjects)
+	case projectRepositoryGet:
+		return track(ctx, req.Params, func(p projectScope) (tracking.ProjectRepository, error) {
+			return local.GetProjectRepository(p.ProjectID)
+		})
 	case taskCreate:
 		return track(ctx, req.Params, func(p newTaskDraft) (tracking.Task, error) {
 			return local.CreateTask(p.ProjectID, p.NewTask)
