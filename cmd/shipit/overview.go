@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -61,6 +62,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	defer cancel()
 	model := overview.New(ctx, session.client, session.owner, session.watchCurrent)
 	model.SetRoles(session.roles)
+	model.SetDispatchCheck(session.dispatchCheck)
 	for {
 		size, err := foregroundSize(int(os.Stdin.Fd()))
 		if err != nil {
@@ -99,6 +101,20 @@ func (session overviewSession) roles(owner project.ID) map[string]overview.Harne
 		}
 	}
 	return roles
+}
+
+// dispatchCheck tells the overview up front, without side effects, why this
+// terminal cannot open the harness for a project's tasks: it was started
+// outside that project's Git worktree, or the harness is not on PATH.
+// runDispatch re-checks both before it launches.
+func (session overviewSession) dispatchCheck(owner project.ID, h overview.Harness) string {
+	if owner != session.owner {
+		return "Start shipit from this project's Git worktree to dispatch."
+	}
+	if path, err := exec.LookPath(string(h)); err != nil || !filepath.IsAbs(path) {
+		return h.Name() + " is not on PATH. Install it or add it to PATH, or press h to switch."
+	}
+	return ""
 }
 
 // runDispatch hands this terminal to a fresh interactive harness session in

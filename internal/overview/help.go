@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -41,6 +42,11 @@ var (
 	quitKeys    = []string{"?", "Show or hide keys", "q / Ctrl-C", "Quit"}
 	detailPages = []string{"← →", "Scroll a line", "PgUp / PgDn", "Previous or next page of records, or scroll a page"}
 	scrollKeys  = []string{"← →", "Scroll a line", "PgUp / PgDn", "Scroll a page"}
+	// dispatchKeys lead the board and task keys; workflow actions under a
+	// are decisions and native sessions, not dispatch.
+	dispatchKeys = []string{"s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
+		"h", "Switch between Claude and Codex"}
+	workflowActions = "Workflow actions: decisions and native sessions"
 )
 
 func (m *Model) helpKeys() (string, []string) {
@@ -49,17 +55,15 @@ func (m *Model) helpKeys() (string, []string) {
 			return "Projects", []string{"↑ ↓", "Choose a project", "⏎ Enter", "Open the selected project",
 				"PgUp / PgDn", "Previous or next page", "r", "Refresh now"}
 		}
-		return "Board", []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card",
-			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task",
-			"s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
-			"h", "Switch between Claude and Codex", "Ctrl-F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
+		return "Board", slices.Concat(dispatchKeys, []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card",
+			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task", "Ctrl-F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
 			"m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
-			"Esc", "Clear the search, or choose another project", "p", "Choose another project", "r", "Refresh now"}
+			"Esc", "Clear the search, or choose another project", "p", "Choose another project", "r", "Refresh now"})
 	}
 	d := m.detail()
 	if c := d.confirmation; c != nil {
 		if !c.chosen {
-			return "Actions", []string{"↑ ↓", "Choose an action", "⏎ Enter", "Review the selected action", "Esc", "Cancel"}
+			return "Workflow actions", []string{"↑ ↓", "Choose an action", "⏎ Enter", "Review the selected action", "Esc", "Cancel"}
 		}
 		if c.items[c.index].dispatch.TaskID != "" {
 			return "Launch", []string{"⏎ / y", "Open the harness with this request", "h", "Switch between Claude and Codex",
@@ -74,13 +78,13 @@ func (m *Model) helpKeys() (string, []string) {
 		return "Inbox", append(keys, "r", "Reload", "Esc", "Back to the board")
 	case inboxEntry:
 		keys := append([]string{"↑ ↓", "Select evidence, or scroll without evidence"}, scrollKeys...)
-		keys = append(keys, "⏎ Enter", "Preview the selected evidence", "t", "Open the entry's task", "a", "Choose an action")
+		keys = append(keys, "⏎ Enter", "Preview the selected evidence", "t", "Open the entry's task", "a", workflowActions)
 		return "Inbox entry", append(keys, back...)
 	case versions:
 		keys := append([]string{"↑ ↓", "Select a version", "⏎ Enter", "Preview the selected version"}, detailPages...)
 		return "Artifact versions", append(keys, back...)
 	case preview:
-		return "Artifact preview", append([]string{"↑ ↓ ← →", "Scroll a line", "PgUp / PgDn", "Scroll a page", "a", "Choose an action"}, back...)
+		return "Artifact preview", append([]string{"↑ ↓ ← →", "Scroll a line", "PgUp / PgDn", "Scroll a page", "a", workflowActions}, back...)
 	}
 	keys := append([]string{"Tab / Shift-Tab", "Next or previous section", "↑ ↓", "Select a record, or scroll without records"}, detailPages...)
 	switch d.panel {
@@ -92,8 +96,7 @@ func (m *Model) helpKeys() (string, []string) {
 	case monitoring:
 		keys = append(keys, "e", "Preview the linked QA report")
 	}
-	keys = append(keys, "s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
-		"h", "Switch between Claude and Codex", "a", "Choose an action")
+	keys = append(slices.Concat(dispatchKeys, keys), "a", workflowActions)
 	return detailTabs[d.panel], append(keys, back...)
 }
 

@@ -330,7 +330,10 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	f.value.ExternalReview = true
 	apply(m, m.openDetail(at))
 	contains(t, visible(m), "External PR review")
+	// The delivery section is below the pinned dispatch panel's fold.
+	key(m, tea.KeyPgDown, 0)
 	contains(t, visible(m), "exact production")
+	key(m, tea.KeyPgUp, 0)
 	key(m, 'a', 0)
 	if got := m.detail().confirmation.items; len(got) != 1 || got[0].decision.Action != tracking.Stop {
 		t.Fatalf("an external review offered implementation: %+v", got)

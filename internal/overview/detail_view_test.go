@@ -106,10 +106,22 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	if rows[0] != "Shipit / Fixture project / Original task" {
 		t.Fatalf("breadcrumb = %q", rows[0])
 	}
-	if rows[1] != " Summary   Comments   Artifacts   Decisions   Monitoring   Native " {
-		t.Fatalf("tabs = %q", rows[1])
+	// The dispatch panel is pinned between the breadcrumb and the tabs.
+	for i, want := range []string{
+		"╭─ Dispatch → Claude " + strings.Repeat("─", 44) + "╮",
+		"│ [s]  Run skill  shipit-shape" + strings.Repeat(" ", 35) + "│",
+		"│ [c]  Send a custom prompt" + strings.Repeat(" ", 38) + "│",
+		"│ [h]  Switch to Codex" + strings.Repeat(" ", 43) + "│",
+		"╰" + strings.Repeat("─", 64) + "╯",
+	} {
+		if rows[1+i] != want {
+			t.Fatalf("dispatch panel row %d = %q, want %q", i, rows[1+i], want)
+		}
 	}
-	if rows[23] != "? keys  tab view  ↑↓ section  space fold  a actions  esc back" {
+	if rows[6] != " Summary   Comments   Artifacts   Decisions   Monitoring   Native " {
+		t.Fatalf("tabs = %q", rows[6])
+	}
+	if rows[23] != "s run skill  c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back" {
 		t.Fatalf("pinned hints = %q", rows[23])
 	}
 	view := m.View().Content
@@ -117,10 +129,14 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	if raw[0] != paint("Shipit / Fixture project / Original task", sgrBold) {
 		t.Fatalf("breadcrumb is not bold: %q", raw[0])
 	}
-	if !strings.HasPrefix(raw[1], paint(" Summary ", sgrReverse, sgrBold)+" "+paint(" Comments ", sgrFaint)) {
-		t.Fatalf("active tab is not reverse bold or others are not faint: %q", raw[1])
+	if !strings.HasPrefix(raw[1], paint("╭─ ", sgrCyan)+paint("Dispatch → Claude", sgrBold, sgrCyan)) ||
+		!strings.HasPrefix(raw[2], paint("│", sgrCyan)+" "+paint("[s]", sgrBold, sgrCyan)+"  Run skill  "+paint("shipit-shape", sgrBold)) {
+		t.Fatalf("dispatch panel is not cyan with bold cyan keys: %q", raw[1:3])
 	}
-	if !strings.HasPrefix(raw[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint)+"  "+paint("tab", sgrBold)) {
+	if !strings.HasPrefix(raw[6], paint(" Summary ", sgrReverse, sgrBold)+" "+paint(" Comments ", sgrFaint)) {
+		t.Fatalf("active tab is not reverse bold or others are not faint: %q", raw[6])
+	}
+	if !strings.HasPrefix(raw[23], paint("s", sgrBold)+" "+paint("run skill", sgrFaint)+"  "+paint("c", sgrBold)) {
 		t.Fatalf("hint keys are not bold with faint labels: %q", raw[23])
 	}
 	text := visible(m)
@@ -134,12 +150,19 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 		"Depends on  dep-1",
 		"Dependents  none",
 		"Deployment  prod-7 · revision rev · attempt a1",
+	} {
+		contains(t, text, want)
+	}
+	// The rest of the delivery is a page down, below the pinned panel.
+	key(m, tea.KeyPgDown, 0)
+	for _, want := range []string{
 		"Actual      2026-12-09 08:26:00Z (34m ago)",
 		"Observed    2026-12-09 08:59:15Z (45s ago)",
 		"Time source probe",
 	} {
-		contains(t, text, want)
+		contains(t, visible(m), want)
 	}
+	key(m, tea.KeyPgUp, 0)
 	for _, want := range []string{
 		paint("Task        ", sgrFaint) + "task-1",
 		paint("Relationships", sgrBold),
@@ -155,8 +178,9 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	contains(t, m.View().Content, paint("Original report", sgrBold))
 	contains(t, m.View().Content, paint("Current description", sgrBold))
 	contains(t, visible(m), "Changed scope")
-	if rows := detailScreen(m); rows[23] != "? keys  tab view  ↑↓ section  space fold  a actions  esc back" {
-		t.Fatalf("hints are not pinned while scrolled: %q", rows[23])
+	if rows := detailScreen(m); rows[23] != "s run skill  c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back" ||
+		rows[1] != "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮" {
+		t.Fatalf("panel or hints are not pinned while scrolled: %q / %q", rows[1], rows[23])
 	}
 }
 
@@ -170,13 +194,13 @@ func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 	apply(m, key(m, tea.KeyEnter, 0))
 	fixedClock(m)
 	rows = detailScreen(m)
-	if rows[0] != "Shipit / Inbox / findings" || !strings.HasPrefix(rows[23], "? keys  ⏎ preview  t task  a actions  esc back") {
+	if rows[0] != "Shipit / Inbox / findings" || !strings.HasPrefix(rows[23], "? keys  ⏎ preview  t task  a workflow actions  esc back") {
 		t.Fatalf("entry frame = %q / %q", rows[0], rows[23])
 	}
 	apply(m, key(m, tea.KeyEnter, 0))
 	fixedClock(m)
 	rows = detailScreen(m)
-	if rows[0] != "Shipit / Fixture project / Original task / QA evidence  ]" || rows[23] != "? keys  ↑↓ scroll  a actions  esc back" {
+	if rows[0] != "Shipit / Fixture project / Original task / QA evidence  ]" || rows[23] != "s run skill  c prompt  ? keys  ↑↓ scroll  a workflow actions  esc back" {
 		t.Fatalf("preview frame = %q / %q", rows[0], rows[23])
 	}
 	// Previews keep the exact recorded provenance timestamp.
@@ -193,16 +217,16 @@ func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 	}
 
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: artifacts})
-	if rows := detailScreen(m); rows[23] != "? keys  tab view  ⏎ preview  v versions  a actions  esc back" {
+	if rows := detailScreen(m); rows[23] != "s run skill  c prompt  ? keys  tab view  ⏎ preview  v versions  a workflow actions  esc back" {
 		t.Fatalf("artifact hints = %q", rows[23])
 	}
 	apply(m, key(m, 'v', 0))
 	if rows := detailScreen(m); rows[0] != "Shipit / Fixture project / Original task / Artifact versions" ||
-		rows[23] != "? keys  ↑↓ select  ⏎ preview  esc back" || rows[1] != "" {
+		rows[23] != "s run skill  c prompt  ? keys  ↑↓ select  ⏎ preview  esc back" || rows[6] != "" {
 		t.Fatalf("versions frame = %q", rows)
 	}
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring})
-	if rows := detailScreen(m); rows[23] != "? keys  tab view  e report  a actions  esc back" {
+	if rows := detailScreen(m); rows[23] != "? keys  tab view  e report  a workflow actions  esc back" {
 		t.Fatalf("monitoring hints = %q", rows[23])
 	}
 	// Without a matching board snapshot the project segment is omitted.
@@ -388,7 +412,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	key(m, 'a', 0)
 	rows := detailScreen(m)
-	contains(t, visible(m), "More actions")
+	contains(t, visible(m), "Workflow actions")
 	contains(t, visible(m), "› Request repair")
 	contains(t, visible(m), "  Return to shaping")
 	contains(t, m.View().Content, paint("›", sgrBold, sgrCyan)+" Request repair")
@@ -669,13 +693,13 @@ func TestSelectionMoveAfterManualScrollShowsTheSelection(t *testing.T) {
 	}
 	key(m, tea.KeyDown, 0)
 	rows := detailScreen(m)
-	// Below the breadcrumb, tabs and action row.
-	if !strings.HasPrefix(rows[3], "› Window 2 · skipped") {
+	// Below the breadcrumb, the five-row dispatch panel and the tabs.
+	if !strings.HasPrefix(rows[7], "› Window 2 · skipped") {
 		t.Fatalf("selection is not the first visible row: %q", rows)
 	}
 	// Moving within the visible range does not scroll.
 	key(m, tea.KeyDown, 0)
-	if rows := detailScreen(m); !strings.HasPrefix(rows[3], "  Window 2 · skipped") {
+	if rows := detailScreen(m); !strings.HasPrefix(rows[7], "  Window 2 · skipped") {
 		t.Fatalf("view scrolled while the selection stayed visible: %q", rows)
 	}
 }

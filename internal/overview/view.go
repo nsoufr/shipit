@@ -200,8 +200,17 @@ func (m *Model) selectedStrip() []string {
 			line += "  " + summary
 		}
 	}
-	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line, m.boardActions(),
-		hints("?", "keys", "⏎", "details", "^F", "search", "i", "inbox", "q", "quit")}
+	keys := []string{"?", "keys", "⏎", "details", "^F", "search", "i", "inbox", "q", "quit"}
+	// The dispatch keys lead while the selected card offers them.
+	actions := m.boardActions()
+	if actions != "" {
+		lead := []string{"c", "prompt"}
+		if phaseSkills[dispatchPhase(m.cardPhase)].skill != "" {
+			lead = []string{"s", "run skill", "c", "prompt"}
+		}
+		keys = append(lead, keys...)
+	}
+	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line, actions, hints(keys...)}
 }
 
 // tabs labels the Overview and every phase with its whole-project count

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/contribyard/shipit/internal/overview"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -67,7 +69,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	cmd.Env = append(cmd.Env, "PATH="+bin)
 	expect, send, _, wait := runOverviewTTY(t, cmd)
 	// The configured investigate role makes Codex the Backlog default.
-	expect("Run shipit-investigate → Codex")
+	expect(" Run shipit-investigate   ")
 	send("s")
 	expect("Run shipit-investigate in Codex")
 	send("\r")
@@ -78,7 +80,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 		t.Fatalf("codex launched in %q with %q", dir, args)
 	}
 	// A custom prompt, switched to Claude in review, fails with status 3.
-	expect("More actions")
+	expect("Send a custom prompt")
 	send("c")
 	expect("Prompt for Codex")
 	send("Why does it fail?\r")
@@ -94,7 +96,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 		t.Fatalf("claude launched in %q with %q", dir, args)
 	}
 	// Ctrl-C reaches the harness, not the overview.
-	expect("More actions")
+	expect("Run skill  ")
 	send("s")
 	expect("Run shipit-investigate in Claude")
 	send("\r")
@@ -104,21 +106,20 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("q")
 	wait(0)
 
-	// Without the harness on PATH, or with one that cannot start, the
-	// overview reports it and stays open.
+	// Without the harness on PATH the overview says so before any review;
+	// one that is on PATH but cannot start is reported after the launch.
 	broken := dispatchPath(t, f, "broken-bin", map[string]string{"claude": "#!/nonexistent/interpreter\n"})
 	cmd = f.command(t)
 	cmd.Dir = repo
 	cmd.Env = append(cmd.Env, "PATH="+broken)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
-	expect("Run shipit-investigate → Codex")
+	expect("✕ Codex is not on PATH. Install it or add it to PATH, or press h to switch.")
 	send("s")
-	expect("Run shipit-investigate in Codex")
-	send("\r")
+	expect("Dispatch → Codex · unavailable")
 	expect("Codex is not on PATH.")
-	expect("More actions")
 	send("h")
-	expect("Harness: Claude")
+	// The renderer redraws only the changed cells of the panel.
+	expect("Send a custom prompt")
 	send("s")
 	expect("Run shipit-investigate in Claude")
 	send("\r")
@@ -126,17 +127,17 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("q")
 	wait(0)
 
-	// Outside the project's worktree there is nowhere to run it.
+	// Outside the project's worktree there is nowhere to run it, and the
+	// overview says so up front.
 	cmd = f.command(t)
 	cmd.Env = append(cmd.Env, "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect("Dispatch Fixture")
 	send("\r")
-	expect("Run shipit-investigate → Codex")
+	expect("✕ Start shipit from this project's Git worktree to dispatch.")
 	send("s")
-	expect("Run shipit-investigate in Codex")
-	send("\r")
-	expect("Open shipit from this project's Git worktree")
+	expect("Dispatch → Codex · unavailable")
+	expect("Start shipit from this project's Git")
 	send("q")
 	wait(0)
 
@@ -147,5 +148,25 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(owner.ID), string(task.ID))
 	if status.Last != nil || len(status.Candidates) != 0 {
 		t.Fatalf("dispatch recorded a native session: %+v", status)
+	}
+}
+
+// The launch re-checks what the overview checked up front: a harness that
+// left PATH since, or a request for another project, never starts.
+func TestRunDispatchRechecksWorktreeAndPath(t *testing.T) {
+	f := newCLIFixture(t)
+	repo, _ := prepareOnboardingRepo(t, f)
+	owner, err := project.Discover(t.Context(), repo)
+	sessionOK(t, err)
+	t.Chdir(repo)
+	t.Setenv("PATH", dispatchPath(t, f, "git-only-bin", nil))
+	request := overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "/shipit-investigate brief"}
+	var known problem
+	if err := runDispatch(t.Context(), request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
+		t.Fatalf("missing harness: %v", err)
+	}
+	request.ProjectID = project.ID(strings.Repeat("f", 64))
+	if err := runDispatch(t.Context(), request); !errors.As(err, &known) || known.Code != "dispatch_worktree" {
+		t.Fatalf("another project: %v", err)
 	}
 }

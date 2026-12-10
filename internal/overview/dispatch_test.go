@@ -33,42 +33,48 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := dispatchBoard(t, f, 1, map[string]Harness{"investigate": Codex, "build": Claude})
 	styled, plain := screen(t, m)
-	// The action row sits in the strip, above the key hints, and names the
-	// phase skill, the custom prompt and the harness both will open.
-	equal(t, plain[22], "s Run shipit-investigate → Codex   c Custom prompt → Codex   h Harness: Codex")
-	contains(t, styled[22], paint("s", sgrBold, sgrCyan)+" Run shipit-investigate → Codex")
-	equal(t, plain[23], "? keys  ⏎ details  ^F search  i inbox  q quit")
+	// The dispatch row sits in the strip, above the key hints: a cyan bar
+	// and title naming the harness, then the phase skill, the custom prompt
+	// and the other harness, each behind a bracketed bold cyan key. The
+	// hints lead with the dispatch keys.
+	equal(t, plain[22], "▌Dispatch → Codex   [s] Run shipit-investigate   [c] Custom prompt   [h] Switch to Claude")
+	equal(t, styled[22], paint("▌", sgrCyan)+paint("Dispatch → Codex", sgrBold, sgrCyan)+"   "+
+		paint("[s]", sgrBold, sgrCyan)+" Run shipit-investigate   "+paint("[c]", sgrBold, sgrCyan)+" Custom prompt   "+
+		paint("[h]", sgrBold, sgrCyan)+" Switch to Claude")
+	equal(t, plain[23], "s run skill  c prompt  ? keys  ⏎ details  ^F search  i inbox  q quit")
 	equal(t, plain[21], "task-1 · rev 4 · Waiting for user")
 
 	// h switches the harness of this phase only; the configured role stays
 	// the default of every other phase.
 	key(m, 'h', 0)
 	_, plain = screen(t, m)
-	equal(t, plain[22], "s Run shipit-investigate → Claude   c Custom prompt → Claude   h Harness: Claude")
+	equal(t, plain[22], "▌Dispatch → Claude   [s] Run shipit-investigate   [c] Custom prompt   [h] Switch to Codex")
 	key(m, 'h', 0)
 	_, plain = screen(t, m)
-	contains(t, plain[22], "h Harness: Codex")
+	contains(t, plain[22], "Dispatch → Codex")
 
 	// Shaping has no configured role and defaults to Claude.
 	m = dispatchBoard(t, f, 2, nil)
 	_, plain = screen(t, m)
-	equal(t, plain[22], "s Run shipit-shape → Claude   c Custom prompt → Claude   h Harness: Claude")
-	for tab, skill := range map[int]string{3: "shipit-delegate → Claude", 4: "shipit-qa → Claude"} {
+	equal(t, plain[22], "▌Dispatch → Claude   [s] Run shipit-shape   [c] Custom prompt   [h] Switch to Codex")
+	for tab, skill := range map[int]string{3: "shipit-delegate", 4: "shipit-qa"} {
 		m = dispatchBoard(t, f, tab, map[string]Harness{"build": Claude})
 		_, plain = screen(t, m)
-		contains(t, plain[22], "s Run "+skill)
+		contains(t, plain[22], "[s] Run "+skill)
 	}
 	// Ship and TAD have no phase skill; the custom prompt stays available.
 	for _, tab := range []int{5, 6} {
 		m = dispatchBoard(t, f, tab, nil)
 		_, plain = screen(t, m)
-		equal(t, plain[22], "c Custom prompt → Claude   h Harness: Claude")
+		equal(t, plain[22], "▌Dispatch → Claude   [c] Custom prompt   [h] Switch to Codex")
+		equal(t, plain[23], "c prompt  ? keys  ⏎ details  ^F search  i inbox  q quit")
 	}
-	// Without a selected card there is no action row.
+	// Without a selected card there is no dispatch row and no dispatch hint.
 	m = dispatchBoard(t, f, 1, nil)
 	m.choose(boardCard{})
 	_, plain = screen(t, m)
 	equal(t, plain[22], "")
+	equal(t, plain[23], "? keys  ⏎ details  ^F search  i inbox  q quit")
 	key(m, 'h', 0)
 	if cmd := key(m, 's', 0); cmd != nil || len(m.harnesses) != 0 || len(m.details) != 0 {
 		t.Fatal("a dispatch key acted without a selected card")
@@ -131,8 +137,14 @@ func TestPhaseSkillNeedsAnEligibleCanonicalTask(t *testing.T) {
 	f.value.Phase = tracking.PhaseShip
 	m := New(t.Context(), f, owner, false)
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
-	// The detail view leads with the same action row.
-	contains(t, visible(m), "c Custom prompt → Claude   h Harness: Claude   a More actions")
+	// The dispatch panel offers only c and h, with a short note.
+	rows := detailScreen(m)
+	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
+	equal(t, rows[2], "│ [c]  Send a custom prompt"+strings.Repeat(" ", 38)+"│")
+	equal(t, rows[3], "│ [h]  Switch to Codex"+strings.Repeat(" ", 43)+"│")
+	equal(t, rows[4], "│ Ship has no phase skill."+strings.Repeat(" ", 39)+"│")
+	contains(t, m.View().Content, paint("Ship has no phase skill.", sgrFaint))
+	equal(t, rows[23], "c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back")
 	key(m, 's', 0)
 	if m.detail().confirmation != nil {
 		t.Fatal("a Ship task offered a phase skill")
@@ -140,7 +152,8 @@ func TestPhaseSkillNeedsAnEligibleCanonicalTask(t *testing.T) {
 	contains(t, visible(m), "Ship has no phase skill. Press c for a custom prompt.")
 	// h in details switches the harness of the canonical phase.
 	key(m, 'h', 0)
-	contains(t, visible(m), "c Custom prompt → Codex   h Harness: Codex   a More actions")
+	contains(t, visible(m), "╭─ Dispatch → Codex ")
+	contains(t, visible(m), "│ [h]  Switch to Claude ")
 	if m.harnesses[tracking.PhaseShip] != Codex {
 		t.Fatalf("h chose %+v", m.harnesses)
 	}
@@ -152,7 +165,7 @@ func TestPhaseSkillNeedsAnEligibleCanonicalTask(t *testing.T) {
 
 	f.value.Phase, f.value.ExternalReview = tracking.PhaseQA, true
 	apply(m, key(m, 'r', 0))
-	if strings.Contains(visible(m), "s Run") {
+	if strings.Contains(visible(m), "[s]") || strings.Contains(visible(m), "s run skill") {
 		t.Fatal("an external review offered a phase skill")
 	}
 	key(m, 's', 0)

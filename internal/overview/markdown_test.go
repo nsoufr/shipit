@@ -252,7 +252,7 @@ func TestMarkdownNeverEmitsInjectedEscapes(t *testing.T) {
 }
 
 // A tall rendered description scrolls to its last line and back, with the
-// action row pinned above it.
+// dispatch panel pinned above it.
 func TestTallMarkdownDescriptionScrolls(t *testing.T) {
 	f := newInteractionFixture(t)
 	var b strings.Builder
@@ -261,15 +261,15 @@ func TestTallMarkdownDescriptionScrolls(t *testing.T) {
 	}
 	f.value.Description = b.String()
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
-	bar := detailScreen(m)[2]
-	if !strings.Contains(bar, "Custom prompt") && !strings.Contains(bar, "More actions") {
-		t.Fatalf("action row missing: %q", detailScreen(m))
+	panel := strings.Join(detailScreen(m)[1:6], "\n")
+	if !strings.Contains(panel, "Dispatch → Claude") || !strings.Contains(panel, "[c]  Send a custom prompt") {
+		t.Fatalf("dispatch panel missing: %q", detailScreen(m))
 	}
 	for range 100 {
 		key(m, tea.KeyPgDown, 0)
 	}
 	contains(t, visible(m), "• item 80")
-	equal(t, detailScreen(m)[2], bar)
+	equal(t, strings.Join(detailScreen(m)[1:6], "\n"), panel)
 	for range 100 {
 		key(m, tea.KeyPgUp, 0)
 	}

@@ -96,8 +96,11 @@ type Model struct {
 	dispatch      Dispatch
 	// roles reads the configured role harnesses; harnesses holds the
 	// phase harnesses chosen with h in this session.
-	roles       func(project.ID) map[string]Harness
-	harnesses   map[tracking.Phase]Harness
+	roles     func(project.ID) map[string]Harness
+	harnesses map[tracking.Phase]Harness
+	// check explains why this terminal cannot dispatch to a harness for a
+	// project, or returns nothing. The launch re-checks either way.
+	check       func(project.ID, Harness) string
 	resume      tea.Cmd
 	help        bool
 	metricsOpen bool

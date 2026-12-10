@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -91,30 +92,119 @@ func (m *Model) toggleHarness(owner project.ID, phase tracking.Phase) {
 	m.harnesses[phase] = next
 }
 
-// actionRow features the dispatch keys: the phase skill when the phase has
-// one, a custom prompt and the harness both open.
-func actionRow(skill string, h Harness, more bool) string {
-	var parts []string
-	add := func(key, label string) { parts = append(parts, paint(key, sgrBold, sgrCyan)+" "+label) }
-	if skill != "" {
-		add("s", "Run "+skill+" → "+h.Name())
+// SetDispatchCheck supplies a side-effect-free check of whether this
+// terminal can open a harness for a project's tasks. It returns why not and
+// what to do, or nothing. Without it every dispatch is offered. The launch
+// re-checks either way.
+func (m *Model) SetDispatchCheck(check func(project.ID, Harness) string) { m.check = check }
+
+func (m *Model) dispatchBlocked(owner project.ID, h Harness) string {
+	if m.check == nil {
+		return ""
 	}
-	add("c", "Custom prompt → "+h.Name())
-	add("h", "Harness: "+h.Name())
-	if more {
-		add("a", "More actions")
+	return safe(m.check(owner, h))
+}
+
+func (h Harness) other() Harness {
+	if h == Codex {
+		return Claude
 	}
+	return Codex
+}
+
+// offer is what the dispatch panel and the board's action row present: the
+// harness, the phase skill or why there is none, and why this terminal
+// cannot dispatch at all.
+type offer struct {
+	harness Harness
+	skill   string
+	note    string
+	blocked string
+}
+
+// The dispatch panel is framed up to panelWidth cells; narrower or shorter
+// terminals get the one-line row.
+const (
+	panelWidth     = 66
+	panelMinWidth  = 32
+	panelMinHeight = 18
+)
+
+func dispatchMark(key string, enabled bool) string {
+	if !enabled {
+		return paint("["+key+"]", sgrFaint)
+	}
+	return paint("["+key+"]", sgrBold, sgrCyan)
+}
+
+func (o offer) title() string { return "Dispatch → " + o.harness.Name() }
+
+// row is the one-line form: a cyan bar and title, then each key.
+func (o offer) row() string {
+	parts := []string{paint("▌", sgrCyan) + paint(o.title(), sgrBold, sgrCyan)}
+	if o.blocked != "" {
+		parts = append(parts, paint("✕ "+o.blocked, sgrYellow))
+	} else {
+		if o.skill != "" {
+			parts = append(parts, dispatchMark("s", true)+" Run "+o.skill)
+		}
+		parts = append(parts, dispatchMark("c", true)+" Custom prompt")
+	}
+	parts = append(parts, dispatchMark("h", true)+" Switch to "+o.harness.other().Name())
 	return strings.Join(parts, "   ")
 }
 
-// boardActions previews the selected card's actions by its displayed
+// panel frames each dispatch key on its own line. When this terminal cannot
+// dispatch, the reason leads and s and c are faint.
+func (o offer) panel(width int) []string {
+	outer := min(panelWidth, width)
+	inner := outer - 4
+	enabled := o.blocked == ""
+	title := o.title()
+	if !enabled {
+		title += " · unavailable"
+	}
+	title = ansi.Truncate(title, outer-6, "…")
+	border := func(s string) string { return paint(s, sgrCyan) }
+	lines := []string{border("╭─ ") + paint(title, sgrBold, sgrCyan) + border(" "+strings.Repeat("─", outer-5-ansi.StringWidth(title))+"╮")}
+	add := func(content string) {
+		content = ansi.Truncate(content, inner, "…")
+		lines = append(lines, border("│")+" "+content+strings.Repeat(" ", inner-ansi.StringWidth(content))+" "+border("│"))
+	}
+	prose := func(text string, style sgr) {
+		for _, part := range balance(strings.Split(ansi.Wrap(paint(text, style), inner, ""), "\n")) {
+			add(part)
+		}
+	}
+	label := func(s string) string {
+		if !enabled {
+			return paint(s, sgrFaint)
+		}
+		return s
+	}
+	if !enabled {
+		prose(o.blocked, sgrYellow)
+	}
+	if o.skill != "" {
+		add(dispatchMark("s", enabled) + "  " + label("Run skill  ") + paint(o.skill, sgrBold))
+	}
+	add(dispatchMark("c", enabled) + "  " + label("Send a custom prompt"))
+	add(dispatchMark("h", true) + "  Switch to " + o.harness.other().Name())
+	if o.note != "" {
+		prose(o.note, sgrFaint)
+	}
+	return append(lines, border("╰"+strings.Repeat("─", outer-2)+"╯"))
+}
+
+// boardActions previews the selected card's dispatch by its displayed
 // phase. The review that follows uses the canonical task.
 func (m *Model) boardActions() string {
 	if !m.hasData || m.card == "" {
 		return ""
 	}
 	phase := dispatchPhase(m.cardPhase)
-	return actionRow(phaseSkills[phase].skill, m.harnessFor(m.selection.owner, phase), false)
+	h := m.harnessFor(m.selection.owner, phase)
+	return offer{harness: h, skill: phaseSkills[phase].skill, blocked: m.dispatchBlocked(m.selection.owner, h)}.row()
 }
 
 // boardDispatch opens the selected task and, once its canonical record
@@ -139,17 +229,24 @@ func (d *detailState) taskLoaded() bool {
 	return d.task != "" && !d.loading && !d.busy && d.data.err == nil
 }
 
-func (m *Model) detailActions(d *detailState) string {
+// detailActions is the dispatch panel pinned above the details tabs while a
+// canonical task is loaded and no review is open: framed when the terminal
+// has room, else one row.
+func (m *Model) detailActions(d *detailState) []string {
 	if !d.taskLoaded() || d.confirmation != nil {
-		return ""
+		return nil
 	}
 	t := d.data.task
 	phase := dispatchPhase(t.Phase)
-	skill := ""
-	if skillGap(t) == "" {
-		skill = phaseSkills[phase].skill
+	h := m.harnessFor(d.owner, phase)
+	o := offer{harness: h, note: skillGap(t), blocked: m.dispatchBlocked(d.owner, h)}
+	if o.note == "" {
+		o.skill = phaseSkills[phase].skill
 	}
-	return actionRow(skill, m.harnessFor(d.owner, phase), true)
+	if m.width < panelMinWidth || m.height < panelMinHeight {
+		return []string{o.row()}
+	}
+	return o.panel(m.width)
 }
 
 // skillGap explains why the canonical task has no phase skill to run.
@@ -157,34 +254,41 @@ func skillGap(t tracking.Task) string {
 	phase := dispatchPhase(t.Phase)
 	switch {
 	case t.Stopped:
-		return "Stopped tasks have no phase skill. Press c for a custom prompt."
+		return "Stopped tasks have no phase skill."
 	case t.ExternalReview:
-		return "External reviews have no phase skill. Press c for a custom prompt."
+		return "External reviews have no phase skill."
 	case phaseSkills[phase].skill == "":
 		name := safe(string(phase))
 		if i := slices.Index(phases, phase); i >= 0 {
 			name = phaseNames[i]
 		}
-		return name + " has no phase skill. Press c for a custom prompt."
+		return name + " has no phase skill."
 	}
 	return ""
 }
 
-// dispatchKey handles s, c and h on a loaded task.
+// dispatchKey handles s, c and h on a loaded task. s and c explain at once,
+// without a review, when there is no skill or this terminal cannot dispatch.
 func (m *Model) dispatchKey(d *detailState, key string) {
 	t := d.data.task
-	switch key {
-	case "h":
-		m.toggleHarness(d.owner, dispatchPhase(t.Phase))
-	case "s":
+	phase := dispatchPhase(t.Phase)
+	if key == "h" {
+		m.toggleHarness(d.owner, phase)
+		return
+	}
+	skill := ""
+	if key == "s" {
 		if gap := skillGap(t); gap != "" {
-			d.output = gap
+			d.output = gap + " Press c for a custom prompt."
 			return
 		}
-		d.confirmation = m.dispatchReview(d, phaseSkills[dispatchPhase(t.Phase)].skill)
-	default:
-		d.confirmation = m.dispatchReview(d, "")
+		skill = phaseSkills[phase].skill
 	}
+	if blocked := m.dispatchBlocked(d.owner, m.harnessFor(d.owner, phase)); blocked != "" {
+		d.output = blocked
+		return
+	}
+	d.confirmation = m.dispatchReview(d, skill)
 }
 
 func (m *Model) dispatchReview(d *detailState, skill string) *confirmation {

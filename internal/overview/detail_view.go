@@ -182,33 +182,40 @@ func (d *detailState) hints() string {
 			return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
 		}
 	}
+	// The dispatch keys lead while the dispatch panel is shown.
+	var lead []keyHint
+	if d.taskLoaded() {
+		if skillGap(d.data.task) == "" {
+			lead = append(lead, keyHint{"s", "run skill"})
+		}
+		lead = append(lead, keyHint{"c", "prompt"})
+	}
+	workflow := keyHint{"a", "workflow actions"}
+	var rest []keyHint
 	switch d.panel {
 	case inbox:
-		return detailHints(keyHint{"?", "keys"}, keyHint{"⏎", "read"}, keyHint{"esc", "board"}, keyHint{"q", "quit"})
+		rest = []keyHint{{"?", "keys"}, {"⏎", "read"}, {"esc", "board"}, {"q", "quit"}}
 	case inboxEntry:
-		return detailHints(keyHint{"?", "keys"}, keyHint{"⏎", "preview"}, keyHint{"t", "task"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+		rest = []keyHint{{"?", "keys"}, {"⏎", "preview"}, {"t", "task"}, workflow, {"esc", "back"}}
 	case versions:
-		return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "select"}, keyHint{"⏎", "preview"}, keyHint{"esc", "back"})
+		rest = []keyHint{{"?", "keys"}, {"↑↓", "select"}, {"⏎", "preview"}, {"esc", "back"}}
 	case preview:
-		return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "scroll"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+		rest = []keyHint{{"?", "keys"}, {"↑↓", "scroll"}, workflow, {"esc", "back"}}
 	case artifacts:
-		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"⏎", "preview"}, keyHint{"v", "versions"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"⏎", "preview"}, {"v", "versions"}, workflow, {"esc", "back"}}
 	case monitoring:
-		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"e", "report"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"e", "report"}, workflow, {"esc", "back"}}
 	case summary:
-		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"↑↓", "section"}, keyHint{"space", "fold"},
-			keyHint{"a", "actions"}, keyHint{"esc", "back"})
+		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"↑↓", "section"}, {"space", "fold"}, workflow, {"esc", "back"}}
 	default:
-		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, workflow, {"esc", "back"}}
 	}
+	return detailHints(append(lead, rest...)...)
 }
 
 func (m *Model) detailView() []string {
 	d := m.detail()
-	lines := []string{m.breadcrumb(d), d.tabs()}
-	if bar := m.detailActions(d); bar != "" {
-		lines = append(lines, bar)
-	}
+	lines := append(append([]string{m.breadcrumb(d)}, m.detailActions(d)...), d.tabs())
 	if d.output != "" {
 		lines = append(lines, d.output)
 	}
@@ -231,11 +238,8 @@ func (m *Model) detailView() []string {
 // only as far as needed to show the selected record; its first line wins
 // when the record is taller than the space.
 func (m *Model) detailFrame(d *detailState) (body []string, start, space int) {
-	header := 2
+	header := 2 + len(m.detailActions(d))
 	if d.output != "" {
-		header++
-	}
-	if m.detailActions(d) != "" {
 		header++
 	}
 	space = max(1, m.height-header-1)
@@ -591,7 +595,7 @@ const confirmationWidth = 66
 // subject the daemon re-checks. The subject is wrapped, never truncated.
 func (c *confirmation) lines(width int) ([]string, int, int) {
 	if !c.chosen {
-		rows := []detailRow{headingRow("More actions")}
+		rows := []detailRow{headingRow("Workflow actions")}
 		if c.output != "" {
 			rows = append(rows, textRow(c.output))
 		}

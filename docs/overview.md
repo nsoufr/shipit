@@ -39,7 +39,17 @@ The dashboard reads the local daemon for both tracking backends. Viewing or navi
 
 ## Running a skill or a prompt
 
-The strip under the board and the top of the details view feature the selected task's primary actions with their keys, for example `s Run shipit-investigate → Codex   c Custom prompt → Codex   h Harness: Codex`. The details view adds `a More actions` for decisions and native continuation.
+Dispatch is the featured action. The board strip shows the selected card's dispatch row in cyan, for example `▌Dispatch → Codex   [s] Run shipit-investigate   [c] Custom prompt   [h] Switch to Claude`. Task details pin a framed Dispatch panel between the breadcrumb and the tabs, on every task tab and while the Summary scrolls or folds:
+
+```
+╭─ Dispatch → Codex ─────────────────────────────────────────────╮
+│ [s]  Run skill  shipit-investigate                             │
+│ [c]  Send a custom prompt                                      │
+│ [h]  Switch to Claude                                          │
+╰────────────────────────────────────────────────────────────────╯
+```
+
+Phases without a skill show only `c` and `h` with a short note. Terminals narrower than 32 columns or shorter than 18 rows show the one-line row instead. The key hints of the board and of task details lead with `s run skill` and `c prompt`. The `a` key opens Workflow actions: decisions and native continuation, never dispatch.
 
 - `s` runs the bundled skill of the task's canonical phase: Backlog runs `shipit-investigate`, Shaping `shipit-shape`, Build `shipit-delegate` and QA `shipit-qa`. Ship and TAD cards have no phase skill. Stopped tasks and external PR reviews have no phase skill either. The board previews the skill from the card's displayed phase; the review uses the canonical task.
 - `c` opens a prompt input. Type the prompt, press Ctrl-J for a new line and Enter to continue. Esc cancels. Prompts keep up to 4,000 bytes.
@@ -47,7 +57,7 @@ The strip under the board and the top of the details view feature the selected t
 
 Each request opens a review box naming the task, its revision and phase, and the harness. Press `h` there to switch the harness, then Enter or `y` to launch. Shipit leaves the overview and starts `claude` or `codex` from `PATH` in this terminal, from the root of the current Git worktree of the task's project. The only argument is the initial prompt: the skill invocation (`/shipit-investigate` for Claude, `$shipit-investigate` for Codex) followed by one line naming the task, project, phase, revision and title, or that line, a blank line and the custom prompt. The harness runs in its own foreground process group, so Ctrl-C reaches it rather than the overview. When it exits the overview returns to the task and reloads it.
 
-A dispatch is an interactive session started for you. Shipit records nothing about it and it changes no task, decision or native session record. It does not enable or start daemon execution. Run `shipit` from the project's worktree to dispatch; from elsewhere the overview reports that and stays open, as it does when the harness is not on `PATH`, cannot start or exits with a failure.
+A dispatch is an interactive session started for you. Shipit records nothing about it and it changes no task, decision or native session record. It does not enable or start daemon execution. Run `shipit` from the project's worktree to dispatch. The overview checks up front, without side effects, that it was started in the project's Git worktree and that the harness is on `PATH`. When either fails, the panel title says unavailable, the reason and what to do lead the panel, `s` and `c` are dimmed and pressing them shows the reason instead of a review; the board row shows the reason in place of `s` and `c`. `h` still switches to the other harness. The launch re-checks both, and the overview also reports and stays open when the harness cannot start or exits with a failure.
 
 ## Details and evidence
 
@@ -93,7 +103,7 @@ source QA report is linked, press e to preview its exact version.
 Press i on the board to open the project inbox. Use arrows and Enter to inspect
 an entry, t to open its task, and Enter on a selected evidence reference to
 preview that version. If refresh removes the selected item, use the arrows to
-select another item. Press a to open the More actions menu. Choose an action with
+select another item. Press a to open the Workflow actions menu. Choose an action with
 arrows and Enter, enter the requested audit label and inputs, then review the
 displayed subject and press y to confirm. Esc cancels. The actor label is audit
 text supplied by the operator using the local socket.

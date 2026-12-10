@@ -128,7 +128,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	}
 	equal(t, styled[5], paint(overviewRow("  ", "Shape billing export", "Shaping", "task-s1"), sgrReverse, sgrBold))
 	equal(t, plain[21], "task-s1 · Shaping · rev 2 · Waiting for user")
-	equal(t, plain[23], "? keys  ⏎ details  ^F search  i inbox  q quit")
+	equal(t, plain[23], "s run skill  c prompt  ? keys  ⏎ details  ^F search  i inbox  q quit")
 
 	// The Ship and TAD cards of one task are selected separately.
 	for _, want := range []string{"task-a1/qa", "task-u1/build", "task-b1/backlog", "task-d1/tad", "task-d1/ship"} {

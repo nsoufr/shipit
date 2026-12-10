@@ -75,7 +75,7 @@ func TestOverviewCLISmoke(t *testing.T) {
 	expect("A fixture card")
 	resize(4, 18)
 	expect("Terminal too small")
-	resize(22, 120)
+	resize(30, 120)
 	expect(" impl · ")
 	expect("A fixture card")
 	send("q")
@@ -92,7 +92,9 @@ func runOverviewTTY(t *testing.T, cmd *exec.Cmd) (expect, send func(string), res
 	master, slave, err := pty.Open()
 	sessionOK(t, err)
 	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
-	sessionOK(t, pty.Setsize(master, &pty.Winsize{Rows: 22, Cols: 120}))
+	// Tall enough that the Summary's sections stay on screen below the
+	// pinned Dispatch panel.
+	sessionOK(t, pty.Setsize(master, &pty.Winsize{Rows: 30, Cols: 120}))
 	initial, err := term.GetState(int(slave.Fd()))
 	sessionOK(t, err)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave

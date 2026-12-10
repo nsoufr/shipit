@@ -149,8 +149,8 @@ func TestBoardDesktopLayout(t *testing.T) {
 	equal(t, plain[20], strings.Repeat("─", 120))
 	equal(t, plain[21], "task-w1 · rev 1 · Waiting for user")
 	equal(t, styled[21], paint("task-w1 · rev 1 · Waiting for user", sgrFaint))
-	equal(t, plain[22], "c Custom prompt → Claude   h Harness: Claude")
-	equal(t, plain[23], "? keys  ⏎ details  ^F search  i inbox  q quit")
+	equal(t, plain[22], "▌Dispatch → Claude   [c] Custom prompt   [h] Switch to Codex")
+	equal(t, plain[23], "c prompt  ? keys  ⏎ details  ^F search  i inbox  q quit")
 	contains(t, styled[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint))
 
 	// Down walks every card in display order, crossing sections.
@@ -456,7 +456,7 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 		title string
 		keys  []string
 	}{
-		{detailLocation{panel: summary}, "Keys · Summary", []string{"Choose an action", "Next or previous section",
+		{detailLocation{panel: summary}, "Keys · Summary", []string{"Workflow actions: decisions and native sessions", "Run the phase skill in the harness", "Next or previous section",
 			"Select a section header", "Scroll a line", "Scroll a page", "Collapse or expand the selected section",
 			"Expand or collapse every section"}},
 		{detailLocation{panel: native}, "Keys · Native", []string{"Select a record, or scroll without records", "Scroll a line"}},
@@ -467,7 +467,7 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 		{detailLocation{panel: inboxEntry}, "Keys · Inbox entry", []string{"Open the entry's task", "Preview the selected evidence",
 			"Select evidence, or scroll without evidence", "Scroll a line", "Scroll a page"}},
 		{detailLocation{panel: versions}, "Keys · Artifact versions", []string{"Preview the selected version", "Scroll a line"}},
-		{detailLocation{panel: preview}, "Keys · Artifact preview", []string{"Scroll a line", "Scroll a page", "Choose an action"}},
+		{detailLocation{panel: preview}, "Keys · Artifact preview", []string{"Scroll a line", "Scroll a page", "Workflow actions: decisions and native sessions"}},
 	} {
 		at := c.at
 		at.owner, at.task = owner, f.value.ID

@@ -219,7 +219,7 @@ func TestFoldingKeepsTheScrollPositionValid(t *testing.T) {
 	equal(t, len(rows), 24)
 	contains(t, visible(m), "Task        task-1")
 	contains(t, visible(m), "▸ Current description (80 lines)")
-	equal(t, rows[23], "? keys  tab view  ↑↓ section  space fold  a actions  esc back")
+	equal(t, rows[23], "s run skill  c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back")
 	_, start, _ := m.detailFrame(m.detail())
 	equal(t, start, 0)
 
