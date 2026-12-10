@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -101,8 +102,10 @@ type Model struct {
 	// check explains why this terminal cannot dispatch to a harness for a
 	// project, or returns nothing. The launch re-checks either way.
 	check func(project.ID, Harness) string
-	// installed reports whether a harness has a phase skill installed.
+	// installed reports whether a harness has the current phase skill
+	// installed; bundled supplies a skill's text to send it inline.
 	installed   func(Harness, string) bool
+	bundled     func(string) (string, string, error)
 	resume      tea.Cmd
 	help        bool
 	metricsOpen bool
@@ -119,7 +122,8 @@ type Model struct {
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {
 	client, _ := reader.(interactions)
-	return &Model{ctx: ctx, reader: reader, interactions: client, selection: location{owner: owner}, automatic: automatic, width: 80, height: 24}
+	return &Model{ctx: ctx, reader: reader, interactions: client, selection: location{owner: owner}, automatic: automatic, width: 80, height: 24,
+		bundled: skills.Instructions}
 }
 
 func (m *Model) Init() tea.Cmd {

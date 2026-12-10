@@ -12,6 +12,7 @@ import (
 
 	"github.com/contribyard/shipit/internal/overview"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -55,6 +56,8 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	successJSON[tracking.Project](t, f, append([]string{"project", "create", "--name", "Dispatch Fixture"}, scope...)...)
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
 	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
+	// Installed skills run by name.
+	successJSON[skillsSyncResult](t, f, syncSkillArgs(t, f)...)
 	launched := func(name string) (string, string) {
 		t.Helper()
 		log, err := os.ReadFile(filepath.Join(bin, name+".log"))
@@ -127,20 +130,26 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("q")
 	wait(0)
 
-	// A phase skill that shipit init has not installed for the harness
-	// blocks s up front; a custom prompt still opens its review.
+	// A phase skill that is not installed for the harness is sent inline,
+	// as its full bundled text.
 	sessionOK(t, os.RemoveAll(filepath.Join(f.root, "skills", "codex", "shipit-investigate")))
 	cmd = f.command(t)
 	cmd.Dir = repo
 	cmd.Env = append(cmd.Env, "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
-	expect("✕ shipit-investigate is not installed for Codex — run shipit init")
+	expect(" Run shipit-investigate (inline)   ")
 	send("s")
-	expect("Press c for a custom prompt.")
-	send("c")
-	expect("Prompt for Codex")
-	send("\x1b")
-	expect("Send a custom prompt")
+	expect("Run shipit-investigate in Codex (sent inline)")
+	send("\r")
+	expect("FIXTURE HARNESS codex on a terminal")
+	send("done\r")
+	expect("Codex session ended")
+	_, body, err := skills.Instructions("shipit-investigate")
+	sessionOK(t, err)
+	inline := "1|Shipit sent the shipit-investigate skill inline because it is not installed in Codex."
+	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(args, body+"\n</shipit-skill>\n\n"+brief) {
+		t.Fatalf("inline codex prompt %q", args)
+	}
 	send("q")
 	wait(0)
 

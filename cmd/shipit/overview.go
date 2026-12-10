@@ -120,11 +120,14 @@ func (session overviewSession) dispatchCheck(owner project.ID, h overview.Harnes
 	return ""
 }
 
-// skillInstalled reads, without side effects, whether shipit init installed
-// a phase skill in the harness's personal skills. SHIPIT_CLAUDE_SKILLS_DIR
-// and SHIPIT_CODEX_SKILLS_DIR name the root when init used an explicit one.
+// skillInstalled reads, without side effects, whether the harness's
+// personal skills hold the intact current version of a phase skill, as
+// shipit skills sync and shipit init install it. SHIPIT_CLAUDE_SKILLS_DIR and
+// SHIPIT_CODEX_SKILLS_DIR name the root when it was installed with an
+// explicit --claude-skills-dir or --codex-skills-dir. Otherwise the skill is
+// sent inline.
 func skillInstalled(h overview.Harness, skill string) bool {
-	return skills.PersonalSkillInstalled(skills.Target(h), skill, os.Getenv("SHIPIT_"+strings.ToUpper(string(h))+"_SKILLS_DIR"))
+	return skills.PersonalSkillCurrent(skills.Target(h), skill, os.Getenv("SHIPIT_"+strings.ToUpper(string(h))+"_SKILLS_DIR"))
 }
 
 // runDispatch hands this terminal to a fresh interactive harness session in

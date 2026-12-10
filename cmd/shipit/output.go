@@ -198,6 +198,8 @@ func humanResult(value any) string {
 	switch result := value.(type) {
 	case initResult:
 		return formatInit(result)
+	case skillsSyncResult:
+		return formatSkillsSync(result)
 	case versionInfo:
 		return "shipit " + result.Version + "\n"
 	case daemon.Health:

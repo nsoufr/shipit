@@ -1,11 +1,15 @@
 package skills
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestInstallerAcceptsLaterClaudeReleases(t *testing.T) {
@@ -42,51 +46,93 @@ func TestInstallerAcceptsLaterClaudeReleases(t *testing.T) {
 	}
 }
 
-func TestPersonalSkillInstalled(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
+// Only the intact current bundled version counts as installed: missing,
+// edited, older, unmanaged or unsafe skills are sent inline instead.
+func TestPersonalSkillCurrent(t *testing.T) {
+	opts := skillOptions(t)
+	results, err := Install(t.Context(), opts)
 	requireOK(t, err)
-	home := filepath.Join(base, "home")
-	config := filepath.Join(base, "claude config")
-	vars := map[string]string{}
-	env := environment{homeDir: func() (string, error) { return home, nil }, getenv: func(name string) string { return vars[name] }}
-
-	writeFile(t, filepath.Join(home, ".agents", "skills", "shipit-shape", skillFile), []byte("codex"), 0600)
-	writeFile(t, filepath.Join(home, ".claude", "skills", "shipit-qa", skillFile), []byte("claude"), 0600)
-	writeFile(t, filepath.Join(config, "skills", "shipit-shape", skillFile), []byte("configured claude"), 0600)
-	requireOK(t, os.MkdirAll(filepath.Join(home, ".agents", "skills", "shipit-qa", skillFile), 0700))
-
-	for _, tc := range []struct {
-		target Target
-		name   string
-		config string
-		want   bool
-	}{
-		{Codex, "shipit-shape", "", true},
-		{Codex, "shipit-qa", "", false}, // a directory, not a file
-		{Codex, "shipit-delegate", "", false},
-		{Claude, "shipit-qa", "", true},
-		{Claude, "shipit-shape", "", false},
-		{Claude, "shipit-shape", config, true},
-		{Claude, "shipit-qa", config, false},
-		{Claude, "shipit-shape", "relative", false},
-		{Claude, "../claude config/skills/shipit-shape", "", false},
-		{Claude, "", "", false},
-		{Claude, ".hidden", "", false},
-		{Target("other"), "shipit-shape", "", false},
-	} {
-		vars["CLAUDE_CONFIG_DIR"] = tc.config
-		if got := personalSkillInstalled(tc.target, tc.name, "", env); got != tc.want {
-			t.Fatalf("%s %q with config %q = %v", tc.target, tc.name, tc.config, got)
+	if results[0].Status != Complete || results[1].Status != Complete {
+		t.Fatalf("install: %+v", results)
+	}
+	codex, claude := opts.Overrides[Codex].SkillsDir, opts.Overrides[Claude].SkillsDir
+	for _, name := range []string{"shipit-investigate", "shipit-shape", "shipit-delegate", "shipit-qa", "shipit-tad"} {
+		if !PersonalSkillCurrent(Codex, name, codex) || !PersonalSkillCurrent(Claude, name, claude) {
+			t.Fatalf("%s installed by Install is not current", name)
 		}
 	}
-	failing := environment{homeDir: func() (string, error) { return "", fs.ErrPermission }, getenv: func(string) string { return "" }}
-	if personalSkillInstalled(Codex, "shipit-shape", "", failing) {
-		t.Fatal("unresolvable home reported an installed skill")
+
+	// An edit keeps the receipt but breaks its digest.
+	edited := filepath.Join(claude, "shipit-qa", skillFile)
+	data := readFile(t, edited)
+	requireOK(t, os.WriteFile(edited, append([]byte("My note.\n"), data...), 0600))
+	// A receipt from an earlier bundle version with the same bytes is older.
+	older := filepath.Join(claude, "shipit-shape", skillFile)
+	manifest, err := Manifest()
+	requireOK(t, err)
+	current := fmt.Sprintf("%s%d ", receiptPrefix, manifest.Version)
+	requireOK(t, os.WriteFile(older, bytes.Replace(readFile(t, older), []byte(current), fmt.Appendf(nil, "%s%d ", receiptPrefix, manifest.Version-1), 1), 0600))
+	// A symlinked skill is never followed.
+	requireOK(t, os.RemoveAll(filepath.Join(claude, "shipit-tad")))
+	requireOK(t, os.Symlink(filepath.Join(codex, "shipit-tad"), filepath.Join(claude, "shipit-tad")))
+	requireOK(t, os.RemoveAll(filepath.Join(codex, "shipit-delegate")))
+	for _, tc := range []struct {
+		target    Target
+		name, dir string
+	}{
+		{Claude, "shipit-qa", claude},
+		{Claude, "shipit-shape", claude},
+		{Claude, "shipit-tad", claude},
+		{Codex, "shipit-delegate", codex},
+		{Codex, "shipit-unknown", codex},
+		{Codex, "../codex/skills/shipit-qa", codex},
+		{Target("other"), "shipit-qa", codex},
+		{Codex, "shipit-qa", "relative"},
+		{Codex, "shipit-qa", filepath.Join(codex, "absent")},
+	} {
+		if PersonalSkillCurrent(tc.target, tc.name, tc.dir) {
+			t.Fatalf("%s %s in %s reported current", tc.target, tc.name, tc.dir)
+		}
 	}
-	// An explicit root replaces the default personal root.
-	explicit := filepath.Join(home, ".agents", "skills")
-	if !PersonalSkillInstalled(Claude, "shipit-shape", explicit) || PersonalSkillInstalled(Claude, "shipit-qa", explicit) ||
-		PersonalSkillInstalled(Codex, "shipit-shape", "relative") || PersonalSkillInstalled(Claude, "", "") {
-		t.Fatal("explicit skills root misreported")
+	if !PersonalSkillCurrent(Codex, "shipit-qa", codex) {
+		t.Fatal("an untouched skill stopped being current")
+	}
+	// A directory where the skill should be is not a skill.
+	requireOK(t, os.MkdirAll(filepath.Join(codex, "shipit-delegate", skillFile), 0700))
+	if PersonalSkillCurrent(Codex, "shipit-delegate", codex) {
+		t.Fatal("a directory entrypoint reported current")
+	}
+
+	// Without an explicit root, the default personal roots apply.
+	base := filepath.Dir(filepath.Dir(codex))
+	vars := map[string]string{"CLAUDE_CONFIG_DIR": filepath.Dir(claude)}
+	env := environment{homeDir: func() (string, error) { return filepath.Join(base, "home"), nil }, getenv: func(name string) string { return vars[name] }}
+	requireOK(t, os.MkdirAll(filepath.Join(base, "home", ".agents"), 0700))
+	requireOK(t, os.Rename(codex, filepath.Join(base, "home", ".agents", "skills")))
+	if !personalSkillCurrent(Codex, "shipit-qa", "", embedded, env) || !personalSkillCurrent(Claude, "shipit-investigate", "", embedded, env) ||
+		personalSkillCurrent(Claude, "shipit-qa", "", embedded, env) {
+		t.Fatal("default personal roots misreported")
+	}
+	failing := environment{homeDir: func() (string, error) { return "", fs.ErrPermission }, getenv: func(string) string { return "" }}
+	if personalSkillCurrent(Codex, "shipit-qa", "", embedded, failing) {
+		t.Fatal("unresolvable home reported a current skill")
+	}
+	if personalSkillCurrent(Codex, "shipit-qa", filepath.Join(base, "home", ".agents", "skills"), fstest.MapFS{}, env) {
+		t.Fatal("an invalid bundle reported a current skill")
+	}
+}
+
+func TestInstructionsStripFrontmatter(t *testing.T) {
+	description, body, err := Instructions("shipit-shape")
+	requireOK(t, err)
+	if !strings.HasPrefix(description, "Help the user lead shaping") || !strings.HasPrefix(body, "# Shape with the user\n") ||
+		strings.Contains(body, "name: shipit-shape") || strings.HasSuffix(body, "\n") {
+		t.Fatalf("instructions: %q %q", description, body)
+	}
+	if _, _, err := Instructions("shipit-unknown"); !errors.Is(err, ErrBundle) {
+		t.Fatalf("unknown skill: %v", err)
+	}
+	if _, _, err := instructions(fstest.MapFS{}, "shipit-shape"); !errors.Is(err, ErrBundle) {
+		t.Fatalf("invalid bundle: %v", err)
 	}
 }

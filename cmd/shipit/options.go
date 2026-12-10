@@ -20,6 +20,7 @@ AI development work.
 
 Commands
   init         Register a repository and install personal harness skills
+  skills       Sync Shipit's bundled skills into Codex and Claude
   daemon       Run the local daemon in the foreground
   health       Check daemon readiness
   service      Install, start, stop or inspect the user service

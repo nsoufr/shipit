@@ -6,6 +6,35 @@ each authored `SKILL.md`. Update the manifest and increment its version when
 publishing a changed bundle. Keep previous version and digest entries so
 existing intact installations can be recognized during upgrades.
 
+## Synchronize
+
+`shipit skills sync` installs or updates the bundle in personal Codex and
+Claude skills with the same installer as `shipit init`, without registering a
+repository or contacting the daemon:
+
+```sh
+shipit skills sync
+shipit skills sync --target claude
+shipit --json skills sync --target codex --codex-skills-dir DIR --codex-legacy-dir DIR
+```
+
+`--target codex|claude` repeats to choose targets; without it both are
+tried. `--skill-backup-dir` defaults to `skill-backups` in the Shipit data
+directory. `--codex-executable`, `--claude-executable` and the paired
+`--codex-skills-dir`/`--codex-legacy-dir` and
+`--claude-skills-dir`/`--claude-legacy-dir` override discovery as in init.
+The human result lists each target with its harness version and bundle
+version, then each skill as `installed`, `updated`, `unchanged`, `conflict`,
+`failed` or `uncertain`, with conflict and backup paths; `--json` returns the
+same target results. When any requested target is not `complete` the result
+is `partial`, it is written to standard error with the `skills_sync` problem,
+and the exit status is 1. Invalid targets or overrides exit 2 with
+`skills_options`. Rerunning is safe and reports unchanged skills.
+
+The overview does not need the skills installed. When the harness lacks the
+intact current version of a phase skill, dispatch sends the bundled text
+inline instead; see [Overview](overview.md).
+
 ## Discovery
 
 The installer API tries Codex and Claude Code by default. It uses their

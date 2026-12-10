@@ -88,6 +88,22 @@ func Manifest() (BundleManifest, error) {
 	return b.manifest, err
 }
 
+// Instructions returns a bundled skill's description and Markdown body
+// without its frontmatter, for a harness that does not have it installed.
+func Instructions(name string) (description, body string, err error) {
+	return instructions(embedded, name)
+}
+
+func instructions(source fs.FS, name string) (string, string, error) {
+	b, err := loadBundle(source)
+	data, ok := b.files[name]
+	if !ok {
+		return "", "", errors.Join(err, fmt.Errorf("%w: no bundled skill %q", ErrBundle, name))
+	}
+	metadata, body, _ := skillFrontmatter(data)
+	return strings.TrimSpace(metadata.Description), string(bytes.TrimSpace(body)), nil
+}
+
 // InvestigationGuide returns the same bundled guidance installed by init.
 func InvestigationGuide() string {
 	task, _, _ := strings.Cut(investigationGuide, "\n## Investigate a deployment probe\n\n")

@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -48,7 +49,10 @@ type Dispatch struct {
 	TaskID    tracking.TaskID
 	Harness   Harness
 	Skill     string
-	Prompt    string
+	// Inline sends the bundled skill's full text because the harness does
+	// not have its current version installed.
+	Inline bool
+	Prompt string
 }
 
 // Dispatch is nonzero only after an explicit dispatch confirmation.
@@ -106,17 +110,20 @@ func (m *Model) dispatchBlocked(owner project.ID, h Harness) string {
 }
 
 // SetSkillInstalled supplies a side-effect-free check of whether a harness
-// has a phase skill in its personal skills. Without it every skill is
-// assumed installed.
+// has the intact current version of a phase skill in its personal skills.
+// Shipit sends a skill that is not installed inline, as its full bundled
+// text. Without the check every skill is assumed installed.
 func (m *Model) SetSkillInstalled(installed func(Harness, string) bool) { m.installed = installed }
+
+// inlineSkill reports whether a phase skill must be sent as its full text.
+func (m *Model) inlineSkill(h Harness, skill string) bool {
+	return skill != "" && m.installed != nil && !m.installed(h, skill)
+}
 
 // offerFor is the dispatch of a phase skill, or of none, in harness h.
 func (m *Model) offerFor(owner project.ID, h Harness, skill string) offer {
-	o := offer{harness: h, skill: skill, blocked: m.dispatchBlocked(owner, h)}
-	if skill != "" && o.blocked == "" && m.installed != nil && !m.installed(h, skill) {
-		o.missing = skill + " is not installed for " + h.Name() + " — run shipit init"
-	}
-	return o
+	return offer{harness: h, skill: skill, blocked: m.dispatchBlocked(owner, h),
+		checked: m.installed != nil, inline: m.inlineSkill(h, skill)}
 }
 
 func (h Harness) other() Harness {
@@ -127,14 +134,31 @@ func (h Harness) other() Harness {
 }
 
 // offer is what the dispatch panel and the board's action row present: the
-// harness, the phase skill or why there is none, and why this terminal
-// cannot dispatch at all or why the skill cannot run.
+// harness, the phase skill or why there is none, whether the skill is
+// installed or sent inline, and why this terminal cannot dispatch at all.
 type offer struct {
 	harness Harness
 	skill   string
 	note    string
 	blocked string
-	missing string
+	checked bool
+	inline  bool
+}
+
+// inlineNote explains a skill sent inline and how to install it.
+func inlineNote(h Harness) string {
+	return "Not installed in " + h.Name() + ", so Shipit sends its full text; run shipit skills sync to install."
+}
+
+// mode is how the phase skill reaches the harness, when it was checked.
+func (o offer) mode() string {
+	switch {
+	case o.inline:
+		return " (sent inline)"
+	case o.checked:
+		return " (installed in " + o.harness.Name() + ")"
+	}
+	return ""
 }
 
 // The dispatch panel is framed up to panelWidth cells; narrower or shorter
@@ -160,8 +184,8 @@ func (o offer) row() string {
 	if o.blocked != "" {
 		parts = append(parts, paint("✕ "+o.blocked, sgrYellow))
 	} else {
-		if o.missing != "" {
-			parts = append(parts, paint("✕ "+o.missing, sgrYellow))
+		if o.inline {
+			parts = append(parts, dispatchMark("s", true)+" Run "+o.skill+" (inline)")
 		} else if o.skill != "" {
 			parts = append(parts, dispatchMark("s", true)+" Run "+o.skill)
 		}
@@ -202,12 +226,11 @@ func (o offer) panel(width int) []string {
 	if !enabled {
 		prose(o.blocked, sgrYellow)
 	}
-	if o.missing != "" {
-		prose(o.missing, sgrYellow)
-	}
 	if o.skill != "" {
-		runnable := enabled && o.missing == ""
-		add(dispatchMark("s", runnable) + "  " + label("Run skill  ", runnable) + paint(o.skill, sgrBold))
+		add(dispatchMark("s", enabled) + "  " + label("Run skill  ", enabled) + paint(o.skill, sgrBold) + label(o.mode(), enabled))
+		if o.inline && enabled {
+			prose(inlineNote(o.harness), sgrFaint)
+		}
 	}
 	add(dispatchMark("c", enabled) + "  " + label("Send a custom prompt", enabled))
 	add(dispatchMark("h", true) + "  Switch to " + o.harness.other().Name())
@@ -310,16 +333,13 @@ func (m *Model) dispatchKey(d *detailState, key string) {
 		d.output = o.blocked
 		return
 	}
-	if o.missing != "" {
-		d.output = o.missing + ". Press c for a custom prompt."
-		return
-	}
 	d.confirmation = m.dispatchReview(d, skill)
 }
 
 func (m *Model) dispatchReview(d *detailState, skill string) *confirmation {
 	t := d.data.task
-	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: m.harnessFor(d.owner, dispatchPhase(t.Phase)), Skill: skill}
+	h := m.harnessFor(d.owner, dispatchPhase(t.Phase))
+	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Inline: m.inlineSkill(h, skill)}
 	c := &confirmation{chosen: true, items: []intent{dispatchIntent(t, request)}}
 	if skill == "" {
 		c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + request.Harness.Name() + " (Ctrl-J adds a line)"}}, promptLimit
@@ -329,25 +349,44 @@ func (m *Model) dispatchReview(d *detailState, skill string) *confirmation {
 
 func dispatchIntent(t tracking.Task, request Dispatch) intent {
 	label := "Custom prompt to " + request.Harness.Name()
-	if request.Skill != "" {
+	if request.Inline {
+		label = "Run " + request.Skill + " in " + request.Harness.Name() + " (sent inline)"
+	} else if request.Skill != "" {
 		label = "Run " + request.Skill + " in " + request.Harness.Name()
 	}
 	return intent{label: label, subject: fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(string(t.Phase))),
 		dispatch: request, task: t}
 }
 
-// dispatchPrompt is the initial prompt: the skill invocation or the custom
-// prompt with one line of task context. It never starts with a dash.
-func dispatchPrompt(request Dispatch, t tracking.Task, custom string) string {
+// maxPrompt bounds the initial prompt, a single argument, in bytes below
+// Linux's 128 KiB limit on one argument.
+const maxPrompt = 96 << 10
+
+var errInline = errors.New("skill cannot be sent inline")
+
+// dispatchPrompt is the initial prompt: the skill invocation, or the skill's
+// full bundled text when it is sent inline, or the custom prompt, with one
+// line of task context. It never starts with a dash.
+func (m *Model) dispatchPrompt(request Dispatch, t tracking.Task, custom string) (string, error) {
 	brief := fmt.Sprintf("Shipit task %s in project %s (%s, revision %d): %s", t.ID, request.ProjectID, safe(string(t.Phase)), t.Revision, safe(t.Title))
-	if request.Skill == "" {
-		return brief + "\n\n" + custom
+	switch {
+	case request.Skill == "":
+		return brief + "\n\n" + custom, nil
+	case !request.Inline:
+		mark := "/"
+		if request.Harness == Codex {
+			mark = "$"
+		}
+		return mark + request.Skill + " " + brief, nil
 	}
-	mark := "/"
-	if request.Harness == Codex {
-		mark = "$"
+	description, body, err := m.bundled(request.Skill)
+	prompt := "Shipit sent the " + request.Skill + " skill inline because it is not installed in " + request.Harness.Name() +
+		". Follow its instructions for the Shipit task named after them.\n\n" +
+		"<shipit-skill name=\"" + request.Skill + "\">\nDescription: " + description + "\n\n" + body + "\n</shipit-skill>\n\n" + brief
+	if err != nil || len(prompt) > maxPrompt {
+		return "", errors.Join(errInline, err)
 	}
-	return mark + request.Skill + " " + brief
+	return prompt, nil
 }
 
 // launchKey handles the reviewed dispatch: h switches the harness and
@@ -358,11 +397,17 @@ func (m *Model) launchKey(d *detailState, c *confirmation, key string) tea.Cmd {
 	case "h":
 		m.toggleHarness(d.owner, dispatchPhase(item.task.Phase))
 		item.dispatch.Harness = m.harnessFor(d.owner, dispatchPhase(item.task.Phase))
+		item.dispatch.Inline = m.inlineSkill(item.dispatch.Harness, item.dispatch.Skill)
 		c.items[c.index] = dispatchIntent(item.task, item.dispatch)
 	case "enter", "y":
 		request := item.dispatch
-		request.Prompt = dispatchPrompt(request, item.task, strings.Join(c.values, ""))
+		prompt, err := m.dispatchPrompt(request, item.task, strings.Join(c.values, ""))
 		d.confirmation = nil
+		if err != nil {
+			d.output = request.Skill + " cannot be sent inline. Run shipit skills sync to install it, or press c for a custom prompt."
+			return nil
+		}
+		request.Prompt = prompt
 		m.dispatch = request
 		return tea.Quit
 	}

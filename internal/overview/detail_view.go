@@ -650,6 +650,9 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 	}
 	launch := item.dispatch.TaskID != ""
 	if launch {
+		if item.dispatch.Inline {
+			plain(inlineNote(item.dispatch.Harness), words, sgrFaint)
+		}
 		plain("Opens "+item.dispatch.Harness.Name()+" here in the project worktree and returns on exit.", words, sgrFaint)
 		plain("Shipit records nothing and starts no background run.", words, sgrFaint)
 	} else {

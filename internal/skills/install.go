@@ -232,16 +232,18 @@ func resolveTarget(target Target, root Override, env environment) (Override, err
 	return root, nil
 }
 
-// PersonalSkillInstalled reports, read-only, whether a skill entrypoint is a
-// regular file in the target's default personal skills root, where Install
-// writes without overrides, or in an explicit absolute skillsDir. It does not
-// verify the bundled identity.
-func PersonalSkillInstalled(target Target, name, skillsDir string) bool {
-	return personalSkillInstalled(target, name, skillsDir, defaults())
+// PersonalSkillCurrent reports, read-only, whether the target's personal
+// skills root holds the intact current bundled version of a skill. The root
+// is where Install writes without overrides, or an explicit absolute
+// skillsDir. It opens the root and skill as Install does and accepts only a
+// receipt naming the current bundle version whose digest matches the bytes.
+func PersonalSkillCurrent(target Target, name, skillsDir string) bool {
+	return personalSkillCurrent(target, name, skillsDir, embedded, defaults())
 }
 
-func personalSkillInstalled(target Target, name, skillsDir string, env environment) bool {
-	if _, ok := policies[target]; !ok || name == "" || strings.HasPrefix(name, ".") || strings.ContainsRune(name, filepath.Separator) {
+func personalSkillCurrent(target Target, name, skillsDir string, source fs.FS, env environment) bool {
+	b, err := loadBundle(source)
+	if _, known := b.files[name]; err != nil || !known || policies[target].probe == nil {
 		return false
 	}
 	if skillsDir == "" {
@@ -253,8 +255,18 @@ func personalSkillInstalled(target Target, name, skillsDir string, env environme
 	} else if !validRoot(skillsDir) {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(skillsDir, name, skillFile))
-	return err == nil && info.Mode().IsRegular()
+	root, err := openDirectory(skillsDir, false)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	dir, err := openChild(root, name)
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	data, err := readInstalled(dir)
+	return err == nil && b.installedVersion(name, data) == b.manifest.Version
 }
 
 func validRoot(path string) bool {

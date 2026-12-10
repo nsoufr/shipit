@@ -1,12 +1,14 @@
 package overview
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -182,9 +184,10 @@ func TestWorkflowActionsMenuIsNotDispatch(t *testing.T) {
 	contains(t, visible(m), "Keys · Workflow actions")
 }
 
-// A phase skill missing from the harness's personal skills says so and
-// blocks s; a custom prompt still opens its review.
-func TestMissingPhaseSkillBlocksOnlySkillDispatch(t *testing.T) {
+// A phase skill the harness does not have installed is still offered: the
+// panel says it is sent inline and how to install it, and the launch sends
+// its full bundled text.
+func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	var asked []string
@@ -192,51 +195,111 @@ func TestMissingPhaseSkillBlocksOnlySkillDispatch(t *testing.T) {
 		asked = append(asked, string(h)+" "+skill)
 		return h == Codex
 	})
-	missing := "shipit-shape is not installed for Claude — run shipit init"
+	run := "[s]  Run skill  shipit-shape (sent inline)"
+	hint := "Not installed in Claude, so Shipit sends its full text; run"
 	rows := detailScreen(m)
 	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
-	equal(t, rows[2], "│ "+missing+strings.Repeat(" ", 64-2-ansi.StringWidth(missing))+" │")
-	equal(t, rows[3], "│ [s]  Run skill  shipit-shape"+strings.Repeat(" ", 35)+"│")
-	equal(t, rows[4], "│ [c]  Send a custom prompt"+strings.Repeat(" ", 38)+"│")
+	equal(t, rows[2], "│ "+run+strings.Repeat(" ", 62-ansi.StringWidth(run))+" │")
+	equal(t, rows[3], "│ "+hint+strings.Repeat(" ", 62-ansi.StringWidth(hint))+" │")
+	equal(t, rows[4], "│ shipit skills sync to install."+strings.Repeat(" ", 32)+" │")
+	equal(t, rows[5], "│ [c]  Send a custom prompt"+strings.Repeat(" ", 38)+"│")
 	view := m.View().Content
-	contains(t, view, paint(missing, sgrYellow))
-	contains(t, view, paint("[s]", sgrFaint)+"  "+paint("Run skill  ", sgrFaint)+paint("shipit-shape", sgrBold))
-	contains(t, view, paint("[c]", sgrBold, sgrCyan)+"  Send a custom prompt")
+	contains(t, view, paint("[s]", sgrBold, sgrCyan)+"  Run skill  "+paint("shipit-shape", sgrBold)+" (sent inline)")
+	contains(t, view, paint(hint, sgrFaint))
 	assertOnlyStyles(t, view)
 	if asked[len(asked)-1] != "claude shipit-shape" {
 		t.Fatalf("checked %v", asked)
 	}
 
 	key(m, 's', 0)
-	if m.detail().confirmation != nil {
-		t.Fatal("s opened a review for a missing skill")
+	review := visible(m)
+	contains(t, review, "Run shipit-shape in Claude (sent inline)")
+	contains(t, review, "Not installed in Claude, so Shipit sends its full text; run")
+	if cmd := key(m, tea.KeyEnter, 0); cmd == nil {
+		t.Fatal("an inline skill did not launch")
 	}
-	contains(t, visible(m), missing+". Press c for a custom prompt.")
-	key(m, 'c', 0)
-	contains(t, visible(m), "Custom prompt to Claude")
-	key(m, tea.KeyEscape, 0)
+	_, body, err := skills.Instructions("shipit-shape")
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief := "Shipit task task-1 in project " + string(owner) + " (shaping, revision 4): " + f.value.Title
+	got := m.Dispatch()
+	equal(t, got.Inline, true)
+	equal(t, got.Prompt, "Shipit sent the shipit-shape skill inline because it is not installed in Claude. "+
+		"Follow its instructions for the Shipit task named after them.\n\n<shipit-skill name=\"shipit-shape\">\n"+
+		"Description: Help the user lead shaping for a Shipit task in its existing native session. Refine scope, implementation approach, and checkable acceptance criteria.\n\n"+
+		body+"\n</shipit-skill>\n\n"+brief)
+	m.ReturnFromNative(nil, "")
+	apply(m, m.Init()().(tea.BatchMsg)[0])
 
-	// The narrow row says the same in place of s.
+	// The narrow row marks the skill inline.
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 17})
-	equal(t, detailScreen(m)[1], "▌Dispatch → Claude   ✕ "+missing+"   [c] Custom prompt   [h] Switch to Codex")
+	equal(t, detailScreen(m)[1], "▌Dispatch → Claude   [s] Run shipit-shape (inline)   [c] Custom prompt   [h] Switch to Codex")
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 
-	// A harness with the skill installed runs it.
+	// A harness with the current skill installed runs it by name, and the
+	// review follows a switch either way.
 	key(m, 'h', 0)
+	contains(t, strings.Join(detailScreen(m)[:4], "\n"), "Run skill  shipit-shape (installed in Codex)")
 	key(m, 's', 0)
 	contains(t, visible(m), "Run shipit-shape in Codex")
-	key(m, tea.KeyEscape, 0)
+	key(m, 'h', 0)
+	contains(t, visible(m), "Run shipit-shape in Claude (sent inline")
+	key(m, 'h', 0)
+	if strings.Contains(visible(m), "sent inline") {
+		t.Fatal("switching to an installed skill kept it inline")
+	}
+	key(m, tea.KeyEnter, 0)
+	if got := m.Dispatch(); got.Inline || !strings.HasPrefix(got.Prompt, "$shipit-shape Shipit task task-1") {
+		t.Fatalf("installed dispatch %+v", got)
+	}
+	m.ReturnFromNative(nil, "")
+	apply(m, m.Init()().(tea.BatchMsg)[0])
 
-	// A blocked terminal reports only its reason, not the skill.
+	// A blocked terminal reports only its reason; the skill line is faint.
 	blockClaude(t, m, "Start shipit from this project's Git worktree to dispatch.")
 	key(m, 'h', 0)
-	if panel := strings.Join(detailScreen(m)[:8], "\n"); !strings.Contains(panel, "unavailable") || strings.Contains(panel, missing) {
-		t.Fatal("a blocked dispatch also reported the missing skill")
+	panel := strings.Join(detailScreen(m)[:8], "\n")
+	if !strings.Contains(panel, "unavailable") || strings.Contains(panel, "Not installed") {
+		t.Fatal("a blocked dispatch also explained the inline skill")
 	}
+	contains(t, m.View().Content, paint(" (sent inline)", sgrFaint))
 
-	// The board row previews the missing skill too.
+	// The board row previews the inline skill too.
 	m = dispatchBoard(t, f, 1, nil)
 	m.SetSkillInstalled(func(Harness, string) bool { return false })
 	_, plain := screen(t, m)
-	contains(t, plain[22], "✕ shipit-investigate is not installed for Claude — run shipit init   [c] Custom prompt")
+	contains(t, plain[22], "[s] Run shipit-investigate (inline)   [c] Custom prompt")
+}
+
+// The inline prompt is one argument within the cap; a skill that cannot
+// be sent closes the review and explains instead of launching.
+func TestInlineSkillPromptIsBounded(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	m.SetSkillInstalled(func(Harness, string) bool { return false })
+	for _, tc := range []struct {
+		body string
+		err  error
+		ok   bool
+	}{
+		{"", errors.New("bundle unreadable"), false},
+		{strings.Repeat("x", maxPrompt), nil, false},
+		{strings.Repeat("x", maxPrompt-1000), nil, true},
+	} {
+		m.bundled = func(string) (string, string, error) { return "Describe.", tc.body, tc.err }
+		key(m, 's', 0)
+		cmd := key(m, tea.KeyEnter, 0)
+		got := m.Dispatch()
+		if tc.ok {
+			if cmd == nil || len(got.Prompt) > maxPrompt || strings.HasPrefix(got.Prompt, "-") {
+				t.Fatalf("bounded prompt of %d bytes", len(got.Prompt))
+			}
+			continue
+		}
+		if cmd != nil || got.TaskID != "" || m.detail().confirmation != nil {
+			t.Fatalf("an unsendable skill launched: %d bytes", len(got.Prompt))
+		}
+		contains(t, visible(m), "shipit-shape cannot be sent inline. Run shipit skills sync to install it, or press c")
+	}
 }

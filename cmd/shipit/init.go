@@ -96,21 +96,11 @@ func readInitOptions(args []string) (initOptions, error) {
 	text("backend", &opts.backend)
 	text("unit-dir", &opts.unitDir)
 	f.boolean("no-service", &opts.noService)
-	text("skill-backup-dir", &opts.skills.BackupDir)
-	f.Func("skill-target", "", func(value string) error {
-		opts.skills.Targets = append(opts.skills.Targets, skills.Target(value))
-		return nil
-	})
+	overrides := skillFlags(f, &opts.skills, "skill-target")
 	opts.settings.Roles = make(map[string]config.Route)
 	opts.settings.GlobalRoles = make(map[string]config.Route)
 	f.Func("role", "", initRoute(opts.settings.Roles))
 	f.Func("global-role", "", initRoute(opts.settings.GlobalRoles))
-	var codex, claude skills.Override
-	for target, override := range map[skills.Target]*skills.Override{skills.Codex: &codex, skills.Claude: &claude} {
-		text(string(target)+"-executable", &override.Executable)
-		text(string(target)+"-skills-dir", &override.SkillsDir)
-		text(string(target)+"-legacy-dir", &override.LegacyDir)
-	}
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return opts, err
@@ -121,7 +111,7 @@ func readInitOptions(args []string) (initOptions, error) {
 		return opts, argumentError
 	}
 	opts.settings.Backend = config.Backend(opts.backend)
-	opts.skills.Overrides = map[skills.Target]skills.Override{skills.Codex: codex, skills.Claude: claude}
+	opts.skills.Overrides = overrides()
 	return opts, nil
 }
 
@@ -331,22 +321,7 @@ func formatInit(result initResult) string {
 	if result.Execution != nil {
 		fmt.Fprintf(&out, "Execution %s\n", result.Execution.State)
 	}
-	for _, target := range result.Skills {
-		fmt.Fprintf(&out, "%s skills %s\n", target.Target, target.Status)
-		if target.Error != "" {
-			fmt.Fprintf(&out, "  %q\n", target.Error)
-		}
-		for _, skill := range target.Skills {
-			fmt.Fprintf(&out, "  %s %s", skill.Name, skill.Status)
-			if skill.ConflictPath != "" {
-				fmt.Fprintf(&out, " at %q", skill.ConflictPath)
-			}
-			if skill.BackupPath != "" {
-				fmt.Fprintf(&out, " (backup %q)", skill.BackupPath)
-			}
-			fmt.Fprintln(&out)
-		}
-	}
+	formatSkillTargets(&out, result.Skills)
 	for _, next := range result.NextSteps {
 		fmt.Fprint(&out, next.Message)
 		if next.InboxID != "" {

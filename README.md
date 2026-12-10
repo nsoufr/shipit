@@ -65,7 +65,10 @@ personal skills. Use `--skill-target codex` or `--skill-target claude` to
 select one installer. Review an init receipt marked partial before retrying
 with the same directories. Existing edits and conflicting skill definitions
 stay in place. Review them with their companion files before deciding which
-definition to keep. See [skill installation and updates](docs/skills.md).
+definition to keep. Run `shipit skills sync` to install or update the
+skills alone, without registering a repository. The overview sends a phase
+skill's full text when the harness does not have it installed. See
+[skill installation and updates](docs/skills.md).
 
 Linux uses the logged-in user's systemd manager. On macOS run service
 commands in Terminal in the logged-in user's Aqua session. A headless

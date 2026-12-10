@@ -71,6 +71,10 @@ func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, ho
 		_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeInitProblem(stderr, problem, opts.json, result) })
 		return problem.exit
 	}
+	if result, ok := value.(skillsSyncResult); ok {
+		_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeSkillsSyncProblem(stderr, problem, opts.json, result) })
+		return problem.exit
+	}
 	var detail *service.Result
 	if result, ok := value.(service.Result); ok {
 		detail = &result
@@ -115,6 +119,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return helpText(rootHelp), nil
 	case "init":
 		return initCommand(ctx, *opts, host, rest)
+	case "skills":
+		return skillsCommand(ctx, *opts, rest)
 	case "daemon", "health":
 		return daemonCommand(ctx, *opts, host.platform, commandName, rest)
 	case "service":
