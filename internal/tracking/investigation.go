@@ -19,6 +19,17 @@ import (
 const investigationNamespace = "execution.investigations"
 const investigationActor = "Shipit investigation"
 
+// Recovery preconditions for returning a failed investigation to shaping.
+// Both remain conflicts for callers that only distinguish that class.
+var (
+	// ErrInvestigationUnconfirmed means the recorded run was interrupted
+	// without proof that its process stopped. Its claim and workspace stay held.
+	ErrInvestigationUnconfirmed = fmt.Errorf("%w: the failed investigation has no confirmed process stop", ErrConflict)
+	// ErrInvestigationMismatch means the recorded run is not a published,
+	// unretried failure that the task's current revision and decisions reached.
+	ErrInvestigationMismatch = fmt.Errorf("%w: the failed investigation record does not match the task", ErrConflict)
+)
+
 type InvestigationSpec struct {
 	Route     config.Route `json:"route"`
 	CommonDir string       `json:"common_dir"`
@@ -123,18 +134,26 @@ func readInvestigationFailure(db recordGetter, task Task, id RunID, reviewedRevi
 	if retryVersion == 0 {
 		retryVersion = row.RetryVersion
 	}
-	if row.ProjectID != task.ProjectID || !row.recoverable() || !run.Investigation || run.TaskID != task.ID ||
-		retryVersion == 0 || run.DecisionVersion != retryVersion-1 ||
+	subject := row.ProjectID == task.ProjectID && run.Investigation && run.TaskID == task.ID
+	switch {
+	case subject && row.Outcome == InvestigationInterrupted:
+		// Retrying would launch beside a process that may still own the
+		// claim and workspace. Only confirmed stops or no launch recover.
+		return row, raw, ErrInvestigationUnconfirmed
+	case !subject || !row.recoverable() || retryVersion == 0 || run.DecisionVersion != retryVersion-1 ||
 		row.TransitionRevision <= run.TaskRevision || row.TransitionRevision > reviewedRevision ||
-		row.TransitionRevision-run.TaskRevision < run.investigationFinalDistance() {
-		return row, raw, ErrConflict
+		row.TransitionRevision-run.TaskRevision < run.investigationFinalDistance():
+		return row, raw, ErrInvestigationMismatch
 	}
 	return row, raw, nil
 }
 
 func (l *Local) investigationRetryWrite(task Task, decision HumanDecision) (store.Condition, store.Change, error) {
 	row, raw, err := readInvestigationFailure(l.db, task, decision.InvestigationFailure, decision.ReviewedRevision, decision.Version)
-	if err != nil || row.RetryVersion != 0 {
+	if err == nil && row.RetryVersion != 0 {
+		err = ErrInvestigationMismatch // A retry was already recorded for this failure.
+	}
+	if err != nil {
 		return store.Condition{}, store.Change{}, errors.Join(ErrConflict, err)
 	}
 	row.RetryVersion = decision.Version

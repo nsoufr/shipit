@@ -159,7 +159,12 @@ review the evidence and use `shipit task decision return-to-shaping` with the
 current task revision to request another attempt. The decision records the
 specific failed investigation and must review a revision at or after its
 failure. An interrupted run with uncertain process ownership retains its
-claim and workspace. Inspect that run before proceeding. On restart, the
+claim and workspace. Inspect that run before proceeding. Its task can show
+`shaping` and `failed` with the run as `investigation_failure`, but
+return-to-shaping is refused with `investigation_unconfirmed` because a new
+attempt could run beside a live process. Shipit has no operation that
+confirms the stop later. A record that is not a published, unretried failure
+reached by the task's revisions returns `investigation_mismatch`. On restart, the
 daemon verifies the pinned report before
 reusing it for an unpublished handoff. Native selection requires the committed
 task transition, evidence references and handoff inbox entry. Later task

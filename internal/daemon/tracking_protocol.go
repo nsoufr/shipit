@@ -54,40 +54,45 @@ const (
 	codeInvalidInput       errorCode = "invalid_input"
 	codeNotFound           errorCode = "not_found"
 	codeConflict           errorCode = "conflict"
-	codeCycle              errorCode = "cycle"
-	codeTransition         errorCode = "transition"
-	codeCorruptStore       errorCode = "corrupt_store"
-	codeMetricsLimit       errorCode = "metrics_evidence_limit"
-	codeDailyCalendar      errorCode = "daily_calendar"
-	codeInvalidTransfer    errorCode = "invalid_transfer"
-	codeArtifactTooLarge   errorCode = "artifact_too_large"
-	codeArtifactContent    errorCode = "artifact_content"
-	codeInternal           errorCode = "internal_error"
+	// Specific return-to-shaping preconditions for a failed investigation.
+	codeInvestigationUnconfirmed errorCode = "investigation_unconfirmed"
+	codeInvestigationMismatch    errorCode = "investigation_mismatch"
+	codeCycle                    errorCode = "cycle"
+	codeTransition               errorCode = "transition"
+	codeCorruptStore             errorCode = "corrupt_store"
+	codeMetricsLimit             errorCode = "metrics_evidence_limit"
+	codeDailyCalendar            errorCode = "daily_calendar"
+	codeInvalidTransfer          errorCode = "invalid_transfer"
+	codeArtifactTooLarge         errorCode = "artifact_too_large"
+	codeArtifactContent          errorCode = "artifact_content"
+	codeInternal                 errorCode = "internal_error"
 )
 
 var remoteErrors = map[errorCode]error{
-	codeInvalidRequest:     ErrInvalidRequest,
-	codeRequestTooLarge:    ErrRequestTooLarge,
-	codeResponseTooLarge:   ErrResponseTooLarge,
-	codeUnsupportedVersion: ErrVersion,
-	codeUnknownMethod:      ErrUnknownMethod,
-	codeInvalidInput:       tracking.ErrInvalid,
-	codeNotFound:           tracking.ErrNotFound,
-	codeConflict:           tracking.ErrConflict,
-	codeCycle:              tracking.ErrCycle,
-	codeTransition:         tracking.ErrTransition,
-	codeCorruptStore:       store.ErrCorrupt,
-	codeMetricsLimit:       tracking.ErrMetricsEvidenceLimit,
-	codeDailyCalendar:      tracking.ErrDailyCalendar,
-	codeInvalidTransfer:    ErrInvalidTransfer,
-	codeArtifactTooLarge:   ErrArtifactTooLarge,
-	codeArtifactContent:    tracking.ErrArtifactContent,
-	codeInternal:           ErrServer,
-	codePRBinding:          ErrPRBinding,
-	codeProbeRoute:         ErrProbeRoute,
-	codeProbeSource:        ErrProbeSource,
-	codeProbeCapacity:      tracking.ErrReservationCapacity,
-	codePRProvider:         ErrPRProvider,
+	codeInvalidRequest:           ErrInvalidRequest,
+	codeRequestTooLarge:          ErrRequestTooLarge,
+	codeResponseTooLarge:         ErrResponseTooLarge,
+	codeUnsupportedVersion:       ErrVersion,
+	codeUnknownMethod:            ErrUnknownMethod,
+	codeInvalidInput:             tracking.ErrInvalid,
+	codeNotFound:                 tracking.ErrNotFound,
+	codeConflict:                 tracking.ErrConflict,
+	codeInvestigationUnconfirmed: tracking.ErrInvestigationUnconfirmed,
+	codeInvestigationMismatch:    tracking.ErrInvestigationMismatch,
+	codeCycle:                    tracking.ErrCycle,
+	codeTransition:               tracking.ErrTransition,
+	codeCorruptStore:             store.ErrCorrupt,
+	codeMetricsLimit:             tracking.ErrMetricsEvidenceLimit,
+	codeDailyCalendar:            tracking.ErrDailyCalendar,
+	codeInvalidTransfer:          ErrInvalidTransfer,
+	codeArtifactTooLarge:         ErrArtifactTooLarge,
+	codeArtifactContent:          tracking.ErrArtifactContent,
+	codeInternal:                 ErrServer,
+	codePRBinding:                ErrPRBinding,
+	codeProbeRoute:               ErrProbeRoute,
+	codeProbeSource:              ErrProbeSource,
+	codeProbeCapacity:            tracking.ErrReservationCapacity,
+	codePRProvider:               ErrPRProvider,
 }
 
 func localMetadataErrorAllowed(code errorCode, mutates bool) bool {
@@ -370,6 +375,10 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeInvalidInput
 	case errors.Is(err, tracking.ErrNotFound):
 		return nil, codeNotFound
+	case errors.Is(err, tracking.ErrInvestigationUnconfirmed):
+		return nil, codeInvestigationUnconfirmed
+	case errors.Is(err, tracking.ErrInvestigationMismatch):
+		return nil, codeInvestigationMismatch
 	case errors.Is(err, tracking.ErrConflict):
 		return nil, codeConflict
 	case errors.Is(err, tracking.ErrCycle):

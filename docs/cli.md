@@ -455,6 +455,15 @@ version. When a release reply is uncertain, use that history to match the
 reviewed revision, actor, plan, source, graph and linked PR before retrying.
 Reusing a consumed task revision returns `conflict`.
 
+Returning a task in shaping with a failed investigation names the recovery
+precondition that blocks another attempt. Both use exit code 6 and leave
+the task, its decisions and the run unchanged.
+
+| JSON error code | Meaning |
+| --- | --- |
+| `investigation_unconfirmed` | The run named by the task's `investigation_failure` was interrupted without confirmed process termination. Its capacity claim and owned workspace stay held. Inspect its `interrupted_run` inbox entry and harness output artifacts. |
+| `investigation_mismatch` | That run's record is not a published failure, a retry was already recorded for it, or its failure revision does not match the task and decision history. Read the task and decision list. |
+
 The local socket is restricted to the daemon's user. Any process running
 as that user can invoke these operations. The actor label is stored for
 audit and carries no proof of identity or human involvement. Invoke

@@ -118,6 +118,12 @@ func diagnose(err error) problem {
 		return problem{"transition", "The task's current workflow state does not allow that operation.", 4}
 	case errors.Is(err, tracking.ErrNotFound):
 		return problem{"not_found", "The requested record was not found in this scope.", 5}
+	case errors.Is(err, tracking.ErrInvestigationUnconfirmed):
+		return problem{"investigation_unconfirmed", "Shipit could not confirm that the failed investigation's process stopped, so its capacity claim and workspace stay held and another attempt cannot be queued. " +
+			"Inspect the run named by the task's investigation_failure, its interrupted_run inbox entry and its harness output artifacts.", 6}
+	case errors.Is(err, tracking.ErrInvestigationMismatch):
+		return problem{"investigation_mismatch", "The task's failed investigation record does not allow a retry: it is not a published failure, a retry was already recorded, or its failure revision does not match the task and decision history. " +
+			"Read the task and its decision list, and inspect the run named by investigation_failure.", 6}
 	case errors.Is(err, tracking.ErrConflict):
 		return problem{"conflict", "The record already exists or its expected revision, subject or parent differs. Read the current record.", 6}
 	case errors.Is(err, config.ErrInvalid), errors.Is(err, config.ErrRead), errors.Is(err, config.ErrHome), errors.Is(err, config.ErrPath):

@@ -288,7 +288,7 @@ func TestInvestigationReconcilesWithoutLaunchingAgain(t *testing.T) {
 			if scenario == "uncertain" || scenario == "live uncertain" {
 				resourceOK(t, err)
 				_, _, err = f.local.RecordHumanDecision(f.owner, task.ID, task.Revision, tracking.DecisionInput{Action: tracking.ReturnToShaping, Actor: "operator"})
-				resourceError(t, err, tracking.ErrConflict)
+				resourceError(t, err, tracking.ErrInvestigationUnconfirmed)
 			} else {
 				resourceError(t, err, tracking.ErrNotFound)
 			}
