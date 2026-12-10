@@ -177,6 +177,29 @@ func TestMetricsHumanDistinguishesLagAndKnownTiming(t *testing.T) {
 	}
 }
 
+// A failed usage read fails the command rather than reporting metrics
+// without their tokens and quota.
+func TestMetricsCLIUsageFailure(t *testing.T) {
+	f, listener := newCLIFixture(t).withPeer(t, "metrics-usage")
+	owner := strings.Repeat("a", 64)
+	done := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
+		if req.Method != "metrics.query" {
+			return fmt.Errorf("unexpected method %q", req.Method)
+		}
+		return json.NewEncoder(conn).Encode(map[string]any{"version": 1, "result": map[string]any{
+			"project_id": owner, "from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z", "as_of": "2026-01-03T00:00:00Z",
+			"evidence_watermark": 1, "source_watermark": 2, "caught_up": false}})
+	}, func(conn *net.UnixConn, req requestFrame) error {
+		if req.Method != "usage.runs" {
+			return fmt.Errorf("unexpected method %q", req.Method)
+		}
+		return json.NewEncoder(conn).Encode(map[string]any{"version": 1, "error": "invalid_input"})
+	})
+	result := f.call(t, "--json", "metrics", "--project-id", owner, "--from", "2026-01-01T00:00:00Z", "--to", "2026-01-02T00:00:00Z")
+	done()
+	jsonError(t, result, 4, "invalid_input")
+}
+
 func TestMetricsCLIEvidenceLimit(t *testing.T) {
 	f, listener := newCLIFixture(t).withPeer(t, "metrics-limit")
 	done := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
