@@ -101,7 +101,7 @@ func TestOverviewLegacyReleaseKeepsCurrentGraph(t *testing.T) {
 	expect("Legacy project")
 	send("\x1b[B\r")
 	expect("live · as of")
-	send("\t")
+	// The board opens on the Overview tab, where the only card is selected.
 	expect(task.Title)
 	send("\r")
 	expect("Original report")
@@ -145,7 +145,6 @@ func TestOverviewNativeAndReleaseCLISmoke(t *testing.T) {
 		cmd.Dir = repo
 		expect, send, _, wait := runOverviewTTY(t, cmd)
 		expect("live · as of")
-		send("\t")
 		expect(task.Title)
 		send("\r")
 		expect("Original report")
@@ -227,7 +226,7 @@ func TestOverviewNativeAndReleaseCLISmoke(t *testing.T) {
 	cmd.Dir = repo
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect("live · as of")
-	send("\t")
+	// The board opens on the Overview tab, where the only card is selected.
 	expect(task.Title)
 	send("\r")
 	expect("Original report")

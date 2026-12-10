@@ -34,7 +34,7 @@ func TestBoardOpensCanonicalTaskDetails(t *testing.T) {
 			Revision: 7, Phase: tracking.PhaseQA, Status: tracking.StatusFailed, ExternalReview: true}, nil
 	}}
 	m := New(t.Context(), reader, owner, false)
-	m.selection.phase = 4
+	m.selection.phase = 5
 	m.save(loaded{location: m.selection, board: tracking.OverviewSnapshot{Cards: []tracking.OverviewCard{
 		{TaskID: id, Status: tracking.StatusComplete, Title: "Delivered review"},
 	}}})
@@ -46,7 +46,7 @@ func TestBoardOpensCanonicalTaskDetails(t *testing.T) {
 	contains(t, visible(m), "External review")
 	contains(t, visible(m), "qa")
 	key(m, tea.KeyEscape, 0)
-	if m.card != id || m.selection.phase != 4 {
+	if m.card != id || m.selection.phase != 5 {
 		t.Fatalf("return changed board location: %+v/%s", m.selection, m.card)
 	}
 }

@@ -27,10 +27,11 @@ func (m *Model) press(msg tea.KeyPressMsg) tea.Cmd {
 	return m.keyPress(msg)
 }
 
-// typing reports whether a confirmation is collecting text, where ? is input.
+// typing reports whether the search or a confirmation is collecting text,
+// where ? is input.
 func (m *Model) typing() bool {
 	if len(m.details) == 0 {
-		return false
+		return m.searching
 	}
 	c := m.detail().confirmation
 	return c != nil && c.chosen && len(c.values) < len(c.inputs)
@@ -48,10 +49,11 @@ func (m *Model) helpKeys() (string, []string) {
 			return "Projects", []string{"↑ ↓", "Choose a project", "⏎ Enter", "Open the selected project",
 				"PgUp / PgDn", "Previous or next page", "r", "Refresh now"}
 		}
-		return "Board", []string{"Tab / Shift-Tab", "Next or previous phase", "↑ ↓", "Move through every card",
-			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task", "i", "Open the project inbox",
-			"m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page", "p / Esc", "Choose another project",
-			"r", "Refresh now"}
+		return "Board", []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card",
+			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task",
+			"Ctrl-F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
+			"m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
+			"Esc", "Clear the search, or choose another project", "p", "Choose another project", "r", "Refresh now"}
 	}
 	d := m.detail()
 	if c := d.confirmation; c != nil {

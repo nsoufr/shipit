@@ -68,6 +68,7 @@ func TestOverviewModelRefreshAndNavigation(t *testing.T) {
 		return tracking.OverviewSnapshot{OverviewRequest: q, Name: "Fixture", Cards: cards, Next: "more"}, fail
 	}}
 	m := New(t.Context(), reader, owner, false)
+	m.selection.phase = 1
 	contains(t, m.View().Content, "Loading")
 	initial := m.Init()().(tea.BatchMsg)
 	apply(m, initial[0])
@@ -213,6 +214,7 @@ func TestOverviewPickerAndViewport(t *testing.T) {
 
 func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
 	m := New(t.Context(), fakeReader{}, owner, false)
+	m.selection.phase = 1
 	cards := []tracking.OverviewCard{
 		{TaskID: "a", Title: "Esc\x1b]0;ignored\a\n\u202e日 👩‍💻", Status: tracking.StatusFailed, Summary: "Monitoring · next Jan 03 04:05Z"},
 	}
@@ -246,7 +248,7 @@ func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
 			}
 		}
 	}
-	m.selection.phase = len(phases) - 1
+	m.selection.phase = len(phases)
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 20, Height: 12})
 	// The selected tab is faint while the snapshot is stale.
 	contains(t, m.View().Content, paint(" TAD ", sgrReverse, sgrFaint))

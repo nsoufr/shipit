@@ -4,21 +4,27 @@ Run `shipit` with no command in a foreground terminal. Shipit opens the register
 
 | Key | Action |
 | --- | --- |
-| Tab / Shift-Tab | Move through Backlog, Shaping, Build, QA, Ship and TAD |
+| Tab / Shift-Tab | Move through Overview, Backlog, Shaping, Build, QA, Ship and TAD |
 | Up / Down | Move through every card on the page, or through projects in the picker |
 | Left / Right | Jump to the first card of the previous or next status |
 | Enter | Open the selected project or task details |
+| Ctrl-F | Search the cards of the current tab |
 | i | Open the project inbox |
 | m | Expand or collapse the metrics row |
 | Page Up / Page Down | Browse the previous or next range of records |
-| p / Esc | Choose another project |
+| Esc | Clear an active search, otherwise choose another project |
+| p | Choose another project |
 | r | Refresh immediately |
 | ? | Show or hide the keys for the current view |
 | q / Ctrl-C | Exit |
 
-The header names the project and shows the page and connection state on the right: `p1 ›` when later pages exist, `‹ p2 ›` in the middle and `‹ p3` on the last page, followed by `● live · as of` the snapshot time in UTC. When the daemon disconnects the header shows `✕ daemon disconnected · stale since` the last snapshot time and the stale board stays visible. Each phase tab shows how many cards that phase displays across every page of the project. The daemon counts them in the same read as the page, up to 2,000 tasks. Larger projects, older daemons and incomplete count reads show tabs without numbers rather than estimates. The snapshot reply carries the counts in an optional `phase_counts` member. Current clients accept replies without it. Older clients reject unknown reply members, so upgrade the CLI and daemon together.
+The header names the project and shows the page and connection state on the right: `p1 ›` when later pages exist, `‹ p2 ›` in the middle and `‹ p3` on the last page, followed by `● live · as of` the snapshot time in UTC. When the daemon disconnects the header shows `✕ daemon disconnected · stale since` the last snapshot time and the stale board stays visible. Each phase tab shows how many cards that phase displays across every page of the project, and the Overview tab shows the total of every phase. The daemon counts them in the same read as the page, up to 2,000 tasks. Larger projects, older daemons and incomplete count reads show tabs without numbers rather than estimates. The snapshot reply carries the counts in an optional `phase_counts` member. Current clients accept replies without it. Older clients reject unknown reply members, so upgrade the CLI and daemon together.
 
 The board is one full-width list under the phase tabs. Each status with cards on the current page has a header with its glyph, name and count on that page: ◆ Waiting for user, ✕ Failed, ■ Blocked, ◐ Running, ○ Queued and ✓ Complete, in that order, so the statuses that need someone to act come first. Statuses without cards on the page are not drawn. The order is for display only and does not change task status. The board opens with the first card in this order selected. The selected card is shown in reverse video across the row, and its status header is highlighted. Each card shows its title and the first eight characters of its task ID, and an exclamation point beside a card marks attention. The list scrolls to keep the selected card visible. The strip at the bottom shows the selected card’s short task ID, revision, status and summary. The board refreshes in the background and keeps the selected task by its ID when it remains on the page. Each page scans a bounded range of task IDs. A sparse page can have no cards for the current phase while later pages still contain tasks.
+
+The board opens on the Overview tab, before the phase tabs. It shows the cards of every phase for the same range of task IDs in the same status sections, and each row names its phase before the short task ID. The strip also names the selected card’s phase. A delivered task with monitoring has a Ship card and a separate TAD card, and each can be selected. The Overview reads every phase of the page at once and shows the result only when every phase read succeeds.
+
+Press Ctrl-F to search. A search line under the tabs shows the query, how many cards on this page match out of the tab’s cards, and the tab it searches. Matching is a case-insensitive substring of a card’s title, full task ID and summary, and on the Overview tab also its phase name. A phase tab searches only that phase’s cards; the Overview tab searches every phase. The list filters as you type. While the search line has focus, letters, `?` and other shortcut keys are typed into the query; Up and Down move through the matches, Tab and Shift-Tab change tab, Backspace deletes a character and Ctrl-U empties the query. Enter keeps the filter and returns the keys to the board, where Enter opens the selected match as usual. Ctrl-F edits the current query again. Esc clears the search and shows every card; with no search active, Esc chooses another project. When the selected card stops matching, the first match is selected. A query with no matches shows `no cards match` with the query. The query stays active when you change tab and applies to the new tab’s cards. Choosing another project clears it. Searching only filters the displayed page; it does not read more records or change any task.
 
 The overview uses bold, faint and reverse text with the terminal’s own ANSI colours. With `NO_COLOR` set it keeps the attributes and drops colour, and output that is not a terminal is plain text.
 

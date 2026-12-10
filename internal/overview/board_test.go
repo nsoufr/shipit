@@ -46,7 +46,7 @@ func desktopBoard(t *testing.T, snapshot tracking.OverviewSnapshot) *Model {
 	m := New(t.Context(), fakeReader{board: func(context.Context, tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
 		return snapshot, nil
 	}}, owner, false)
-	m.selection.phase = 4
+	m.selection.phase = 5
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	m.save(loaded{location: m.selection, board: snapshot})
 	return m
@@ -99,7 +99,7 @@ func TestBoardDesktopLayout(t *testing.T) {
 	contains(t, styled[0], paint("●", sgrGreen))
 
 	// Tabs carry whole-project counts; only the active tab is reversed.
-	equal(t, plain[1], " Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
+	equal(t, plain[1], " Overview 7   Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
 	contains(t, styled[1], paint(" Ship 6 ", sgrReverse, sgrBold))
 	contains(t, styled[1], paint(" Backlog 1 ", sgrFaint))
 
@@ -148,7 +148,7 @@ func TestBoardDesktopLayout(t *testing.T) {
 	equal(t, plain[21], strings.Repeat("─", 120))
 	equal(t, plain[22], "task-w1 · rev 1 · Waiting for user")
 	equal(t, styled[22], paint("task-w1 · rev 1 · Waiting for user", sgrFaint))
-	equal(t, plain[23], "? keys  ⏎ details  i inbox  q quit")
+	equal(t, plain[23], "? keys  ⏎ details  ^F search  i inbox  q quit")
 	contains(t, styled[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint))
 
 	// Down walks every card in display order, crossing sections.
@@ -283,21 +283,21 @@ func TestBoardTabsKeepWidthAndDegradeWithoutCounts(t *testing.T) {
 	snapshot.PhaseCounts = nil
 	m = desktopBoard(t, snapshot)
 	_, plain = screen(t, m)
-	equal(t, plain[1], " Backlog   Shaping   Build   QA   Ship   TAD ")
+	equal(t, plain[1], " Overview   Backlog   Shaping   Build   QA   Ship   TAD ")
 
 	// The next phase shows counts once its own snapshot loads.
 	m = desktopBoard(t, boardSnapshot())
 	cmd := key(m, tea.KeyTab, 0)
 	_, plain = screen(t, m)
-	equal(t, plain[1], " Backlog   Shaping   Build   QA   Ship   TAD ")
+	equal(t, plain[1], " Overview   Backlog   Shaping   Build   QA   Ship   TAD ")
 	equal(t, strings.HasSuffix(plain[0], "Loading…"), true)
 	apply(m, cmd)
 	_, plain = screen(t, m)
-	equal(t, plain[1], " Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
+	equal(t, plain[1], " Overview 7   Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
 	// A different project never shows another project's counts.
 	m.open(location{owner: another})
 	_, plain = screen(t, m)
-	equal(t, plain[1], " Backlog   Shaping   Build   QA   Ship   TAD ")
+	equal(t, plain[1], " Overview   Backlog   Shaping   Build   QA   Ship   TAD ")
 }
 
 func TestBoardMetricsExpandAndStates(t *testing.T) {
@@ -352,6 +352,7 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 		s.OverviewRequest, s.Next = q, pages[q.After]
 		return s, fail
 	}}, owner, false)
+	m.selection.phase = 5
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	apply(m, m.load())
 	_, plain := screen(t, m)
@@ -370,7 +371,7 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 	styled, plain := screen(t, m)
 	equal(t, strings.HasSuffix(plain[0], "‹ p3  ✕ daemon disconnected · stale since 15:04:05Z"), true)
 	contains(t, styled[0], paint("✕ daemon disconnected", sgrRed))
-	equal(t, plain[1], " Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
+	equal(t, plain[1], " Overview 7   Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
 	equal(t, plain[5], listed("  ", "Wait one", "task-w1"))
 	equal(t, plain[22], "task-w1 · rev 1 · Waiting for user")
 	fail = fmt.Errorf("secret provider detail")
@@ -408,7 +409,8 @@ func TestBoardHelpOverlay(t *testing.T) {
 	equal(t, plain[0], "Keys · Board")
 	contains(t, styled[0], paint("Keys · Board", sgrBold))
 	text := strings.Join(plain, "\n")
-	for _, want := range []string{"Tab / Shift-Tab", "Expand or collapse metrics", "Open the project inbox", "Previous or next page"} {
+	for _, want := range []string{"Tab / Shift-Tab", "Expand or collapse metrics", "Open the project inbox", "Previous or next page",
+		"Overview, then each phase", "Ctrl-F", "Overview searches every phase", "Clear the search"} {
 		contains(t, text, want)
 	}
 	for _, want := range []string{"Move through every card", "Jump to the previous or next status"} {

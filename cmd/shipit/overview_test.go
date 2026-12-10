@@ -55,16 +55,28 @@ func TestOverviewCLISmoke(t *testing.T) {
 	// The detail breadcrumb also names the task, so wait for the expanded
 	// metrics row that only the board draws before sending the next key.
 	expect(" impl · ")
+	// The board opens on the Overview tab; Tab moves to Backlog. Whether or
+	// not the frame without counts is drawn, the Overview count before it
+	// changes, so the Backlog label is rewritten in one piece.
 	send("\t")
-	expect("Shaping 0")
+	expect("Backlog 1")
 	send("\x1b[Z")
-	// Counts are hidden while the phase loads, so wait for the rewritten later
-	// tabs and the Backlog card instead of a "Backlog 1" written in one piece.
-	expect("Shaping 0")
+	// Back on the Overview, Ctrl-F searches every phase. While the input has
+	// focus, q is query text rather than quit. The search applies once the
+	// tab loads, so the match count names the Overview scope.
+	send("\x06fixture")
+	expect("1 of 1 in Overview")
+	send(strings.Repeat("\x7f", len("fixture")) + "qz\r")
+	expect("no cards match")
+	// Esc clears the search and stays on the board. The card replaces the
+	// empty-result row, so it is drawn anew; wait for it before the next key,
+	// which would otherwise be read together with Esc as Alt+key.
+	send("\x1b")
 	expect("A fixture card")
 	resize(4, 18)
 	expect("Terminal too small")
 	resize(22, 120)
+	expect(" impl · ")
 	expect("A fixture card")
 	send("q")
 	wait(0)

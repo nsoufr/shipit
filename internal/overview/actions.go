@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -158,6 +157,9 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Quit
 	}
 	if len(m.details) == 0 {
+		if m.searching {
+			return m.searchKey(msg)
+		}
 		return m.key(key)
 	}
 	if m.detail().inputText(msg.Text) {
@@ -179,14 +181,7 @@ func (d *detailState) inputText(text string) bool {
 }
 
 func (c *confirmation) addText(text string) {
-	for _, r := range text {
-		if len(c.text)+utf8.RuneLen(r) > 256 {
-			break
-		}
-		if unicode.IsPrint(r) {
-			c.text += string(r)
-		}
-	}
+	c.text = appendText(c.text, text)
 }
 
 func (m *Model) confirmKey(key string) tea.Cmd {

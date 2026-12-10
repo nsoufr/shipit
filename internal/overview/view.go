@@ -15,6 +15,10 @@ import (
 
 var phaseNames = []string{"Backlog", "Shaping", "Build", "QA", "Ship", "TAD"}
 
+func phaseName(phase tracking.Phase) string {
+	return phaseNames[slices.Index(phases, phase)]
+}
+
 // stripRows is the selected-card strip pinned to the bottom of the board:
 // a rule, the card identity with its summary, and the key hints.
 const stripRows = 3
@@ -141,6 +145,9 @@ func (m *Model) projectView() []string {
 
 func (m *Model) boardView() []string {
 	lines := []string{m.header("Shipit  /  "+safe(m.saved.board.Name), m.saved.board.Next != ""), m.tabs()}
+	if m.searching || m.query != "" {
+		lines = append(lines, m.searchLine())
+	}
 	lines = append(lines, m.metricRows()...)
 	if m.height >= 16 {
 		lines = append(lines, "")
@@ -151,31 +158,57 @@ func (m *Model) boardView() []string {
 	return append(fill(lines, m.height-stripRows), m.selectedStrip()...)
 }
 
-// selectedStrip describes the selected card below the list.
+// searchLine shows the query of the current tab, a cursor while the input
+// has focus, and how many of the tab's cards on this page match.
+func (m *Model) searchLine() string {
+	line := paint("/", sgrBold, sgrCyan) + " " + safe(m.query)
+	keys := hints("^F", "edit", "Esc", "clear")
+	if m.searching {
+		line += paint(" ", sgrReverse)
+		keys = hints("⏎", "keep", "Esc", "clear")
+	}
+	if m.hasData {
+		scope := "Overview"
+		if m.selection.phase > 0 {
+			scope = phaseNames[m.selection.phase-1]
+		}
+		line += "  " + paint(fmt.Sprintf("%d of %d in %s", len(m.sequence()), len(m.cards()), scope), sgrFaint)
+	}
+	return line + "   " + keys
+}
+
+// selectedStrip describes the selected card below the list. On the
+// Overview tab it also names the card's phase.
 func (m *Model) selectedStrip() []string {
 	line := ""
 	if m.hasData {
 		line = paint("No card selected", sgrFaint)
 	}
-	if i := slices.IndexFunc(m.saved.board.Cards, m.selected); i >= 0 {
-		card := m.saved.board.Cards[i]
+	cards := m.cards()
+	if i := slices.IndexFunc(cards, m.selected); i >= 0 {
+		card := cards[i]
 		status := safe(string(card.Status))
 		if index := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == card.Status }); index >= 0 {
 			status = boardStatuses[index].name
 		}
-		line = paint(fmt.Sprintf("%s · rev %d · %s", shortID(card.TaskID), card.Revision, status), sgrFaint)
+		identity := shortID(card.TaskID)
+		if m.selection.phase == 0 {
+			identity += " · " + phaseName(card.phase)
+		}
+		line = paint(fmt.Sprintf("%s · rev %d · %s", identity, card.Revision, status), sgrFaint)
 		if summary := safe(card.Summary); summary != "" {
 			line += "  " + summary
 		}
 	}
 	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line,
-		hints("?", "keys", "⏎", "details", "i", "inbox", "q", "quit")}
+		hints("?", "keys", "⏎", "details", "^F", "search", "i", "inbox", "q", "quit")}
 }
 
-// tabs labels every phase with its whole-project count when the daemon
-// supplied one. Labels never change with the selection, so the row keeps
-// its width. Counts belong to the displayed snapshot: they are absent while
-// the current request has no data and faint, like the board, when stale.
+// tabs labels the Overview and every phase with its whole-project count
+// when the daemon supplied one; the Overview count is every phase's cards.
+// Labels never change with the selection, so the row keeps its width.
+// Counts belong to the displayed snapshot: they are absent while the
+// current request has no data and faint, like the board, when stale.
 func (m *Model) tabs() string {
 	counts := m.counts
 	if !m.hasData {
@@ -185,12 +218,18 @@ func (m *Model) tabs() string {
 	if m.loadErr != nil {
 		selected = []sgr{sgrReverse, sgrFaint}
 	}
-	labels := make([]string, len(phases))
+	labels := []string{" Overview "}
+	total := 0
 	for i, name := range phaseNames {
-		labels[i] = " " + name + " "
+		label := " " + name + " "
 		if n, ok := counts[phases[i]]; ok {
-			labels[i] = fmt.Sprintf(" %s %d ", name, n)
+			label = fmt.Sprintf(" %s %d ", name, n)
+			total += n
 		}
+		labels = append(labels, label)
+	}
+	if len(counts) != 0 {
+		labels[0] = fmt.Sprintf(" Overview %d ", total)
 	}
 	start := 0
 	for start < m.selection.phase && ansi.StringWidth(strings.Join(labels[start:m.selection.phase+1], " ")) > m.width {
@@ -212,6 +251,9 @@ func (m *Model) tabs() string {
 // which leaves at least one row of space.
 func (m *Model) boardRows(space int) []string {
 	sections := m.sections()
+	if len(sections) == 0 && m.query != "" {
+		return []string{paint("no cards match “"+safe(m.query)+"”", sgrFaint)}
+	}
 	if len(sections) == 0 {
 		return []string{paint("no cards on this page", sgrFaint)}
 	}
@@ -242,10 +284,15 @@ func (m *Model) sectionHeader(s section) string {
 }
 
 // cardLine is a 2-cell selection column, the attention gutter, the title
-// and the right-aligned short task ID. The selected row is reversed across
-// the full width, and faint like the selected tab while the board is stale.
-func (m *Model) cardLine(card tracking.OverviewCard) string {
-	gutter, title, id := "  ", ansi.Truncate(safe(card.Title), max(0, m.width-14), "…"), shortID(card.TaskID)
+// and the right-aligned short task ID, after the phase on the Overview tab.
+// The selected row is reversed across the full width, and faint like the
+// selected tab while the board is stale.
+func (m *Model) cardLine(card boardCard) string {
+	id, room := shortID(card.TaskID), m.width-14
+	if m.selection.phase == 0 {
+		id, room = fmt.Sprintf("%-7s  %s", phaseName(card.phase), id), room-9
+	}
+	gutter, title := "  ", ansi.Truncate(safe(card.Title), max(0, room), "…")
 	if card.Attention {
 		gutter = "! "
 	}

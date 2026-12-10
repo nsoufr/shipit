@@ -121,9 +121,11 @@ func runBoardProgram(t *testing.T, output io.Writer, read func() string, env []s
 	t.Helper()
 	snapshot := boardSnapshot()
 	m := New(t.Context(), fakeReader{board: func(_ context.Context, q tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
-		snapshot.OverviewRequest = q
-		return snapshot, nil
+		s := snapshot
+		s.OverviewRequest = q
+		return s, nil
 	}}, owner, false)
+	m.selection.phase = 5
 	p := tea.NewProgram(m, tea.WithContext(t.Context()), tea.WithInput(nil), tea.WithOutput(output),
 		tea.WithEnvironment(env), tea.WithWindowSize(120, 24), tea.WithoutSignalHandler())
 	done := make(chan error, 1)
