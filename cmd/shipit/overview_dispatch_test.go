@@ -127,6 +127,23 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("q")
 	wait(0)
 
+	// A phase skill that shipit init has not installed for the harness
+	// blocks s up front; a custom prompt still opens its review.
+	sessionOK(t, os.RemoveAll(filepath.Join(f.root, "skills", "codex", "shipit-investigate")))
+	cmd = f.command(t)
+	cmd.Dir = repo
+	cmd.Env = append(cmd.Env, "PATH="+bin)
+	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect("✕ shipit-investigate is not installed for Codex — run shipit init")
+	send("s")
+	expect("Press c for a custom prompt.")
+	send("c")
+	expect("Prompt for Codex")
+	send("\x1b")
+	expect("Send a custom prompt")
+	send("q")
+	wait(0)
+
 	// Outside the project's worktree there is nowhere to run it, and the
 	// overview says so up front.
 	cmd = f.command(t)

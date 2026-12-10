@@ -100,7 +100,9 @@ type Model struct {
 	harnesses map[tracking.Phase]Harness
 	// check explains why this terminal cannot dispatch to a harness for a
 	// project, or returns nothing. The launch re-checks either way.
-	check       func(project.ID, Harness) string
+	check func(project.ID, Harness) string
+	// installed reports whether a harness has a phase skill installed.
+	installed   func(Harness, string) bool
 	resume      tea.Cmd
 	help        bool
 	metricsOpen bool

@@ -80,6 +80,11 @@ func TestClaudeDiscovery(t *testing.T) {
 		t.Fatalf("failing version probe returned %v", err)
 	}
 
+	if _, err := DiscoverClaude(ctx, claudeProbeFixture(t, "garbage\x1b[31m", claudeFixtureHelp)); !errors.Is(err, ErrClaudeIncompatible) ||
+		strings.Contains(err.Error(), "garbage") {
+		t.Fatalf("unparsable banner returned %v", err)
+	}
+
 	badExecutable := filepath.Join(t.TempDir(), "not executable")
 	if err := os.WriteFile(badExecutable, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
@@ -88,6 +93,37 @@ func TestClaudeDiscovery(t *testing.T) {
 		if _, err := DiscoverClaude(ctx, path); !errors.Is(err, ErrClaudeUnavailable) {
 			t.Fatalf("unavailable discovery returned %v", err)
 		}
+	}
+}
+
+func TestClaudeDiscoveryAcceptsLaterReleasesOfTheMajor(t *testing.T) {
+	ctx := t.Context()
+	for _, banner := range []string{"2.1.337 (Claude Code)", "2.1.341 (Claude Code)\n", "2.2.0 (Claude Code)", "2.10.1 (Claude Code)"} {
+		c, err := DiscoverClaude(ctx, claudeProbeFixture(t, banner, claudeFixtureHelp))
+		if err != nil || c.Version+" (Claude Code)" != strings.TrimSpace(banner) {
+			t.Fatalf("discovery of %q = %q, %v", banner, c.Version, err)
+		}
+	}
+	for _, tc := range []struct{ banner, message string }{
+		{"2.1.336 (Claude Code)", "found Claude Code 2.1.336, requires 2.x at or after 2.1.337"},
+		{"2.0.999 (Claude Code)", "found Claude Code 2.0.999"},
+		{"1.9.999 (Claude Code)", "found Claude Code 1.9.999"},
+		{"3.0.0 (Claude Code)", "found Claude Code 3.0.0"},
+		{"2.1.341 (Other CLI)", "unrecognized"},
+		{"2.1 (Claude Code)", "unrecognized"},
+		{"2.01.341 (Claude Code)", "unrecognized"},
+		{"2.1.3410000000 (Claude Code)", "unrecognized"},
+		{"v2.1.341 (Claude Code)", "unrecognized"},
+	} {
+		c, err := DiscoverClaude(ctx, claudeProbeFixture(t, tc.banner, claudeFixtureHelp))
+		if c.Version != "" || !errors.Is(err, ErrClaudeIncompatible) || !strings.Contains(err.Error(), tc.message) {
+			t.Fatalf("discovery of %q = %q, %v", tc.banner, c.Version, err)
+		}
+	}
+	// A newer release must still advertise the help capabilities.
+	help := strings.Replace(claudeFixtureHelp, "--settings", "--other", 1)
+	if _, err := DiscoverClaude(ctx, claudeProbeFixture(t, "2.1.341 (Claude Code)", help)); !errors.Is(err, ErrClaudeIncompatible) {
+		t.Fatalf("discovery without required help returned %v", err)
 	}
 }
 
@@ -181,7 +217,7 @@ func testClaudeLine(t *testing.T, session string, id int, kind, subtype string, 
 
 func testClaudeInvocation(t *testing.T, model string) Invocation {
 	t.Helper()
-	invocation, err := (Claude{path: "/trusted/claude"}).Invocation(ClaudeRequest{Prompt: "fixture", Model: model, Timeout: time.Second})
+	invocation, err := (Claude{path: "/trusted/claude", Version: "2.1.337"}).Invocation(ClaudeRequest{Prompt: "fixture", Model: model, Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,6 +290,30 @@ func TestClaudeInterleavedDecoders(t *testing.T) {
 	claudeRequireResult(t, left, ResultSuccess, claudeSessionA)
 }
 
+// A later compatible release decodes when its init reports the release
+// discovery detected, and not the reference or another release.
+func TestClaudeDecoderBindsInitToDiscoveredRelease(t *testing.T) {
+	newer := func() Invocation {
+		invocation, err := (Claude{path: "/trusted/claude", Version: "2.2.0"}).Invocation(ClaudeRequest{Prompt: "fixture", Timeout: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return invocation
+	}
+	fields := claudeInitFields(claudeSonnet)
+	fields["claude_code_version"] = "2.2.0"
+	invocation := newer()
+	claudeRequireProgress(t, invocation, testClaudeLine(t, claudeSessionA, 1, "system", "init", fields))
+	claudeRequireProgress(t, invocation, testClaudeLine(t, claudeSessionA, 2, "result", "success", claudeSuccessFields(0)))
+	claudeRequireResult(t, invocation, ResultSuccess, claudeSessionA)
+	for _, version := range []string{"2.1.337", "2.2.1", "3.0.0", "2.2"} {
+		fields["claude_code_version"] = version
+		if got := newer().Decode(testClaudeLine(t, claudeSessionA, 1, "system", "init", fields)); got.Kind != EventMalformed {
+			t.Fatalf("init version %q decoded as %+v", version, got)
+		}
+	}
+}
+
 func TestClaudeLifecycleRejectsConflictingFrames(t *testing.T) {
 	line := func(id int, kind, subtype string, fields claudeFields) []byte {
 		return testClaudeLine(t, claudeSessionA, id, kind, subtype, fields)
@@ -316,6 +376,12 @@ func TestClaudeLifecycleRejectsConflictingFrames(t *testing.T) {
 		})},
 		{"wrong protocol version in init", nil, line(5, "system", "init", claudeFields{
 			"model": claudeSonnet, "cwd": "/owned", "permissionMode": "dontAsk", "claude_code_version": "2.1.336",
+		})},
+		{"init version differs from the discovered release", nil, line(5, "system", "init", claudeFields{
+			"model": claudeSonnet, "cwd": "/owned", "permissionMode": "dontAsk", "claude_code_version": "2.1.341",
+		})},
+		{"malformed init version", nil, line(5, "system", "init", claudeFields{
+			"model": claudeSonnet, "cwd": "/owned", "permissionMode": "dontAsk", "claude_code_version": "2.1.337 (Claude Code)",
 		})},
 		{"relative worktree evidence", nil, line(5, "system", "init", claudeFields{
 			"model": claudeSonnet, "cwd": "relative", "permissionMode": "dontAsk", "claude_code_version": "2.1.337",
@@ -547,7 +613,7 @@ func TestClaudeResultFailureEvidence(t *testing.T) {
 }
 
 func TestClaudePartialToolDenialsPreserveGlobalFailureGates(t *testing.T) {
-	adapter := Claude{path: "/trusted/claude"}
+	adapter := Claude{path: "/trusted/claude", Version: "2.1.337"}
 	_, err := adapter.Invocation(ClaudeRequest{
 		Prompt: "fixture", Timeout: time.Second, ReadOnly: true, PartialToolDenials: true,
 	})
@@ -558,7 +624,7 @@ func TestClaudePartialToolDenialsPreserveGlobalFailureGates(t *testing.T) {
 		"verified denial", "top-level failure", "model mismatch", "invalid denial", "no terminal record",
 	} {
 		t.Run(scenario, func(t *testing.T) {
-			invocation, err := (Claude{path: "/trusted/claude"}).Invocation(ClaudeRequest{
+			invocation, err := (Claude{path: "/trusted/claude", Version: "2.1.337"}).Invocation(ClaudeRequest{
 				Prompt: "fixture", Model: claudeSonnet, Timeout: time.Second, PartialToolDenials: true,
 			})
 			if err != nil {

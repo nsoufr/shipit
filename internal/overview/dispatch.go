@@ -105,6 +105,20 @@ func (m *Model) dispatchBlocked(owner project.ID, h Harness) string {
 	return safe(m.check(owner, h))
 }
 
+// SetSkillInstalled supplies a side-effect-free check of whether a harness
+// has a phase skill in its personal skills. Without it every skill is
+// assumed installed.
+func (m *Model) SetSkillInstalled(installed func(Harness, string) bool) { m.installed = installed }
+
+// offerFor is the dispatch of a phase skill, or of none, in harness h.
+func (m *Model) offerFor(owner project.ID, h Harness, skill string) offer {
+	o := offer{harness: h, skill: skill, blocked: m.dispatchBlocked(owner, h)}
+	if skill != "" && o.blocked == "" && m.installed != nil && !m.installed(h, skill) {
+		o.missing = skill + " is not installed for " + h.Name() + " — run shipit init"
+	}
+	return o
+}
+
 func (h Harness) other() Harness {
 	if h == Codex {
 		return Claude
@@ -114,12 +128,13 @@ func (h Harness) other() Harness {
 
 // offer is what the dispatch panel and the board's action row present: the
 // harness, the phase skill or why there is none, and why this terminal
-// cannot dispatch at all.
+// cannot dispatch at all or why the skill cannot run.
 type offer struct {
 	harness Harness
 	skill   string
 	note    string
 	blocked string
+	missing string
 }
 
 // The dispatch panel is framed up to panelWidth cells; narrower or shorter
@@ -145,7 +160,9 @@ func (o offer) row() string {
 	if o.blocked != "" {
 		parts = append(parts, paint("✕ "+o.blocked, sgrYellow))
 	} else {
-		if o.skill != "" {
+		if o.missing != "" {
+			parts = append(parts, paint("✕ "+o.missing, sgrYellow))
+		} else if o.skill != "" {
 			parts = append(parts, dispatchMark("s", true)+" Run "+o.skill)
 		}
 		parts = append(parts, dispatchMark("c", true)+" Custom prompt")
@@ -176,7 +193,7 @@ func (o offer) panel(width int) []string {
 			add(part)
 		}
 	}
-	label := func(s string) string {
+	label := func(s string, enabled bool) string {
 		if !enabled {
 			return paint(s, sgrFaint)
 		}
@@ -185,10 +202,14 @@ func (o offer) panel(width int) []string {
 	if !enabled {
 		prose(o.blocked, sgrYellow)
 	}
-	if o.skill != "" {
-		add(dispatchMark("s", enabled) + "  " + label("Run skill  ") + paint(o.skill, sgrBold))
+	if o.missing != "" {
+		prose(o.missing, sgrYellow)
 	}
-	add(dispatchMark("c", enabled) + "  " + label("Send a custom prompt"))
+	if o.skill != "" {
+		runnable := enabled && o.missing == ""
+		add(dispatchMark("s", runnable) + "  " + label("Run skill  ", runnable) + paint(o.skill, sgrBold))
+	}
+	add(dispatchMark("c", enabled) + "  " + label("Send a custom prompt", enabled))
 	add(dispatchMark("h", true) + "  Switch to " + o.harness.other().Name())
 	if o.note != "" {
 		prose(o.note, sgrFaint)
@@ -203,8 +224,7 @@ func (m *Model) boardActions() string {
 		return ""
 	}
 	phase := dispatchPhase(m.cardPhase)
-	h := m.harnessFor(m.selection.owner, phase)
-	return offer{harness: h, skill: phaseSkills[phase].skill, blocked: m.dispatchBlocked(m.selection.owner, h)}.row()
+	return m.offerFor(m.selection.owner, m.harnessFor(m.selection.owner, phase), phaseSkills[phase].skill).row()
 }
 
 // boardDispatch opens the selected task and, once its canonical record
@@ -238,11 +258,12 @@ func (m *Model) detailActions(d *detailState) []string {
 	}
 	t := d.data.task
 	phase := dispatchPhase(t.Phase)
-	h := m.harnessFor(d.owner, phase)
-	o := offer{harness: h, note: skillGap(t), blocked: m.dispatchBlocked(d.owner, h)}
-	if o.note == "" {
-		o.skill = phaseSkills[phase].skill
+	note, skill := skillGap(t), ""
+	if note == "" {
+		skill = phaseSkills[phase].skill
 	}
+	o := m.offerFor(d.owner, m.harnessFor(d.owner, phase), skill)
+	o.note = note
 	if m.width < panelMinWidth || m.height < panelMinHeight {
 		return []string{o.row()}
 	}
@@ -284,8 +305,13 @@ func (m *Model) dispatchKey(d *detailState, key string) {
 		}
 		skill = phaseSkills[phase].skill
 	}
-	if blocked := m.dispatchBlocked(d.owner, m.harnessFor(d.owner, phase)); blocked != "" {
-		d.output = blocked
+	o := m.offerFor(d.owner, m.harnessFor(d.owner, phase), skill)
+	if o.blocked != "" {
+		d.output = o.blocked
+		return
+	}
+	if o.missing != "" {
+		d.output = o.missing + ". Press c for a custom prompt."
 		return
 	}
 	d.confirmation = m.dispatchReview(d, skill)

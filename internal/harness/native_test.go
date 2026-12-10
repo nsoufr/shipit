@@ -19,7 +19,7 @@ func TestNativeCommandClaude(t *testing.T) {
 	const fixture = `#!/bin/sh
 set -eu
 case "$*" in
---version) printf '2.1.337 (Claude Code)\n';;
+--version) printf '2.1.341 (Claude Code)\n';;
 --help) printf '%s\n' 'Usage: claude [options] [command] [prompt]' '  -r, --resume [value]          Resume by session ID' '  --permission-mode <mode>       Mode (choices: "manual", "plan")';;
 *) exit 99 ;;
 esac
@@ -71,6 +71,8 @@ func TestNativeCommandCompatibility(t *testing.T) {
 		{"codex unsupported version", "codex", executable("old-codex", "echo 'codex-cli 0.173.0'\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
 		{"codex lacks standalone resume", "codex", executable("bad-codex-help", `if [ "$1" = --version ]; then echo 'codex-cli 0.174.0'; else echo 'Usage: codex resume [OPTIONS] [SESSION_ID]'; fi`), testNativeID, dir, "xterm", ErrNativeIncompatible},
 		{"claude wrong version", "claude", executable("old-claude", "echo '2.1.336 (Claude Code)'\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
+		{"claude other major", "claude", executable("major-claude", "echo '3.0.0 (Claude Code)'\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
+		{"claude malformed version", "claude", executable("odd-claude", "echo '2.1.341'\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
 		{"claude lacks manual choice", "claude", executable("bad-claude-help", `if [ "$1" = --version ]; then echo '2.1.337 (Claude Code)'; else printf '%s\n' '  --resume [value] Resume by session ID' '  --permission-mode <mode> (choices: "plan")'; fi`), testNativeID, dir, "xterm", ErrNativeIncompatible},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

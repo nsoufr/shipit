@@ -11,7 +11,9 @@ import (
 // by background-task notifications. Provider result frames remain progress
 // observations until stdout is complete and the aggregate can be finalized.
 type claudeDecoder struct {
-	requested          string
+	requested string
+	// version is the release discovery detected for this CLI.
+	version            string
 	partialToolDenials bool
 	permission         ClaudePermission
 	session            string
@@ -78,8 +80,12 @@ func (d *claudeDecoder) initialize(line []byte) bool {
 		Model      string           `json:"model"`
 		Permission ClaudePermission `json:"permissionMode"`
 	}
-	if d.initialized || d.results != 0 || json.Unmarshal(line, &init) != nil ||
-		init.Version != claudeReferenceVersion || !filepath.IsAbs(init.Directory) ||
+	if d.initialized || d.results != 0 || json.Unmarshal(line, &init) != nil {
+		return false
+	}
+	// The process must report the compatible release discovery detected.
+	if release, err := compatibleClaudeRelease(init.Version); err != nil || release != d.version ||
+		!filepath.IsAbs(init.Directory) ||
 		strings.ContainsRune(init.Directory, 0) || !validClaudeID(init.Model) || init.Permission != d.permission {
 		return false
 	}

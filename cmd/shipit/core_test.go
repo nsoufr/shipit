@@ -37,6 +37,17 @@ func newCLIFixture(t *testing.T) cliFixture {
 		data:   filepath.Join(root, "data"),
 		run:    filepath.Join(root, "run"),
 	}
+	for _, h := range []string{"claude", "codex"} {
+		for _, skill := range []string{"shipit-investigate", "shipit-shape", "shipit-delegate", "shipit-qa"} {
+			dir := filepath.Join(root, "skills", h, skill)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("fixture skill\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if prebuilt := os.Getenv("SHIPIT_TEST_CLI_BINARY"); prebuilt != "" {
 		binary, err := os.ReadFile(prebuilt)
 		if err != nil {
@@ -86,6 +97,9 @@ func (f cliFixture) command(t *testing.T, args ...string) *exec.Cmd {
 		"SHIPIT_CONFIG_DIR="+f.config,
 		"SHIPIT_DATA_DIR="+f.data,
 		"SHIPIT_RUNTIME_DIR="+f.run,
+		// The overview checks phase skills here, never in personal roots.
+		"SHIPIT_CLAUDE_SKILLS_DIR="+filepath.Join(f.root, "skills", "claude"),
+		"SHIPIT_CODEX_SKILLS_DIR="+filepath.Join(f.root, "skills", "codex"),
 	)
 	if coverage := os.Getenv("SHIPIT_COVERAGE_DIR"); coverage != "" {
 		cmd.Env = append(cmd.Env, "GOCOVERDIR="+coverage)

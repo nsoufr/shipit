@@ -74,7 +74,7 @@ func nativeResumeArgs(adapter, session, dir, version, help string, env []string)
 		return []string{"resume", "--no-daemon", "--cd", dir, session}, env, nil
 	}
 	options := cliHelpOptions(claudeHelpOption, help)
-	if version != claudeReferenceVersion+" (Claude Code)" || !strings.Contains(options["--resume"], "session ID") ||
+	if _, err := claudeBannerRelease(version); err != nil || !strings.Contains(options["--resume"], "session ID") ||
 		!claudeHelpHasChoices(options["--permission-mode"], "manual") {
 		return nil, nil, ErrNativeIncompatible
 	}

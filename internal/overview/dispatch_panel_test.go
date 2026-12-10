@@ -181,3 +181,62 @@ func TestWorkflowActionsMenuIsNotDispatch(t *testing.T) {
 	key(m, '?', 0)
 	contains(t, visible(m), "Keys · Workflow actions")
 }
+
+// A phase skill missing from the harness's personal skills says so and
+// blocks s; a custom prompt still opens its review.
+func TestMissingPhaseSkillBlocksOnlySkillDispatch(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	var asked []string
+	m.SetSkillInstalled(func(h Harness, skill string) bool {
+		asked = append(asked, string(h)+" "+skill)
+		return h == Codex
+	})
+	missing := "shipit-shape is not installed for Claude — run shipit init"
+	rows := detailScreen(m)
+	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
+	equal(t, rows[2], "│ "+missing+strings.Repeat(" ", 64-2-ansi.StringWidth(missing))+" │")
+	equal(t, rows[3], "│ [s]  Run skill  shipit-shape"+strings.Repeat(" ", 35)+"│")
+	equal(t, rows[4], "│ [c]  Send a custom prompt"+strings.Repeat(" ", 38)+"│")
+	view := m.View().Content
+	contains(t, view, paint(missing, sgrYellow))
+	contains(t, view, paint("[s]", sgrFaint)+"  "+paint("Run skill  ", sgrFaint)+paint("shipit-shape", sgrBold))
+	contains(t, view, paint("[c]", sgrBold, sgrCyan)+"  Send a custom prompt")
+	assertOnlyStyles(t, view)
+	if asked[len(asked)-1] != "claude shipit-shape" {
+		t.Fatalf("checked %v", asked)
+	}
+
+	key(m, 's', 0)
+	if m.detail().confirmation != nil {
+		t.Fatal("s opened a review for a missing skill")
+	}
+	contains(t, visible(m), missing+". Press c for a custom prompt.")
+	key(m, 'c', 0)
+	contains(t, visible(m), "Custom prompt to Claude")
+	key(m, tea.KeyEscape, 0)
+
+	// The narrow row says the same in place of s.
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 17})
+	equal(t, detailScreen(m)[1], "▌Dispatch → Claude   ✕ "+missing+"   [c] Custom prompt   [h] Switch to Codex")
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+
+	// A harness with the skill installed runs it.
+	key(m, 'h', 0)
+	key(m, 's', 0)
+	contains(t, visible(m), "Run shipit-shape in Codex")
+	key(m, tea.KeyEscape, 0)
+
+	// A blocked terminal reports only its reason, not the skill.
+	blockClaude(t, m, "Start shipit from this project's Git worktree to dispatch.")
+	key(m, 'h', 0)
+	if panel := strings.Join(detailScreen(m)[:8], "\n"); !strings.Contains(panel, "unavailable") || strings.Contains(panel, missing) {
+		t.Fatal("a blocked dispatch also reported the missing skill")
+	}
+
+	// The board row previews the missing skill too.
+	m = dispatchBoard(t, f, 1, nil)
+	m.SetSkillInstalled(func(Harness, string) bool { return false })
+	_, plain := screen(t, m)
+	contains(t, plain[22], "✕ shipit-investigate is not installed for Claude — run shipit init   [c] Custom prompt")
+}

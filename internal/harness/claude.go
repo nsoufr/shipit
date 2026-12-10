@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,17 +20,23 @@ var (
 	ErrClaudeInvocation   = errors.New("invalid Claude Code invocation")
 )
 
-// This is the locally inspected CLI reference, not a minimum CLI version
-// inferred from the separately versioned Agent SDK.
+// claudeReferenceVersion is the locally inspected CLI reference, not a
+// minimum CLI version inferred from the separately versioned Agent SDK.
+// Shipit accepts it and later releases of the same major; the help probes
+// and the stream-json decoder validate the capabilities Shipit uses.
 const claudeReferenceVersion = "2.1.337"
 
 var (
 	claudeHelpOption  = regexp.MustCompile(`(?m)^  (?:-[a-zA-Z], )?(--[a-z][a-z0-9-]*)(?:[ \t]|\r?$)`)
 	claudeHelpChoices = regexp.MustCompile(`\(choices:\s*([^)]*)\)`)
+	// Components have no leading zeros and at most nine digits, so they
+	// always fit an int.
+	claudeRelease = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
 )
 
 // Claude describes a local executable advertising the supported print
 // interface. Discovery does not verify native login or model access.
+// Version is the detected release.
 type Claude struct {
 	path     string
 	env      []string
@@ -52,12 +59,13 @@ func DiscoverClaude(ctx context.Context, absoluteOverride string) (Claude, error
 	}
 
 	env := nativeCLIEnvironment(os.Environ(), "CLAUDE_CONFIG_DIR")
-	version, err := probeCLI(ctx, path, env, ErrClaudeUnavailable, ErrClaudeIncompatible, "--version")
+	banner, err := probeCLI(ctx, path, env, ErrClaudeUnavailable, ErrClaudeIncompatible, "--version")
 	if err != nil {
 		return Claude{}, err
 	}
-	if strings.TrimSpace(version) != claudeReferenceVersion+" (Claude Code)" {
-		return Claude{}, fmt.Errorf("%w: expected Claude Code %s", ErrClaudeIncompatible, claudeReferenceVersion)
+	version, err := claudeBannerRelease(banner)
+	if err != nil {
+		return Claude{}, err
 	}
 	help, err := probeCLI(ctx, path, env, ErrClaudeUnavailable, ErrClaudeIncompatible, "--help")
 	if err != nil {
@@ -68,7 +76,44 @@ func DiscoverClaude(ctx context.Context, absoluteOverride string) (Claude, error
 	}
 	options := cliHelpOptions(claudeHelpOption, help)
 	readOnly := options["--restricted"] != "" && options["--strict-mcp-config"] != "" && options["--tools"] != ""
-	return Claude{path: path, env: env, readOnly: readOnly, Version: claudeReferenceVersion}, nil
+	return Claude{path: path, env: env, readOnly: readOnly, Version: version}, nil
+}
+
+// claudeBannerRelease accepts only a strict "X.Y.Z (Claude Code)" banner of
+// a compatible release and returns the release.
+func claudeBannerRelease(banner string) (string, error) {
+	release, ok := strings.CutSuffix(strings.TrimSpace(banner), " (Claude Code)")
+	if !ok {
+		// Do not echo untrusted probe output.
+		return "", fmt.Errorf("%w: unrecognized Claude Code version output", ErrClaudeIncompatible)
+	}
+	return compatibleClaudeRelease(release)
+}
+
+// compatibleClaudeRelease accepts a strict X.Y.Z release of the reference
+// major at or after the reference.
+func compatibleClaudeRelease(release string) (string, error) {
+	v, ok := parseClaudeRelease(release)
+	if !ok {
+		return "", fmt.Errorf("%w: unrecognized Claude Code version output", ErrClaudeIncompatible)
+	}
+	ref, _ := parseClaudeRelease(claudeReferenceVersion)
+	if v[0] != ref[0] || slices.Compare(v[:], ref[:]) < 0 {
+		return "", fmt.Errorf("%w: found Claude Code %s, requires %d.x at or after %s", ErrClaudeIncompatible, release, ref[0], claudeReferenceVersion)
+	}
+	return release, nil
+}
+
+func parseClaudeRelease(release string) ([3]int, bool) {
+	var v [3]int
+	match := claudeRelease.FindStringSubmatch(release)
+	if match == nil {
+		return v, false
+	}
+	for i := range v {
+		v[i], _ = strconv.Atoi(match[i+1])
+	}
+	return v, true
 }
 
 func supportsClaudePrint(help string) bool {
@@ -155,7 +200,7 @@ func (c Claude) Invocation(req ClaudeRequest) (Invocation, error) {
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model, `--settings={"fallbackModel":[],"switchModelsOnFlag":false}`)
 	}
-	decoder := claudeDecoder{requested: req.Model, permission: permission, partialToolDenials: req.PartialToolDenials,
+	decoder := claudeDecoder{requested: req.Model, version: c.Version, permission: permission, partialToolDenials: req.PartialToolDenials,
 		records: make(map[string]bool)}
 	invocation := Invocation{
 		Adapter: "claude", Executable: c.path, Args: args, Env: slices.Clone(c.env),

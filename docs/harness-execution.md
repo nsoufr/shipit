@@ -117,8 +117,13 @@ Session identity and result are evidence about the invocation. See native resume
 trusted absolute executable override. Its only probes are `--version` and
 `--help`. Each has a three-second deadline, a 32 KiB stdout limit, a short
 pipe drain bound and sanitized errors. Discovery distinguishes executable
-availability from CLI compatibility. The supported reference is Claude Code
-2.1.337, whose local help was inspected. The required flags and the allowed
+availability from CLI compatibility. Shipit supports Claude Code 2.x at or
+after 2.1.337, validated by capability probes. The reference 2.1.337 is the
+release whose local help was inspected. `--version` must be exactly
+`X.Y.Z (Claude Code)` without leading zeros; an older release, another major
+or unrecognized output is incompatible, and the error names the release found
+and the range required. The adapter reports the detected release. Execution,
+native resume and skill installation share this rule. The required flags and the allowed
 values under each relevant option must appear in that help. Account access
 and model availability require a native session and are outside discovery.
 [CLI reference](https://code.claude.com/docs/en/cli-reference).
@@ -163,7 +168,9 @@ interface.
 [Settings precedence](https://code.claude.com/docs/en/settings#settings-precedence).
 
 The decoder handles one session, validates record identities and checks the
-init version, working-directory shape and permission mode. It accepts
+init version, working-directory shape and permission mode. The init
+`claude_code_version` must be a strict `X.Y.Z` compatible release equal to
+the release discovery detected for that executable. It accepts
 documented startup and post-result progress. The first result answers stdin.
 Later results must have task-notification origin. Result indexes must
 increase from zero across the complete stream. A coalesced empty result
@@ -248,7 +255,8 @@ the proof. Shipit uses only the following interactive entry points.
   The explicit cwd selects the owned workspace. The embedded server stays
   with the interactive CLI. Shipit uses no picker, latest-session or fork
   option. [Codex CLI reference](https://learn.chatgpt.com/docs/cli/reference)
-- Claude Code 2.1.337 with `--resume <uuid> --permission-mode manual`.
+- Claude Code 2.x at or after 2.1.337, validated by capability probes, with
+  `--resume <uuid> --permission-mode manual`.
   The documented manual/default permission setting enables native prompts.
   A session-configuring flag such as `--permission-mode` makes Claude refuse
   attachment to an already-running background conversation. Shipit sets

@@ -232,6 +232,31 @@ func resolveTarget(target Target, root Override, env environment) (Override, err
 	return root, nil
 }
 
+// PersonalSkillInstalled reports, read-only, whether a skill entrypoint is a
+// regular file in the target's default personal skills root, where Install
+// writes without overrides, or in an explicit absolute skillsDir. It does not
+// verify the bundled identity.
+func PersonalSkillInstalled(target Target, name, skillsDir string) bool {
+	return personalSkillInstalled(target, name, skillsDir, defaults())
+}
+
+func personalSkillInstalled(target Target, name, skillsDir string, env environment) bool {
+	if _, ok := policies[target]; !ok || name == "" || strings.HasPrefix(name, ".") || strings.ContainsRune(name, filepath.Separator) {
+		return false
+	}
+	if skillsDir == "" {
+		root, err := resolveTarget(target, Override{}, env)
+		if err != nil {
+			return false
+		}
+		skillsDir = root.SkillsDir
+	} else if !validRoot(skillsDir) {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(skillsDir, name, skillFile))
+	return err == nil && info.Mode().IsRegular()
+}
+
 func validRoot(path string) bool {
 	return filepath.IsAbs(path) && path != "/" && filepath.Clean(path) == path &&
 		utf8.ValidString(path) && !strings.ContainsFunc(path, unicode.IsControl)

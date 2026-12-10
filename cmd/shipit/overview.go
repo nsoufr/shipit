@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/overview"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -63,6 +65,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	model := overview.New(ctx, session.client, session.owner, session.watchCurrent)
 	model.SetRoles(session.roles)
 	model.SetDispatchCheck(session.dispatchCheck)
+	model.SetSkillInstalled(skillInstalled)
 	for {
 		size, err := foregroundSize(int(os.Stdin.Fd()))
 		if err != nil {
@@ -115,6 +118,13 @@ func (session overviewSession) dispatchCheck(owner project.ID, h overview.Harnes
 		return h.Name() + " is not on PATH. Install it or add it to PATH, or press h to switch."
 	}
 	return ""
+}
+
+// skillInstalled reads, without side effects, whether shipit init installed
+// a phase skill in the harness's personal skills. SHIPIT_CLAUDE_SKILLS_DIR
+// and SHIPIT_CODEX_SKILLS_DIR name the root when init used an explicit one.
+func skillInstalled(h overview.Harness, skill string) bool {
+	return skills.PersonalSkillInstalled(skills.Target(h), skill, os.Getenv("SHIPIT_"+strings.ToUpper(string(h))+"_SKILLS_DIR"))
 }
 
 // runDispatch hands this terminal to a fresh interactive harness session in

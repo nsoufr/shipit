@@ -28,6 +28,15 @@ access or run models.
   [Claude Code personal directories](https://code.claude.com/docs/en/claude-directory)
   [Claude Code skills and legacy commands](https://code.claude.com/docs/en/skills)
 
+Claude Code installation supports Claude Code 2.x at or after 2.1.337,
+validated by capability probes. `--version` must be exactly
+`X.Y.Z (Claude Code)` without leading zeros. Older releases, another major
+and unrecognized output leave the target `unavailable`, with the release
+found and the range required. The help probe must still advertise the print,
+stream, permission and model settings options. The result reports the
+detected version. Execution and native resume share this rule; see
+[Harness execution](harness-execution.md).
+
 Supply a trusted absolute backup directory in Shipit data and keep it separate
 from the configured harness roots. Explicit executable and personal root
 overrides are available to callers. Roots must be disjoint, with the exception
