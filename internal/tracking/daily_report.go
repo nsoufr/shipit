@@ -103,7 +103,8 @@ func (l *Local) dailyMetrics(ctx context.Context, owner project.ID, zone string,
 	if end.Equal(day.from) {
 		return report, ctx.Err()
 	}
-	metrics, err := l.QueryMetrics(ctx, MetricsQuery{ProjectID: owner, From: day.from, To: end})
+	// Daily reports keep their figures and omit the throughput intervals.
+	metrics, err := l.queryMetrics(ctx, MetricsQuery{ProjectID: owner, From: day.from, To: end}, nil)
 	if err != nil {
 		return DailyReport{}, err
 	}

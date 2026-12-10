@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"time"
 
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
@@ -77,6 +78,9 @@ type Build struct {
 	Publication    publication.Result
 	CurrentPull    BuildPull
 	Outcome        BuildOutcome
+	// PublicationRecordedAt is when Shipit recorded this run's verified new
+	// draft-PR receipt with its ready outcome. Older receipts have none.
+	PublicationRecordedAt time.Time `json:",omitzero"`
 }
 
 func (b BuildSpec) adapter() string {
@@ -120,6 +124,9 @@ func (b Build) valid() bool {
 		return false
 	}
 	if b.Publication != (publication.Result{}) && (!b.DraftFenced || b.Publication.ID != string(b.RunID)) {
+		return false
+	}
+	if !b.PublicationRecordedAt.IsZero() && (b.Publication == (publication.Result{}) || b.Prior != (BuildPull{})) {
 		return false
 	}
 	if b.BranchHead != "" && (!b.BranchObserved || !validBuildOID(b.BranchHead)) {

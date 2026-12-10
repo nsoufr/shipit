@@ -531,7 +531,44 @@ func (m *Model) metricRows() []string {
 		flow += "   " + m.tint("! evidence gaps", toneWarning)
 	}
 	window := label("to "+report.To.UTC().Format("Jan 02 15:04Z")) + stale + "   " + m.keyHints("m", "less")
-	return []string{flow, window}
+	rows := []string{flow, window}
+	if t := v.Throughput; t != nil {
+		i := t.Implementation
+		rows = append(rows, "",
+			m.tableRow("Throughput · 30d", label("n"), label("avg"), label("p75"), label("p90"), label("p95"), label("p99")),
+			m.intervalRow("Ready to build → PR open", i.ReadyToPROpen),
+			m.intervalRow("PR open → merged", i.PROpenToMerged.IntervalMetrics))
+	}
+	return rows
+}
+
+// The open metrics tables share one grid: a label column, then figures
+// right-aligned in columns of equal width.
+const (
+	tableLabel  = 26
+	tableColumn = 9
+)
+
+// tableRow pads a plain label and right-aligns already painted cells.
+func (m *Model) tableRow(name string, cells ...string) string {
+	row := name + strings.Repeat(" ", max(tableLabel-ansi.StringWidth(name), 1))
+	for _, cell := range cells {
+		row += strings.Repeat(" ", max(tableColumn-ansi.StringWidth(cell), 1)) + cell
+	}
+	return row
+}
+
+// intervalRow shows n dim, the average bold and the percentiles regular.
+// Unknown samples are excluded from the figures and counted after them.
+func (m *Model) intervalRow(name string, i tracking.IntervalMetrics) string {
+	row := m.tableRow(name, m.tint(fmt.Sprintf("%d", i.Samples), toneDim),
+		paint(tracking.FormatThroughputDuration(i.AvgSeconds), sgrBold),
+		tracking.FormatThroughputDuration(i.P75Seconds), tracking.FormatThroughputDuration(i.P90Seconds),
+		tracking.FormatThroughputDuration(i.P95Seconds), tracking.FormatThroughputDuration(i.P99Seconds))
+	if i.Unknown != 0 {
+		row += "   " + m.tint(fmt.Sprintf("+%d unknown", i.Unknown), toneDim)
+	}
+	return row
 }
 
 func safe(input string) string {

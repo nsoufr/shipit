@@ -24,6 +24,9 @@ type metricFact struct {
 	Delivery   *metricDelivery `json:"delivery,omitempty"`
 	Schedule   *metricSchedule `json:"schedule,omitempty"`
 	Attempt    *metricAttempt  `json:"attempt,omitempty"`
+	// Throughput facts, classified since Task 47.
+	Publication *metricPublication `json:"publication,omitempty"`
+	Merge       *metricMerge       `json:"merge,omitempty"`
 }
 
 type metricWorkflow struct {
@@ -78,20 +81,47 @@ func readMetricCheckpoint(view store.RecordView) (uint64, error) {
 	return deliveryRecord[uint64](view, metricCheckpoint, "source")
 }
 
-func metricWatermarks(view store.RecordView) (checkpoint, head uint64, err error) {
+// readThroughputCheckpoint returns how far the throughput facts have been
+// classified. A database whose checkpoint predates them has no record and
+// classifies its retained history again from the first event, for those
+// facts only. A new database advances both cursors together.
+func readThroughputCheckpoint(view store.RecordView, checkpoint uint64) (uint64, error) {
+	raw, err := view.Get(metricCheckpoint, "throughput")
+	if err != nil || raw == nil {
+		return 0, err
+	}
+	value, err := deliveryRecord[uint64](view, metricCheckpoint, "throughput")
+	if err == nil && value > checkpoint {
+		err = store.ErrCorrupt
+	}
+	return value, err
+}
+
+// metricCursors reads the main and throughput classification cursors.
+func metricCursors(view store.RecordView) (checkpoint, throughput, head uint64, err error) {
 	checkpoint, err = readMetricCheckpoint(view)
 	head = view.EventHead(metricCheckpoint)
 	if err == nil && checkpoint > head {
 		err = store.ErrCorrupt
 	}
-	return checkpoint, head, err
+	if err == nil {
+		throughput, err = readThroughputCheckpoint(view, checkpoint)
+	}
+	return checkpoint, throughput, head, err
+}
+
+// metricWatermarks reports the lower cursor as the evidence watermark, so a
+// report is complete only after both have reached the source.
+func metricWatermarks(view store.RecordView) (evidence, head uint64, err error) {
+	_, evidence, head, err = metricCursors(view)
+	return evidence, head, err
 }
 
 func (l *Local) catchUpMetrics(ctx context.Context) error {
 	var needsCatchUp bool
 	err := l.db.ReadRecords(func(view store.RecordView) error {
-		checkpoint, head, err := metricWatermarks(view)
-		needsCatchUp = checkpoint < head
+		evidence, head, err := metricWatermarks(view)
+		needsCatchUp = evidence < head
 		return err
 	})
 	if err != nil {
@@ -106,24 +136,37 @@ func (l *Local) catchUpMetrics(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			checkpoint, head, err := metricWatermarks(view)
+			checkpoint, throughput, head, err := metricCursors(view)
 			if err != nil {
 				return nil, nil, err
 			}
-			finished = checkpoint == head
+			finished = throughput == head
 			if finished {
 				return nil, nil, nil
 			}
-			events := view.Events(checkpoint, metricBatchSize)
+			// History before the main checkpoint lacks only throughput facts.
+			// Those come from immutable event data, so classifying it again
+			// is deterministic and leaves every earlier fact unchanged.
+			rescan := throughput < checkpoint
+			cursor, limit := checkpoint, head
+			if rescan {
+				cursor, limit = throughput, checkpoint
+			}
 			var changes []store.Change
-			for _, entry := range events {
-				if entry.ID > head {
+			for _, entry := range view.Events(cursor, metricBatchSize) {
+				if entry.ID > limit {
 					break
 				}
 				if err := ctx.Err(); err != nil {
 					return nil, nil, err
 				}
-				owner, fact, err := classifyMetricFact(view, entry)
+				var owner project.ID
+				var fact metricFact
+				if rescan {
+					owner, fact, err = classifyThroughputFact(entry)
+				} else {
+					owner, fact, err = classifyMetricFact(view, entry)
+				}
 				if err != nil {
 					return nil, nil, err
 				}
@@ -131,11 +174,16 @@ func (l *Local) catchUpMetrics(ctx context.Context) error {
 					raw, _ := json.Marshal(fact)
 					changes = append(changes, store.Change{Namespace: metricNamespace(owner), Key: versionKey(entry.ID), Value: raw})
 				}
-				checkpoint = entry.ID
+				cursor = entry.ID
 			}
-			finished = checkpoint == head
-			change, event := deliveryWrite(metricCheckpoint, "source", checkpoint)
-			return append(changes, change), []store.NewEvent{event}, nil
+			var events []store.NewEvent
+			if !rescan {
+				change, event := deliveryWrite(metricCheckpoint, "source", cursor)
+				changes, events = append(changes, change), append(events, event)
+			}
+			change, event := deliveryWrite(metricCheckpoint, "throughput", cursor)
+			finished = cursor == head
+			return append(changes, change), append(events, event), nil
 		})
 		if err != nil || finished {
 			return err
@@ -201,6 +249,8 @@ func classifyMetricFact(view store.RecordView, entry store.Event) (project.ID, m
 			fact.Windows = append(fact.Windows, metricWindow{Due: job.Due, Superseded: job.State == TADSuperseded, CanceledAt: job.SupersededAt})
 		}
 		return schedule.Subject.Owner, metricFact{Schedule: &fact}, nil
+	case entry.Namespace == buildNamespace || entry.Namespace == prObservationNamespace:
+		return classifyThroughputFact(entry)
 	case strings.HasPrefix(entry.Namespace, "tad.attempts."):
 		var attempt TADAttempt
 		if err := decode(&attempt); err != nil || !attempt.valid() || entry.Namespace != tadAttempts(attempt.Repository.ProjectID) {
@@ -210,6 +260,36 @@ func classifyMetricFact(view store.RecordView, entry store.Event) (project.ID, m
 			return "", metricFact{}, nil
 		}
 		return classifyMetricAttempt(view, attempt)
+	default:
+		return "", metricFact{}, nil
+	}
+}
+
+// classifyThroughputFact reads only the event's own immutable data: a ready
+// Build run's new draft-PR receipt, or a task's terminal merge observation.
+func classifyThroughputFact(entry store.Event) (project.ID, metricFact, error) {
+	switch entry.Namespace {
+	case buildNamespace:
+		var row Build
+		if json.Unmarshal(entry.Data, &row, json.RejectUnknownMembers(true)) != nil || !row.valid() {
+			return "", metricFact{}, store.ErrCorrupt
+		}
+		if row.Outcome != BuildReady || row.Prior != (BuildPull{}) {
+			return "", metricFact{}, nil
+		}
+		return row.ProjectID, metricFact{Publication: &metricPublication{Task: row.TaskID,
+			Pull: row.CurrentPull.Revision(row.SCM.Repository).Identity, At: row.PublicationRecordedAt}}, nil
+	case prObservationNamespace:
+		var o PRObservation
+		if json.Unmarshal(entry.Data, &o, json.RejectUnknownMembers(true)) != nil || !o.valid() {
+			return "", metricFact{}, store.ErrCorrupt
+		}
+		if o.Merge == (PRMergeReceipt{}) {
+			return "", metricFact{}, nil
+		}
+		return o.ProjectID, metricFact{Merge: &metricMerge{Task: o.TaskID,
+			Pull:     (BuildPull{Number: o.Pull.Number}).Revision(o.Pull.Repository).Identity,
+			MergedAt: o.Merge.MergedAt, ObservedAt: o.Merge.ObservedAt}}, nil
 	default:
 		return "", metricFact{}, nil
 	}

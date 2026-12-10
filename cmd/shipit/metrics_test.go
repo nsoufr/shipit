@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/scm"
+	"github.com/contribyard/shipit/internal/scm/publication"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -57,6 +60,89 @@ func TestMetricsCLISmoke(t *testing.T) {
 	before, after := read(), read()
 	if before != after {
 		t.Fatalf("restart changed evidence-only report: before=%+v after=%+v", before, after)
+	}
+}
+
+// The throughput intervals reach both outputs from real bbolt evidence: a
+// release into Build, a ready Build's draft receipt and a merge observation
+// without GitHub merged_at.
+func TestMetricsCLIThroughput(t *testing.T) {
+	f := newCLIFixture(t)
+	repo, _ := prepareOnboardingRepo(t, f)
+	owner, err := project.Discover(t.Context(), repo)
+	sessionOK(t, err)
+	sessionOK(t, os.MkdirAll(f.data, 0700))
+	db, err := store.Open(filepath.Join(f.data, "shipit.db"))
+	sessionOK(t, err)
+	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	local := tracking.NewLocal(db, func() time.Time { return clock })
+	_, err = local.CreateProject(owner.ID, tracking.ProjectDraft{Name: "Metrics"})
+	sessionOK(t, err)
+	task, err := local.CreateTask(owner.ID, tracking.NewTask{Title: "Throughput fixture"})
+	sessionOK(t, err)
+	for _, step := range []tracking.WorkflowStep{tracking.QueueShaping, tracking.StartShaping, tracking.AwaitShapingDecision} {
+		task, err = local.TransitionTask(owner.ID, task.ID, task.Revision, step, task.PR)
+		sessionOK(t, err)
+	}
+	artifacts, err := tracking.OpenArtifacts(local, t.TempDir())
+	sessionOK(t, err)
+	plan, err := artifacts.CreateArtifact(owner.ID, task.ID, tracking.ArtifactDraft{Title: "Plan"}, strings.NewReader("Plan v1"))
+	sessionOK(t, err)
+	_, _, err = local.RecordHumanDecision(owner.ID, task.ID, task.Revision, tracking.DecisionInput{Action: tracking.Release,
+		Actor: "reviewer", Plan: tracking.PlanVersion{ArtifactID: plan.ID, Version: plan.Version}})
+	sessionOK(t, err)
+
+	run := tracking.RunID("run_" + strings.Repeat("1", 32))
+	head, base := strings.Repeat("d", 40), strings.Repeat("a", 40)
+	repository := scm.Repository{Owner: "example", Name: "project", ID: 22}
+	build := tracking.Build{BuildSpec: tracking.BuildSpec{Route: config.Route{Harness: config.Codex, Model: "exact"},
+		Repository: tracking.ProjectRepository{ProjectID: owner.ID, CommonDir: owner.CommonDir}, Source: base,
+		GraphRevision: string(owner.ID), BaseSHA: base, SCM: config.BuildSCM{Repository: repository, BaseBranch: "main",
+			AuthorID: 31, TokenEnv: "SHIPIT_BUILD_TOKEN_FIXTURE"}},
+		ProjectID: owner.ID, RunID: run, TaskID: task.ID, Branch: "shipit/" + string(run),
+		Candidate: tracking.BuildCandidate{Head: head, Tree: strings.Repeat("b", 40),
+			Report: tracking.InboxArtifactRef{ID: plan.ID, Version: 1}},
+		DraftFenced: true, BranchObserved: true, BranchHead: head, Outcome: tracking.BuildReady,
+		Publication:           publication.Result{ID: string(run), Status: publication.Confirmed},
+		CurrentPull:           tracking.BuildPull{Number: 5, ID: 500, Branch: "shipit/" + string(run), Head: head},
+		PublicationRecordedAt: clock.Add(52 * time.Minute)}
+	merged := clock.Add(52*time.Minute + 26*time.Hour + 30*time.Minute)
+	observation := tracking.PRObservation{ProjectID: owner.ID, TaskID: task.ID, Pull: scm.PullRequest{Repository: repository, Number: 5},
+		PullID: 500, State: tracking.PRMerged, MergedHead: head, Head: head, Base: base, ObservedAt: merged,
+		Merge: tracking.PRMergeReceipt{Revision: strings.Repeat("e", 40), ObservedAt: merged}}
+	rawBuild, err := json.Marshal(build)
+	sessionOK(t, err)
+	rawObservation, err := json.Marshal(observation)
+	sessionOK(t, err)
+	sessionOK(t, db.WriteIf(nil, nil, []store.NewEvent{{Namespace: "execution.builds", Data: rawBuild},
+		{Namespace: "pr.github_observation", Data: rawObservation}}))
+	sessionOK(t, db.Close())
+
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
+	query := []string{"metrics", "--repo", repo, "--from", "2026-01-01T00:00:00Z", "--to", "2026-01-03T00:00:00Z"}
+	value := successJSON[struct {
+		Throughput struct {
+			From           time.Time                  `json:"from"`
+			To             time.Time                  `json:"to"`
+			Implementation tracking.ThroughputMetrics `json:"implementation"`
+		} `json:"throughput"`
+	}](t, f, query...).Throughput
+	open, closed := value.Implementation.ReadyToPROpen, value.Implementation.PROpenToMerged
+	if !value.From.Equal(clock) || !value.To.Equal(clock.Add(48*time.Hour)) || open.Samples != 1 || open.Unknown != 0 ||
+		*open.AvgSeconds != 3120 || *open.P99Seconds != 3120 || closed.Samples != 1 || *closed.P75Seconds != 95400 ||
+		closed.ObservedMergeTime != 1 || closed.ProviderMergeTime != 0 {
+		t.Fatalf("throughput JSON = %+v", value)
+	}
+	human := f.call(t, query...)
+	for _, want := range []string{
+		"  Ready to build → PR open: n 1 (0 unknown). avg 52m, p75 52m, p90 52m, p95 52m, p99 52m.\n",
+		"  PR open → merged: n 1 (0 unknown). avg 1d02h, p75 1d02h, p90 1d02h, p95 1d02h, p99 1d02h.\n",
+		"    Merge time: 0 from GitHub merged_at, 1 first observed by Shipit.\n",
+	} {
+		if human.code != 0 || !strings.Contains(human.out, want) {
+			t.Fatalf("human metrics lack %q: %+v", want, human)
+		}
 	}
 }
 

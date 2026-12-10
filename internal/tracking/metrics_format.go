@@ -23,6 +23,14 @@ func formatMetricValues(out *strings.Builder, r *MetricsValues) {
 	formatFlowMetrics(out, "Implementation", r.Implementation)
 	formatFlowMetrics(out, "Aggregate parents", r.AggregateParents)
 	formatFlowMetrics(out, "External PR reviews", r.ExternalPRReviews)
+	if t := r.Throughput; t != nil {
+		i := t.Implementation
+		out.WriteString("Throughput, implementation tasks by interval end (not applicable to aggregate parents or external PR reviews):\n")
+		formatInterval(out, "Ready to build → PR open", i.ReadyToPROpen)
+		formatInterval(out, "PR open → merged", i.PROpenToMerged.IntervalMetrics)
+		fmt.Fprintf(out, "    Merge time: %d from GitHub merged_at, %d first observed by Shipit.\n",
+			i.PROpenToMerged.ProviderMergeTime, i.PROpenToMerged.ObservedMergeTime)
+	}
 	d, h := r.Deployments, r.History
 	fmt.Fprintf(out, "Deployments: %d with actual time. %d first confirmed (%d without actual timing).\n",
 		d.Actual, d.FirstObserved, d.ObservedWithoutActual)
@@ -51,6 +59,12 @@ func formatMonitorMetrics(out *strings.Builder, name string, t MonitorMetrics) {
 		t.Results[TADPassed], t.Results[TADDefect], t.Results[TADPartial],
 		t.Results[TADInconclusive], t.Results[TADHistorical], t.Results[TADUncertain])
 	fmt.Fprintf(out, "Production defects: %d. Verified recovery: %s.\n", t.ProductionDefects, formatMetricDuration(t.VerifiedRecovery))
+}
+
+func formatInterval(out *strings.Builder, name string, i IntervalMetrics) {
+	fmt.Fprintf(out, "  %s: n %d (%d unknown). avg %s, p75 %s, p90 %s, p95 %s, p99 %s.\n", name, i.Samples, i.Unknown,
+		FormatThroughputDuration(i.AvgSeconds), FormatThroughputDuration(i.P75Seconds), FormatThroughputDuration(i.P90Seconds),
+		FormatThroughputDuration(i.P95Seconds), FormatThroughputDuration(i.P99Seconds))
 }
 
 func formatMetricDuration(d DurationMetrics) string {

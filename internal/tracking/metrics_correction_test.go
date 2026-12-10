@@ -137,7 +137,7 @@ func TestMetricsReplayStopsBeforeReturningIncompleteValues(t *testing.T) {
 	require(t, err)
 	require(t, db.ReadRecords(func(view store.RecordView) error {
 		for _, budget := range []metricReplayBudget{{rows: 0, bytes: 4096}, {rows: 10, bytes: 1}} {
-			replay := newMetricReplay(query)
+			replay := newMetricReplay(query, nil)
 			assertError(t, replay.readFacts(t.Context(), view, &budget), ErrMetricsEvidenceLimit)
 			assertEqual(t, len(replay.tasks), 0)
 		}
@@ -149,7 +149,7 @@ func TestMetricsCancellationDuringFinalization(t *testing.T) {
 	owner := projectID(1)
 	query := MetricsQuery{ProjectID: owner, From: fixtureTime.Add(-time.Hour), To: fixtureTime}
 	id := taskID(9)
-	replay := newMetricReplay(query)
+	replay := newMetricReplay(query, nil)
 	replay.tasks[id] = &metricTask{since: query.From}
 	replay.legacy = map[TaskID]metricDelivery{id: {Task: id, Confirmed: query.From.Add(time.Minute)}}
 	replay.deliveries[id] = metricDelivery{Task: id}
@@ -294,11 +294,11 @@ func TestMetricsReplayCancellationAcrossLegacyPass(t *testing.T) {
 	require(t, err)
 	require(t, db.ReadRecords(func(view store.RecordView) error {
 		for _, checks := range []int{3, 4} {
-			values, err := projectMetricValues(&metricsCancelAfter{Context: t.Context(), checks: checks}, view, query, fixtureTime)
+			values, err := projectMetricValues(&metricsCancelAfter{Context: t.Context(), checks: checks}, view, query, nil, fixtureTime)
 			assertError(t, err, context.Canceled)
 			assertEqual(t, values, (*MetricsValues)(nil))
 		}
-		m := newMetricReplay(query)
+		m := newMetricReplay(query, nil)
 		budget := metricReplayBudget{rows: 1, bytes: 1}
 		receipts, err := m.legacyAggregates(t.Context(), view, &budget)
 		assertError(t, err, ErrMetricsEvidenceLimit)
@@ -312,7 +312,7 @@ func TestMetricsLegacyReceiptAmbiguousOrderRemainsGap(t *testing.T) {
 	at := fixtureTime.Add(-time.Hour)
 	query := MetricsQuery{ProjectID: projectID(1), From: at, To: fixtureTime}
 	for _, confirmation := range []time.Time{at, at.Add(time.Minute)} {
-		m := newMetricReplay(query)
+		m := newMetricReplay(query, nil)
 		m.legacy = map[TaskID]metricDelivery{id: {Task: id, Confirmed: confirmation}}
 		m.tasks[id] = &metricTask{since: at.Add(time.Minute), phase: PhaseShaping, status: StatusQueued}
 		if confirmation.Equal(m.tasks[id].since) {

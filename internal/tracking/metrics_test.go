@@ -359,12 +359,12 @@ func TestMetricsCancellationStopsProjectionOrReplay(t *testing.T) {
 	_, err = local.QueryMetrics(t.Context(), span)
 	require(t, err)
 	err = db.ReadRecords(func(v store.RecordView) error {
-		_, err := projectMetricValues(&metricsCancelAfter{Context: t.Context(), checks: 1}, v, span, fixtureTime)
+		_, err := projectMetricValues(&metricsCancelAfter{Context: t.Context(), checks: 1}, v, span, nil, fixtureTime)
 		return err
 	})
 	assertError(t, err, context.Canceled)
 	err = db.ReadRecords(func(v store.RecordView) error {
-		_, err := projectMetricValues(&metricsCancelAfter{Context: t.Context(), checks: 2}, v, span, fixtureTime)
+		_, err := projectMetricValues(&metricsCancelAfter{Context: t.Context(), checks: 2}, v, span, nil, fixtureTime)
 		return err
 	})
 	assertError(t, err, context.Canceled)

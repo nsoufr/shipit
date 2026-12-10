@@ -50,6 +50,8 @@ durable evidence. The task artifacts include a Build publication receipt with
 the exact candidate, recorded remote observations, and their provenance. Recovery reads the existing branch and publication journal
 without rerunning the model or repeating an uncertain write. An observed draft
 can establish its current exact head. A lost creation response leaves its
-creation-time head unknown. Incomplete or failed attempts retain their
+creation-time head unknown. A ready Build run that published a new draft
+records when Shipit committed that receipt with the outcome; the
+[metrics](metrics.md#throughput-intervals) use it as PR open. Incomplete or failed attempts retain their
 available evidence and require a human decision. A process without verified
 termination retains its capacity claim and workspace.

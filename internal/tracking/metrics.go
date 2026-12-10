@@ -60,6 +60,8 @@ type MetricsValues struct {
 	Monitoring        MonitorMetrics `json:"tad"`
 	UnclassifiedTAD   MonitorMetrics `json:"unclassified_tad"`
 	History           MetricsHistory `json:"history"`
+	// Throughput is absent from daily reports, which keep their figures.
+	Throughput *ThroughputReport `json:"throughput,omitempty"`
 }
 
 type MetricsHistory struct {
@@ -117,7 +119,15 @@ type MonitorMetrics struct {
 
 // QueryMetrics catches up a bounded amount of durable evidence, then reads one
 // complete project snapshot or returns the two watermarks without aggregates.
+// Its throughput intervals use the same window, anchored at each interval end.
 func (l *Local) QueryMetrics(ctx context.Context, q MetricsQuery) (MetricsReport, error) {
+	q.From, q.To = q.From.UTC(), q.To.UTC()
+	return l.queryMetrics(ctx, q, &q)
+}
+
+// queryMetrics reads throughput over its own window ending with the report,
+// or omits it when throughput is nil.
+func (l *Local) queryMetrics(ctx context.Context, q MetricsQuery, throughput *MetricsQuery) (MetricsReport, error) {
 	q.From, q.To = q.From.UTC(), q.To.UTC()
 	if !q.Valid() || q.To.After(l.now().UTC()) {
 		return MetricsReport{}, ErrInvalid
@@ -142,7 +152,7 @@ func (l *Local) QueryMetrics(ctx context.Context, q MetricsQuery) (MetricsReport
 		if result.EvidenceWatermark != result.SourceWatermark {
 			return ctx.Err()
 		}
-		result.MetricsValues, err = projectMetricValues(ctx, view, q, result.AsOf)
+		result.MetricsValues, err = projectMetricValues(ctx, view, q, throughput, result.AsOf)
 		result.CaughtUp = err == nil
 		return err
 	})
@@ -155,6 +165,7 @@ func (q MetricsQuery) contains(at time.Time) bool {
 
 type metricReplay struct {
 	MetricsQuery
+	throughput  *MetricsQuery
 	values      MetricsValues
 	tasks       map[TaskID]*metricTask
 	parents     map[TaskID]TaskID
@@ -164,12 +175,17 @@ type metricReplay struct {
 	deployments map[string]deploymentFact
 	schedules   map[string]metricSchedule
 	attempts    []metricAttempt
+	published   map[TaskID]map[string]metricPublication
+	latestPull  map[TaskID]string
+	merges      map[TaskID]metricMerge
 }
 
-func newMetricReplay(q MetricsQuery) metricReplay {
-	m := metricReplay{MetricsQuery: q, tasks: make(map[TaskID]*metricTask), parents: make(map[TaskID]TaskID),
+func newMetricReplay(q MetricsQuery, throughput *MetricsQuery) metricReplay {
+	m := metricReplay{MetricsQuery: q, throughput: throughput, tasks: make(map[TaskID]*metricTask), parents: make(map[TaskID]TaskID),
 		deliveries: make(map[TaskID]metricDelivery), aggregates: make(map[TaskID]metricDelivery),
-		deployments: make(map[string]deploymentFact), schedules: make(map[string]metricSchedule)}
+		deployments: make(map[string]deploymentFact), schedules: make(map[string]metricSchedule),
+		published: make(map[TaskID]map[string]metricPublication), latestPull: make(map[TaskID]string),
+		merges: make(map[TaskID]metricMerge)}
 	for _, flow := range []*FlowMetrics{&m.values.Implementation, &m.values.AggregateParents, &m.values.ExternalPRReviews} {
 		flow.PhaseSeconds = make(map[Phase]float64)
 		flow.Rework = make(map[DecisionAction]uint64)
@@ -177,9 +193,9 @@ func newMetricReplay(q MetricsQuery) metricReplay {
 	return m
 }
 
-func projectMetricValues(ctx context.Context, view store.RecordView, q MetricsQuery, asOf time.Time) (*MetricsValues, error) {
+func projectMetricValues(ctx context.Context, view store.RecordView, q MetricsQuery, throughput *MetricsQuery, asOf time.Time) (*MetricsValues, error) {
 	budget := metricReplayBudget{rows: maxMetricReplayRows, bytes: maxMetricReplayBytes}
-	m := newMetricReplay(q)
+	m := newMetricReplay(q, throughput)
 	if err := m.readFacts(ctx, view, &budget); err != nil {
 		return nil, err
 	}
@@ -190,7 +206,7 @@ func projectMetricValues(ctx context.Context, view store.RecordView, q MetricsQu
 	if len(legacy) != 0 {
 		// Scoped event order is authoritative. Only rows without a scoped
 		// event fall back to timestamp order during the second replay.
-		m = newMetricReplay(q)
+		m = newMetricReplay(q, throughput)
 		m.legacy = legacy
 		m.values.History.LegacyAggregateReceipts = uint64(len(legacy))
 		if err := m.readFacts(ctx, view, &budget); err != nil {
@@ -201,6 +217,9 @@ func projectMetricValues(ctx context.Context, view store.RecordView, q MetricsQu
 		return nil, err
 	}
 	if err := m.finishMonitoring(ctx, asOf); err != nil {
+		return nil, err
+	}
+	if err := m.finishThroughput(ctx); err != nil {
 		return nil, err
 	}
 	return &m.values, nil
@@ -241,5 +260,9 @@ func (m *metricReplay) apply(f metricFact) {
 		m.schedules[f.Schedule.ID] = *f.Schedule
 	case f.Attempt != nil:
 		m.attempts = append(m.attempts, *f.Attempt)
+	case f.Publication != nil:
+		m.publish(*f.Publication)
+	case f.Merge != nil:
+		m.merges[f.Merge.Task] = *f.Merge
 	}
 }

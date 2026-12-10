@@ -282,6 +282,26 @@ func testReleasedBuild(t *testing.T, options buildFixtureOptions) {
 		}
 		wantLaunches += "launch\n"
 	}
+	// The draft publication receipt ends one opening sample; a repair of the
+	// same PR adds none.
+	type interval struct {
+		Samples uint64   `json:"samples"`
+		Unknown uint64   `json:"unknown"`
+		Avg     *float64 `json:"avg_seconds"`
+	}
+	throughput := successJSON[struct {
+		Throughput struct {
+			Implementation struct {
+				Open   interval `json:"ready_to_pr_open"`
+				Merged interval `json:"pr_open_to_merged"`
+			} `json:"implementation"`
+		} `json:"throughput"`
+	}](t, f, "metrics", "--repo", linked, "--from", time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+		"--to", time.Now().UTC().Format(time.RFC3339Nano)).Throughput.Implementation
+	if throughput.Open.Samples != 1 || throughput.Open.Unknown != 0 || throughput.Open.Avg == nil || *throughput.Open.Avg < 0 ||
+		throughput.Merged != (interval{}) {
+		t.Fatalf("Build publication throughput = %+v", throughput)
+	}
 	var workspace string
 	if retainCache {
 		workspace = waitBuildFixtureIndex(t, checkoutMarker)

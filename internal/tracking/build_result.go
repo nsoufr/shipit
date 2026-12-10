@@ -215,6 +215,9 @@ func (l *Local) finishBuild(owner project.ID, id RunID, result BuildResult) erro
 			return ErrConflict
 		}
 		row.Outcome = result.Outcome
+		if row.Outcome == BuildReady && row.Prior == (BuildPull{}) {
+			row.PublicationRecordedAt = l.now().UTC()
+		}
 		task := binding.task
 		if result.Outcome != BuildDeferred {
 			if err := l.buildWorkflowResult(&observed, &changes, &events, run, task, &row, result); err != nil {

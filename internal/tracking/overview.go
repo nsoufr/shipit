@@ -18,6 +18,10 @@ const (
 	// overviewCountLimit bounds the whole-project task scan behind the
 	// per-phase counts. Larger projects publish no counts.
 	overviewCountLimit = 2000
+	// The board's flow figures cover 7 days and its throughput 30 days, both
+	// ending at the snapshot minute.
+	overviewFlowWindow       = 7 * 24 * time.Hour
+	overviewThroughputWindow = 30 * 24 * time.Hour
 )
 
 var overviewPhases = []Phase{PhaseBacklog, PhaseShaping, PhaseBuild, PhaseQA, PhaseShip, PhaseTAD}
@@ -79,7 +83,11 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 	}
 	if r := s.Metrics; r != nil {
 		end := s.At.UTC().Truncate(time.Minute)
-		return r.ProjectID == q.ProjectID && r.To.Equal(end) && r.From.Equal(end.Add(-7*24*time.Hour)) &&
+		if r.MetricsValues != nil && r.Throughput != nil &&
+			(!r.Throughput.To.Equal(end) || !r.Throughput.From.Equal(end.Add(-overviewThroughputWindow))) {
+			return false
+		}
+		return r.ProjectID == q.ProjectID && r.To.Equal(end) && r.From.Equal(end.Add(-overviewFlowWindow)) &&
 			!r.AsOf.Before(r.To) && r.EvidenceWatermark <= r.SourceWatermark &&
 			r.CaughtUp == (r.EvidenceWatermark == r.SourceWatermark) && r.CaughtUp == (r.MetricsValues != nil)
 	}
@@ -131,7 +139,9 @@ func (l *Local) Overview(ctx context.Context, q OverviewRequest) (OverviewSnapsh
 	metricsCtx, cancelMetrics := context.WithTimeout(ctx, 850*time.Millisecond)
 	defer cancelMetrics()
 	end := result.At.Truncate(time.Minute)
-	report, err := l.QueryMetrics(metricsCtx, MetricsQuery{ProjectID: q.ProjectID, From: end.Add(-7 * 24 * time.Hour), To: end})
+	// One replay serves the 7-day flow figures and the 30-day throughput.
+	report, err := l.queryMetrics(metricsCtx, MetricsQuery{ProjectID: q.ProjectID, From: end.Add(-overviewFlowWindow), To: end},
+		&MetricsQuery{ProjectID: q.ProjectID, From: end.Add(-overviewThroughputWindow), To: end})
 	if err == nil {
 		result.Metrics = &report
 	}
