@@ -127,7 +127,7 @@ func TestBoardDesktopLayout(t *testing.T) {
 	for i, line := range want {
 		equal(t, plain[4+i], line)
 	}
-	for _, line := range plain[4+len(want) : 21] {
+	for _, line := range plain[4+len(want) : 20] {
 		equal(t, line, "")
 	}
 	// The section holding the selection has a cyan name; glyphs keep their
@@ -144,10 +144,12 @@ func TestBoardDesktopLayout(t *testing.T) {
 	equal(t, styled[5], paint(listed("  ", "Wait one", "task-w1"), sgrReverse, sgrBold))
 	equal(t, styled[9], "  "+paint("!", sgrBold, sgrYellow)+" Run one"+strings.Repeat(" ", 120-11-7)+paint("task-r1", sgrFaint))
 
-	// The slim strip is pinned to the bottom three rows.
-	equal(t, plain[21], strings.Repeat("─", 120))
-	equal(t, plain[22], "task-w1 · rev 1 · Waiting for user")
-	equal(t, styled[22], paint("task-w1 · rev 1 · Waiting for user", sgrFaint))
+	// The slim strip is pinned to the bottom four rows, with the selected
+	// card's actions above the key hints.
+	equal(t, plain[20], strings.Repeat("─", 120))
+	equal(t, plain[21], "task-w1 · rev 1 · Waiting for user")
+	equal(t, styled[21], paint("task-w1 · rev 1 · Waiting for user", sgrFaint))
+	equal(t, plain[22], "c Custom prompt → Claude   h Harness: Claude")
 	equal(t, plain[23], "? keys  ⏎ details  ^F search  i inbox  q quit")
 	contains(t, styled[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint))
 
@@ -159,7 +161,7 @@ func TestBoardDesktopLayout(t *testing.T) {
 	equal(t, styled[7], paint(listed("  ", "Block one", "task-b1"), sgrReverse, sgrBold))
 	contains(t, styled[4], paint("Waiting for user", sgrBold)+paint(" 1", sgrFaint))
 	contains(t, styled[6], paint("Blocked", sgrBold, sgrCyan))
-	equal(t, plain[22], "task-b1 · rev 1 · Blocked")
+	equal(t, plain[21], "task-b1 · rev 1 · Blocked")
 
 	// The strip shows the summary after the faint identity in normal weight.
 	for range 3 {
@@ -167,13 +169,13 @@ func TestBoardDesktopLayout(t *testing.T) {
 	}
 	styled, plain = screen(t, m)
 	equal(t, m.card, "task-q1")
-	equal(t, plain[22], "task-q1 · rev 3 · Queued  Delivered · external PR")
-	equal(t, styled[22], paint("task-q1 · rev 3 · Queued", sgrFaint)+"  Delivered · external PR")
+	equal(t, plain[21], "task-q1 · rev 3 · Queued  Delivered · external PR")
+	equal(t, styled[21], paint("task-q1 · rev 3 · Queued", sgrFaint)+"  Delivered · external PR")
 	key(m, tea.KeyDown, 0)
 	key(m, tea.KeyDown, 0)
 	equal(t, m.card, "task-c1")
 	_, plain = screen(t, m)
-	equal(t, plain[22], "task-c1 · rev 1 · Complete")
+	equal(t, plain[21], "task-c1 · rev 1 · Complete")
 
 	// A stale board reverses the selected row faint, like the selected tab.
 	m.loadErr = daemon.ErrUnavailable
@@ -239,10 +241,10 @@ func TestBoardListScrollsToSelection(t *testing.T) {
 	m := desktopBoard(t, boardSnapshot())
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 12})
 	_, plain := screen(t, m)
-	// Header, tabs and metrics, then six list rows above the 3-row strip.
+	// Header, tabs and metrics, then five list rows above the 4-row strip.
 	equal(t, plain[3], heading("◆ Waiting for user 1"))
-	equal(t, plain[8], listed("! ", "Run one", "task-r1"))
-	equal(t, plain[9], strings.Repeat("─", 120))
+	equal(t, plain[7], heading("◐ Running 2"))
+	equal(t, plain[8], strings.Repeat("─", 120))
 	key(m, tea.KeyRight, 0)
 	key(m, tea.KeyRight, 0)
 	key(m, tea.KeyRight, 0)
@@ -250,7 +252,6 @@ func TestBoardListScrollsToSelection(t *testing.T) {
 	equal(t, m.card, "task-c1")
 	_, plain = screen(t, m)
 	for i, line := range []string{
-		listed("! ", "Run one", "task-r1"),
 		listed("  ", "Run two", "task-r2"),
 		heading("○ Queued 1"),
 		listed("  ", "Queue one", "task-q1"),
@@ -259,7 +260,7 @@ func TestBoardListScrollsToSelection(t *testing.T) {
 	} {
 		equal(t, plain[3+i], line)
 	}
-	equal(t, plain[10], "task-c1 · rev 1 · Complete")
+	equal(t, plain[9], "task-c1 · rev 1 · Complete")
 	// Long titles end with an ellipsis ten cells before the short ID.
 	snapshot := boardSnapshot()
 	snapshot.Cards[3].Title = strings.Repeat("Long title ", 20)
@@ -267,7 +268,7 @@ func TestBoardListScrollsToSelection(t *testing.T) {
 	m = desktopBoard(t, snapshot)
 	_, plain = screen(t, m)
 	equal(t, plain[5], "    "+ansi.Truncate(strings.Repeat("Long title ", 20), 106, "…")+"  01234567")
-	equal(t, plain[22], "01234567 · rev 1 · Waiting for user")
+	equal(t, plain[21], "01234567 · rev 1 · Waiting for user")
 }
 
 func TestBoardTabsKeepWidthAndDegradeWithoutCounts(t *testing.T) {
@@ -373,7 +374,7 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 	contains(t, styled[0], paint("✕ daemon disconnected", sgrRed))
 	equal(t, plain[1], " Overview 7   Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
 	equal(t, plain[5], listed("  ", "Wait one", "task-w1"))
-	equal(t, plain[22], "task-w1 · rev 1 · Waiting for user")
+	equal(t, plain[21], "task-w1 · rev 1 · Waiting for user")
 	fail = fmt.Errorf("secret provider detail")
 	apply(m, key(m, 'r', 0))
 	_, plain = screen(t, m)
@@ -397,8 +398,8 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 	styled, plain = screen(t, m)
 	equal(t, plain[4], "no cards on this page")
 	equal(t, styled[4], paint("no cards on this page", sgrFaint))
-	equal(t, plain[22], "No card selected")
-	equal(t, styled[22], paint("No card selected", sgrFaint))
+	equal(t, plain[21], "No card selected")
+	equal(t, styled[21], paint("No card selected", sgrFaint))
 }
 
 func TestBoardHelpOverlay(t *testing.T) {

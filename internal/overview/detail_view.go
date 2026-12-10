@@ -191,6 +191,9 @@ func (d *detailState) hints() string {
 func (m *Model) detailView() []string {
 	d := m.detail()
 	lines := []string{m.breadcrumb(d), d.tabs()}
+	if bar := m.detailActions(d); bar != "" {
+		lines = append(lines, bar)
+	}
 	if d.output != "" {
 		lines = append(lines, d.output)
 	}
@@ -215,6 +218,9 @@ func (m *Model) detailView() []string {
 func (m *Model) detailFrame(d *detailState) (body []string, start, space int) {
 	header := 2
 	if d.output != "" {
+		header++
+	}
+	if m.detailActions(d) != "" {
 		header++
 	}
 	space = max(1, m.height-header-1)
@@ -593,7 +599,7 @@ const confirmationWidth = 66
 // subject the daemon re-checks. The subject is wrapped, never truncated.
 func (c *confirmation) lines(width int) ([]string, int, int) {
 	if !c.chosen {
-		rows := []detailRow{headingRow("Choose action")}
+		rows := []detailRow{headingRow("More actions")}
 		if c.output != "" {
 			rows = append(rows, textRow(c.output))
 		}
@@ -646,11 +652,22 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			plain(c.output, words, sgrYellow)
 		}
 	}
-	labelled("Check", "the daemon re-checks this subject before it applies")
-	add("")
-	if collecting {
-		add(paint("⏎", sgrBold) + " continue   " + paint("esc", sgrBold) + " cancel")
+	launch := item.dispatch.TaskID != ""
+	if launch {
+		plain("Opens "+item.dispatch.Harness.Name()+" here in the project worktree and returns on exit.", words, sgrFaint)
+		plain("Shipit records nothing and starts no background run.", words, sgrFaint)
 	} else {
+		labelled("Check", "the daemon re-checks this subject before it applies")
+	}
+	add("")
+	switch {
+	case collecting && launch:
+		add(paint("⏎", sgrBold) + " continue   " + paint("^J", sgrBold) + " new line   " + paint("esc", sgrBold) + " cancel")
+	case collecting:
+		add(paint("⏎", sgrBold) + " continue   " + paint("esc", sgrBold) + " cancel")
+	case launch:
+		add(paint("⏎", sgrBold) + " launch   " + paint("h", sgrBold) + " harness   " + paint("esc", sgrBold) + " cancel")
+	default:
 		add(paint("y", sgrBold) + " confirm   " + paint("esc", sgrBold) + " cancel")
 	}
 	return append(lines, "└"+strings.Repeat("─", outer-2)+"┘"), -1, -1

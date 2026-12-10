@@ -8,6 +8,9 @@ Run `shipit` with no command in a foreground terminal. Shipit opens the register
 | Up / Down | Move through every card on the page, or through projects in the picker |
 | Left / Right | Jump to the first card of the previous or next status |
 | Enter | Open the selected project or task details |
+| s | Run the selected task's phase skill in the harness |
+| c | Send a custom prompt for the selected task to the harness |
+| h | Switch the harness of the selected task's phase between Claude and Codex |
 | Ctrl-F | Search the cards of the current tab |
 | i | Open the project inbox |
 | m | Expand or collapse the metrics row |
@@ -20,7 +23,7 @@ Run `shipit` with no command in a foreground terminal. Shipit opens the register
 
 The header names the project and shows the page and connection state on the right: `p1 ›` when later pages exist, `‹ p2 ›` in the middle and `‹ p3` on the last page, followed by `● live · as of` the snapshot time in UTC. When the daemon disconnects the header shows `✕ daemon disconnected · stale since` the last snapshot time and the stale board stays visible. Each phase tab shows how many cards that phase displays across every page of the project, and the Overview tab shows the total of every phase. The daemon counts them in the same read as the page, up to 2,000 tasks. Larger projects, older daemons and incomplete count reads show tabs without numbers rather than estimates. The snapshot reply carries the counts in an optional `phase_counts` member. Current clients accept replies without it. Older clients reject unknown reply members, so upgrade the CLI and daemon together.
 
-The board is one full-width list under the phase tabs. Each status with cards on the current page has a header with its glyph, name and count on that page: ◆ Waiting for user, ✕ Failed, ■ Blocked, ◐ Running, ○ Queued and ✓ Complete, in that order, so the statuses that need someone to act come first. Statuses without cards on the page are not drawn. The order is for display only and does not change task status. The board opens with the first card in this order selected. The selected card is shown in reverse video across the row, and its status header is highlighted. Each card shows its title and the first eight characters of its task ID, and an exclamation point beside a card marks attention. The list scrolls to keep the selected card visible. The strip at the bottom shows the selected card’s short task ID, revision, status and summary. The board refreshes in the background and keeps the selected task by its ID when it remains on the page. Each page scans a bounded range of task IDs. A sparse page can have no cards for the current phase while later pages still contain tasks.
+The board is one full-width list under the phase tabs. Each status with cards on the current page has a header with its glyph, name and count on that page: ◆ Waiting for user, ✕ Failed, ■ Blocked, ◐ Running, ○ Queued and ✓ Complete, in that order, so the statuses that need someone to act come first. Statuses without cards on the page are not drawn. The order is for display only and does not change task status. The board opens with the first card in this order selected. The selected card is shown in reverse video across the row, and its status header is highlighted. Each card shows its title and the first eight characters of its task ID, and an exclamation point beside a card marks attention. The list scrolls to keep the selected card visible. The strip at the bottom shows the selected card’s short task ID, revision, status and summary, and its actions above the key hints. The board refreshes in the background and keeps the selected task by its ID when it remains on the page. Each page scans a bounded range of task IDs. A sparse page can have no cards for the current phase while later pages still contain tasks.
 
 The board opens on the Overview tab, before the phase tabs. It shows the cards of every phase for the same range of task IDs in the same status sections, and each row names its phase before the short task ID. The strip also names the selected card’s phase. A delivered task with monitoring has a Ship card and a separate TAD card, and each can be selected. The Overview reads every phase of the page at once and shows the result only when every phase read succeeds.
 
@@ -32,11 +35,23 @@ The Ship tab displays confirmed deliveries in Complete, including external PRs a
 
 Metrics cover the preceding seven days through the most recent UTC minute boundary. The collapsed row shows deliveries as implementation·parent·external PR, WIP, TAD coverage and a gap marker; press m for the labelled populations, deployments and the metric window. They report implementation, parent and external PR deliveries separately. Deployment counts use unique deployment identities. TAD coverage is covered windows out of eligible due windows. Lag, evidence gaps, unavailable metrics and stale data are shown explicitly. The board keeps its last successful page visible when the daemon disconnects and refreshes when it returns.
 
-The dashboard reads the local daemon for both tracking backends. Viewing or navigating it does not change workflow, require provider access, or start a harness. Inbox entries are also available through `shipit inbox`. Overview is interactive and requires terminal input and output. Other Shipit commands continue to provide structured JSON.
+The dashboard reads the local daemon for both tracking backends. Viewing or navigating it does not change workflow, require provider access, or start a harness; only a reviewed dispatch starts one. Inbox entries are also available through `shipit inbox`. Overview is interactive and requires terminal input and output. Other Shipit commands continue to provide structured JSON.
+
+## Running a skill or a prompt
+
+The strip under the board and the top of the details view feature the selected task's primary actions with their keys, for example `s Run shipit-investigate → Codex   c Custom prompt → Codex   h Harness: Codex`. The details view adds `a More actions` for decisions and native continuation.
+
+- `s` runs the bundled skill of the task's canonical phase: Backlog runs `shipit-investigate`, Shaping `shipit-shape`, Build `shipit-delegate` and QA `shipit-qa`. Ship and TAD cards have no phase skill. Stopped tasks and external PR reviews have no phase skill either. The board previews the skill from the card's displayed phase; the review uses the canonical task.
+- `c` opens a prompt input. Type the prompt, press Ctrl-J for a new line and Enter to continue. Esc cancels. Prompts keep up to 4,000 bytes.
+- `h` switches between Claude and Codex for that phase for the rest of the session. The default is the project's configured role harness for the phase (`investigate`, `shape`, `build` or `qa`), else Claude.
+
+Each request opens a review box naming the task, its revision and phase, and the harness. Press `h` there to switch the harness, then Enter or `y` to launch. Shipit leaves the overview and starts `claude` or `codex` from `PATH` in this terminal, from the root of the current Git worktree of the task's project. The only argument is the initial prompt: the skill invocation (`/shipit-investigate` for Claude, `$shipit-investigate` for Codex) followed by one line naming the task, project, phase, revision and title, or that line, a blank line and the custom prompt. The harness runs in its own foreground process group, so Ctrl-C reaches it rather than the overview. When it exits the overview returns to the task and reloads it.
+
+A dispatch is an interactive session started for you. Shipit records nothing about it and it changes no task, decision or native session record. It does not enable or start daemon execution. Run `shipit` from the project's worktree to dispatch; from elsewhere the overview reports that and stays open, as it does when the harness is not on `PATH`, cannot start or exits with a failure.
 
 ## Details and evidence
 
-Press Enter on a card to open the task’s canonical record. Tab and Shift-Tab
+Press Enter on a card to open the task’s canonical record. The action row under the tabs offers the dispatch keys above. Tab and Shift-Tab
 move between Summary, Comments, Artifacts, Decisions, Monitoring and Native
 within details. Esc returns to the prior view. Arrows move selection or scroll,
 Page Up and Page Down browse evidence pages, and r reloads the current page.
@@ -56,7 +71,7 @@ source QA report is linked, press e to preview its exact version.
 Press i on the board to open the project inbox. Use arrows and Enter to inspect
 an entry, t to open its task, and Enter on a selected evidence reference to
 preview that version. If refresh removes the selected item, use the arrows to
-select another item. Press a to open the action menu. Choose an action with
+select another item. Press a to open the More actions menu. Choose an action with
 arrows and Enter, enter the requested audit label and inputs, then review the
 displayed subject and press y to confirm. Esc cancels. The actor label is audit
 text supplied by the operator using the local socket.

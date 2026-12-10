@@ -92,6 +92,8 @@ type detailState struct {
 	confirmation *confirmation
 	busy         bool
 	output       string
+	// pending is a board dispatch key that applies once the task loads.
+	pending string
 	// now is the display clock for relative ages; tests inject a fake.
 	now func() time.Time
 }
@@ -207,6 +209,12 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 	d := m.detail()
 	old := d.selectedID()
 	d.data, d.loading = msg.detailPage, false
+	if pending := d.pending; pending != "" {
+		d.pending = ""
+		if d.taskLoaded() {
+			m.dispatchKey(d, pending)
+		}
+	}
 	// A removed selection stays empty until the operator moves the cursor.
 	if d.index < 0 {
 		return
@@ -301,6 +309,10 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		}
 	case "pgup", "pgdown":
 		return m.detailPageKey(key)
+	case "s", "c", "h":
+		if d.taskLoaded() {
+			m.dispatchKey(d, key)
+		}
 	case "left", "right":
 		m.scrollDetail(key, 1)
 	case "up", "down":
@@ -387,12 +399,17 @@ type NativeHandoff struct {
 func (m *Model) Handoff() NativeHandoff { return m.handoff }
 
 // ReturnFromNative preserves the location and invalidates all previous evidence and inputs.
+// It also ends a dispatch, whose harness session records nothing.
 func (m *Model) ReturnFromNative(err error, message string) {
-	m.handoff = NativeHandoff{}
+	success := "Native session returned"
+	if m.dispatch.TaskID != "" {
+		success = m.dispatch.Harness.Name() + " session ended"
+	}
+	m.handoff, m.dispatch = NativeHandoff{}, Dispatch{}
 	m.inFlight = false
 	d := m.detail()
 	d.busy, d.data, d.index, d.scroll, d.free = false, detailPage{}, 0, 0, false
-	d.output = actionOutcome(err, "Native session returned")
+	d.output = actionOutcome(err, success)
 	if message != "" {
 		d.output = message
 	}

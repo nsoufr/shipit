@@ -1,0 +1,151 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+// dispatchHarness records the working directory and the single prompt
+// operand of each launch, proves it owns the terminal and exits with 3
+// when told to fail. It never calls a model.
+const dispatchHarness = `#!/bin/sh
+{ pwd -P; printf '%s|%s' "$#" "$1"; } > "$0.log"
+[ -t 0 ] && echo "FIXTURE HARNESS ${0##*/} on a terminal"
+read line
+[ "$line" = fail ] && exit 3
+exit 0
+`
+
+func dispatchPath(t *testing.T, f cliFixture, name string, scripts map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(f.root, name)
+	sessionOK(t, os.Mkdir(dir, 0700))
+	git, err := exec.LookPath("git")
+	sessionOK(t, err)
+	sessionOK(t, os.Symlink(git, filepath.Join(dir, "git")))
+	for file, script := range scripts {
+		sessionOK(t, os.WriteFile(filepath.Join(dir, file), []byte(script), 0700))
+	}
+	return dir
+}
+
+func TestOverviewDispatchCLISmoke(t *testing.T) {
+	f := newCLIFixture(t)
+	repo, _ := prepareOnboardingRepo(t, f)
+	owner, err := project.Discover(t.Context(), repo)
+	sessionOK(t, err)
+	root, err := filepath.EvalSymlinks(repo)
+	sessionOK(t, err)
+	sessionOK(t, os.MkdirAll(f.config, 0700))
+	sessionOK(t, os.WriteFile(filepath.Join(f.config, "config.json"),
+		[]byte(`{"version":1,"roles":{"investigate":{"harness":"codex"},"qa":{"harness":"claude-code"}}}`), 0600))
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
+	scope := []string{"--project-id", string(owner.ID)}
+	successJSON[tracking.Project](t, f, append([]string{"project", "create", "--name", "Dispatch Fixture"}, scope...)...)
+	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
+	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
+	launched := func(name string) (string, string) {
+		t.Helper()
+		log, err := os.ReadFile(filepath.Join(bin, name+".log"))
+		sessionOK(t, err)
+		dir, args, _ := strings.Cut(string(log), "\n")
+		return dir, args
+	}
+	brief := "Shipit task " + string(task.ID) + " in project " + string(owner.ID) + " (backlog, revision 1): Broken login"
+
+	cmd := f.command(t)
+	cmd.Dir = repo
+	cmd.Env = append(cmd.Env, "PATH="+bin)
+	expect, send, _, wait := runOverviewTTY(t, cmd)
+	// The configured investigate role makes Codex the Backlog default.
+	expect("Run shipit-investigate → Codex")
+	send("s")
+	expect("Run shipit-investigate in Codex")
+	send("\r")
+	expect("FIXTURE HARNESS codex on a terminal")
+	send("done\r")
+	expect("Codex session ended")
+	if dir, args := launched("codex"); dir != root || args != "1|$shipit-investigate "+brief {
+		t.Fatalf("codex launched in %q with %q", dir, args)
+	}
+	// A custom prompt, switched to Claude in review, fails with status 3.
+	expect("More actions")
+	send("c")
+	expect("Prompt for Codex")
+	send("Why does it fail?\r")
+	expect(" launch ")
+	send("h")
+	// The renderer redraws only the changed cells of "Codex" to "Claude".
+	expect("laude here in the project worktree")
+	send("\r")
+	expect("FIXTURE HARNESS claude on a terminal")
+	send("fail\r")
+	expect("Claude exited with status 3.")
+	if dir, args := launched("claude"); dir != root || args != "1|"+brief+"\n\nWhy does it fail?" {
+		t.Fatalf("claude launched in %q with %q", dir, args)
+	}
+	// Ctrl-C reaches the harness, not the overview.
+	expect("More actions")
+	send("s")
+	expect("Run shipit-investigate in Claude")
+	send("\r")
+	expect("FIXTURE HARNESS claude on a terminal")
+	send("\x03")
+	expect("Claude was stopped by a signal.")
+	send("q")
+	wait(0)
+
+	// Without the harness on PATH, or with one that cannot start, the
+	// overview reports it and stays open.
+	broken := dispatchPath(t, f, "broken-bin", map[string]string{"claude": "#!/nonexistent/interpreter\n"})
+	cmd = f.command(t)
+	cmd.Dir = repo
+	cmd.Env = append(cmd.Env, "PATH="+broken)
+	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect("Run shipit-investigate → Codex")
+	send("s")
+	expect("Run shipit-investigate in Codex")
+	send("\r")
+	expect("Codex is not on PATH.")
+	expect("More actions")
+	send("h")
+	expect("Harness: Claude")
+	send("s")
+	expect("Run shipit-investigate in Claude")
+	send("\r")
+	expect("Claude could not start.")
+	send("q")
+	wait(0)
+
+	// Outside the project's worktree there is nowhere to run it.
+	cmd = f.command(t)
+	cmd.Env = append(cmd.Env, "PATH="+bin)
+	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect("Dispatch Fixture")
+	send("\r")
+	expect("Run shipit-investigate → Codex")
+	send("s")
+	expect("Run shipit-investigate in Codex")
+	send("\r")
+	expect("Open shipit from this project's Git worktree")
+	send("q")
+	wait(0)
+
+	after := successJSON[tracking.Task](t, f, append([]string{"task", "get", "--task-id", string(task.ID)}, scope...)...)
+	if !reflect.DeepEqual(task, after) {
+		t.Fatalf("dispatch changed the task: before %+v after %+v", task, after)
+	}
+	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(owner.ID), string(task.ID))
+	if status.Last != nil || len(status.Candidates) != 0 {
+		t.Fatalf("dispatch recorded a native session: %+v", status)
+	}
+}

@@ -388,7 +388,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	key(m, 'a', 0)
 	rows := detailScreen(m)
-	contains(t, visible(m), "Choose action")
+	contains(t, visible(m), "More actions")
 	contains(t, visible(m), "› Request repair")
 	contains(t, visible(m), "  Return to shaping")
 	contains(t, m.View().Content, paint("›", sgrBold, sgrCyan)+" Request repair")
@@ -669,12 +669,13 @@ func TestSelectionMoveAfterManualScrollShowsTheSelection(t *testing.T) {
 	}
 	key(m, tea.KeyDown, 0)
 	rows := detailScreen(m)
-	if !strings.HasPrefix(rows[2], "› Window 2 · skipped") {
+	// Below the breadcrumb, tabs and action row.
+	if !strings.HasPrefix(rows[3], "› Window 2 · skipped") {
 		t.Fatalf("selection is not the first visible row: %q", rows)
 	}
 	// Moving within the visible range does not scroll.
 	key(m, tea.KeyDown, 0)
-	if rows := detailScreen(m); !strings.HasPrefix(rows[2], "  Window 2 · skipped") {
+	if rows := detailScreen(m); !strings.HasPrefix(rows[3], "  Window 2 · skipped") {
 		t.Fatalf("view scrolled while the selection stayed visible: %q", rows)
 	}
 }

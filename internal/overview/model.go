@@ -93,9 +93,14 @@ type Model struct {
 	details       []detailState
 	generation    uint64
 	handoff       NativeHandoff
-	resume        tea.Cmd
-	help          bool
-	metricsOpen   bool
+	dispatch      Dispatch
+	// roles reads the configured role harnesses; harnesses holds the
+	// phase harnesses chosen with h in this session.
+	roles       func(project.ID) map[string]Harness
+	harnesses   map[tracking.Phase]Harness
+	resume      tea.Cmd
+	help        bool
+	metricsOpen bool
 	// query filters the cards of the current tab. It is view state only.
 	query     string
 	searching bool
@@ -309,6 +314,8 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		m.metricsOpen = !m.metricsOpen
 	case "ctrl+f":
 		m.searching = true
+	case "s", "c", "h":
+		return m.boardDispatch(key)
 	case "tab", "shift+tab":
 		step, tabs := 1, len(phases)+1
 		if key == "shift+tab" {
@@ -360,9 +367,12 @@ func (m *Model) searchKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 // appendText adds the printable runes of text, keeping s within 256 bytes.
-func appendText(s, text string) string {
+func appendText(s, text string) string { return appendLimited(s, text, 256) }
+
+// appendLimited adds the printable runes of text, keeping s within limit bytes.
+func appendLimited(s, text string, limit int) string {
 	for _, r := range text {
-		if len(s)+utf8.RuneLen(r) > 256 {
+		if len(s)+utf8.RuneLen(r) > limit {
 			break
 		}
 		if unicode.IsPrint(r) {

@@ -20,8 +20,8 @@ func phaseName(phase tracking.Phase) string {
 }
 
 // stripRows is the selected-card strip pinned to the bottom of the board:
-// a rule, the card identity with its summary, and the key hints.
-const stripRows = 3
+// a rule, the card identity with its summary, its actions and the key hints.
+const stripRows = 4
 
 // idWidth is the number of task ID characters shown on rows and the strip.
 const idWidth = 8
@@ -200,7 +200,7 @@ func (m *Model) selectedStrip() []string {
 			line += "  " + summary
 		}
 	}
-	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line,
+	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line, m.boardActions(),
 		hints("?", "keys", "⏎", "details", "^F", "search", "i", "inbox", "q", "quit")}
 }
 

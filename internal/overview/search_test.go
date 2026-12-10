@@ -127,7 +127,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 		equal(t, plain[4+i], line)
 	}
 	equal(t, styled[5], paint(overviewRow("  ", "Shape billing export", "Shaping", "task-s1"), sgrReverse, sgrBold))
-	equal(t, plain[22], "task-s1 · Shaping · rev 2 · Waiting for user")
+	equal(t, plain[21], "task-s1 · Shaping · rev 2 · Waiting for user")
 	equal(t, plain[23], "? keys  ⏎ details  ^F search  i inbox  q quit")
 
 	// The Ship and TAD cards of one task are selected separately.
@@ -136,13 +136,13 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 		equal(t, selection(m), want)
 		if want == "task-d1/tad" {
 			_, plain = screen(t, m)
-			equal(t, plain[22], "task-d1 · TAD · rev 3 · Queued  Monitoring")
+			equal(t, plain[21], "task-d1 · TAD · rev 3 · Queued  Monitoring")
 		}
 	}
 	apply(m, key(m, 'r', 0))
 	equal(t, selection(m), "task-d1/ship")
 	_, plain = screen(t, m)
-	equal(t, plain[22], "task-d1 · Ship · rev 3 · Complete  Delivered")
+	equal(t, plain[21], "task-d1 · Ship · rev 3 · Complete  Delivered")
 
 	// A long title leaves room for the phase and ID.
 	r.cards[tracking.PhaseQA][0].Title = strings.Repeat("Long title ", 20)
@@ -167,7 +167,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	contains(t, plain[1], " Backlog 1 ")
 	equal(t, plain[4], heading("○ Queued 1"))
 	equal(t, plain[5], listed("  ", "Draft login page", "task-b1"))
-	equal(t, plain[22], "task-b1 · rev 1 · Queued")
+	equal(t, plain[21], "task-b1 · rev 1 · Queued")
 	apply(m, key(m, tea.KeyTab, tea.ModShift))
 	equal(t, m.selection.phase, 0)
 	equal(t, len(r.taken()), len(phases))
@@ -210,7 +210,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, plain[2], "/ RUNqpim?   0 of 6 in Ship   ⏎ keep  Esc clear")
 	equal(t, plain[5], "no cards match “RUNqpim?”")
 	equal(t, styled[5], paint("no cards match “RUNqpim?”", sgrFaint))
-	equal(t, plain[22], "No card selected")
+	equal(t, plain[21], "No card selected")
 	equal(t, m.card, "")
 	for range 5 {
 		key(m, tea.KeyBackspace, 0)

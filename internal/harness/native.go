@@ -82,6 +82,23 @@ func nativeResumeArgs(adapter, session, dir, version, help string, env []string)
 		append(env, "CLAUDE_CODE_DISABLE_AGENT_VIEW=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"), nil
 }
 
+// DispatchCommand opens an interactive harness in dir with one initial
+// prompt operand, exactly as a person would start it. The prompt is a
+// single argument, never shell text, and cannot be read as an option.
+// The session is not bound to a context: the person ends it.
+func DispatchCommand(adapter, dir, prompt string) (*exec.Cmd, error) {
+	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || prompt == "" || strings.HasPrefix(prompt, "-") {
+		return nil, ErrNativeIncompatible
+	}
+	path, err := exec.LookPath(adapter)
+	if err != nil || !filepath.IsAbs(path) {
+		return nil, ErrNativeUnavailable
+	}
+	cmd := localCommand(context.Background(), path, []string{prompt}, os.Environ())
+	cmd.Dir = dir
+	return cmd, nil
+}
+
 func ValidTerminal(term string) bool {
 	return len(term) > 0 && len(term) <= 64 && !strings.ContainsFunc(term, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||

@@ -51,7 +51,8 @@ func (m *Model) helpKeys() (string, []string) {
 		}
 		return "Board", []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card",
 			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task",
-			"Ctrl-F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
+			"s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
+			"h", "Switch between Claude and Codex", "Ctrl-F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
 			"m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
 			"Esc", "Clear the search, or choose another project", "p", "Choose another project", "r", "Refresh now"}
 	}
@@ -59,6 +60,10 @@ func (m *Model) helpKeys() (string, []string) {
 	if c := d.confirmation; c != nil {
 		if !c.chosen {
 			return "Actions", []string{"↑ ↓", "Choose an action", "⏎ Enter", "Review the selected action", "Esc", "Cancel"}
+		}
+		if c.items[c.index].dispatch.TaskID != "" {
+			return "Launch", []string{"⏎ / y", "Open the harness with this request", "h", "Switch between Claude and Codex",
+				"↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 		}
 		return "Review", []string{"y", "Confirm the displayed subject", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 	}
@@ -84,7 +89,9 @@ func (m *Model) helpKeys() (string, []string) {
 	case monitoring:
 		keys = append(keys, "e", "Preview the linked QA report")
 	}
-	return detailTabs[d.panel], append(append(keys, "a", "Choose an action"), back...)
+	keys = append(keys, "s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
+		"h", "Switch between Claude and Codex", "a", "Choose an action")
+	return detailTabs[d.panel], append(keys, back...)
 }
 
 func (m *Model) helpView() []string {

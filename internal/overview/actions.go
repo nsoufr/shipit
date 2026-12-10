@@ -27,6 +27,8 @@ type intent struct {
 	schedule   string
 	tad        tracking.TADDecisionInput
 	session    NativeHandoff
+	dispatch   Dispatch
+	task       tracking.Task
 }
 
 type confirmation struct {
@@ -38,6 +40,8 @@ type confirmation struct {
 	values []string
 	text   string
 	output string
+	// limit is the input size in bytes; zero is the 256-byte default.
+	limit int
 }
 
 type actionResult struct {
@@ -181,7 +185,7 @@ func (d *detailState) inputText(text string) bool {
 }
 
 func (c *confirmation) addText(text string) {
-	c.text = appendText(c.text, text)
+	c.text = appendLimited(c.text, text, max(256, c.limit))
 }
 
 func (m *Model) confirmKey(key string) tea.Cmd {
@@ -220,10 +224,22 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 			c.text = c.text[:len(c.text)-n]
 		case "ctrl+u":
 			c.text = ""
+		case "ctrl+j", "shift+enter", "alt+enter":
+			// Only a prompt has lines.
+			if c.limit > len(c.text) {
+				c.text += "\n"
+			}
 		case "enter":
+			if c.limit > 0 && strings.TrimSpace(c.text) == "" {
+				c.output = "Enter a prompt to send"
+				return nil
+			}
 			c.values, c.text = append(c.values, strings.TrimSpace(c.text)), ""
 		}
 		return nil
+	}
+	if c.items[c.index].dispatch.TaskID != "" {
+		return m.launchKey(d, c, key)
 	}
 	if key != "y" {
 		return nil
