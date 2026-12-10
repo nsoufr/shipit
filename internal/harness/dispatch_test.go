@@ -56,12 +56,12 @@ func TestDispatchCommandPassesThePromptAsOneOperand(t *testing.T) {
 	const prompt = "/shipit-investigate Shipit task 'x'; $(touch nope) `id`"
 	claude, codex := filepath.Join(bin, "claude"), filepath.Join(bin, "codex")
 	for _, keysOff := range []bool{false, true} {
-		cmd, err := DispatchCommand("claude", work, prompt, "", keysOff)
+		cmd, err := DispatchCommand("claude", work, prompt, "", keysOff, LaunchOptions{})
 		launched(t, cmd, err, work, claude, prompt)
 	}
-	cmd, err := DispatchCommand("codex", work, prompt, "", false)
+	cmd, err := DispatchCommand("codex", work, prompt, "", false, LaunchOptions{})
 	launched(t, cmd, err, work, codex, prompt)
-	cmd, err = DispatchCommand("codex", work, prompt, "", true)
+	cmd, err = DispatchCommand("codex", work, prompt, "", true, LaunchOptions{})
 	launched(t, cmd, err, work, codex, "-c", "tui.keymap.global.open_agents=[]", prompt)
 	for _, c := range []struct {
 		adapter, dir, prompt string
@@ -72,12 +72,12 @@ func TestDispatchCommandPassesThePromptAsOneOperand(t *testing.T) {
 		{"claude", work, "", ErrNativeIncompatible},
 		{"claude", work, "--dangerously-skip-permissions", ErrNativeIncompatible},
 	} {
-		if _, err := DispatchCommand(c.adapter, c.dir, c.prompt, "", false); !errors.Is(err, c.want) {
+		if _, err := DispatchCommand(c.adapter, c.dir, c.prompt, "", false, LaunchOptions{}); !errors.Is(err, c.want) {
 			t.Fatalf("%+v: %v", c, err)
 		}
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, err := DispatchCommand("codex", work, prompt, "", true); !errors.Is(err, ErrNativeUnavailable) {
+	if _, err := DispatchCommand("codex", work, prompt, "", true, LaunchOptions{}); !errors.Is(err, ErrNativeUnavailable) {
 		t.Fatalf("missing executable: %v", err)
 	}
 }
@@ -88,10 +88,10 @@ func TestDispatchCommandNamesANewClaudeConversation(t *testing.T) {
 	if NativeSessionID(id) != id || id[14] != '4' || NewSessionID() == id {
 		t.Fatalf("session ID %q", id)
 	}
-	cmd, err := DispatchCommand("claude", work, "Shipit task x", id, true)
+	cmd, err := DispatchCommand("claude", work, "Shipit task x", id, true, LaunchOptions{})
 	launched(t, cmd, err, work, filepath.Join(bin, "claude"), "--session-id", id, "Shipit task x")
 	for _, c := range []struct{ adapter, id string }{{"codex", id}, {"claude", "latest"}, {"claude", "0199A213-81C0-7800-8AA1-BBAB2A035A53"}} {
-		if _, err := DispatchCommand(c.adapter, work, "prompt", c.id, false); !errors.Is(err, ErrNativeIncompatible) {
+		if _, err := DispatchCommand(c.adapter, work, "prompt", c.id, false, LaunchOptions{}); !errors.Is(err, ErrNativeIncompatible) {
 			t.Fatalf("%+v: %v", c, err)
 		}
 	}
@@ -101,23 +101,61 @@ func TestResumeCommandReopensOneConversationInItsDirectory(t *testing.T) {
 	bin, work := fakeHarnesses(t), t.TempDir()
 	claude, codex := filepath.Join(bin, "claude"), filepath.Join(bin, "codex")
 	for _, keysOff := range []bool{false, true} {
-		cmd, err := ResumeCommand("claude", work, testNativeID, keysOff)
+		cmd, err := ResumeCommand("claude", work, testNativeID, keysOff, LaunchOptions{})
 		launched(t, cmd, err, work, claude, "--resume", testNativeID)
 	}
-	cmd, err := ResumeCommand("codex", work, testNativeID, false)
+	cmd, err := ResumeCommand("codex", work, testNativeID, false, LaunchOptions{})
 	launched(t, cmd, err, work, codex, "resume", testNativeID)
 	// The override follows the subcommand, whose options include -c.
-	cmd, err = ResumeCommand("codex", work, testNativeID, true)
+	cmd, err = ResumeCommand("codex", work, testNativeID, true, LaunchOptions{})
 	launched(t, cmd, err, work, codex, "resume", "-c", "tui.keymap.global.open_agents=[]", testNativeID)
 	for _, c := range []struct{ adapter, dir, id string }{{"other", work, testNativeID}, {"claude", "relative", testNativeID},
 		{"codex", work, ""}, {"codex", work, "--last"}} {
-		if _, err := ResumeCommand(c.adapter, c.dir, c.id, false); !errors.Is(err, ErrNativeIncompatible) {
+		if _, err := ResumeCommand(c.adapter, c.dir, c.id, false, LaunchOptions{}); !errors.Is(err, ErrNativeIncompatible) {
 			t.Fatalf("%+v: %v", c, err)
 		}
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, err := ResumeCommand("codex", work, testNativeID, true); !errors.Is(err, ErrNativeUnavailable) {
+	if _, err := ResumeCommand("codex", work, testNativeID, true, LaunchOptions{}); !errors.Is(err, ErrNativeUnavailable) {
 		t.Fatalf("missing executable: %v", err)
+	}
+}
+
+// Launch settings become each harness's own options, before the operands of
+// every launch kind: Claude's variadic --add-dir attached with = so it
+// cannot take the prompt, and Codex's after its subcommand and keymap.
+func TestLaunchOptionsPrecedeTheOperands(t *testing.T) {
+	bin, work := fakeHarnesses(t), t.TempDir()
+	claude, codex := filepath.Join(bin, "claude"), filepath.Join(bin, "codex")
+	full := LaunchOptions{Model: "opus", Effort: "high", Permission: "plan", AddDirs: []string{"/a", "/b c"}}
+	claudeOptions := []string{"--add-dir=/a", "--add-dir=/b c", "--model", "opus", "--effort", "high", "--permission-mode", "plan"}
+	cmd, err := DispatchCommand("claude", work, "prompt", testNativeID, false, full)
+	launched(t, cmd, err, work, slices.Concat([]string{claude}, claudeOptions, []string{"--session-id", testNativeID, "prompt"})...)
+	cmd, err = ResumeCommand("claude", work, testNativeID, false, full)
+	launched(t, cmd, err, work, slices.Concat([]string{claude}, claudeOptions, []string{"--resume", testNativeID})...)
+	cmd, err = DispatchCommand("claude", work, "prompt", "", false, LaunchOptions{Effort: "max"})
+	launched(t, cmd, err, work, claude, "--effort", "max", "prompt")
+
+	full = LaunchOptions{Model: "gpt-x", Effort: "xhigh", Sandbox: "workspace-write", Approval: "on-request", AddDirs: []string{"/a", "/b"}}
+	codexOptions := []string{"-m", "gpt-x", "-c", `model_reasoning_effort="xhigh"`, "-s", "workspace-write", "-a", "on-request",
+		"--add-dir", "/a", "--add-dir", "/b"}
+	keys := []string{"-c", "tui.keymap.global.open_agents=[]"}
+	cmd, err = DispatchCommand("codex", work, "prompt", "", true, full)
+	launched(t, cmd, err, work, slices.Concat([]string{codex}, keys, codexOptions, []string{"prompt"})...)
+	cmd, err = ResumeCommand("codex", work, testNativeID, true, full)
+	launched(t, cmd, err, work, slices.Concat([]string{codex, "resume"}, keys, codexOptions, []string{testNativeID})...)
+	cmd, err = ResumeCommand("codex", work, testNativeID, false, LaunchOptions{Sandbox: "read-only"})
+	launched(t, cmd, err, work, codex, "resume", "-s", "read-only", testNativeID)
+
+	// Values that could read as options, and relative directories, are refused.
+	for _, bad := range []LaunchOptions{{Model: "--dangerously-skip-permissions"}, {Effort: "-x"}, {Permission: "-p"},
+		{Sandbox: "-s"}, {Approval: "-a"}, {AddDirs: []string{"relative"}}} {
+		if _, err := DispatchCommand("codex", work, "prompt", "", false, bad); !errors.Is(err, ErrNativeIncompatible) {
+			t.Fatalf("%+v: %v", bad, err)
+		}
+		if _, err := ResumeCommand("claude", work, testNativeID, false, bad); !errors.Is(err, ErrNativeIncompatible) {
+			t.Fatalf("%+v: %v", bad, err)
+		}
 	}
 }
 

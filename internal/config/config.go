@@ -71,32 +71,45 @@ type projectOverride struct {
 	BuildSCM    *BuildSCM        `json:"build_scm,omitempty"`
 	TADOffsets  []int64          `json:"tad_offsets_seconds,omitempty"`
 	Roles       map[string]Route `json:"roles"`
+	// Launch is how the overview starts each harness's sessions.
+	Launch map[Harness]HarnessLaunch `json:"launch,omitempty"`
 }
 
 var (
 	ErrInvalid = errors.New("invalid Shipit configuration")
 	ErrRead    = errors.New("cannot read Shipit configuration")
+	// ErrUnregistered is a project without an entry in the configuration.
+	ErrUnregistered = errors.New("project is not in the Shipit configuration")
+	// ErrRevision is a change read from a configuration that has since changed.
+	ErrRevision = errors.New("configuration changed since it was read")
 )
 
 // Load reads a versioned user configuration, or uses defaults if the file is absent.
 func Load(path string) (Config, error) {
+	cfg, _, err := LoadRevision(path)
+	return cfg, err
+}
+
+// LoadRevision is Load that also returns the Revision of the content read.
+func LoadRevision(path string) (Config, string, error) {
 	// A nonblocking open lets us reject a FIFO before attempting to read it.
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- The local user chooses the configuration path, including symlinks to other directories.
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) && configAbsent(path) {
-			return Config{document: defaultDocument()}, nil
+			return Config{document: defaultDocument()}, Revision(nil), nil
 		}
-		return Config{}, ErrRead
+		return Config{}, "", ErrRead
 	}
 	defer file.Close()
 	if stat, err := file.Stat(); err != nil || !stat.Mode().IsRegular() {
-		return Config{}, ErrRead
+		return Config{}, "", ErrRead
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxConfigSize+1))
 	if err != nil || len(data) > maxConfigSize {
-		return Config{}, ErrRead
+		return Config{}, "", ErrRead
 	}
-	return parseConfig(data)
+	cfg, err := parseConfig(data)
+	return cfg, Revision(data), err
 }
 
 func defaultDocument() configDocument {
@@ -202,6 +215,9 @@ func (doc configDocument) validate() error {
 		}
 		if problem := routeProblem(override.Roles); problem != "" {
 			return fmt.Errorf("%w: project roles: %s", ErrInvalid, problem)
+		}
+		if problem := launchProblem(override.Launch); problem != "" {
+			return fmt.Errorf("%w: project launch: %s", ErrInvalid, problem)
 		}
 	}
 	return nil

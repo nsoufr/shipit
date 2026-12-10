@@ -190,6 +190,44 @@ and accepts 1 through 100. Use the returned `next_cursor` value as
 `--cursor` for the next page. An empty value marks the last page.
 Use the JSON value to pass arbitrary cursor text unchanged.
 
+## Launch settings
+
+`shipit project launch` reads and changes how the overview starts a
+registered project's Claude and Codex sessions: model, reasoning effort,
+permission and extra directories, per harness with optional per-phase
+overrides. See [launch settings](configuration.md#launch-settings) for the
+allowed values and resolution order. The commands read and write
+`config.json` directly, without the daemon, and take project scope.
+
+```sh
+shipit project launch get
+shipit project launch set --harness claude --model opus --effort high --permission plan \
+  --add-dir /home/me/dev/shared-docs --add-dir /home/me/dev/api-specs
+shipit project launch set --harness claude --phase build --permission acceptEdits
+shipit project launch set --harness codex --sandbox workspace-write --approval on-request --effort high
+shipit project launch unset --harness codex --phase qa --field sandbox
+shipit project launch unset --harness claude --phase build
+```
+
+| Command | Arguments |
+| --- | --- |
+| `project launch get` | Project scope |
+| `project launch set` | `--harness claude\|codex`, optional `--phase PHASE`, at least one of `--model`, `--effort`, `--permission` (Claude), `--sandbox` and `--approval` (Codex), repeated `--add-dir DIR`; optional `--revision REVISION` |
+| `project launch unset` | `--harness claude\|codex`, optional `--phase PHASE`, repeated `--field FIELD`, optional `--revision REVISION` |
+
+`set` changes only the named fields of the harness default, or of the phase
+override with `--phase`. Repeated `--add-dir` values replace the profile's
+list, deduplicated in order. `unset --field` clears `model`, `effort`,
+`permission`, `sandbox`, `approval` or `add-dirs`; without `--field` it
+removes the whole profile. A result reports the stored `settings`, the
+`resolved` profile of each harness and phase, whether the command
+`changed` anything, and the configuration's `revision`, a digest of its
+exact content. Passing that `--revision` refuses the change with
+`conflict` (exit 6) when the file changed since. A refused value returns
+`launch_setting` (exit 4), naming why; a project without a configuration
+entry returns `launch_unregistered` (exit 5); and a configuration Shipit
+cannot safely write returns `configuration_write` (exit 1).
+
 ## Inbox
 
 All inbox commands use `--project-id ID`, `--repo DIR`, or the current

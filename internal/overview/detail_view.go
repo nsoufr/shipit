@@ -710,6 +710,9 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		}
 	}
 	launch, resume := item.dispatch.TaskID != "", item.reopen.Conversation.ID != ""
+	if item.profile != "" {
+		plain(item.profile, words, sgrFaint)
+	}
 	if launch {
 		if item.dispatch.Inline {
 			plain(inlineNote(item.dispatch.Harness), words, sgrFaint)

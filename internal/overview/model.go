@@ -106,6 +106,9 @@ type Model struct {
 	// launchNote says how a launch in a harness differs from usual, or
 	// returns nothing.
 	launchNote func(Harness) string
+	// profile summarizes the configured launch settings of a project's
+	// phase sessions in a harness, or returns nothing.
+	profile func(project.ID, Harness, tracking.Phase) string
 	// installed reports whether a harness has the current phase skill
 	// installed; bundled supplies a skill's text to send it inline.
 	installed   func(Harness, string) bool

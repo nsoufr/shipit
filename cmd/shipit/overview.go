@@ -71,6 +71,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	model.SetRoles(session.roles)
 	model.SetDispatchCheck(session.dispatchCheck)
 	model.SetLaunchNote(session.codex.note)
+	model.SetLaunchProfile(session.launchProfile)
 	model.SetSkillInstalled(skillInstalled)
 	model.SetConversations(session.conversationFinder(os.Getenv))
 	host := session.sessionHost(model)
@@ -89,12 +90,12 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		ending := sessionhost.Exited
 		switch {
 		case dispatch.TaskID != "":
-			attach, ending, err = runDispatch(ctx, session.client, host, session.codex, dispatch)
+			attach, ending, err = runDispatch(ctx, session.client, session.settings, host, session.codex, dispatch)
 			// The next panel resolves the directory and checks Codex again.
 			session.targets.clear()
 			session.codex.clear()
 		case reopen.TaskID != "":
-			attach, ending, err = runReopen(ctx, host, session.codex, reopen)
+			attach, ending, err = runReopen(ctx, session.settings, host, session.codex, reopen)
 			session.codex.clear()
 		case attach.ID != "":
 			ending, err = host.Attach(ctx, attach.ID, terminal)
@@ -149,6 +150,32 @@ func (session overviewSession) roles(owner project.ID) map[string]overview.Harne
 		}
 	}
 	return roles
+}
+
+// configHarness is the configuration's name for a dispatch harness.
+func configHarness(h overview.Harness) config.Harness {
+	if h == overview.Codex {
+		return config.Codex
+	}
+	return config.ClaudeCode
+}
+
+// launchProfile summarizes the project's launch settings for a phase's
+// sessions in a harness, for the panel and the reviews.
+func (session overviewSession) launchProfile(owner project.ID, h overview.Harness, phase tracking.Phase) string {
+	return session.settings.Launch(owner, configHarness(h), string(phase)).Summary()
+}
+
+// launchOptions are the resolved launch settings of a session, once every
+// configured extra directory is an existing directory.
+func launchOptions(settings config.Config, owner project.ID, h overview.Harness, phase tracking.Phase) (harness.LaunchOptions, error) {
+	profile := settings.Launch(owner, configHarness(h), string(phase))
+	if missing := profile.MissingDir(); missing != "" {
+		return harness.LaunchOptions{}, problem{"launch_directory", "The extra directory " + missing + " configured for " + h.Name() +
+			" is missing or not a directory. Restore it, or change it with shipit project launch set or unset.", 4}
+	}
+	return harness.LaunchOptions{Model: profile.Model, Effort: profile.Effort, Permission: profile.Permission,
+		Sandbox: profile.Sandbox, Approval: profile.Approval, AddDirs: profile.AddDirs}, nil
 }
 
 // dispatchCheck tells the overview up front, without side effects, where
@@ -322,7 +349,7 @@ func (session overviewSession) conversationFinder(getenv func(string) string) ov
 // in this terminal until the person detaches from it or it exits. It
 // resolves the directory again and refuses one that is no longer the
 // reviewed directory. It records nothing and starts no daemon execution.
-func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Host, codex *codexKeys, request overview.Dispatch) (sessionhost.Session, sessionhost.Ending, error) {
+func runDispatch(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Dispatch) (sessionhost.Session, sessionhost.Ending, error) {
 	name := request.Harness.Name()
 	root, reason := dispatchWorktree(ctx, client, request.ProjectID)
 	if reason != "" {
@@ -331,6 +358,10 @@ func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Hos
 	if homeDir(root) != request.Dir {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
 	}
+	launch, err := launchOptions(settings, request.ProjectID, request.Harness, request.Phase)
+	if err != nil {
+		return sessionhost.Session{}, sessionhost.Exited, err
+	}
 	// A Claude that takes --session-id starts the conversation under an ID
 	// Shipit chose, so the running session maps to its transcript.
 	conversation := ""
@@ -338,7 +369,7 @@ func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Hos
 		conversation = harness.NewSessionID()
 	}
 	cmd, err := harness.DispatchCommand(string(request.Harness), root, request.Prompt, conversation,
-		request.Harness == overview.Codex && codex.agentsKeyOff())
+		request.Harness == overview.Codex && codex.agentsKeyOff(), launch)
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}
@@ -355,14 +386,18 @@ func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Hos
 // session in its directory, once Git confirms that the directory is still
 // a worktree of the task's project. It records nothing and starts no
 // daemon execution.
-func runReopen(ctx context.Context, host sessionhost.Host, codex *codexKeys, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
+func runReopen(ctx context.Context, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
 	c := request.Conversation
 	name := overview.Harness(c.Harness).Name()
 	if _, err := project.VerifyWorktree(ctx, request.ProjectID, c.Dir); err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_worktree",
 			"The conversation's directory is no longer a worktree of this project, so Shipit will not resume it there.", 4}
 	}
-	cmd, err := harness.ResumeCommand(c.Harness, c.Dir, c.ID, c.Harness == string(overview.Codex) && codex.agentsKeyOff())
+	launch, err := launchOptions(settings, request.ProjectID, overview.Harness(c.Harness), request.Phase)
+	if err != nil {
+		return sessionhost.Session{}, sessionhost.Exited, err
+	}
+	cmd, err := harness.ResumeCommand(c.Harness, c.Dir, c.ID, c.Harness == string(overview.Codex) && codex.agentsKeyOff(), launch)
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}

@@ -208,6 +208,8 @@ func humanResult(value any) string {
 	switch result := value.(type) {
 	case initResult:
 		return formatInit(result)
+	case launchResult:
+		return formatLaunch(result)
 	case skillsSyncResult:
 		return formatSkillsSync(result)
 	case versionInfo:

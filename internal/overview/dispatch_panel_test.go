@@ -92,6 +92,58 @@ func TestLaunchNoteFollowsTheHarness(t *testing.T) {
 	absent()
 }
 
+// The configured launch settings show, sanitized, in the panel and the
+// launch and resume reviews for the harness and the task's phase, and
+// follow h; a harness without settings shows none.
+func TestLaunchProfileShowsInThePanelAndReviews(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.value.Phase = tracking.PhaseBuild
+	m, _ := talking(t, f, taskTalks(), nil)
+	var asked []tracking.Phase
+	m.SetLaunchProfile(func(id project.ID, h Harness, phase tracking.Phase) string {
+		if id != owner {
+			t.Fatalf("profile for %s", id)
+		}
+		asked = append(asked, phase)
+		if h == Claude {
+			return "opus · effort high · plan mode · +2 dirs\x1b[31m"
+		}
+		return ""
+	})
+	const line = "Claude · opus · effort high · plan mode · +2 dirs [31m"
+	rows := detailScreen(m)
+	equal(t, rows[2], "│ "+line+strings.Repeat(" ", 63-ansi.StringWidth(line))+"│")
+	assertOnlyStyles(t, m.View().Content)
+	key(m, 'c', 0)
+	enterText(m, "Why?")
+	key(m, tea.KeyEnter, 0)
+	contains(t, visible(m), line)
+	key(m, 'h', 0)
+	contains(t, visible(m), "Custom prompt to Codex")
+	if strings.Contains(visible(m), "plan mode") {
+		t.Fatalf("Codex shows Claude's settings: %q", visible(m))
+	}
+	key(m, tea.KeyEscape, 0)
+	// The Codex panel has no settings line.
+	if strings.Contains(visible(m), "plan mode") {
+		t.Fatalf("Codex panel shows Claude's settings: %q", visible(m))
+	}
+	// A resume names the settings of the conversation's harness.
+	drain(m, m.showTab(m.detail(), talks))
+	key(m, tea.KeyEnter, 0)
+	contains(t, visible(m), "Resume Claude conversation")
+	contains(t, visible(m), line)
+	quits(t, key(m, tea.KeyEnter, 0))
+	if got := m.Reopen(); got.Phase != tracking.PhaseBuild || got.Conversation.ID != claudeTalk {
+		t.Fatalf("reopen %+v", got)
+	}
+	for _, phase := range asked {
+		if phase != tracking.PhaseBuild {
+			t.Fatalf("asked for the profile of %s", phase)
+		}
+	}
+}
+
 // The dispatch panel is the featured block of the task details: pinned
 // above the tabs on every task tab and while the Summary scrolls and folds.
 func TestDispatchPanelIsPinnedAboveEveryTaskTab(t *testing.T) {

@@ -58,6 +58,8 @@ type Dispatch struct {
 	// again and refuses when it changed.
 	Dir    string
 	Prompt string
+	// Phase is the task's canonical phase, whose launch settings apply.
+	Phase tracking.Phase
 }
 
 // Dispatch is nonzero only after an explicit dispatch confirmation.
@@ -130,6 +132,26 @@ func (m *Model) harnessNote(h Harness) string {
 	return safe(m.launchNote(h))
 }
 
+// SetLaunchProfile supplies a side-effect-free summary of the configured
+// launch settings a project's sessions in a phase start a harness with,
+// such as "opus · effort high · plan mode · +2 dirs", or nothing. The
+// dispatch panel and the launch and resume reviews show it.
+func (m *Model) SetLaunchProfile(profile func(project.ID, Harness, tracking.Phase) string) {
+	m.profile = profile
+}
+
+// launchProfile is the panel and review line for the launch settings, such
+// as "Claude · opus · plan mode", or nothing when none are configured.
+func (m *Model) launchProfile(owner project.ID, h Harness, phase tracking.Phase) string {
+	if m.profile == nil {
+		return ""
+	}
+	if summary := safe(m.profile(owner, h, phase)); summary != "" {
+		return h.Name() + " · " + summary
+	}
+	return ""
+}
+
 // SetSkillInstalled supplies a side-effect-free check of whether a harness
 // has the intact current version of a phase skill in its personal skills.
 // Shipit sends a skill that is not installed inline, as its full bundled
@@ -165,8 +187,10 @@ type offer struct {
 	dir     string
 	note    string
 	blocked string
-	// launch says how the harness starts differently than usual.
+	// launch says how the harness starts differently than usual; profile
+	// is its configured launch settings.
 	launch  string
+	profile string
 	checked bool
 	inline  bool
 	// sessions are the task's running sessions, newest first, as of now.
@@ -274,6 +298,9 @@ func (o offer) panel(width int) []string {
 	} else if o.dir != "" {
 		prose("In "+safe(o.dir), sgrFaint)
 	}
+	if enabled && o.profile != "" {
+		prose(o.profile, sgrFaint)
+	}
 	switch n := len(o.sessions); {
 	case n == 1:
 		s := o.sessions[0]
@@ -353,6 +380,7 @@ func (m *Model) detailActions(d *detailState) []string {
 		skill = phaseSkills[phase].skill
 	}
 	o := m.offerFor(d.owner, m.harnessFor(d.owner, phase), skill)
+	o.profile = m.launchProfile(d.owner, o.harness, t.Phase)
 	o.note, o.sessions, o.now, o.background, o.conversations = note, m.sessionTarget(d), d.now(), m.sessionNote, d.conversationCount()
 	if m.width < panelMinWidth || m.height < panelMinHeight {
 		return []string{o.row()}
@@ -407,7 +435,7 @@ func (m *Model) dispatchReview(d *detailState, skill string) *confirmation {
 	t := d.data.task
 	h := m.harnessFor(d.owner, dispatchPhase(t.Phase))
 	dir, _ := m.dispatchTarget(d.owner, h)
-	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Inline: m.inlineSkill(h, skill), Dir: dir}
+	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Inline: m.inlineSkill(h, skill), Dir: dir, Phase: t.Phase}
 	c := &confirmation{chosen: true, items: []intent{m.dispatchIntent(t, request)}, background: m.sessions != nil}
 	if skill == "" {
 		c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + request.Harness.Name() + " (Ctrl-J adds a line)"}}, promptLimit
@@ -423,7 +451,7 @@ func (m *Model) dispatchIntent(t tracking.Task, request Dispatch) intent {
 		label = "Run " + request.Skill + " in " + request.Harness.Name()
 	}
 	return intent{label: label, subject: fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(string(t.Phase))),
-		dispatch: request, task: t, note: m.harnessNote(request.Harness)}
+		dispatch: request, task: t, note: m.harnessNote(request.Harness), profile: m.launchProfile(request.ProjectID, request.Harness, request.Phase)}
 }
 
 // maxPrompt bounds the initial prompt, a single argument, in bytes below

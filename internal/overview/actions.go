@@ -35,6 +35,8 @@ type intent struct {
 	end    sessionhost.Session
 	// reopen resumes a conversation.
 	reopen Reopen
+	// profile is the launch settings the harness starts with.
+	profile string
 	// note says how the harness of a dispatch or resume starts differently
 	// than usual.
 	note string

@@ -116,7 +116,7 @@ func TestPhaseSkillDispatchUsesTheCanonicalTask(t *testing.T) {
 				t.Fatal("confirming a dispatch did not leave the overview")
 			}
 			want := Dispatch{ProjectID: owner, TaskID: f.value.ID, Harness: Harness(strings.ToLower(c.name)), Skill: skill,
-				Prompt: c.prompt + "Shipit task task-1 in project " + string(owner) + " (" + string(c.phase) + ", revision 4): Fix  [31mlogin flow"}
+				Prompt: c.prompt + "Shipit task task-1 in project " + string(owner) + " (" + string(c.phase) + ", revision 4): Fix  [31mlogin flow", Phase: c.phase}
 			if got := m.Dispatch(); got != want {
 				t.Fatalf("dispatch\n got %+v\nwant %+v", got, want)
 			}
@@ -238,7 +238,7 @@ func TestCustomPromptInputCancelAndSubmit(t *testing.T) {
 	}
 	_ = key(m, 'y', 0)
 	want := Dispatch{ProjectID: owner, TaskID: f.value.ID, Harness: Codex,
-		Prompt: "Shipit task task-1 in project " + string(owner) + " (shaping, revision 4): Original task\n\nExplain the failure\nthen plan a fix"}
+		Prompt: "Shipit task task-1 in project " + string(owner) + " (shaping, revision 4): Original task\n\nExplain the failure\nthen plan a fix", Phase: tracking.PhaseShaping}
 	if got := m.Dispatch(); got != want {
 		t.Fatalf("dispatch\n got %+v\nwant %+v", got, want)
 	}

@@ -100,57 +100,110 @@ func mergeRoutes(dest *map[string]Route, change map[string]Route) bool {
 // complete v1 document. It never replaces a symbolic link or a foreign file.
 // A manually edited document that differs from the staged snapshot is retained.
 func ConfigureProject(path string, id project.ID, change ProjectChange) (Project, bool, error) {
+	dir, err := lockConfigDir(path)
+	if err != nil {
+		return Project{}, false, err
+	}
+	defer dir.Close()
+	return configureProject(dir, id, change, publishConfig)
+}
+
+// ConfigureLaunch changes one launch profile of a registered project the
+// same way. It returns the configuration as published, or as it stands when
+// nothing changed, with its Revision. A change that names a Revision other
+// than the current one is ErrRevision.
+func ConfigureLaunch(path string, id project.ID, change LaunchChange) (Config, string, bool, error) {
+	dir, err := lockConfigDir(path)
+	if err != nil {
+		return Config{}, "", false, err
+	}
+	defer dir.Close()
+	return configureLaunch(dir, id, change, publishConfig)
+}
+
+func configureLaunch(dir *os.File, id project.ID, change LaunchChange,
+	publish func(*os.File, fs.FileInfo, []byte, []byte) error) (Config, string, bool, error) {
+	updated, data, changed, err := configure(dir, func(cfg Config, before []byte) (Config, bool, error) {
+		if change.Revision != "" && change.Revision != Revision(before) {
+			return Config{}, false, ErrRevision
+		}
+		return change.apply(cfg, id)
+	}, publish)
+	if err != nil {
+		return Config{}, "", false, err
+	}
+	return updated, Revision(data), changed, nil
+}
+
+// lockConfigDir opens the configuration's directory, creating it when
+// absent, and takes its writer lock.
+func lockConfigDir(path string) (*os.File, error) {
 	parent, name := filepath.Split(path)
 	if name != "config.json" {
-		return Project{}, false, ErrWrite
+		return nil, ErrWrite
 	}
 	if _, err := os.Stat(parent); errors.Is(err, fs.ErrNotExist) {
 		if _, err := project.ResolveWritePath(parent); err != nil || os.MkdirAll(parent, 0700) != nil {
-			return Project{}, false, ErrWrite
+			return nil, ErrWrite
 		}
 	}
 	fd, err := unix.Open(parent, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return Project{}, false, ErrWrite
+		return nil, ErrWrite
 	}
 	dir := os.NewFile(uintptr(fd), parent)
-	defer dir.Close()
 	info, err := dir.Stat()
 	if err != nil || !ownedForConfiguration(info) || unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-		return Project{}, false, ErrWrite
+		_ = dir.Close()
+		return nil, ErrWrite
 	}
-	return configureProject(dir, id, change, publishConfig)
+	return dir, nil
 }
 
 func configureProject(dir *os.File, id project.ID, change ProjectChange,
 	publish func(*os.File, fs.FileInfo, []byte, []byte) error) (Project, bool, error) {
-	before, current, err := configSnapshot(dir)
+	updated, _, changed, err := configure(dir, func(cfg Config, _ []byte) (Config, bool, error) {
+		return cfg.withProject(id, change)
+	}, publish)
 	if err != nil {
 		return Project{}, false, err
+	}
+	effective, _ := updated.Project(id)
+	return effective, changed, nil
+}
+
+// configure reads the current document, applies change to it and publishes
+// the result when it changed anything. It returns the resulting
+// configuration and its exact bytes: the current ones when nothing changed.
+func configure(dir *os.File, change func(Config, []byte) (Config, bool, error),
+	publish func(*os.File, fs.FileInfo, []byte, []byte) error) (Config, []byte, bool, error) {
+	before, current, err := configSnapshot(dir)
+	if err != nil {
+		return Config{}, nil, false, err
 	}
 	cfg := Config{document: defaultDocument()}
 	if before != nil {
 		cfg, err = parseConfig(before)
 		if err != nil {
-			return Project{}, false, err
+			return Config{}, nil, false, err
 		}
 	}
-	updated, changed, err := cfg.withProject(id, change)
+	updated, changed, err := change(cfg, before)
 	if err != nil {
-		return Project{}, false, err
+		return Config{}, nil, false, err
 	}
-	effective, _ := updated.Project(id)
 	if !changed {
-		return effective, false, nil
+		return updated, before, false, nil
 	}
 	data, err := json.Marshal(updated.document, json.Deterministic(true))
 	if err != nil || len(data) >= maxConfigSize {
-		return Project{}, false, ErrWrite
+		return Config{}, nil, false, ErrWrite
 	}
-	if err := publish(dir, current, before, append(data, '\n')); err != nil {
-		return Project{}, false, err
+	data = append(data, '\n')
+	if err := publish(dir, current, before, data); err != nil {
+		return Config{}, nil, false, err
 	}
-	return effective, true, nil
+	return updated, data, true, nil
 }
 
 func configSnapshot(dir *os.File) ([]byte, fs.FileInfo, error) {

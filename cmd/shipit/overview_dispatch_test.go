@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/conversations"
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/overview"
 	"github.com/contribyard/shipit/internal/project"
@@ -374,11 +377,11 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	request := overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "/shipit-investigate brief", Dir: homeDir(root)}
 	var known problem
 	foreground := sessionhost.NewForeground()
-	if _, _, err := runDispatch(t.Context(), client, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
+	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
 		t.Fatalf("missing harness: %v", err)
 	}
 	request.Dir = homeDir(linkedRoot)
-	if _, _, err := runDispatch(t.Context(), client, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
+	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
 		known.Message != "The project's directory changed since the review. Review the dispatch again." {
 		t.Fatalf("changed directory: %v", err)
 	}
@@ -388,7 +391,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 		t.Fatalf("the panel check was not cached: %q %q", dir, reason)
 	}
 	request.Dir = homeDir(root)
-	if _, _, err := runDispatch(t.Context(), client, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
+	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
 		t.Fatalf("launch after the repository moved: %v", err)
 	}
 	session.targets.clear()
@@ -403,5 +406,84 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	}
 	if got := homeDir(home + "-other/dev"); got != home+"-other/dev" {
 		t.Errorf("sibling of home shown as %q", got)
+	}
+
+	// The project's launch settings reach the harness options of every
+	// launch kind, for the request's phase, and a missing extra directory
+	// refuses the launch.
+	bin := dispatchPath(t, f, "launch-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
+	t.Setenv("PATH", bin)
+	extra := filepath.Join(f.root, "extra")
+	sessionOK(t, os.Mkdir(extra, 0700))
+	settingsPath := filepath.Join(f.root, "launch-config.json")
+	sessionOK(t, os.WriteFile(settingsPath, []byte(`{"version":1,"roles":{"investigate":{"harness":"codex","model":"role-model"}},
+		"projects":{"`+string(owner.ID)+`":{"roles":{},"launch":{
+		"claude-code":{"default":{"model":"opus","effort":"high","permission":"plan","add_dirs":["`+extra+`"]},
+			"phases":{"build":{"permission":"acceptEdits"},"qa":{"add_dirs":["`+extra+`/gone"]}}},
+		"codex":{"phases":{"qa":{"model":"gpt-x","effort":"low","sandbox":"read-only","approval":"on-request","add_dirs":["`+extra+`"]}}}}}}}`), 0600))
+	settings, err := config.Load(settingsPath)
+	sessionOK(t, err)
+	host := &recordingHost{}
+	keys := &codexKeys{checked: true, off: true}
+	request = overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "brief", Dir: homeDir(root), Phase: tracking.PhaseBuild}
+	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request); err != nil {
+		t.Fatal(err)
+	}
+	host.launched(t, root, filepath.Join(bin, "claude"), "--add-dir="+extra, "--model", "opus", "--effort", "high", "--permission-mode", "acceptEdits", "brief")
+	// Without launch settings the phase role's model applies to its harness.
+	request.Harness, request.Phase = overview.Codex, tracking.PhaseBacklog
+	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request); err != nil {
+		t.Fatal(err)
+	}
+	host.launched(t, root, filepath.Join(bin, "codex"), "-c", "tui.keymap.global.open_agents=[]", "-m", "role-model", "brief")
+	reopen := overview.Reopen{ProjectID: owner.ID, TaskID: "task", Phase: tracking.PhaseQA,
+		Conversation: conversations.Conversation{Harness: "codex", ID: "22222222-2222-4222-8222-222222222222", Dir: root}}
+	if _, _, err := runReopen(t.Context(), settings, host, keys, reopen); err != nil {
+		t.Fatal(err)
+	}
+	host.launched(t, root, filepath.Join(bin, "codex"), "resume", "-c", "tui.keymap.global.open_agents=[]", "-m", "gpt-x",
+		"-c", `model_reasoning_effort="low"`, "-s", "read-only", "-a", "on-request", "--add-dir", extra, reopen.Conversation.ID)
+	session = overviewSession{settings: settings}
+	if got := session.launchProfile(owner.ID, overview.Codex, tracking.PhaseQA); got != "gpt-x · effort low · read-only · approval on-request · +1 dir" {
+		t.Fatalf("codex profile %q", got)
+	}
+	if got := session.launchProfile(owner.ID, overview.Claude, tracking.PhaseShip); got != "opus · effort high · plan mode · +1 dir" {
+		t.Fatalf("claude profile %q", got)
+	}
+	missingDir := "The extra directory " + extra + "/gone configured for Claude is missing or not a directory. " +
+		"Restore it, or change it with shipit project launch set or unset."
+	request.Harness, request.Phase = overview.Claude, tracking.PhaseQA
+	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request); !errors.As(err, &known) ||
+		known.Code != "launch_directory" || known.Message != missingDir {
+		t.Fatalf("missing extra directory: %v", err)
+	}
+	reopen.Conversation.Harness = "claude"
+	if _, _, err := runReopen(t.Context(), settings, host, keys, reopen); !errors.As(err, &known) || known.Code != "launch_directory" {
+		t.Fatalf("missing extra directory on resume: %v", err)
+	}
+	if len(host.specs) != 3 {
+		t.Fatalf("refused launches started sessions: %d", len(host.specs))
+	}
+}
+
+// recordingHost records the sessions it is asked to start and ends each at once.
+type recordingHost struct{ specs []sessionhost.Spec }
+
+func (h *recordingHost) Available() error { return nil }
+func (h *recordingHost) Start(_ context.Context, spec sessionhost.Spec) (sessionhost.Session, error) {
+	h.specs = append(h.specs, spec)
+	return sessionhost.Session{ID: "recorded", Labels: spec.Labels, Dir: spec.Dir}, nil
+}
+func (h *recordingHost) List(context.Context) ([]sessionhost.Session, error) { return nil, nil }
+func (h *recordingHost) Attach(context.Context, string, sessionhost.Terminal) (sessionhost.Ending, error) {
+	return sessionhost.Exited, nil
+}
+func (h *recordingHost) Kill(context.Context, string) error { return nil }
+
+func (h *recordingHost) launched(t *testing.T, dir string, argv ...string) {
+	t.Helper()
+	last := h.specs[len(h.specs)-1]
+	if last.Dir != dir || !reflect.DeepEqual(last.Argv, argv) {
+		t.Fatalf("launched %q in %q, want %q in %q", last.Argv, last.Dir, argv, dir)
 	}
 }

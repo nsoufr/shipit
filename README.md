@@ -95,6 +95,11 @@ registered repository. tmux 3 or later is optional: with it on `PATH`,
 dispatched harnesses keep running in background sessions you can leave with
 Ctrl+Shift+← or Ctrl-b d and return to from the overview; without it they run in the
 foreground. See [background sessions](docs/overview.md#background-sessions).
+Choose the model, reasoning effort, permission mode and extra directories
+those sessions start with, per harness and phase, with `shipit project
+launch set`, for example `shipit project launch set --harness claude --model
+opus --permission plan --add-dir ~/dev/shared-docs`. See
+[launch settings](docs/configuration.md#launch-settings).
 
 ```sh
 shipit task create --title "Fix search pagination" --original-report "Page 2 omits results"

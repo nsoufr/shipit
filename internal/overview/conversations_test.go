@@ -95,7 +95,7 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 		t.Fatal("an unrelated key resumed")
 	}
 	quits(t, key(m, tea.KeyEnter, 0))
-	want := Reopen{ProjectID: owner, TaskID: f.value.ID, Conversation: taskTalks()[1]}
+	want := Reopen{ProjectID: owner, TaskID: f.value.ID, Conversation: taskTalks()[1], Phase: f.value.Phase}
 	if m.Reopen() != want {
 		t.Fatalf("reopen %+v", m.Reopen())
 	}

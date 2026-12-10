@@ -68,6 +68,8 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 			return todoistCommand(ctx, global, append([]string{"status"}, args[1:]...))
 		case "todoist":
 			return todoistCommand(ctx, global, args[1:])
+		case "launch":
+			return launchCommand(ctx, global, args[1:])
 		}
 	}
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
@@ -79,6 +81,7 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 		} else {
 			help += "Run shipit project execution --help for execution control.\n" +
 				"Run shipit project probe --help for deployment-probe setup.\n" +
+				"Run shipit project launch --help for how the overview starts harness sessions.\n" +
 				"Run shipit project settings to inspect tracking, or project todoist --help to configure synchronization.\n"
 		}
 		return helpText(help), nil

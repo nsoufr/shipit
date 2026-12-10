@@ -110,7 +110,7 @@ const (
 // Claude starts without its agent view; Codex starts without its agents
 // key when agentsKeyOff says it accepts that.
 // The session is not bound to a context: the person ends it.
-func DispatchCommand(adapter, dir, prompt, sessionID string, agentsKeyOff bool) (*exec.Cmd, error) {
+func DispatchCommand(adapter, dir, prompt, sessionID string, agentsKeyOff bool, launch LaunchOptions) (*exec.Cmd, error) {
 	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || prompt == "" || strings.HasPrefix(prompt, "-") ||
 		sessionID != "" && (adapter != "claude" || NativeSessionID(sessionID) != sessionID) {
 		return nil, ErrNativeIncompatible
@@ -119,26 +119,83 @@ func DispatchCommand(adapter, dir, prompt, sessionID string, agentsKeyOff bool) 
 	if sessionID != "" {
 		args = []string{"--session-id", sessionID, prompt}
 	}
-	return personCommand(adapter, dir, nil, args, agentsKeyOff)
+	return personCommand(adapter, dir, nil, launch, args, agentsKeyOff)
 }
 
 // ResumeCommand reopens one of the person's own harness conversations, by
 // its exact UUID, interactively in dir: claude --resume <id> or codex
-// resume <id>, as DispatchCommand starts them.
-func ResumeCommand(adapter, dir, sessionID string, agentsKeyOff bool) (*exec.Cmd, error) {
+// resume <id>, as DispatchCommand starts them. Both resume forms take every
+// launch option.
+func ResumeCommand(adapter, dir, sessionID string, agentsKeyOff bool, launch LaunchOptions) (*exec.Cmd, error) {
 	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || sessionID == "" || NativeSessionID(sessionID) != sessionID {
 		return nil, ErrNativeIncompatible
 	}
 	if adapter == "codex" {
-		return personCommand(adapter, dir, []string{"resume"}, []string{sessionID}, agentsKeyOff)
+		return personCommand(adapter, dir, []string{"resume"}, launch, []string{sessionID}, agentsKeyOff)
 	}
-	return personCommand(adapter, dir, nil, []string{"--resume", sessionID}, agentsKeyOff)
+	return personCommand(adapter, dir, nil, launch, []string{"--resume", sessionID}, agentsKeyOff)
+}
+
+// LaunchOptions are the person's configured settings for a session. An
+// empty field passes nothing, leaving the harness's own default.
+// Permission is Claude Code's permission mode; Sandbox and Approval are
+// Codex's sandbox and approval policy. Values are validated by the
+// configuration; none may start with a dash, and directories are absolute.
+type LaunchOptions struct {
+	Model, Effort, Permission, Sandbox, Approval string
+	AddDirs                                      []string
+}
+
+// args are the harness options for the settings. Claude's --add-dir takes
+// several values, so each directory is attached with = and cannot absorb
+// the operand that follows.
+func (o LaunchOptions) args(adapter string) ([]string, error) {
+	for _, value := range []string{o.Model, o.Effort, o.Permission, o.Sandbox, o.Approval} {
+		if strings.HasPrefix(value, "-") {
+			return nil, ErrNativeIncompatible
+		}
+	}
+	for _, dir := range o.AddDirs {
+		if !filepath.IsAbs(dir) {
+			return nil, ErrNativeIncompatible
+		}
+	}
+	var args []string
+	option := func(name, value string) {
+		if value != "" {
+			args = append(args, name, value)
+		}
+	}
+	if adapter == "claude" {
+		for _, dir := range o.AddDirs {
+			args = append(args, "--add-dir="+dir)
+		}
+		option("--model", o.Model)
+		option("--effort", o.Effort)
+		option("--permission-mode", o.Permission)
+		return args, nil
+	}
+	option("-m", o.Model)
+	if o.Effort != "" {
+		option("-c", `model_reasoning_effort="`+o.Effort+`"`)
+	}
+	option("-s", o.Sandbox)
+	option("-a", o.Approval)
+	for _, dir := range o.AddDirs {
+		option("--add-dir", dir)
+	}
+	return args, nil
 }
 
 // personCommand runs the harness on PATH in dir with the person's
 // environment: claude with its agent view off, and codex, after its
-// subcommand, with its agents key unbound when agentsKeyOff.
-func personCommand(adapter, dir string, subcommand, args []string, agentsKeyOff bool) (*exec.Cmd, error) {
+// subcommand, with its agents key unbound when agentsKeyOff. The launch
+// options precede the operands.
+func personCommand(adapter, dir string, subcommand []string, launch LaunchOptions, args []string, agentsKeyOff bool) (*exec.Cmd, error) {
+	options, err := launch.args(adapter)
+	if err != nil {
+		return nil, err
+	}
 	path, err := exec.LookPath(adapter)
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrNativeUnavailable
@@ -150,7 +207,7 @@ func personCommand(adapter, dir string, subcommand, args []string, agentsKeyOff 
 	} else if agentsKeyOff {
 		subcommand = append(subcommand, "-c", codexAgentsKeyOff)
 	}
-	cmd := localCommand(context.Background(), path, append(subcommand, args...), env)
+	cmd := localCommand(context.Background(), path, slices.Concat(subcommand, options, args), env)
 	cmd.Dir = dir
 	return cmd, nil
 }

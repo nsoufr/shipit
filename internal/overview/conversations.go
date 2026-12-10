@@ -28,6 +28,8 @@ type Reopen struct {
 	ProjectID    project.ID
 	TaskID       tracking.TaskID
 	Conversation conversations.Conversation
+	// Phase is the task's canonical phase, whose launch settings apply.
+	Phase tracking.Phase
 }
 
 // Reopen is nonzero only after a confirmed resume.
@@ -156,12 +158,13 @@ func (m *Model) talkKey(d *detailState) tea.Cmd {
 		m.attach = s
 		return tea.Quit
 	}
-	request := Reopen{ProjectID: d.owner, TaskID: d.task, Conversation: c}
+	request := Reopen{ProjectID: d.owner, TaskID: d.task, Conversation: c, Phase: d.data.task.Phase}
 	d.confirmation = &confirmation{chosen: true, background: m.sessions != nil, items: []intent{{
 		label:   "Resume " + Harness(c.Harness).Name() + " conversation",
 		subject: fmt.Sprintf("Conversation %s · task %s · updated %s", safe(c.ID), d.task, stamp(c.Updated)),
 		reopen:  request,
 		note:    m.harnessNote(Harness(c.Harness)),
+		profile: m.launchProfile(d.owner, Harness(c.Harness), request.Phase),
 	}}}
 	return nil
 }
