@@ -26,7 +26,7 @@ func (s DeliverySubject) valid() bool {
 }
 
 func readDeliverySubject(view recordGetter, task Task, pull scm.PullRequest) (DeliverySubject, error) {
-	if task.Stopped || task.PR.Identity != (BuildPull{Number: pull.Number}).Revision(pull.Repository).Identity {
+	if task.halted() || task.PR.Identity != (BuildPull{Number: pull.Number}).Revision(pull.Repository).Identity {
 		return DeliverySubject{}, nil
 	}
 	observed, err := readPRObservation(view, task.ProjectID, task.ID)

@@ -183,7 +183,7 @@ func inspectDelivery(db recordGetter, task Task) (DeliveryOutcome, error) {
 }
 
 func inspectDeliveryGraph(db recordGetter, task Task, graph taskGraph) (DeliveryOutcome, error) {
-	if task.Stopped {
+	if task.halted() {
 		return DeliveryOutcome{}, nil
 	}
 	key := buildIndexKey(task.ProjectID, task.ID)
@@ -406,7 +406,7 @@ func aggregateAncestors(view recordGetter, subject DeliverySubject, at time.Time
 		if err != nil {
 			return nil, nil, err
 		}
-		if parent.Stopped {
+		if parent.halted() {
 			break
 		}
 		if current.State == DeliveryDeployed {

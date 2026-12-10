@@ -15,7 +15,10 @@ import (
 type workflowState struct {
 	workflowPosition
 	external, planned, linked, authorized bool
-	investigationRetried                  bool
+	// stopped marks the result of a Stop decision, which takes no steps
+	// until a decision reopens or completes the task.
+	stopped              bool
+	investigationRetried bool
 }
 
 func stateOf(task Task) workflowState {
@@ -25,7 +28,17 @@ func stateOf(task Task) workflowState {
 		planned:          task.Plan != (PlanVersion{}),
 		linked:           task.PR != (PRRevision{}),
 		authorized:       task.BuildDecisionVersion != 0,
+		stopped:          task.Stopped,
 	}
+}
+
+// halted reports whether only a decision can move the state.
+func (state workflowState) halted() bool { return state.task().halted() }
+
+// retriesInvestigation reports whether a return to shaping from the state
+// retries a failed investigation.
+func (state workflowState) retriesInvestigation() bool {
+	return state.workflowPosition == workflowPosition{PhaseShaping, StatusFailed}
 }
 
 // Placeholder subjects let the graph use the same decision and result rules
@@ -44,12 +57,13 @@ func (state workflowState) task() Task {
 	if state.authorized {
 		task.BuildDecisionVersion = 1
 	}
+	task.Stopped = state.stopped
 	return task
 }
 
 func (state workflowState) step(step WorkflowStep, linked bool) (workflowState, bool) {
 	rule := workflowSteps[step]
-	if state.workflowPosition != rule.from || state.phase == PhaseBuild && !state.authorized ||
+	if state.halted() || state.workflowPosition != rule.from || state.phase == PhaseBuild && !state.authorized ||
 		linked != state.linked && (!step.reportsBuildResult() || !linked) ||
 		step == ReportBuildReady && !linked {
 		return workflowState{}, false
@@ -90,12 +104,12 @@ func (task Task) ReachesStepResult(revision uint64, step WorkflowStep) bool {
 
 // ReachesPRObservationResult checks a linked receipt with the requested PR.
 func (task Task) ReachesPRObservationResult(revision uint64) bool {
-	if task.Stopped || revision == math.MaxUint64 || (task.Revision != revision && task.Revision != revision+1) {
+	if task.halted() || revision == math.MaxUint64 || (task.Revision != revision && task.Revision != revision+1) {
 		return false
 	}
 	outcome := stateOf(task)
 	return graphForInvestigationRetry(task.LastInvestigationRetry).reaches(task.origin(), revision, task.DecisionVersion, task.needsWorkflowEdit(), func(source workflowState) bool {
-		if !source.linked {
+		if !source.linked || source.halted() {
 			return false
 		}
 		if task.Revision == revision {
@@ -111,12 +125,6 @@ func (task Task) ReachesSplitResult() bool {
 	graph := graphForInvestigationRetry(task.LastInvestigationRetry)
 	retry := task.LastInvestigationRetry != ""
 	target := stateOf(task)
-	if task.Stopped {
-		return graph.reachesWithRetry(splitOrigin, task.Revision-1, task.DecisionVersion-1, task.needsWorkflowEdit(), retry, func(source workflowState) bool {
-			result, ok := source.decide(Stop, source.planned)
-			return ok && result == target
-		})
-	}
 	return graph.reachesWithRetry(splitOrigin, task.Revision, task.DecisionVersion, task.needsWorkflowEdit(), retry, func(reached workflowState) bool {
 		return reached == target
 	})
@@ -141,7 +149,7 @@ func workflowDistances(start workflowState) map[workflowState]uint64 {
 				queue = append(queue, next)
 			}
 		}
-		if current.linked {
+		if current.linked && !current.halted() {
 			visit(current.changeHead())
 		}
 		for step := range workflowSteps {
@@ -215,16 +223,17 @@ func newWorkflowHistory(investigationRetries bool) workflowHistory {
 		result.withoutDecisions = append(result.withoutDecisions, distances)
 		next := make(map[int]uint64)
 		for source, cost := range distances {
-			// Stop is terminal, so it can only be the visible final operation.
-			for _, action := range []DecisionAction{Release, Repair, RetryQA, ReturnToShaping} {
-				if action == ReturnToShaping && source.phase == PhaseShaping && !investigationRetries {
+			// Stop and Complete halt the task until a decision reopens it.
+			for _, action := range decisionOrder {
+				retried := action == ReturnToShaping && source.retriesInvestigation()
+				if retried && !investigationRetries {
 					continue
 				}
 				target, ok := source.decide(action, source.planned || action == Release)
 				if !ok {
 					continue
 				}
-				target.investigationRetried = source.investigationRetried || action == ReturnToShaping && source.phase == PhaseShaping
+				target.investigationRetried = source.investigationRetried || retried
 				j, known := indices[target]
 				if !known {
 					j = len(anchored)

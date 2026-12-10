@@ -199,7 +199,7 @@ func TestClaimReleaseCLISmoke(t *testing.T) {
 	}
 	stale := append([]string{"task", "decision", "release-claim", "--revision", "5", "--actor", "operator",
 		"--run-id", string(run), "--note", "ps shows the leftover MCP server only"}, scope...)
-	reject(6, "conflict", stale...)
+	reject(6, "claim_release_recorded", stale...)
 
 	// The freed slot admits the waiting task, and shaping continues on the parent.
 	admitted := waitCLITask(t, f, owner, other.ID, tracking.StatusWaitingForUser, 30*time.Second)

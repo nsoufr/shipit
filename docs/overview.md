@@ -55,9 +55,13 @@ Dispatch is the featured action. The strip's `Run` row shows the selected card's
 
 Phases without a skill show only `c` and `h` with a short note. Terminals narrower than 32 columns or shorter than 18 rows show the one-line row instead. The key hints of the board and of task details lead with `s run skill` and `c prompt`. The `a` key opens Workflow actions: decisions and native continuation, never dispatch.
 
-- `s` runs the bundled skill of the task's canonical phase: Backlog runs `shipit-investigate`, Shaping `shipit-shape`, Build `shipit-delegate` and QA `shipit-qa`. Ship and TAD cards have no phase skill. Stopped tasks and external PR reviews have no phase skill either. The board previews the skill from the card's displayed phase; the review uses the canonical task.
+- `s` runs the bundled skill of the task's canonical phase: Backlog runs `shipit-investigate`, Shaping `shipit-shape`, Build `shipit-delegate` and QA `shipit-qa`. Ship and TAD cards have no phase skill. Stopped tasks, tasks completed outside Shipit and external PR reviews have no phase skill either. `shipit-delegate` and `shipit-qa` act only inside a running daemon Build or QA run, so `s` is offered there only while the task is running; otherwise the panel and `s` name why and the decision needed first, and `c` stays available. The board previews the skill from the card's displayed phase; the review uses the canonical task.
 - `c` opens a prompt input. Type the prompt, press Ctrl-J for a new line and Enter to continue. Esc cancels. Prompts keep up to 4,000 bytes.
 - `h` switches between Claude and Codex for that phase for the rest of the session. The default is the project's configured role harness for the phase (`investigate`, `shape`, `build` or `qa`), else Claude.
+
+### Next step
+
+The Dispatch panel and the board's `Run` row suggest the next step from the canonical phase, status and the decisions the daemon's own check allows (the board card carries that list). Where the phase skill can act, its `s` entry is the suggestion: `shipit-investigate` in Backlog, `shipit-shape` in Shaping. A failed, stopped or completed task adds `Next: a → …` with the decisions to choose under `a` in its details, for example `Request repair · Return to shaping · Stop · Mark done outside Shipit` for a failed Build and `Return to shaping · Mark done outside Shipit` for a stopped task. Retry QA is suggested as the `shipit task decision retry-qa` command. Suggestions are display only; every decision still goes through the review and `y` confirmation below.
 
 ### Launch settings
 
@@ -220,9 +224,13 @@ text supplied by the operator using the local socket.
 - A missed-monitoring entry opens its linked monitoring window with t.
   The current missed window offers run, skip or reschedule. Reschedule takes
   an RFC 3339 timestamp with a timezone.
-- Summary offers **Request repair**, **Return to shaping** and **Stop** when
-  the canonical task state permits. External review tasks have no implementation
-  repair or return-to-shaping action.
+- Summary offers **Request repair**, **Return to shaping**, **Stop** and
+  **Mark done outside Shipit** when the daemon's check of the canonical task
+  allows them, including for stopped tasks. External review tasks have no
+  implementation repair or return-to-shaping action. Mark done asks for the
+  actor, a required note and optional space-separated commit references, then
+  shows them with the subject for review before y records `complete`. It is not
+  offered for a task with confirmed delivery.
 - To **Release**, open the exact plan artifact version, review its preview, and
   use a. Release binds the task, plan, PR and displayed graph revision. Enter
   the full reviewed Git commit for registered source-bound projects. A legacy

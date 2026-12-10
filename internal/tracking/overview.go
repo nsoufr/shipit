@@ -49,6 +49,9 @@ type OverviewCard struct {
 	Status    Status `json:"status"`
 	Summary   string `json:"summary,omitempty"`
 	Attention bool   `json:"attention,omitempty"`
+	// Decisions are the decisions the canonical task's state allows, from
+	// the same check that records them. A delivered task has none.
+	Decisions []DecisionAction `json:"decisions,omitempty"`
 }
 
 type OverviewSnapshot struct {
@@ -73,7 +76,8 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 	for _, card := range s.Cards {
 		if !card.TaskID.Valid() || card.TaskID <= previous || s.Next != "" && card.TaskID > s.Next ||
 			card.Title == "" || len(card.Title) > overviewTitleBytes || len(card.Summary) > overviewTitleBytes || card.Revision == 0 || !slices.Contains([]Status{
-			StatusQueued, StatusRunning, StatusWaitingForUser, StatusBlocked, StatusFailed, StatusComplete}, card.Status) {
+			StatusQueued, StatusRunning, StatusWaitingForUser, StatusBlocked, StatusFailed, StatusComplete}, card.Status) ||
+			slices.ContainsFunc(card.Decisions, func(a DecisionAction) bool { return !a.valid() }) {
 			return false
 		}
 		previous = card.TaskID
@@ -310,6 +314,10 @@ func placeOverview(db recordGetter, graph taskGraph, task Task, monitoring bool)
 	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
 	placed := overviewPlacement{phase: task.Phase, card: card}
 	if delivery.State != DeliveryDeployed {
+		placed.card.Decisions = AllowedDecisions(task)
+		if task.CompletedOutside() {
+			placed.card.Summary = "Done outside Shipit"
+		}
 		return placed, nil
 	}
 	if monitoring && !delivery.Aggregate {

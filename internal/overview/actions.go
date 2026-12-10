@@ -138,9 +138,6 @@ func (m *Model) actions(d *detailState) *confirmation {
 
 func taskActions(d *detailState, base intent, pr string) []intent {
 	t := d.data.task
-	if t.Stopped {
-		return nil
-	}
 	var actions []intent
 	makeAction := func(label string, action tracking.DecisionAction, plan tracking.PlanVersion) intent {
 		next := base
@@ -156,16 +153,15 @@ func taskActions(d *detailState, base intent, pr string) []intent {
 		next.subject += " · graph " + next.decision.Review.GraphRevision
 		actions = append(actions, next)
 	}
-	if !t.ExternalReview {
-		implementation := t.Phase == tracking.PhaseBuild || t.Phase == tracking.PhaseQA
-		if implementation && t.Status == tracking.StatusFailed {
-			actions = append(actions, makeAction("Request repair", tracking.Repair, t.Plan))
-		}
-		if implementation || t.Phase == tracking.PhaseShip || t.Phase == tracking.PhaseShaping && t.Status == tracking.StatusFailed {
-			actions = append(actions, makeAction("Return to shaping", tracking.ReturnToShaping, t.Plan))
+	// The same check the daemon records with orders the remaining
+	// decisions. Release needs the preview above; Retry QA stays in the CLI.
+	for _, action := range tracking.AllowedDecisions(t) {
+		delivered := action == tracking.Complete && t.Delivery.State == tracking.DeliveryDeployed
+		if action != tracking.Release && action != tracking.RetryQA && !delivered {
+			actions = append(actions, makeAction(decisionLabels[action], action, t.Plan))
 		}
 	}
-	return append(actions, makeAction("Stop", tracking.Stop, t.Plan))
+	return actions
 }
 
 // releasable reports whether the canonical task and its verified graph let
@@ -309,6 +305,9 @@ func (i intent) fields() []inputField {
 	switch {
 	case i.decision.Action == tracking.Release:
 		return append(fields, inputField{"Commit", "Reviewed source commit (blank only for legacy unbound projects)"})
+	case i.decision.Action == tracking.Complete:
+		return append(fields, inputField{"Note", "Why the work is done outside Shipit (required)"},
+			inputField{"Commits", "Commit references, space-separated (optional, never verified)"})
 	case i.resolution.Disposition != "":
 		return append(fields, inputField{"Note", "Resolution note (optional)"})
 	case i.tad.Action == tracking.TADReschedule:
@@ -333,6 +332,19 @@ func (i intent) withInput(values []string) (intent, error) {
 			i.decision.Review.SourceCommit = values[1]
 			if !i.decision.Review.Valid() {
 				return intent{}, errors.New("Enter the full reviewed source commit")
+			}
+		}
+		if i.decision.Action == tracking.Complete {
+			i.decision.Note = values[1]
+			commits := strings.Fields(strings.ToLower(values[2]))
+			if len(commits) > len(i.decision.Commits) {
+				return intent{}, fmt.Errorf("Enter at most %d commit references", len(i.decision.Commits))
+			}
+			copy(i.decision.Commits[:], commits)
+			// Check only the typed fields; the daemon checks the subject.
+			typed := tracking.DecisionInput{Action: tracking.Complete, Actor: actor, Note: i.decision.Note, Commits: i.decision.Commits}
+			if !typed.Valid() {
+				return intent{}, errors.New("Enter a note and unique commit references of 7 to 64 hexadecimal digits")
 			}
 		}
 	case i.resolution.Disposition != "":
@@ -385,6 +397,14 @@ func actionOutcome(err error, success string) string {
 		return success
 	case errors.Is(err, daemon.ErrUncertainWrite), errors.Is(err, daemon.ErrNativeReply), errors.Is(err, context.DeadlineExceeded):
 		return "Outcome uncertain. Inspect refreshed evidence or session status before choosing another action."
+	case errors.Is(err, tracking.ErrDecisionClaim):
+		return "A run holds this task. Stop it, or release an interrupted claim with shipit task decision release-claim."
+	case errors.Is(err, tracking.ErrDecisionDelivered):
+		return "This task's delivery is already confirmed; it cannot be marked done outside Shipit."
+	case errors.Is(err, tracking.ErrDecisionChildren):
+		return "A child task is not delivered or done. Finish or mark its children first."
+	case errors.Is(err, tracking.ErrDecisionStopped), errors.Is(err, tracking.ErrDecisionState):
+		return "The task's state no longer allows this decision. Review refreshed evidence and choose again."
 	case errors.Is(err, tracking.ErrConflict), errors.Is(err, tracking.ErrNotFound):
 		return "Subject changed or was removed. Review refreshed evidence and choose again."
 	case errors.Is(err, tracking.ErrNativeBusy):

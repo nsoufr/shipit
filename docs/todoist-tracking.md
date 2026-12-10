@@ -45,6 +45,12 @@ section or mark it natively complete. During migration, retain the existing
 IDs and original evidence, and record uncertain historical delivery or
 monitoring rather than deriving either from a remote status.
 
+A task marked complete outside Shipit with `shipit task decision complete`
+projects like any other canonical position: the Ship section and the
+`shipit-status-v1-complete` label. Shipit does not mark the Todoist item
+natively complete. Returning it to shaping moves it back to the Shaping
+section with the waiting label.
+
 ## Activate a project
 
 Initialize the local repository before preparing the mapping. Local tracking is the default. In Todoist, identify the target project and its six active sections named Backlog, Shaping, Build, QA, Ship and TAD. Use the project URL or the API v1 project listing to identify the project ID. Use the API v1 sections listing with that project ID to look up the six section IDs. Treat IDs as literal strings. [Todoist API v1](https://developer.todoist.com/api/v1/)

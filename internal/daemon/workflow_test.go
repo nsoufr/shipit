@@ -381,6 +381,8 @@ func TestDecisionHistoryResultContract(t *testing.T) {
 	records := []tracking.HumanDecision{base, second}
 	workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: records, NextCursor: "opaque☃"}, true, false, page("", 2))
 	workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: records[1:]}, true, false, page("opaque☃", 1))
+	// A stop is reversible, so more decisions can follow it.
+	workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{stop}, NextCursor: "more"}, true, false, page("", 1))
 	for _, cursor := range []string{"", "opaque☃"} {
 		workflowReply(t, decisionList, tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{}}, true, false, page(cursor, 1))
 	}
@@ -399,7 +401,6 @@ func TestDecisionHistoryResultContract(t *testing.T) {
 		{1, "", map[string]any{"items": []tracking.HumanDecision{}}},
 		{1, "", map[string]any{"next_cursor": ""}},
 		{1, "", map[string]any{"items": []any{nil}, "next_cursor": ""}},
-		{1, "", map[string]any{"items": []tracking.HumanDecision{stop}, "next_cursor": "more"}},
 		{2, "", map[string]any{"items": []tracking.HumanDecision{stop, second}, "next_cursor": ""}},
 		{2, "", map[string]any{"items": []tracking.HumanDecision{base, base}, "next_cursor": ""}},
 	} {

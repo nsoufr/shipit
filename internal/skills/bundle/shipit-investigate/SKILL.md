@@ -9,7 +9,7 @@ Read the task, original report, comments, artifacts, and relevant repository ins
 
 Identify the repository revision, the observed behavior, and affected callers or users. Check the report against code and available read-only evidence. Reproduce only in an isolated environment you control. Record exact commands, revisions, results, and what could not be verified. Cite sources for impact figures and distinguish hypotheses from verified observations.
 
-Prepare a short handoff with the original report reference, observations, competing explanations, and the decisions the user needs to make. Use `shipit --json task artifact create` for evidence when authorized and retain the returned artifact ID and version. Redact credentials and personal data before recording it. Leave final design, splitting, validation, and release to the user in the shaping session.
+Prepare a short handoff with the original report reference, observations, competing explanations, and the decisions the user needs to make. Use `shipit --json task artifact create` for evidence when authorized and retain the returned artifact ID and version. Redact credentials and personal data before recording it. Leave final design, splitting, validation, and release to the user in the shaping session. If the evidence shows the reported work is already on the main branch, say so with the commits; the user can record `shipit task decision complete` with a note. Suggest it; never record decisions yourself.
 
 ## Investigate a deployment probe
 

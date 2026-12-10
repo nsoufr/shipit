@@ -105,25 +105,26 @@ func TestSkillsSyncCLI(t *testing.T) {
 
 	// An earlier bundle version is updated with a backup in Shipit data.
 	sessionOK(t, os.RemoveAll(filepath.Dir(edit)))
-	shape := filepath.Join(codexRoot, "shipit-shape", "SKILL.md")
+	// shipit-tad is the same in the previous bundle, so only its receipt is older.
+	shape := filepath.Join(codexRoot, "shipit-tad", "SKILL.md")
 	manifest, err := skills.Manifest()
 	sessionOK(t, err)
 	data, err := os.ReadFile(shape)
 	sessionOK(t, err)
 	older := bytes.Replace(data, fmt.Appendf(nil, "shipit-skill/v1 %d ", manifest.Version), fmt.Appendf(nil, "shipit-skill/v1 %d ", manifest.Version-1), 1)
 	writeOnboardingFile(t, shape, string(older))
-	if skills.PersonalSkillCurrent(skills.Codex, "shipit-shape", codexRoot) {
+	if skills.PersonalSkillCurrent(skills.Codex, "shipit-tad", codexRoot) {
 		t.Fatal("an older receipt counted as current")
 	}
 	updated := successJSON[skillsSyncResult](t, f, append(args, "--target", "codex")...)
 	var statuses []string
 	for _, skill := range updated.Skills[0].Skills {
 		statuses = append(statuses, skill.Name+" "+string(skill.Status))
-		if skill.Name == "shipit-shape" && filepath.Dir(skill.BackupPath) != filepath.Join(f.data, "skill-backups") {
+		if skill.Name == "shipit-tad" && filepath.Dir(skill.BackupPath) != filepath.Join(f.data, "skill-backups") {
 			t.Fatalf("backup outside Shipit data: %+v", skill)
 		}
 	}
-	if strings.Join(statuses, ",") != "shipit-delegate unchanged,shipit-investigate unchanged,shipit-qa installed,shipit-shape updated,shipit-tad unchanged" {
+	if strings.Join(statuses, ",") != "shipit-delegate unchanged,shipit-investigate unchanged,shipit-qa installed,shipit-shape unchanged,shipit-tad updated" {
 		t.Fatalf("update sync: %v", statuses)
 	}
 

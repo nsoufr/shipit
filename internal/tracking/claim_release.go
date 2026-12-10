@@ -31,6 +31,12 @@ var (
 	// ErrClaimInboxUnresolved means the run's interrupted_run inbox entry is
 	// unresolved and the caller did not ask to resolve it in the same act.
 	ErrClaimInboxUnresolved = fmt.Errorf("%w: the run's interrupted_run inbox entry is unresolved", ErrConflict)
+	// ErrClaimNotHeld means the task has no interrupted investigation whose
+	// claim an operator could release.
+	ErrClaimNotHeld = fmt.Errorf("%w: no interrupted investigation holds the task's claim", ErrTransition)
+	// ErrClaimReleaseRecorded means a release was already recorded for the
+	// run with another revision, actor or note.
+	ErrClaimReleaseRecorded = fmt.Errorf("%w: the run's claim release was recorded with other input", ErrConflict)
 	// ErrClaimProcessLive means the automatic check found processes in the
 	// run's owned workspace and the caller did not confirm releasing anyway.
 	ErrClaimProcessLive = fmt.Errorf("%w: processes are running in the run's owned workspace", ErrConflict)
@@ -198,7 +204,7 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 	if !errors.Is(err, ErrNotFound) {
 		if err == nil && (existing.ProjectID != owner || existing.TaskID != taskID || existing.ReviewedRevision != expectedRevision ||
 			existing.Actor != input.Actor || existing.Note != input.Note) {
-			err = ErrConflict
+			err = ErrClaimReleaseRecorded
 		}
 		p.existing = &existing
 		if err == nil {
@@ -211,9 +217,9 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 	case err != nil:
 		return p, err
 	case p.task.Revision != expectedRevision || p.task.Revision == math.MaxUint64:
-		return p, ErrConflict
+		return p, ErrDecisionRevision
 	case p.task.InvestigationFailure == "":
-		return p, ErrTransition
+		return p, ErrClaimNotHeld
 	case p.task.InvestigationFailure != input.RunID:
 		return p, ErrClaimRunMismatch
 	}
@@ -224,7 +230,7 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 	row, err := readInvestigation(db, owner, input.RunID)
 	if err != nil || row.Outcome != InvestigationInterrupted {
 		// A confirmed stop or a run that never launched released its claim.
-		return p, errors.Join(ErrTransition, inboxReferenceError(err))
+		return p, errors.Join(ErrClaimNotHeld, inboxReferenceError(err))
 	}
 	if _, err := readHarnessExecutionWithResources(db, p.run, p.binding.claim, &p.resources); err != nil {
 		return p, err

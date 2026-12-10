@@ -128,6 +128,10 @@ func (m *metricReplay) workflow(e metricWorkflow) {
 		t.phase, t.status = e.Position, e.Status
 	}
 	switch e.Decision {
+	case Complete:
+		// Work completed outside Shipit ends the measured interval
+		// without a delivery.
+		t.done = true
 	case Repair, RetryQA, ReturnToShaping:
 		m.markLegacyOrderGap(e.Task, t, e.At)
 		if t.done {

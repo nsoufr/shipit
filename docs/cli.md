@@ -472,6 +472,7 @@ records the supplied step. The caller verifies the evidence for it.
 | `task decision retry-qa` | `--revision N --actor LABEL`, with the linked PR subject and the current plan for an internal task |
 | `task decision return-to-shaping` | `--revision N --actor LABEL`, with the selected plan and any linked PR subject |
 | `task decision stop` | `--revision N --actor LABEL`, with any selected plan and linked PR subject |
+| `task decision complete` | `--revision N --actor LABEL --note TEXT`, with optional repeated `--commit SHA` (at most 8) and any selected plan and linked PR subject |
 | `task decision release-claim` | `--revision N --actor LABEL --run-id RUN --note TEXT`, with optional `--resolve-inbox` and `--confirm-live` |
 | `task decision get` | `--version N` |
 | `task decision list` | Optional `--limit N` and `--cursor CURSOR` |
@@ -510,6 +511,67 @@ command. Stop remains available.
 | --- | --- |
 | `investigation_unconfirmed` | The run named by the task's `investigation_failure` was interrupted without confirmed process termination. Its capacity claim and owned workspace stay held. Inspect its `interrupted_run` inbox entry and harness output artifacts, then record `release-claim`. |
 | `investigation_mismatch` | That run's record is not a published failure, a retry was already recorded for it, or its failure revision does not match the task and decision history. Read the task and decision list. |
+
+### Allowed decisions
+
+The daemon checks each decision against the canonical task before it checks
+subjects, and the overview offers the same set. A stopped task is not a dead
+end: it can return to shaping or be marked complete.
+
+| Task state | Allowed decisions |
+| --- | --- |
+| Shaping, waiting for user | release, stop, complete |
+| Shaping, failed investigation | return-to-shaping, stop, complete |
+| Backlog queued or waiting, or Shaping queued | stop, complete |
+| Backlog or Shaping, running | stop |
+| Build or QA, failed | repair, return-to-shaping, stop, complete; retry-qa in QA |
+| Build or QA, queued or waiting | return-to-shaping, stop, complete |
+| Build or QA, running | return-to-shaping, stop |
+| Ship, waiting or queued | return-to-shaping, stop, complete |
+| Stopped (blocked) | return-to-shaping, complete |
+| Completed outside Shipit (Ship, complete) | return-to-shaping |
+
+Running tasks and tasks whose investigation claim is held accept only the
+decisions shown. External PR reviews never accept repair or
+return-to-shaping, so a stopped or completed external review allows only
+complete or nothing. Return to shaping from a stopped or completed task
+clears the stop, withdraws the selected plan, keeps every artifact and
+decision and leaves the task waiting for the user in Shaping. Its decision
+records `reopened`.
+
+### Completing work done outside Shipit
+
+`task decision complete` records that the task's work was done outside
+Shipit, for example by direct commits on the main branch. It needs a note
+of up to 4096 bytes and accepts up to eight `--commit` references of 7 to 64
+hexadecimal digits. Shipit lowercases and validates them syntactically only;
+it never verifies them in a repository. The task moves to Ship with status
+`complete` and keeps its plan and PR subjects. Shipit records no delivery,
+deployment, monitoring or PR evidence for it. The decision is refused while
+a run holds the task's execution claim, when the task already has a
+confirmed delivery, and for a parent with a child that is neither delivered
+nor completed outside Shipit. Record `return-to-shaping` to reopen it.
+
+### Decision refusals
+
+Each refusal has its own code. The human message names the task's current
+revision, plan or PR, or the decisions its state allows. `conflict` remains
+only for genuine races, such as a subject that changed while the command
+ran.
+
+| JSON error code | Exit | Meaning |
+| --- | --- | --- |
+| `decision_revision` | 6 | The task is at another revision. Read it again. |
+| `decision_stopped` | 4 | The task is stopped. The message lists return-to-shaping and complete. |
+| `decision_state` | 4 | The phase and status do not allow the decision. The message lists those that are allowed. |
+| `decision_plan` | 6 | The plan subject is not the task's selected plan. The message names it, or says to omit it. |
+| `decision_plan_stale` | 6 | The plan version is not the artifact's current version. |
+| `decision_pr` | 6 | The PR subject is not the task's linked PR. The message names it, or says to omit it. |
+| `decision_claim_held` | 6 | A run holds the execution claim. Wait, record stop, or use release-claim for an interrupted investigation. |
+| `decision_delivered` | 4 | The task already has a confirmed delivery. |
+| `decision_children` | 4 | A child is neither delivered nor completed outside Shipit. |
+| `claim_not_held` | 4 | release-claim: no interrupted investigation holds the claim. |
+| `claim_release_recorded` | 6 | release-claim: a release with other input was already recorded for the run. |
 
 ### Releasing an interrupted investigation's claim
 

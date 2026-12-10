@@ -110,7 +110,7 @@ func TestTaskWorkflowCLISmoke(t *testing.T) {
 	decision := func(task tracking.Task, action string, subjects ...string) []string {
 		return args("decision", action, task, append([]string{"--revision", strconv.FormatUint(task.Revision, 10), "--actor", actor}, subjects...)...)
 	}
-	invalid(6, "conflict", decision(task, "release", "--plan-artifact-id", string(artifact.ID), "--plan-version", "1")...)
+	invalid(6, "decision_plan_stale", decision(task, "release", "--plan-artifact-id", string(artifact.ID), "--plan-version", "1")...)
 	release := decision(task, "release", plan...)
 	raceCLI(t, f, release, release, 6)
 	task = showTask(task)
@@ -124,7 +124,7 @@ func TestTaskWorkflowCLISmoke(t *testing.T) {
 	if task.BuildDecisionVersion != 0 || task.Status != tracking.StatusFailed {
 		t.Fatalf("build failure = %#v", task)
 	}
-	invalid(6, "conflict", decision(task, "repair", plan...)...)
+	invalid(6, "decision_pr", decision(task, "repair", plan...)...)
 	type receipt struct {
 		Task     tracking.Task
 		Decision tracking.HumanDecision
@@ -167,8 +167,8 @@ func TestTaskWorkflowCLISmoke(t *testing.T) {
 	}
 	ext = successJSON[tracking.Task](t, f, step(ext, tracking.StartQA, pr...)...)
 	ext = successJSON[tracking.Task](t, f, step(ext, tracking.ReportQAIncomplete, pr...)...)
-	invalid(4, "transition", decision(ext, "repair", pr...)...)
-	invalid(4, "transition", decision(ext, "return-to-shaping", pr...)...)
+	invalid(4, "decision_state", decision(ext, "repair", pr...)...)
+	invalid(4, "decision_state", decision(ext, "return-to-shaping", pr...)...)
 	ext = successJSON[receipt](t, f, decision(ext, "retry-qa", pr...)...).Task
 	ext = successJSON[tracking.Task](t, f, step(ext, tracking.StartQA, pr...)...)
 	ext = successJSON[tracking.Task](t, f, step(ext, tracking.ReportQAPass, pr...)...)
@@ -176,7 +176,7 @@ func TestTaskWorkflowCLISmoke(t *testing.T) {
 	if ext.Phase != tracking.PhaseQA || ext.Status != tracking.StatusQueued {
 		t.Fatalf("fresh head = %#v", ext)
 	}
-	invalid(6, "conflict", decision(ext, "stop", pr...)...)
+	invalid(6, "decision_pr", decision(ext, "stop", pr...)...)
 	stopOutput := f.call(t, decision(ext, "stop", "--pr-id", pr[1], "--pr-head", "head-three")...)
 	assertSafeText(t, stopOutput.out)
 	if stopOutput.code != 0 || !strings.Contains(stopOutput.out, "Action: stop") || !strings.Contains(stopOutput.out, "head-three") {

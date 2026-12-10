@@ -155,7 +155,7 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 	if err != nil {
 		return Task{}, err
 	}
-	if task.Stopped || (workflowPosition{task.Phase, task.Status}) != rule.from {
+	if task.halted() || (workflowPosition{task.Phase, task.Status}) != rule.from {
 		return Task{}, ErrTransition
 	}
 	if plan != nil && (*plan != task.Plan || (pr == (PRRevision{}) && task.PR != (PRRevision{}))) {
@@ -242,7 +242,7 @@ func (l *Local) UpdatePRRevision(owner project.ID, taskID TaskID, expectedRevisi
 	if err != nil {
 		return Task{}, err
 	}
-	if task.Stopped || task.PR == (PRRevision{}) {
+	if task.halted() || task.PR == (PRRevision{}) {
 		return Task{}, ErrTransition
 	}
 	if pr.Identity != task.PR.Identity {
@@ -390,6 +390,11 @@ func (t Task) validWorkflow() bool {
 		return hasPR && (t.ExternalReview || (hasPlan && t.DecisionVersion != 0)) &&
 			(t.Status == StatusQueued || t.Status == StatusRunning || t.Status == StatusFailed || t.Stopped)
 	case PhaseShip:
+		// Only a Complete decision reaches Ship/complete. It keeps the
+		// subjects selected when the user recorded it.
+		if t.Status == StatusComplete {
+			return !t.Stopped && t.DecisionVersion != 0
+		}
 		return hasPR && (t.ExternalReview || (hasPlan && t.DecisionVersion != 0)) && (t.Status == StatusWaitingForUser || t.Stopped)
 	default:
 		return false

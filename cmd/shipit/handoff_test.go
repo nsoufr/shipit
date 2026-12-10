@@ -173,7 +173,7 @@ func testSplitShapingHandoff(t *testing.T) {
 	reject(6, "conflict", release(second.Task, planB, scopeB, beforeB.GraphRevision)...)
 	releaseA := release(first.Task, planA, scopeA, graphA.GraphRevision)
 	loseHandoffReply(t, f, releaseA, "decision.record")
-	reject(6, "conflict", releaseA...)
+	reject(6, "decision_revision", releaseA...)
 	storedA := successJSON[tracking.HumanDecision](t, f, scopedHandoff(scopeA, "task", "decision", "get", "--version", "1")...)
 	stillB := successJSON[tracking.Task](t, f, scopedHandoff(scopeB, "task", "get")...)
 	if storedA.Handoff == nil || storedA.Handoff.SourceCommit != commit || storedA.Handoff.ParentID != parent.ID ||

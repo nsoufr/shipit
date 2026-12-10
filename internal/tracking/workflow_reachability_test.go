@@ -26,6 +26,8 @@ var (
 	qaRun         = modelPosition{tr.PhaseQA, tr.StatusRunning}
 	qaFailed      = modelPosition{tr.PhaseQA, tr.StatusFailed}
 	shipWait      = modelPosition{tr.PhaseShip, tr.StatusWaitingForUser}
+	// Only a Complete decision reaches Ship/complete.
+	shipComplete = modelPosition{tr.PhaseShip, tr.StatusComplete}
 )
 
 type modelTask struct {
@@ -33,11 +35,20 @@ type modelTask struct {
 	count              uint64
 	external, approved bool
 	head               int
+	// keptPlan is whether a completed task kept a selected plan.
+	keptPlan bool
 }
 
 func (m modelTask) hasPlan() bool {
+	if m.modelPosition == shipComplete {
+		return m.keptPlan
+	}
 	return !m.external && (m.phase == tr.PhaseBuild || m.phase == tr.PhaseQA || m.phase == tr.PhaseShip)
 }
+
+// stopped tasks are blocked. Stopped and completed tasks take no steps.
+func (m modelTask) stopped() bool { return m.status == tr.StatusBlocked }
+func (m modelTask) halted() bool  { return m.stopped() || m.modelPosition == shipComplete }
 
 var modelHeads = []tr.PRRevision{{}, {Identity: "test/repo#8", Revision: "a"}, {Identity: "test/repo#8", Revision: "b"}}
 var modelPlan = tr.PlanVersion{ArtifactID: tr.ArtifactID(strings.Repeat("f", 32)), Version: 5}
@@ -51,6 +62,7 @@ func (m modelTask) task(revision uint64) tr.Task {
 	if m.approved {
 		task.BuildDecisionVersion = m.count
 	}
+	task.Stopped = m.stopped()
 	return task
 }
 
@@ -62,10 +74,11 @@ type modelMutation struct {
 }
 
 type modelDecision struct {
-	action tr.DecisionAction
-	count  uint64
-	plan   bool
-	head   int
+	action   tr.DecisionAction
+	count    uint64
+	plan     bool
+	head     int
+	reopened bool
 }
 
 type modelDecisionReceipt struct {
@@ -83,17 +96,31 @@ func modelAtRevision(current map[modelTask]bool) (map[modelTask]bool, map[modelM
 	for task := range current {
 		next[task] = true // An ordinary edit advances the revision.
 		step := func(action tr.WorkflowStep, position modelPosition, head int, approved bool) {
-			result := modelTask{position, task.count, task.external, approved, head}
+			result := modelTask{position, task.count, task.external, approved, head, false}
 			mutations[modelMutation{result, action, true}] = true
 			next[result] = true
 		}
 		decision := func(action tr.DecisionAction, position modelPosition, approved bool) {
-			result := modelTask{position, task.count + 1, task.external, approved, task.head}
-			row := modelDecision{action, result.count, task.hasPlan() || action == tr.Release, task.head}
+			result := modelTask{position, task.count + 1, task.external, approved, task.head, position == shipComplete && task.hasPlan()}
+			row := modelDecision{action, result.count, task.hasPlan() || action == tr.Release, task.head,
+				action == tr.ReturnToShaping && task.halted()}
 			decisions[modelDecisionReceipt{row, result}] = true
-			if action != tr.Stop {
-				next[result] = true
+			next[result] = true
+		}
+		if task.halted() {
+			// Only reopening or completing moves a stopped task. A
+			// completed one can only reopen. External reviews never
+			// return to shaping.
+			if !task.external {
+				decision(tr.ReturnToShaping, shapingWait, false)
 			}
+			if task.stopped() {
+				decision(tr.Complete, shipComplete, false)
+			}
+			continue
+		}
+		if task.status == tr.StatusQueued || task.status == tr.StatusWaitingForUser || task.status == tr.StatusFailed {
+			decision(tr.Complete, shipComplete, false)
 		}
 		if task.head != 0 {
 			mutations[modelMutation{result: task}] = true
@@ -193,7 +220,10 @@ func TestWorkflowCausalityAgainstRevisionModel(t *testing.T) {
 			d := tr.HumanDecision{
 				Action: row.action, Version: row.count, ReviewedRevision: revision, PR: modelHeads[row.head],
 				ProjectID: project.ID(strings.Repeat("8", 64)), TaskID: tr.TaskID(strings.Repeat("8", 32)),
-				Actor: "Reviewer", RecordedAt: time.Unix(1, 0).UTC(),
+				Actor: "Reviewer", RecordedAt: time.Unix(1, 0).UTC(), Reopened: row.reopened,
+			}
+			if row.action == tr.Complete {
+				d.Note = "Delivered outside Shipit."
 			}
 			if row.plan {
 				d.Plan = modelPlan

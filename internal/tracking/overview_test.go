@@ -187,6 +187,7 @@ func TestOverviewSnapshotRejectsWrongScopeOrUnusableData(t *testing.T) {
 		func(s *OverviewSnapshot) { s.ProjectID = projectID(2) },
 		func(s *OverviewSnapshot) { s.Next = "bad" },
 		func(s *OverviewSnapshot) { s.Cards[0].Status = "bad" },
+		func(s *OverviewSnapshot) { s.Cards[0].Decisions = []DecisionAction{Stop, "bad"} },
 		func(s *OverviewSnapshot) { s.Cards[0].TaskID = taskID(3) },
 		func(s *OverviewSnapshot) { s.Cards = nil },
 		func(s *OverviewSnapshot) {

@@ -200,6 +200,8 @@ type offer struct {
 	background string
 	// conversations is how many conversations the task has.
 	conversations int
+	// next is the suggested next step for the task's typed state.
+	next nextStep
 }
 
 // inlineNote explains a skill sent inline and how to install it.
@@ -238,6 +240,9 @@ func (o offer) title() string { return "Dispatch → " + o.harness.Name() }
 // row is the one-line form: a cyan bar and title, then each key.
 func (o offer) row() string {
 	parts := []string{paint("▌", sgrCyan) + paint(o.title(), sgrBold, sgrCyan)}
+	if next := o.next.text(); next != "" {
+		parts = append(parts, "Next: "+next)
+	}
 	if o.blocked != "" {
 		parts = append(parts, paint("✕ "+o.blocked, sgrYellow))
 	} else {
@@ -301,6 +306,9 @@ func (o offer) panel(width int) []string {
 	if enabled && o.profile != "" {
 		prose(o.profile, sgrFaint)
 	}
+	if next := o.next.text(); next != "" {
+		prose("Next: "+next, sgrBold)
+	}
 	switch n := len(o.sessions); {
 	case n == 1:
 		s := o.sessions[0]
@@ -341,7 +349,18 @@ func (m *Model) boardOffer() (offer, bool) {
 		return offer{}, false
 	}
 	phase := dispatchPhase(m.cardPhase)
-	return m.offerFor(m.selection.owner, m.harnessFor(m.selection.owner, phase), phaseSkills[phase].skill), true
+	var next nextStep
+	if i := slices.IndexFunc(m.cards(), m.selected); i >= 0 {
+		card := m.cards()[i]
+		next = suggest(m.cardPhase, card.Status, card.Decisions)
+	}
+	skill := phaseSkills[phase].skill
+	if next.blocked != "" || next.halted {
+		skill = ""
+	}
+	o := m.offerFor(m.selection.owner, m.harnessFor(m.selection.owner, phase), skill)
+	o.next = next
+	return o, true
 }
 
 // boardDispatch opens the selected task and, once its canonical record
@@ -375,17 +394,32 @@ func (m *Model) detailActions(d *detailState) []string {
 	}
 	t := d.data.task
 	phase := dispatchPhase(t.Phase)
+	next := taskNext(t)
 	note, skill := skillGap(t), ""
+	if note == "" {
+		note = next.blocked
+	}
 	if note == "" {
 		skill = phaseSkills[phase].skill
 	}
 	o := m.offerFor(d.owner, m.harnessFor(d.owner, phase), skill)
 	o.profile = m.launchProfile(d.owner, o.harness, t.Phase)
 	o.note, o.sessions, o.now, o.background, o.conversations = note, m.sessionTarget(d), d.now(), m.sessionNote, d.conversationCount()
+	o.next = next
 	if m.width < panelMinWidth || m.height < panelMinHeight {
 		return []string{o.row()}
 	}
 	return o.panel(m.width)
+}
+
+// taskNext suggests the canonical task's next step. A confirmed delivery
+// leaves no decision to suggest.
+func taskNext(t tracking.Task) nextStep {
+	var decisions []tracking.DecisionAction
+	if t.Delivery.State != tracking.DeliveryDeployed {
+		decisions = tracking.AllowedDecisions(t)
+	}
+	return suggest(t.Phase, t.Status, decisions)
 }
 
 // skillGap explains why the canonical task has no phase skill to run.
@@ -394,6 +428,8 @@ func skillGap(t tracking.Task) string {
 	switch {
 	case t.Stopped:
 		return "Stopped tasks have no phase skill."
+	case t.CompletedOutside():
+		return "Tasks completed outside Shipit have no phase skill."
 	case t.ExternalReview:
 		return "External reviews have no phase skill."
 	case phaseSkills[phase].skill == "":
@@ -419,6 +455,10 @@ func (m *Model) dispatchKey(d *detailState, key string) {
 	if key == "s" {
 		if gap := skillGap(t); gap != "" {
 			d.output = gap + " Press c for a custom prompt."
+			return
+		}
+		if blocked := taskNext(t).blocked; blocked != "" {
+			d.output = blocked + " Press c for a custom prompt."
 			return
 		}
 		skill = phaseSkills[phase].skill

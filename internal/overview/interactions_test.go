@@ -368,9 +368,11 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	f.value.Stopped = true
 	apply(m, key(m, 'r', 0))
 	contains(t, visible(m), "Task stopped")
+	// A stopped task is not a dead end: it can return to shaping. Its
+	// confirmed delivery rules out marking it done outside Shipit.
 	key(m, 'a', 0)
-	if len(m.detail().confirmation.items) != 0 {
-		t.Fatal("stopped task still has actions")
+	if got := m.detail().confirmation.items; len(got) != 1 || got[0].decision.Action != tracking.ReturnToShaping {
+		t.Fatalf("stopped task actions = %+v", got)
 	}
 }
 

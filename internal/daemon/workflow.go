@@ -163,6 +163,7 @@ func (c Client) RecordHumanDecision(ctx context.Context, owner project.ID, task 
 		return scope.matches(t) && updatedRevision(reviewed, t.Revision) &&
 			scope.matchesDecision(d) && d.Version == t.DecisionVersion && d.ReviewedRevision == reviewed &&
 			d.Action == input.Action && d.Actor == input.Actor && d.Plan == input.Plan &&
+			d.Note == input.Note && d.Commits == input.Commits &&
 			(input.PRSource == "" || d.PRSource == input.PRSource) &&
 			d.PR == input.PR && t.PR == d.PR && t.UpdatedAt.Equal(d.RecordedAt) && matchesDecisionState(t, d) && matchesReleaseReview(d, input.Review) &&
 			d.ReachesResult(t)
@@ -178,7 +179,13 @@ func matchesDecisionState(t tracking.Task, d tracking.HumanDecision) bool {
 	case tracking.RetryQA:
 		return t.Plan == d.Plan && t.Phase == tracking.PhaseQA && t.Status == tracking.StatusQueued
 	case tracking.ReturnToShaping:
-		return t.Plan == (tracking.PlanVersion{}) && t.Phase == tracking.PhaseShaping && t.Status == tracking.StatusQueued
+		status := tracking.StatusQueued
+		if d.Reopened {
+			status = tracking.StatusWaitingForUser
+		}
+		return t.Plan == (tracking.PlanVersion{}) && t.Phase == tracking.PhaseShaping && t.Status == status && !t.Stopped
+	case tracking.Complete:
+		return t.Plan == d.Plan && t.CompletedOutside()
 	default: // Stop
 		return t.Plan == d.Plan && t.Stopped
 	}
@@ -228,8 +235,8 @@ func validDecisionPage(scope taskScope, limit int, cursor string, page tracking.
 		if !scope.matchesDecision(item) {
 			return false
 		}
-		// A stop or a decision that used the last task revision ends the history.
-		if (item.Action == tracking.Stop || item.ReviewedRevision == math.MaxUint64-1) && (i != len(items)-1 || page.NextCursor != "") {
+		// A decision that used the last task revision ends the history.
+		if item.ReviewedRevision == math.MaxUint64-1 && (i != len(items)-1 || page.NextCursor != "") {
 			return false
 		}
 		if i > 0 && !validDecisionSuccessor(items[i-1], item) {

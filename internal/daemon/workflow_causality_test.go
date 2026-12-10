@@ -131,10 +131,12 @@ func TestWorkflowReceiptCausality(t *testing.T) {
 		{"changed head clears queued authority", false, tracking.PhaseBuild, tracking.StatusQueued, 2, false, true, "", true, 8},
 		{"linked Shaping stays queued after head change", false, tracking.PhaseShaping, tracking.StatusQueued, 2, false, true, "", true, 8},
 		{"huge retry count", true, tracking.PhaseQA, tracking.StatusRunning, lastRetry, false, true, tracking.StartQA, true, math.MaxUint64 - 2},
-		// Return, shape and release consume four revisions for every pair of
-		// decisions. An even count also needs a Build start, failure and repair.
-		{"huge odd Build count", false, tracking.PhaseBuild, tracking.StatusRunning, oddBuildCount, true, false, tracking.StartBuild, true, 2*oddBuildCount + 3},
-		{"huge even Build count", false, tracking.PhaseBuild, tracking.StatusRunning, evenBuildCount, true, false, tracking.StartBuild, true, 2*evenBuildCount + 4},
+		// A stop is reversible: stop, complete and return to shaping each take
+		// one revision, and from a stopped Backlog task return to shaping reaches
+		// Shaping waiting for the user. Every decision before the release costs
+		// one revision whatever the parity.
+		{"huge odd Build count", false, tracking.PhaseBuild, tracking.StatusRunning, oddBuildCount, true, false, tracking.StartBuild, true, oddBuildCount + 1},
+		{"huge even Build count", false, tracking.PhaseBuild, tracking.StatusRunning, evenBuildCount, true, false, tracking.StartBuild, true, evenBuildCount + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, rev := range []uint64{tc.earliest - 1, tc.earliest, math.MaxUint64 - 1} {
@@ -182,8 +184,8 @@ func TestDecisionReceiptCausality(t *testing.T) {
 		{"second repair", tracking.Repair, 2, 7, false, tracking.PhaseBuild, true, true, true, true},
 		{"early linked third release", tracking.Release, 3, 9, false, tracking.PhaseBuild, true, true, false, false},
 		{"linked third release", tracking.Release, 3, 10, false, tracking.PhaseBuild, true, true, true, true},
-		{"early fourth Stop", tracking.Stop, 4, 8, false, tracking.PhaseBuild, true, false, false, false},
-		{"fourth Stop", tracking.Stop, 4, 9, false, tracking.PhaseBuild, true, false, true, true},
+		{"early fourth Stop", tracking.Stop, 4, 3, false, tracking.PhaseBuild, true, false, false, false},
+		{"fourth Stop", tracking.Stop, 4, 4, false, tracking.PhaseBuild, true, false, true, true},
 		{"second Stop cannot be in Backlog", tracking.Stop, 2, 20, false, tracking.PhaseBacklog, false, false, false, false},
 		{"valid Stop record with impossible Backlog receipt", tracking.Stop, 3, 20, false, tracking.PhaseBacklog, false, false, true, false},
 		{"third Stop can follow withdrawal", tracking.Stop, 3, 20, false, tracking.PhaseShaping, false, false, true, true},

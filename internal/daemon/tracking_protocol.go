@@ -84,6 +84,17 @@ var remoteErrors = map[errorCode]error{
 	codeInvestigationMismatch:    tracking.ErrInvestigationMismatch,
 	codeClaimRunMismatch:         tracking.ErrClaimRunMismatch,
 	codeClaimInboxUnresolved:     tracking.ErrClaimInboxUnresolved,
+	"decision_revision":          tracking.ErrDecisionRevision,
+	"decision_stopped":           tracking.ErrDecisionStopped,
+	"decision_state":             tracking.ErrDecisionState,
+	"decision_plan":              tracking.ErrDecisionPlan,
+	"decision_plan_stale":        tracking.ErrDecisionPlanHead,
+	"decision_pr":                tracking.ErrDecisionPR,
+	"decision_claim_held":        tracking.ErrDecisionClaim,
+	"decision_delivered":         tracking.ErrDecisionDelivered,
+	"decision_children":          tracking.ErrDecisionChildren,
+	"claim_not_held":             tracking.ErrClaimNotHeld,
+	"claim_release_recorded":     tracking.ErrClaimReleaseRecorded,
 	codeCycle:                    tracking.ErrCycle,
 	codeTransition:               tracking.ErrTransition,
 	codeCorruptStore:             store.ErrCorrupt,
@@ -98,6 +109,34 @@ var remoteErrors = map[errorCode]error{
 	codeProbeSource:              ErrProbeSource,
 	codeProbeCapacity:            tracking.ErrReservationCapacity,
 	codePRProvider:               ErrPRProvider,
+}
+
+// decisionRefusals name why a decision or claim release was refused, each
+// with its own wire code. Each still wraps the conflict or transition class.
+var decisionRefusals = []struct {
+	code errorCode
+	err  error
+}{
+	{"decision_revision", tracking.ErrDecisionRevision},
+	{"decision_stopped", tracking.ErrDecisionStopped},
+	{"decision_state", tracking.ErrDecisionState},
+	{"decision_plan", tracking.ErrDecisionPlan},
+	{"decision_plan_stale", tracking.ErrDecisionPlanHead},
+	{"decision_pr", tracking.ErrDecisionPR},
+	{"decision_claim_held", tracking.ErrDecisionClaim},
+	{"decision_delivered", tracking.ErrDecisionDelivered},
+	{"decision_children", tracking.ErrDecisionChildren},
+	{"claim_not_held", tracking.ErrClaimNotHeld},
+	{"claim_release_recorded", tracking.ErrClaimReleaseRecorded},
+}
+
+func decisionRefusal(err error) errorCode {
+	for _, refusal := range decisionRefusals {
+		if errors.Is(err, refusal.err) {
+			return refusal.code
+		}
+	}
+	return ""
 }
 
 func localMetadataErrorAllowed(code errorCode, mutates bool) bool {
@@ -398,6 +437,8 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeClaimRunMismatch
 	case errors.Is(err, tracking.ErrClaimInboxUnresolved):
 		return nil, codeClaimInboxUnresolved
+	case decisionRefusal(err) != "":
+		return nil, decisionRefusal(err)
 	case errors.Is(err, tracking.ErrConflict):
 		return nil, codeConflict
 	case errors.Is(err, tracking.ErrCycle):

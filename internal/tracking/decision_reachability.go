@@ -10,6 +10,14 @@ func (d HumanDecision) input() DecisionInput {
 	return DecisionInput{Action: d.Action, Actor: d.Actor, Plan: d.Plan, PR: d.PR}
 }
 
+// matchesSource reports whether a return to shaping records exactly what
+// its source requires: a failed investigation to retry, or a reopening of a
+// stopped or completed task.
+func (d HumanDecision) matchesSource(source workflowState) bool {
+	return d.Action != ReturnToShaping ||
+		source.retriesInvestigation() == (d.InvestigationFailure != "") && source.halted() == d.Reopened
+}
+
 func (d HumanDecision) reachableFromCreation(origin workflowOrigin, needsEdit bool, accepts func(workflowState) bool) bool {
 	return d.reachableFromCreationWithReservation(origin, needsEdit, Reservation{}, accepts)
 }
@@ -21,7 +29,7 @@ func (d HumanDecision) reachableFromCreationWithReservation(origin workflowOrigi
 			reservedRevision == d.ReviewedRevision && !eligibilityStatus(source.task(), claim.qaRunningStage()) {
 			return false
 		}
-		if d.Action == ReturnToShaping && (source.phase == PhaseShaping) != (d.InvestigationFailure != "") {
+		if !d.matchesSource(source) {
 			return false
 		}
 		result, ok := source.decide(d.Action, d.Plan != (PlanVersion{}))
@@ -108,18 +116,19 @@ func (d HumanDecision) reachesCurrentTaskWithReservation(task Task, claim Reserv
 // ReachableAfter reports whether the reviewed revision of a validated decision
 // allows a path from the result of the validated, consecutive predecessor.
 func (d HumanDecision) ReachableAfter(previous HumanDecision) bool {
-	if d.ReviewedRevision <= previous.ReviewedRevision || previous.Action == Stop || d.PriorInvestigationRetry != previous.investigationRetry() ||
+	if d.ReviewedRevision <= previous.ReviewedRevision || d.PriorInvestigationRetry != previous.investigationRetry() ||
 		d.SplitChild != previous.SplitChild || !d.maintainsHandoff(previous) {
 		return false
 	}
+	// A reopening predecessor started from a halted task.
 	start := decisionResult(Task{
-		Plan: previous.Plan, PR: previous.PR,
+		Plan: previous.Plan, PR: previous.PR, Stopped: previous.Reopened,
 		ExternalReview: previous.Action == RetryQA && previous.Plan == (PlanVersion{}),
 	}, previous.input())
 	// The predecessor itself consumed one revision. Task edits can account for
 	// any additional revisions beyond those required by the workflow.
 	return workflowReachesWithoutDecision(start, d.PR, d.ReviewedRevision-previous.ReviewedRevision-1, func(task Task) bool {
-		if d.Action == ReturnToShaping && (task.Phase == PhaseShaping) != (d.InvestigationFailure != "") {
+		if !d.matchesSource(stateOf(task)) {
 			return false
 		}
 		return checkDecision(task, d.input()) == nil
@@ -136,7 +145,7 @@ func workflowReachesWithoutDecision(start Task, targetPR PRRevision, budget uint
 // Edits can fill unused revisions without affecting the workflow position.
 func workflowReachesThroughReservation(start Task, targetPR PRRevision, before, after uint64, needsEdit, correctness bool, accepts func(Task) bool) bool {
 	return visitWorkflowWithoutDecisions(start, targetPR, before, func(task Task, steps uint64) bool {
-		if task.Stopped || !eligibilityStatus(task, correctness) {
+		if task.halted() || !eligibilityStatus(task, correctness) {
 			return false
 		}
 		var editCost uint64
@@ -180,7 +189,7 @@ func visitWorkflowWithoutDecisions(start Task, targetPR PRRevision, budget uint6
 		if visit(task, current.steps) {
 			return true
 		}
-		if task.Stopped || current.steps == budget {
+		if task.halted() || current.steps == budget {
 			continue
 		}
 		if task.PR != (PRRevision{}) {

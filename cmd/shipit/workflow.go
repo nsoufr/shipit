@@ -31,6 +31,7 @@ const (
 	returnToShaping = "decision return-to-shaping"
 	releaseClaim    = "decision release-claim"
 	stopTask        = "decision stop"
+	completeTask    = "decision complete"
 	getDecision     = "decision get"
 	listDecisions   = "decision list"
 
@@ -60,6 +61,7 @@ var workflowUsage = map[string]string{
 	returnToShaping: decisionHelp + subjectHelp,
 	releaseClaim:    decisionHelp + " --run-id RUN --note TEXT [--resolve-inbox] [--confirm-live]",
 	stopTask:        decisionHelp + subjectHelp,
+	completeTask:    decisionHelp + " --note TEXT [--commit SHA ...]" + subjectHelp,
 	getDecision:     evidenceScopeHelp + " --version N",
 	listDecisions:   evidenceScopeHelp + pageHelp,
 }
@@ -67,7 +69,7 @@ var workflowUsage = map[string]string{
 var workflowGroups = map[string]string{
 	"relationship": "attach|detach|reparent|add-dependency|remove-dependency|get",
 	"workflow":     "step|observe-pr|create-external-review",
-	"decision":     "release|repair|retry-qa|return-to-shaping|release-claim|stop|get|list",
+	"decision":     "release|repair|retry-qa|return-to-shaping|release-claim|stop|complete|get|list",
 }
 
 var humanActions = map[string]tracking.DecisionAction{
@@ -76,6 +78,7 @@ var humanActions = map[string]tracking.DecisionAction{
 	retryQA:         tracking.RetryQA,
 	returnToShaping: tracking.ReturnToShaping,
 	stopTask:        tracking.Stop,
+	completeTask:    tracking.Complete,
 }
 
 type workflowOptions struct {
@@ -88,6 +91,8 @@ type workflowOptions struct {
 	planID         string
 	planVersion    string
 	prSource       string
+	note           string
+	commits        []string
 	claim          tracking.ClaimReleaseInput
 	pr             tracking.PRRevision
 	plan           tracking.PlanVersion
@@ -178,6 +183,13 @@ func (opts *workflowOptions) workflowFlags(action string) flags {
 	if action == retryQA {
 		f.text("pr-source", &opts.prSource)
 	}
+	if action == completeTask {
+		f.text("note", &opts.note)
+		f.Func("commit", "", func(value string) error {
+			opts.commits = append(opts.commits, value)
+			return nil
+		})
+	}
 	if action == releaseTask {
 		f.text("source-commit", &opts.review.SourceCommit)
 		f.text("graph-revision", &opts.review.GraphRevision)
@@ -196,7 +208,8 @@ func (opts *workflowOptions) validateWorkflow(action string, f flags) (tracking.
 		f.Lookup("parent-id") != nil && opts.parentID == "" ||
 		f.Lookup("prerequisite-id") != nil && opts.prerequisiteID == "" ||
 		action == reportStep && opts.step == "" || (humanActions[action] != "" || action == releaseClaim) && opts.actor == "" ||
-		action == releaseClaim && (opts.claim.RunID == "" || opts.claim.Note == "") {
+		action == releaseClaim && (opts.claim.RunID == "" || opts.claim.Note == "") ||
+		action == completeTask && (strings.TrimSpace(opts.note) == "" || len(opts.commits) > len(tracking.CommitRefs{})) {
 		return 0, argumentError
 	}
 	hasPR := f.seen["pr-id"]
@@ -243,6 +256,7 @@ func positiveNumber(value string) (uint64, error) {
 func (opts workflowOptions) callWorkflow(ctx context.Context, client daemon.Client, owner project.ID,
 	action string, priority tracking.Priority) (any, error) {
 	task := tracking.TaskID(opts.taskID)
+	readTask := func() (tracking.Task, error) { return client.GetTask(ctx, owner, task) }
 	switch action {
 	case attachTask:
 		return client.AttachTask(ctx, owner, task, tracking.TaskID(opts.parentID))
@@ -273,11 +287,20 @@ func (opts workflowOptions) callWorkflow(ctx context.Context, client daemon.Clie
 		if receipt.Refused != nil {
 			return nil, liveProcessProblem(*receipt.Refused)
 		}
-		return receipt, err
+		return receipt, decisionProblem(readTask, opts.number, tracking.DecisionInput{}, err)
 	default:
-		input := tracking.DecisionInput{Action: humanActions[action], Actor: opts.actor, Plan: opts.plan, PR: opts.pr, Review: opts.review, PRSource: opts.prSource}
+		input := tracking.DecisionInput{Action: humanActions[action], Actor: opts.actor, Plan: opts.plan, PR: opts.pr, Review: opts.review,
+			PRSource: opts.prSource, Note: opts.note}
+		for i, commit := range opts.commits {
+			input.Commits[i] = strings.ToLower(commit)
+		}
 		receipt, err := client.RecordHumanDecision(ctx, owner, task, opts.number, input)
-		return receipt, heldClaimProblem(ctx, client, owner, task, err)
+		if errors.Is(err, tracking.ErrInvestigationUnconfirmed) {
+			return receipt, heldClaimProblem(ctx, client, owner, task, err)
+		}
+		// A claim refusal is not a decision refusal, so this reads the task
+		// only for the specific decision codes.
+		return receipt, decisionProblem(readTask, opts.number, input, err)
 	}
 }
 

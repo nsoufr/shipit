@@ -57,10 +57,16 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 	m = dispatchBoard(t, f, 2, nil)
 	_, plain = screen(t, m)
 	equal(t, plain[22], "Run        s  shipit-shape in Claude   c custom prompt   h switch to Codex")
+	// Build and QA skills act only in a running daemon run.
 	for tab, skill := range map[int]string{3: "shipit-delegate", 4: "shipit-qa"} {
 		m = dispatchBoard(t, f, tab, map[string]Harness{"build": Claude})
 		_, plain = screen(t, m)
+		equal(t, plain[22], "Run       c custom prompt   h switch to Codex")
+		f.value.Status = tracking.StatusRunning
+		m = dispatchBoard(t, f, tab, map[string]Harness{"build": Claude})
+		_, plain = screen(t, m)
 		contains(t, plain[22], " s  "+skill+" in Claude")
+		f.value.Status = tracking.StatusWaitingForUser
 	}
 	// Ship and TAD have no phase skill; the custom prompt stays available.
 	for _, tab := range []int{5, 6} {
@@ -97,6 +103,9 @@ func TestPhaseSkillDispatchUsesTheCanonicalTask(t *testing.T) {
 		t.Run(string(c.phase), func(t *testing.T) {
 			f := newInteractionFixture(t)
 			f.value.Phase, f.value.Title = c.phase, "Fix \x1b[31mlogin\nflow"
+			if c.phase == tracking.PhaseBuild || c.phase == tracking.PhaseQA {
+				f.value.Status = tracking.StatusRunning
+			}
 			// The board shows the Overview tab; the canonical phase decides.
 			m := dispatchBoard(t, f, 0, c.roles)
 			m.choose(boardCard{OverviewCard: tracking.OverviewCard{TaskID: f.value.ID}, phase: tracking.PhaseShip})

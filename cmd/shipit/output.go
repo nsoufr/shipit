@@ -112,6 +112,8 @@ func diagnose(err error) problem {
 		return problem{"daily_calendar", "The local reporting date has no single continuous UTC interval.", 4}
 	case errors.Is(err, tracking.ErrInvalid):
 		return problem{"invalid_input", "The tracking operation contains invalid input.", 4}
+	case decisionRefusal(err) != (problem{}):
+		return decisionRefusal(err)
 	case errors.Is(err, tracking.ErrCycle):
 		return problem{"cycle", "The relationship would create a completion cycle.", 4}
 	case errors.Is(err, tracking.ErrTransition):

@@ -181,7 +181,7 @@ func (l *Local) BeginMerge(ctx context.Context, intent MergeReceipt, subject QAP
 			if err := verifyMergeIntake(view, task, intent); err != nil {
 				return nil, nil, err
 			}
-			if observed == (PRMergeReceipt{}) && (task.Stopped || current.Merge != (PRMergeReceipt{})) {
+			if observed == (PRMergeReceipt{}) && (task.halted() || current.Merge != (PRMergeReceipt{})) {
 				return nil, nil, ErrConflict
 			}
 			if observed == (PRMergeReceipt{}) {

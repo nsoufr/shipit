@@ -133,7 +133,9 @@ func TestHistoryRejectsExternalDecisionSubjectDamage(t *testing.T) {
 	}
 }
 
-func TestHistoryChecksTerminalStop(t *testing.T) {
+// A stop is reversible, but only reopening or completing can follow it, and
+// the latest stop must match the stopped task.
+func TestHistoryChecksStop(t *testing.T) {
 	local, db, artifacts, _, task := workflowFixture(t)
 	task = shape(t, local, task)
 	plan := planArtifact(t, artifacts, task)
@@ -149,10 +151,10 @@ func TestHistoryChecksTerminalStop(t *testing.T) {
 		replaceDecisionRow(t, db, repair)
 	})
 	task, last := decide(t, local, task, Stop, plan)
-	t.Run("nonfinal stop", func(t *testing.T) {
-		replaceDecisionRow(t, db, prematureStop)
-		rejectDamagedDecision(t, local, db, task, prematureStop, false)
-		replaceDecisionRow(t, db, repair)
+	t.Run("stop after stop", func(t *testing.T) {
+		assertEqual(t, prematureStop.Valid(), true)
+		assertEqual(t, last.ReachableAfter(prematureStop), false)
+		assertEqual(t, last.ReachableAfter(repair), true)
 	})
 	t.Run("missing final stop", func(t *testing.T) {
 		damaged := last
