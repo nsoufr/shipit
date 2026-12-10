@@ -112,7 +112,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	// Every phase's cards share the status sections, each row naming its phase.
 	want := []string{
 		heading("◆ Waiting for user 1"),
-		overviewRow("  ", "Shape billing export", "Shaping", "task-s1"),
+		selectedRow(overviewRow("  ", "Shape billing export", "Shaping", "task-s1")),
 		heading("✕ Failed 1"),
 		overviewRow("  ", "Verify billing totals", "QA", "task-a1"),
 		heading("◐ Running 1"),
@@ -126,9 +126,16 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	for i, line := range want {
 		equal(t, plain[4+i], line)
 	}
-	equal(t, styled[5], paint(overviewRow("  ", "Shape billing export", "Shaping", "task-s1"), sgrReverse, sgrBold))
-	equal(t, plain[21], "task-s1 · Shaping · rev 2 · Waiting for user")
-	equal(t, plain[23], "s run skill  c prompt  ? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
+	// The selected row, phase word included, is on the band; other rows
+	// pad the phase word to seven cells in its phase tone, which in ANSI-16
+	// is faint for Backlog and the terminal's foreground otherwise, before
+	// the dim short ID.
+	equal(t, styled[5], banded(overviewRow("  ", "Shape billing export", "Shaping", "task-s1")))
+	equal(t, styled[7], strings.TrimSuffix(overviewRow("  ", "Verify billing totals", "QA", "task-a1"), "task-a1")+paint("task-a1", sgrFaint))
+	equal(t, styled[11], "    Draft login page"+strings.Repeat(" ", 120-20-16)+paint("Backlog", sgrFaint)+"  "+paint("task-b1", sgrFaint))
+	equal(t, plain[21], "Task      task-s1 · Shaping · Waiting for user · rev 2")
+	equal(t, plain[22], "Run        s  shipit-shape in Claude   c custom prompt   h switch to Codex")
+	equal(t, plain[23], boardKeys("open task"))
 
 	// The Ship and TAD cards of one task are selected separately.
 	for _, want := range []string{"task-a1/qa", "task-u1/build", "task-b1/backlog", "task-d1/tad", "task-d1/ship"} {
@@ -136,13 +143,13 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 		equal(t, selection(m), want)
 		if want == "task-d1/tad" {
 			_, plain = screen(t, m)
-			equal(t, plain[21], "task-d1 · TAD · rev 3 · Queued  Monitoring")
+			equal(t, plain[21], "Task      task-d1 · TAD · Queued · rev 3   Monitoring")
 		}
 	}
 	apply(m, key(m, 'r', 0))
 	equal(t, selection(m), "task-d1/ship")
 	_, plain = screen(t, m)
-	equal(t, plain[21], "task-d1 · Ship · rev 3 · Complete  Delivered")
+	equal(t, plain[21], "Task      task-d1 · Ship · Complete · rev 3   Delivered")
 
 	// A long title leaves room for the phase and ID.
 	r.cards[tracking.PhaseQA][0].Title = strings.Repeat("Long title ", 20)
@@ -155,7 +162,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	apply(m, key(m, 'r', 0))
 	_, plain = screen(t, m)
 	contains(t, plain[0], "✕ snapshot unavailable · stale since 15:04:05Z")
-	equal(t, plain[14], overviewRow("  ", "Deliver search", "Ship", "task-d1"))
+	equal(t, plain[14], selectedRow(overviewRow("  ", "Deliver search", "Ship", "task-d1")))
 	r.fail = ""
 	r.taken()
 
@@ -166,8 +173,8 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	_, plain = screen(t, m)
 	contains(t, plain[1], " Backlog 1 ")
 	equal(t, plain[4], heading("○ Queued 1"))
-	equal(t, plain[5], listed("  ", "Draft login page", "task-b1"))
-	equal(t, plain[21], "task-b1 · rev 1 · Queued")
+	equal(t, plain[5], selectedRow(listed("  ", "Draft login page", "task-b1")))
+	equal(t, plain[21], "Task      task-b1 · Backlog · Queued · rev 1")
 	apply(m, key(m, tea.KeyTab, tea.ModShift))
 	equal(t, m.selection.phase, 0)
 	equal(t, len(r.taken()), len(phases))
@@ -186,7 +193,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	styled, plain := screen(t, m)
 	equal(t, plain[2], "/    6 of 6 in Ship   ⏎ keep  Esc clear")
 	contains(t, styled[2], paint("/", sgrBold, sgrCyan)+" "+paint(" ", sgrReverse))
-	equal(t, plain[3], "Delivered 3·1·0  WIP 4  TAD 3/4  ! gaps   m more")
+	equal(t, plain[3], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m more")
 
 	// Matching ignores case and filters live; the selection moves to the
 	// first match when the selected card stops matching.
@@ -194,7 +201,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	_, plain = screen(t, m)
 	equal(t, plain[2], "/ RUN   2 of 6 in Ship   ⏎ keep  Esc clear")
 	equal(t, plain[5], heading("◐ Running 2"))
-	equal(t, plain[6], listed("! ", "Run one", "task-r1"))
+	equal(t, plain[6], selectedRow(listed("! ", "Run one", "task-r1")))
 	equal(t, plain[7], listed("  ", "Run two", "task-r2"))
 	equal(t, plain[8], "")
 	equal(t, m.card, "task-r1")
@@ -210,7 +217,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, plain[2], "/ RUNqpim?   0 of 6 in Ship   ⏎ keep  Esc clear")
 	equal(t, plain[5], "no cards match “RUNqpim?”")
 	equal(t, styled[5], paint("no cards match “RUNqpim?”", sgrFaint))
-	equal(t, plain[21], "No card selected")
+	equal(t, plain[21], "Task      No card selected")
 	equal(t, m.card, "")
 	for range 5 {
 		key(m, tea.KeyBackspace, 0)
@@ -258,7 +265,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, m.selection.owner, owner)
 	equal(t, m.card, "task-q1")
 	_, plain = screen(t, m)
-	equal(t, plain[2], "Delivered 3·1·0  WIP 4  TAD 3/4  ! gaps   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m more")
 	equal(t, plain[4], heading("◆ Waiting for user 1"))
 
 	// Esc while typing also clears the query.
@@ -284,7 +291,7 @@ func TestSearchScopeFollowsTheTab(t *testing.T) {
 	_, plain := screen(t, m)
 	equal(t, plain[2], "/ login   2 of 6 in Overview   ⏎ keep  Esc clear")
 	equal(t, plain[5], heading("◐ Running 1"))
-	equal(t, plain[6], overviewRow("! ", "Build login API", "Build", "task-u1"))
+	equal(t, plain[6], selectedRow(overviewRow("! ", "Build login API", "Build", "task-u1")))
 	equal(t, plain[7], heading("○ Queued 1"))
 	equal(t, plain[8], overviewRow("  ", "Draft login page", "Backlog", "task-b1"))
 	equal(t, selection(m), "task-u1/build")
@@ -306,7 +313,7 @@ func TestSearchScopeFollowsTheTab(t *testing.T) {
 	equal(t, m.searching, true)
 	_, plain = screen(t, m)
 	equal(t, plain[2], "/ login   1 of 1 in Backlog   ⏎ keep  Esc clear")
-	equal(t, plain[6], listed("  ", "Draft login page", "task-b1"))
+	equal(t, plain[6], selectedRow(listed("  ", "Draft login page", "task-b1")))
 	equal(t, selection(m), "task-b1/backlog")
 	key(m, tea.KeyEnter, 0)
 	apply(m, key(m, tea.KeyTab, 0))

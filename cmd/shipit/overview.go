@@ -74,6 +74,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	model.SetLaunchProfile(session.launchProfile)
 	model.SetSkillInstalled(skillInstalled)
 	model.SetConversations(session.conversationFinder(os.Getenv))
+	model.SetPalette(overview.DetectPalette(os.Getenv))
 	host := session.sessionHost(model)
 	for {
 		size, err := foregroundSize(int(os.Stdin.Fd()))

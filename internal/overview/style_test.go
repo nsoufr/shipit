@@ -31,15 +31,16 @@ func TestPaintWrapsOnlyStyledText(t *testing.T) {
 // sequences, including a red SGR that the overview itself also uses.
 const injected = "\x1b[31mevil\x1b[38;5;196mred\x1b]8;;https://example.invalid\x07link\x1b]8;;\x1b\\\x1b[5;1mblink\x1b[m"
 
-// ownParameters are the only SGR parameters paint emits.
+// ownParameters are the only plain SGR parameters paint emits.
 var ownParameters = []string{string(sgrBold), string(sgrFaint), string(sgrItalic), string(sgrUnderline), string(sgrReverse), string(sgrStrike),
-	string(sgrRed), string(sgrGreen), string(sgrYellow), string(sgrCyan)}
+	string(sgrRed), string(sgrGreen), string(sgrYellow), string(sgrMagenta), string(sgrCyan)}
 
 // assertNoInjectedEscapes proves every escape in the view is an SGR made of
-// the overview's own parameters and that the injected text was displayed as
-// plain text, never as one of those sequences.
+// the overview's own parameters and theme colours and that the injected
+// text was displayed as plain text, never as one of those sequences.
 func assertNoInjectedEscapes(t *testing.T, view string) {
 	t.Helper()
+	own := append(themeColours(), string(bandFill.bg()), string(toneAccent.colour.bg()))
 	for rest := view; ; {
 		at := strings.IndexByte(rest, '\x1b')
 		if at < 0 {
@@ -50,9 +51,15 @@ func assertNoInjectedEscapes(t *testing.T, view string) {
 		if match == nil || !strings.HasPrefix(rest, match[0]) {
 			t.Fatalf("non-SGR escape %q in %q", rest[:min(len(rest), 12)], view)
 		}
-		for _, param := range strings.Split(match[1], ";") {
-			if param != "" && !slices.Contains(ownParameters, param) {
+		colours, params := sgrUse(match[0])
+		for _, param := range params {
+			if !slices.Contains(ownParameters, param) {
 				t.Fatalf("injected SGR parameter %q in %q", match[0], view)
+			}
+		}
+		for _, colour := range colours {
+			if !slices.Contains(own, colour) {
+				t.Fatalf("injected SGR colour %q in %q", match[0], view)
 			}
 		}
 		rest = rest[len(match[0]):]
@@ -73,13 +80,19 @@ func TestBoardNeverEmitsInjectedEscapes(t *testing.T) {
 	for i := range s.Cards {
 		s.Cards[i].Title, s.Cards[i].Summary = injected, injected
 	}
-	m := desktopBoard(t, s)
-	for _, open := range []bool{false, true} {
-		m.metricsOpen = open
-		assertNoInjectedEscapes(t, m.View().Content)
+	for _, p := range []Palette{PaletteANSI16, PaletteTrueColor, PaletteNoColor} {
+		for _, height := range []int{24, 34} {
+			m := desktopBoard(t, s)
+			m.SetPalette(p)
+			_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: height})
+			for _, open := range []bool{false, true} {
+				m.metricsOpen = open
+				assertNoInjectedEscapes(t, m.View().Content)
+			}
+			m.loadErr = errors.New("stale")
+			assertNoInjectedEscapes(t, m.View().Content)
+		}
 	}
-	m.loadErr = errors.New("stale")
-	assertNoInjectedEscapes(t, m.View().Content)
 	projects := New(t.Context(), fakeReader{}, "", false)
 	_, _ = projects.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	projects.save(loaded{projects: tracking.Page[tracking.Project]{Items: []tracking.Project{{ID: owner, Name: injected}}}})
@@ -116,7 +129,8 @@ func sgrParameters(output string) []string {
 }
 
 // runBoardProgram drives the real Bubble Tea program and renderer used by
-// bare shipit until the loaded board is drawn.
+// bare shipit until the loaded board is drawn, with the palette that
+// environment selects.
 func runBoardProgram(t *testing.T, output io.Writer, read func() string, env []string) string {
 	t.Helper()
 	snapshot := boardSnapshot()
@@ -125,6 +139,14 @@ func runBoardProgram(t *testing.T, output io.Writer, read func() string, env []s
 		s.OverviewRequest = q
 		return s, nil
 	}}, owner, false)
+	m.SetPalette(DetectPalette(func(key string) string {
+		for _, entry := range env {
+			if name, value, _ := strings.Cut(entry, "="); name == key {
+				return value
+			}
+		}
+		return ""
+	}))
 	m.selection.phase = 5
 	p := tea.NewProgram(m, tea.WithContext(t.Context()), tea.WithInput(nil), tea.WithOutput(output),
 		tea.WithEnvironment(env), tea.WithWindowSize(120, 24), tea.WithoutSignalHandler())
@@ -152,8 +174,8 @@ func runBoardProgram(t *testing.T, output io.Writer, read func() string, env []s
 }
 
 func TestRendererDowngradesStylesForTerminalProfile(t *testing.T) {
-	// The live fixture shows green, yellow and cyan accents.
-	colours := []string{"32", "33", "36"}
+	// The live fixture shows green, yellow and the magenta accent.
+	colours := []string{"32", "33", "35"}
 	terminal := func(env ...string) []string {
 		t.Helper()
 		master, slave, err := pty.Open()
@@ -179,8 +201,23 @@ func TestRendererDowngradesStylesForTerminalProfile(t *testing.T) {
 		}
 	}
 
-	// NO_COLOR keeps attributes and removes every colour.
-	params = terminal("TERM=xterm-256color", "NO_COLOR=1")
+	// A terminal that declares truecolor receives the theme: the selection
+	// band's fill and white text and the accent marker, not magenta.
+	params = terminal("TERM=xterm-256color", "COLORTERM=truecolor")
+	t.Logf("truecolor terminal SGR parameters: %v", params)
+	joined := " " + strings.Join(params, " ") + " "
+	for _, want := range []sgr{bandFill.bg(), bandText.fg(), toneAccent.colour.fg(), toneWarning.colour.fg()} {
+		if !strings.Contains(joined, " "+strings.ReplaceAll(string(want), ";", " ")+" ") {
+			t.Fatalf("truecolor terminal lacks %s: %v", want, params)
+		}
+	}
+	if slices.Contains(params, "35") {
+		t.Fatalf("truecolor terminal drew the ANSI-16 selection: %v", params)
+	}
+
+	// NO_COLOR keeps attributes and removes every colour, even where the
+	// terminal declares truecolor.
+	params = terminal("TERM=xterm-256color", "COLORTERM=truecolor", "NO_COLOR=1")
 	t.Logf("NO_COLOR SGR parameters: %v", params)
 	for _, want := range []string{"1", "2", "7"} {
 		if !slices.Contains(params, want) {

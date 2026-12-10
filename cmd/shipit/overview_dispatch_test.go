@@ -108,7 +108,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait := runOverviewTTY(t, cmd)
 	// The configured investigate role makes Codex the Backlog default.
-	expect(" Run shipit-investigate   ")
+	expect(" in Codex")
 	send("s")
 	expect("Run shipit-investigate in Codex")
 	send("\r")
@@ -185,7 +185,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	cmd.Dir = repo
 	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
-	expect(" Run shipit-investigate (inline)   ")
+	expect(" in Codex (inline)")
 	send("s")
 	expect("Run shipit-investigate in Codex (sent inline)")
 	send("\r")
@@ -249,7 +249,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	cmd.Dir = repo
 	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
-	expect(" Run shipit-investigate (inline)   ")
+	expect(" in Codex (inline)")
 	send("s")
 	expect("Run shipit-investigate in Codex (sent inline)")
 	expect("This Codex does not accept")

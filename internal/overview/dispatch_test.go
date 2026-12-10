@@ -33,48 +33,49 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := dispatchBoard(t, f, 1, map[string]Harness{"investigate": Codex, "build": Claude})
 	styled, plain := screen(t, m)
-	// The dispatch row sits in the strip, above the key hints: a cyan bar
-	// and title naming the harness, then the phase skill, the custom prompt
-	// and the other harness, each behind a bracketed bold cyan key. The
-	// hints lead with the dispatch keys.
-	equal(t, plain[22], "▌Dispatch → Codex   [s] Run shipit-investigate   [c] Custom prompt   [h] Switch to Claude")
-	equal(t, styled[22], paint("▌", sgrCyan)+paint("Dispatch → Codex", sgrBold, sgrCyan)+"   "+
-		paint("[s]", sgrBold, sgrCyan)+" Run shipit-investigate   "+paint("[c]", sgrBold, sgrCyan)+" Custom prompt   "+
-		paint("[h]", sgrBold, sgrCyan)+" Switch to Claude")
-	equal(t, plain[23], "s run skill  c prompt  ? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
-	equal(t, plain[21], "task-1 · rev 4 · Waiting for user")
+	// The Run row sits in the strip, above the Keys row: the phase skill's
+	// key on the accent block with the skill and its harness, then the
+	// custom prompt and the other harness as bold keys with dim labels. No
+	// key appears on both rows.
+	equal(t, plain[22], "Run        s  shipit-investigate in Codex   c custom prompt   h switch to Claude")
+	equal(t, styled[22], paint("Run       ", sgrFaint)+paint(" s ", sgrReverse, sgrMagenta, sgrBold)+" "+
+		paint("shipit-investigate", sgrBold)+paint(" in Codex", sgrFaint)+"   "+paint("c", sgrBold)+" "+paint("custom prompt", sgrFaint)+
+		"   "+paint("h", sgrBold)+" "+paint("switch to Claude", sgrFaint))
+	equal(t, plain[23], boardKeys("open task"))
+	equal(t, plain[21], "Task      task-1 · Backlog · Waiting for user · rev 4")
 
 	// h switches the harness of this phase only; the configured role stays
 	// the default of every other phase.
 	key(m, 'h', 0)
 	_, plain = screen(t, m)
-	equal(t, plain[22], "▌Dispatch → Claude   [s] Run shipit-investigate   [c] Custom prompt   [h] Switch to Codex")
+	equal(t, plain[22], "Run        s  shipit-investigate in Claude   c custom prompt   h switch to Codex")
 	key(m, 'h', 0)
 	_, plain = screen(t, m)
-	contains(t, plain[22], "Dispatch → Codex")
+	contains(t, plain[22], "shipit-investigate in Codex")
 
 	// Shaping has no configured role and defaults to Claude.
 	m = dispatchBoard(t, f, 2, nil)
 	_, plain = screen(t, m)
-	equal(t, plain[22], "▌Dispatch → Claude   [s] Run shipit-shape   [c] Custom prompt   [h] Switch to Codex")
+	equal(t, plain[22], "Run        s  shipit-shape in Claude   c custom prompt   h switch to Codex")
 	for tab, skill := range map[int]string{3: "shipit-delegate", 4: "shipit-qa"} {
 		m = dispatchBoard(t, f, tab, map[string]Harness{"build": Claude})
 		_, plain = screen(t, m)
-		contains(t, plain[22], "[s] Run "+skill)
+		contains(t, plain[22], " s  "+skill+" in Claude")
 	}
 	// Ship and TAD have no phase skill; the custom prompt stays available.
 	for _, tab := range []int{5, 6} {
 		m = dispatchBoard(t, f, tab, nil)
 		_, plain = screen(t, m)
-		equal(t, plain[22], "▌Dispatch → Claude   [c] Custom prompt   [h] Switch to Codex")
-		equal(t, plain[23], "c prompt  ? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
+		equal(t, plain[22], "Run       c custom prompt   h switch to Codex")
+		equal(t, plain[23], boardKeys("open task"))
 	}
-	// Without a selected card there is no dispatch row and no dispatch hint.
+	// Without a selected card there is no Run row.
 	m = dispatchBoard(t, f, 1, nil)
 	m.choose(boardCard{})
 	_, plain = screen(t, m)
+	equal(t, plain[21], "Task      No card selected")
 	equal(t, plain[22], "")
-	equal(t, plain[23], "? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
+	equal(t, plain[23], boardKeys("open task"))
 	key(m, 'h', 0)
 	if cmd := key(m, 's', 0); cmd != nil || len(m.harnesses) != 0 || len(m.details) != 0 {
 		t.Fatal("a dispatch key acted without a selected card")

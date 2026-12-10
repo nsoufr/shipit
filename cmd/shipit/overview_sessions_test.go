@@ -62,7 +62,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		send("d")
 	}
-	expect(" Run shipit-investigate   ")
+	expect(" in Claude")
 	send("s")
 	expect("Run shipit-investigate in Claude")
 	send("\r")

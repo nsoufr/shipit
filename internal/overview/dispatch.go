@@ -334,14 +334,14 @@ func (o offer) panel(width int) []string {
 	return append(lines, border("╰"+strings.Repeat("─", outer-2)+"╯"))
 }
 
-// boardActions previews the selected card's dispatch by its displayed
+// boardOffer previews the selected card's dispatch by its displayed
 // phase. The review that follows uses the canonical task.
-func (m *Model) boardActions() string {
+func (m *Model) boardOffer() (offer, bool) {
 	if !m.hasData || m.card == "" {
-		return ""
+		return offer{}, false
 	}
 	phase := dispatchPhase(m.cardPhase)
-	return m.offerFor(m.selection.owner, m.harnessFor(m.selection.owner, phase), phaseSkills[phase].skill).row()
+	return m.offerFor(m.selection.owner, m.harnessFor(m.selection.owner, phase), phaseSkills[phase].skill), true
 }
 
 // boardDispatch opens the selected task and, once its canonical record

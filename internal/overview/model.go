@@ -19,24 +19,24 @@ import (
 
 var phases = []tracking.Phase{tracking.PhaseBacklog, tracking.PhaseShaping, tracking.PhaseBuild, tracking.PhaseQA, tracking.PhaseShip, tracking.PhaseTAD}
 
-// statusLabel is how the board shows one status: its glyph, glyph style and
+// statusLabel is how the board shows one status: its glyph, glyph tone and
 // name. The glyph and name always appear together, so NO_COLOR stays readable.
 type statusLabel struct {
 	status tracking.Status
 	glyph  string
-	style  []sgr
+	tone   *tone
 	name   string
 }
 
 // boardStatuses is the display order of the board list: who has to act
 // first. It changes neither tracking.Status values nor the daemon.
 var boardStatuses = []statusLabel{
-	{tracking.StatusWaitingForUser, "◆", []sgr{sgrYellow}, "Waiting for user"},
-	{tracking.StatusFailed, "✕", []sgr{sgrRed}, "Failed"},
-	{tracking.StatusBlocked, "■", []sgr{sgrYellow}, "Blocked"},
+	{tracking.StatusWaitingForUser, "◆", &toneWarning, "Waiting for user"},
+	{tracking.StatusFailed, "✕", &toneFailure, "Failed"},
+	{tracking.StatusBlocked, "■", &toneWarning, "Blocked"},
 	{tracking.StatusRunning, "◐", nil, "Running"},
-	{tracking.StatusQueued, "○", []sgr{sgrFaint}, "Queued"},
-	{tracking.StatusComplete, "✓", []sgr{sgrGreen}, "Complete"},
+	{tracking.StatusQueued, "○", &toneDim, "Queued"},
+	{tracking.StatusComplete, "✓", &toneSuccess, "Complete"},
 }
 
 // boardCard is one displayed card with the phase whose snapshot supplied it.
@@ -116,6 +116,8 @@ type Model struct {
 	resume      tea.Cmd
 	help        bool
 	metricsOpen bool
+	// palette is how the board draws colour.
+	palette Palette
 	// query filters the cards of the current tab. It is view state only.
 	query     string
 	searching bool

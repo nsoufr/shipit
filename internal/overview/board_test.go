@@ -88,6 +88,28 @@ func listed(gutter, title, id string) string {
 	return left + strings.Repeat(" ", 120-ansi.StringWidth(left)-ansi.StringWidth(id)) + id
 }
 
+// banded is a selected row at the reference width: the accent ▌ in its
+// first cell and the rest of the row on the reversed selection band.
+func banded(row string, extra ...sgr) string {
+	return paint("▌", append([]sgr{sgrMagenta}, extra...)...) + paint(row[1:], append([]sgr{sgrReverse}, extra...)...)
+}
+
+// selectedRow is the plain text of a selected row.
+func selectedRow(row string) string {
+	return "▌" + row[1:]
+}
+
+// stripTask is the strip's Task row: the dim label, the bold short ID and
+// the dim phase, status and revision.
+func stripTask(id, rest string) string {
+	return paint("Task      ", sgrFaint) + paint(id, sgrBold) + paint(rest, sgrFaint)
+}
+
+// boardKeys is the strip's Keys row with Enter's label.
+func boardKeys(enter string) string {
+	return "Keys      ⏎ " + enter + "   ^F search   i inbox   ? all keys   q quit"
+}
+
 func TestBoardDesktopLayout(t *testing.T) {
 	m := desktopBoard(t, boardSnapshot())
 	styled, plain := screen(t, m)
@@ -103,9 +125,11 @@ func TestBoardDesktopLayout(t *testing.T) {
 	contains(t, styled[1], paint(" Ship 6 ", sgrReverse, sgrBold))
 	contains(t, styled[1], paint(" Backlog 1 ", sgrFaint))
 
-	// Collapsed metrics keep populations separate and flag gaps.
-	equal(t, plain[2], "Delivered 3·1·0  WIP 4  TAD 3/4  ! gaps   m more")
-	contains(t, styled[2], paint("Delivered ", sgrFaint)+paint("3·1·0", sgrBold))
+	// Collapsed metrics keep populations separate and flag gaps, with dim
+	// labels and bold figures.
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m more")
+	contains(t, styled[2], paint("7d Delivered ", sgrFaint)+paint("3", sgrBold)+paint(" impl · ", sgrFaint)+paint("1", sgrBold)+
+		paint(" parent · ", sgrFaint)+paint("0", sgrBold)+paint(" PR", sgrFaint)+"   "+paint("WIP ", sgrFaint)+paint("4", sgrBold))
 	contains(t, styled[2], paint("! gaps", sgrYellow))
 	contains(t, styled[2], paint("m", sgrBold)+" "+paint("more", sgrFaint))
 
@@ -113,7 +137,7 @@ func TestBoardDesktopLayout(t *testing.T) {
 	// first, each under a section header. Failed has no cards and is hidden.
 	want := []string{
 		heading("◆ Waiting for user 1"),
-		listed("  ", "Wait one", "task-w1"),
+		selectedRow(listed("  ", "Wait one", "task-w1")),
 		heading("■ Blocked 1"),
 		listed("  ", "Block one", "task-b1"),
 		heading("◐ Running 2"),
@@ -130,57 +154,62 @@ func TestBoardDesktopLayout(t *testing.T) {
 	for _, line := range plain[4+len(want) : 20] {
 		equal(t, line, "")
 	}
-	// The section holding the selection has a cyan name; glyphs keep their
-	// own colour and every label keeps its glyph without colour.
+	// The section holding the selection has its name in the accent; glyphs
+	// keep their own colour and every label keeps its glyph without colour.
 	rule := func(head string) string {
 		return paint(" "+strings.Repeat("─", 120-ansi.StringWidth(head)-1), sgrFaint)
 	}
-	equal(t, styled[4], paint("◆", sgrYellow)+" "+paint("Waiting for user", sgrBold, sgrCyan)+paint(" 1", sgrFaint)+rule("◆ Waiting for user 1"))
+	equal(t, styled[4], paint("◆", sgrYellow)+" "+paint("Waiting for user", sgrBold, sgrMagenta)+paint(" 1", sgrFaint)+rule("◆ Waiting for user 1"))
 	equal(t, styled[6], paint("■", sgrYellow)+" "+paint("Blocked", sgrBold)+paint(" 1", sgrFaint)+rule("■ Blocked 1"))
 	equal(t, styled[8], "◐ "+paint("Running", sgrBold)+paint(" 2", sgrFaint)+rule("◐ Running 2"))
 	equal(t, styled[11], paint("○", sgrFaint)+" "+paint("Queued", sgrBold)+paint(" 1", sgrFaint)+rule("○ Queued 1"))
 	equal(t, styled[13], paint("✓", sgrGreen)+" "+paint("Complete", sgrBold)+paint(" 1", sgrFaint)+rule("✓ Complete 1"))
-	// The selected row is reversed across the full width, without a glyph.
-	equal(t, styled[5], paint(listed("  ", "Wait one", "task-w1"), sgrReverse, sgrBold))
+	// The selected row has the accent marker and the band across the full
+	// width in regular weight.
+	equal(t, styled[5], banded(listed("  ", "Wait one", "task-w1")))
 	equal(t, styled[9], "  "+paint("!", sgrBold, sgrYellow)+" Run one"+strings.Repeat(" ", 120-11-7)+paint("task-r1", sgrFaint))
 
-	// The slim strip is pinned to the bottom four rows, with the selected
-	// card's actions above the key hints.
+	// The strip is pinned to the bottom four rows: a rule, then the
+	// labelled Task, Run and Keys rows. Ship has no phase skill, so Run
+	// offers the custom prompt and the harness switch.
 	equal(t, plain[20], strings.Repeat("─", 120))
-	equal(t, plain[21], "task-w1 · rev 1 · Waiting for user")
-	equal(t, styled[21], paint("task-w1 · rev 1 · Waiting for user", sgrFaint))
-	equal(t, plain[22], "▌Dispatch → Claude   [c] Custom prompt   [h] Switch to Codex")
-	equal(t, plain[23], "c prompt  ? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
-	contains(t, styled[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint))
+	equal(t, styled[20], paint(strings.Repeat("─", 120), sgrFaint))
+	equal(t, plain[21], "Task      task-w1 · Ship · Waiting for user · rev 1")
+	equal(t, styled[21], stripTask("task-w1", " · Ship · Waiting for user · rev 1"))
+	equal(t, plain[22], "Run       c custom prompt   h switch to Codex")
+	equal(t, styled[22], paint("Run       ", sgrFaint)+paint("c", sgrBold)+" "+paint("custom prompt", sgrFaint)+"   "+
+		paint("h", sgrBold)+" "+paint("switch to Codex", sgrFaint))
+	equal(t, plain[23], boardKeys("open task"))
+	contains(t, styled[23], paint("?", sgrBold)+" "+paint("all keys", sgrFaint))
 
 	// Down walks every card in display order, crossing sections.
 	key(m, tea.KeyDown, 0)
 	styled, plain = screen(t, m)
 	equal(t, m.card, "task-b1")
 	equal(t, styled[5], "    Wait one"+strings.Repeat(" ", 120-12-7)+paint("task-w1", sgrFaint))
-	equal(t, styled[7], paint(listed("  ", "Block one", "task-b1"), sgrReverse, sgrBold))
+	equal(t, styled[7], banded(listed("  ", "Block one", "task-b1")))
 	contains(t, styled[4], paint("Waiting for user", sgrBold)+paint(" 1", sgrFaint))
-	contains(t, styled[6], paint("Blocked", sgrBold, sgrCyan))
-	equal(t, plain[21], "task-b1 · rev 1 · Blocked")
+	contains(t, styled[6], paint("Blocked", sgrBold, sgrMagenta))
+	equal(t, plain[21], "Task      task-b1 · Ship · Blocked · rev 1")
 
-	// The strip shows the summary after the faint identity in normal weight.
+	// The strip shows the summary after the identity in normal weight.
 	for range 3 {
 		key(m, tea.KeyDown, 0)
 	}
 	styled, plain = screen(t, m)
 	equal(t, m.card, "task-q1")
-	equal(t, plain[21], "task-q1 · rev 3 · Queued  Delivered · external PR")
-	equal(t, styled[21], paint("task-q1 · rev 3 · Queued", sgrFaint)+"  Delivered · external PR")
+	equal(t, plain[21], "Task      task-q1 · Ship · Queued · rev 3   Delivered · external PR")
+	equal(t, styled[21], stripTask("task-q1", " · Ship · Queued · rev 3")+"   Delivered · external PR")
 	key(m, tea.KeyDown, 0)
 	key(m, tea.KeyDown, 0)
 	equal(t, m.card, "task-c1")
 	_, plain = screen(t, m)
-	equal(t, plain[21], "task-c1 · rev 1 · Complete")
+	equal(t, plain[21], "Task      task-c1 · Ship · Complete · rev 1")
 
-	// A stale board reverses the selected row faint, like the selected tab.
+	// A stale board draws the band and marker faint, like the selected tab.
 	m.loadErr = daemon.ErrUnavailable
 	styled, _ = screen(t, m)
-	equal(t, styled[14], paint(listed("  ", "Done one", "task-c1"), sgrReverse, sgrFaint))
+	equal(t, styled[14], banded(listed("  ", "Done one", "task-c1"), sgrFaint))
 }
 
 // Left and Right jump to the first card of the previous or next status that
@@ -257,11 +286,12 @@ func TestBoardCollapseStatuses(t *testing.T) {
 	equal(t, plain[6], heading("■ Blocked 1 ▸"))
 	equal(t, styled[6], paint(heading("■ Blocked 1 ▸"), sgrReverse, sgrBold))
 	equal(t, plain[7], heading("◐ Running 2"))
+	// The collapsed status replaces the Task row and Enter expands it.
 	equal(t, plain[21], "Blocked · 1 collapsed")
 	equal(t, styled[21], paint("Blocked · 1 collapsed", sgrFaint))
-	// A collapsed header offers no dispatch, so the action row is empty.
+	// A collapsed header offers no dispatch, so there is no Run row.
 	equal(t, plain[22], "")
-	equal(t, plain[23], "? keys  ⏎ expand  ^F search  i inbox  q quit")
+	equal(t, plain[23], boardKeys("expand"))
 
 	// Up and Down stop on the collapsed header instead of its cards.
 	key(m, tea.KeyUp, 0)
@@ -290,7 +320,7 @@ func TestBoardCollapseStatuses(t *testing.T) {
 	at("task-b1", "")
 	_, plain = screen(t, m)
 	equal(t, plain[6], heading("■ Blocked 1"))
-	equal(t, plain[7], listed("  ", "Block one", "task-b1"))
+	equal(t, plain[7], selectedRow(listed("  ", "Block one", "task-b1")))
 
 	// Space on any card collapses its own status; Space on the header
 	// expands it and selects its first card.
@@ -371,19 +401,19 @@ func TestBoardListScrollsToSelection(t *testing.T) {
 		heading("○ Queued 1"),
 		listed("  ", "Queue one", "task-q1"),
 		heading("✓ Complete 1"),
-		listed("  ", "Done one", "task-c1"),
+		selectedRow(listed("  ", "Done one", "task-c1")),
 	} {
 		equal(t, plain[3+i], line)
 	}
-	equal(t, plain[9], "task-c1 · rev 1 · Complete")
+	equal(t, plain[9], "Task      task-c1 · Ship · Complete · rev 1")
 	// Long titles end with an ellipsis ten cells before the short ID.
 	snapshot := boardSnapshot()
 	snapshot.Cards[3].Title = strings.Repeat("Long title ", 20)
 	snapshot.Cards[3].TaskID = "0123456789abcdef0123456789abcdef"
 	m = desktopBoard(t, snapshot)
 	_, plain = screen(t, m)
-	equal(t, plain[5], "    "+ansi.Truncate(strings.Repeat("Long title ", 20), 106, "…")+"  01234567")
-	equal(t, plain[21], "01234567 · rev 1 · Waiting for user")
+	equal(t, plain[5], "▌   "+ansi.Truncate(strings.Repeat("Long title ", 20), 106, "…")+"  01234567")
+	equal(t, plain[21], "Task      01234567 · Ship · Waiting for user · rev 1")
 }
 
 func TestBoardTabsKeepWidthAndDegradeWithoutCounts(t *testing.T) {
@@ -425,22 +455,23 @@ func TestBoardMetricsExpandAndStates(t *testing.T) {
 	contains(t, styled[2], paint("! evidence gaps", sgrYellow))
 	contains(t, styled[2], paint("Deploys ", sgrFaint)+paint("2", sgrBold))
 	equal(t, plain[5], heading("◆ Waiting for user 1"))
-	equal(t, plain[6], listed("  ", "Wait one", "task-w1"))
+	equal(t, plain[6], selectedRow(listed("  ", "Wait one", "task-w1")))
 
 	// Stale metrics stay labelled in both forms.
 	m.loadErr = daemon.ErrUnavailable
-	_, plain = screen(t, m)
-	equal(t, plain[3], "to Dec 09 15:04Z  stale   m less")
+	styled, plain = screen(t, m)
+	equal(t, plain[3], "to Dec 09 15:04Z   stale   m less")
+	contains(t, styled[3], paint("stale", sgrYellow))
 	key(m, 'm', 0)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "Delivered 3·1·0  WIP 4  TAD 3/4  ! gaps  stale   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   stale   m more")
 
 	snapshot := boardSnapshot()
 	v := snapshot.Metrics.MetricsValues
 	v.History.WorkflowGaps, v.Deployments.ObservedWithoutActual = 0, 0
 	m = desktopBoard(t, snapshot)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "Delivered 3·1·0  WIP 4  TAD 3/4   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   m more")
 	key(m, 'm', 0)
 	_, plain = screen(t, m)
 	equal(t, plain[2], "7d  Delivered 3 impl · 1 parent · 0 PR   WIP 4   Deploys 2   TAD 3/4")
@@ -488,8 +519,8 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 	equal(t, strings.HasSuffix(plain[0], "‹ p3  ✕ daemon disconnected · stale since 15:04:05Z"), true)
 	contains(t, styled[0], paint("✕ daemon disconnected", sgrRed))
 	equal(t, plain[1], " Overview 7   Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
-	equal(t, plain[5], listed("  ", "Wait one", "task-w1"))
-	equal(t, plain[21], "task-w1 · rev 1 · Waiting for user")
+	equal(t, plain[5], selectedRow(listed("  ", "Wait one", "task-w1")))
+	equal(t, plain[21], "Task      task-w1 · Ship · Waiting for user · rev 1")
 	fail = fmt.Errorf("secret provider detail")
 	apply(m, key(m, 'r', 0))
 	_, plain = screen(t, m)
@@ -513,8 +544,11 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 	styled, plain = screen(t, m)
 	equal(t, plain[4], "no cards on this page")
 	equal(t, styled[4], paint("no cards on this page", sgrFaint))
-	equal(t, plain[21], "No card selected")
-	equal(t, styled[21], paint("No card selected", sgrFaint))
+	// No card selected: the Task row says so and there is no Run row.
+	equal(t, plain[21], "Task      No card selected")
+	equal(t, styled[21], paint("Task      ", sgrFaint)+paint("No card selected", sgrFaint))
+	equal(t, plain[22], "")
+	equal(t, plain[23], boardKeys("open task"))
 }
 
 func TestBoardHelpOverlay(t *testing.T) {

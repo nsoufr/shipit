@@ -222,6 +222,11 @@ func TestDispatchPanelFitsNarrowAndShortTerminals(t *testing.T) {
 		equal(t, strings.TrimSpace(rows[2]), "Summary   Comments   Artifacts   Decisions   Monitoring   Native   Conversations"[:min(size.Width-1, 80)])
 		equal(t, len(rows), size.Height)
 	}
+	// The one row says why when this terminal cannot dispatch.
+	blockClaude(t, m, "No registered repository.")
+	rows = detailScreen(m)
+	equal(t, rows[1], "▌Dispatch → Claude   ✕ No registered repository.   [h] Switch to Codex")
+	contains(t, m.View().Content, paint("✕ No registered repository.", sgrYellow))
 }
 
 // Dispatch that cannot work from this terminal says so up front and s and
@@ -267,11 +272,11 @@ func TestUnavailableDispatchDisablesSkillAndPrompt(t *testing.T) {
 	key(m, 's', 0)
 	contains(t, visible(m), "Run shipit-investigate in Codex")
 
-	// The board row says why instead of listing keys that would not work.
+	// The Run row says why instead of listing keys that would not work.
 	m = dispatchBoard(t, f, 1, nil)
 	blockClaude(t, m, "No registered repository. Run shipit init.")
 	styled, plain := screen(t, m)
-	equal(t, plain[22], "▌Dispatch → Claude   ✕ No registered repository. Run shipit init.   [h] Switch to Codex")
+	equal(t, plain[22], "Run       ✕ No registered repository. Run shipit init.   h switch to Codex")
 	contains(t, styled[22], paint("✕ No registered repository. Run shipit init.", sgrYellow))
 	// A board key opens the task and explains rather than reviewing.
 	apply(m, key(m, 'c', 0))
@@ -381,11 +386,12 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 	}
 	contains(t, m.View().Content, paint(" (sent inline)", sgrFaint))
 
-	// The board row previews the inline skill too.
+	// The Run row previews the inline skill too.
 	m = dispatchBoard(t, f, 1, nil)
 	m.SetSkillInstalled(func(Harness, string) bool { return false })
-	_, plain := screen(t, m)
-	contains(t, plain[22], "[s] Run shipit-investigate (inline)   [c] Custom prompt")
+	styled, plain := screen(t, m)
+	equal(t, plain[22], "Run        s  shipit-investigate in Claude (inline)   c custom prompt   h switch to Codex")
+	contains(t, styled[22], paint(" in Claude", sgrFaint)+paint(" (inline)", sgrFaint))
 }
 
 // The inline prompt is one argument within the cap; a skill that cannot

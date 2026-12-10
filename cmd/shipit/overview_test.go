@@ -32,16 +32,19 @@ func TestOverviewCLISmoke(t *testing.T) {
 	cmd := f.command(t)
 	cmd.Dir = repo
 	expect, send, resize, wait := runOverviewTTY(t, cmd)
+	// Below 30 rows the tabs are one row, so each label is written as one
+	// piece; the outlined tabs are checked at 30 rows below.
+	resize(29, 120)
 	expect("A fixture card")
 	expect("Overview Fixture")
 	// The daemon supplies whole-project phase counts for the tabs. The
 	// renderer redraws only changed cells, so the Backlog count is checked
 	// after it changes style below.
 	expect("Shaping 0")
-	expect("Delivered")
-	expect("0·0·0")
+	expect("7d Delivered")
+	expect(" impl · ")
 	send("m")
-	expect("parent")
+	expect("Deploys")
 	send("?")
 	expect("Keys · Board")
 	expect("Expand or collapse metrics")
@@ -78,6 +81,20 @@ func TestOverviewCLISmoke(t *testing.T) {
 	resize(30, 120)
 	expect(" impl · ")
 	expect("A fixture card")
+	// From 30 rows the tabs are outlined and the phases joined by ›.
+	expect("│›│")
+	send("q")
+	wait(0)
+
+	// A terminal that declares truecolor gets the theme: the purple top
+	// edge of the selected tab and the selection band's fill.
+	cmd = f.command(t)
+	cmd.Dir = repo
+	cmd.Env = append(cmd.Env, "COLORTERM=truecolor")
+	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect("A fixture card")
+	expect("144;80;233")
+	expect("42;26;82")
 	send("q")
 	wait(0)
 	after := successJSON[tracking.Task](t, f, append([]string{"task", "get", "--task-id", string(task.ID)}, scope...)...)
@@ -88,7 +105,8 @@ func TestOverviewCLISmoke(t *testing.T) {
 
 func runOverviewTTY(t *testing.T, cmd *exec.Cmd) (expect, send func(string), resize func(uint16, uint16), wait func(int)) {
 	t.Helper()
-	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
+	// The ANSI-16 palette unless the caller's environment chooses another.
+	cmd.Env = append([]string{"COLORTERM=", "NO_COLOR="}, append(cmd.Env, "TERM=xterm-256color")...)
 	master, slave, err := pty.Open()
 	sessionOK(t, err)
 	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
@@ -175,7 +193,9 @@ func runOverviewTTY(t *testing.T, cmd *exec.Cmd) (expect, send func(string), res
 func TestOverviewCLIRecoveryAndInterrupt(t *testing.T) {
 	f := newCLIFixture(t)
 	cmd := f.command(t)
-	expect, send, _, wait := runOverviewTTY(t, cmd)
+	expect, send, resize, wait := runOverviewTTY(t, cmd)
+	// One-row tabs write each label as one piece.
+	resize(29, 120)
 	expect("daemon disconnected")
 	stop := f.startDaemon(t, "daemon")
 	send("r")

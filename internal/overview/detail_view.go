@@ -550,7 +550,11 @@ func phaseName(phase tracking.Phase) string {
 // statusName is the board's glyph and name of a status, or the recorded value.
 func statusName(status tracking.Status) string {
 	if i := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == status }); i >= 0 {
-		return paint(boardStatuses[i].glyph, boardStatuses[i].style...) + " " + boardStatuses[i].name
+		glyph := boardStatuses[i].glyph
+		if t := boardStatuses[i].tone; t != nil {
+			glyph = paint(glyph, t.fallback...)
+		}
+		return glyph + " " + boardStatuses[i].name
 	}
 	return safe(string(status))
 }

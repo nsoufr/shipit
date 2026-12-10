@@ -37,7 +37,7 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	expect("Original report")
 	expect("Immutable original")
 	send("\x1b")
-	expect("Backlog 1")
+	expect("open task")
 	send("i")
 	expect("Inspect this decision")
 	send("\r")

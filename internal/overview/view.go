@@ -16,8 +16,15 @@ import (
 var phaseNames = []string{"Backlog", "Shaping", "Build", "QA", "Ship", "TAD"}
 
 // stripRows is the selected-card strip pinned to the bottom of the board:
-// a rule, the card identity with its summary, its actions and the key hints.
+// a rule and the labelled Task, Run and Keys rows.
 const stripRows = 4
+
+// stripLabel is the width of a strip row's label.
+const stripLabel = 10
+
+// outlinedTabsHeight is the terminal height from which the tabs are drawn
+// outlined, on three rows. Shorter terminals get the one-row tabs.
+const outlinedTabsHeight = 30
 
 // idWidth is the number of task ID characters shown on rows and the strip.
 const idWidth = 8
@@ -83,17 +90,17 @@ func (m *Model) status() string {
 	}
 	switch {
 	case errors.Is(m.loadErr, daemon.ErrUnavailable):
-		return paint("✕ daemon disconnected", sgrRed) + paint(stale, sgrFaint)
+		return m.tint("✕ daemon disconnected", toneFailure) + m.tint(stale, toneDim)
 	case errors.Is(m.loadErr, tracking.ErrNotFound):
-		return paint("✕ project is not registered", sgrRed)
+		return m.tint("✕ project is not registered", toneFailure)
 	case m.loadErr != nil:
-		return paint("✕ snapshot unavailable", sgrRed) + paint(stale, sgrFaint)
+		return m.tint("✕ snapshot unavailable", toneFailure) + m.tint(stale, toneDim)
 	case !m.hasData:
-		return paint("Loading…", sgrFaint)
+		return m.tint("Loading…", toneDim)
 	case m.selection.owner == "":
-		return paint("●", sgrGreen) + paint(" live", sgrFaint)
+		return m.tint("●", toneSuccess) + m.tint(" live", toneDim)
 	default:
-		return paint("●", sgrGreen) + paint(" live · as of "+m.saved.board.At.UTC().Format("15:04:05")+"Z", sgrFaint)
+		return m.tint("●", toneSuccess) + m.tint(" live · as of "+m.saved.board.At.UTC().Format("15:04:05")+"Z", toneDim)
 	}
 }
 
@@ -104,6 +111,15 @@ func hints(pairs ...string) string {
 		parts = append(parts, paint(pairs[i], sgrBold)+" "+paint(pairs[i+1], sgrFaint))
 	}
 	return strings.Join(parts, "  ")
+}
+
+// keyHints renders the board's key/label pairs: bold keys, dim labels.
+func (m *Model) keyHints(pairs ...string) string {
+	parts := make([]string, 0, len(pairs)/2)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		parts = append(parts, paint(pairs[i], sgrBold)+" "+m.tint(pairs[i+1], toneDim))
+	}
+	return strings.Join(parts, "   ")
 }
 
 // fill pads lines with empty rows so the footer stays on the last row.
@@ -140,7 +156,7 @@ func (m *Model) projectView() []string {
 }
 
 func (m *Model) boardView() []string {
-	lines := []string{m.header("Shipit  /  "+safe(m.saved.board.Name), m.saved.board.Next != ""), m.tabs()}
+	lines := append([]string{m.header("Shipit  /  "+safe(m.saved.board.Name), m.saved.board.Next != "")}, m.tabs()...)
 	if m.searching || m.query != "" {
 		lines = append(lines, m.searchLine())
 	}
@@ -174,18 +190,18 @@ func (m *Model) searchLine() string {
 }
 
 // selectedStrip describes the selected card or collapsed status below the
-// list, with the keys that act on it. On the Overview tab it also names
-// the card's phase.
+// list: a rule, then the Task row with the card's identity and summary, the
+// Run row with its dispatch keys and the Keys row. Rows without content stay
+// blank, so the strip keeps its height.
 func (m *Model) selectedStrip() []string {
-	line := ""
+	task, run, enter := "", "", "open task"
 	if m.hasData {
-		line = paint("No card selected", sgrFaint)
+		task = m.stripRow("Task", m.tint("No card selected", toneDim))
 	}
-	keys := []string{"?", "keys", "⏎", "details", "space", "fold", "^F", "search", "i", "inbox", "q", "quit"}
 	if i := slices.IndexFunc(m.sections(), m.holds); i >= 0 && m.heading != "" {
 		s := m.sections()[i]
-		line = paint(fmt.Sprintf("%s · %d collapsed", s.name, len(s.cards)), sgrFaint)
-		keys = []string{"?", "keys", "⏎", "expand", "^F", "search", "i", "inbox", "q", "quit"}
+		task = m.tint(fmt.Sprintf("%s · %d collapsed", s.name, len(s.cards)), toneDim)
+		enter = "expand"
 	}
 	cards := m.cards()
 	if i := slices.IndexFunc(cards, m.selected); i >= 0 {
@@ -194,25 +210,44 @@ func (m *Model) selectedStrip() []string {
 		if index := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == card.Status }); index >= 0 {
 			status = boardStatuses[index].name
 		}
-		identity := shortID(card.TaskID)
-		if m.selection.phase == 0 {
-			identity += " · " + phaseName(card.phase)
-		}
-		line = paint(fmt.Sprintf("%s · rev %d · %s", identity, card.Revision, status), sgrFaint)
+		task = m.stripRow("Task", paint(shortID(card.TaskID), sgrBold)+
+			m.tint(fmt.Sprintf(" · %s · %s · rev %d", phaseName(card.phase), status, card.Revision), toneDim))
 		if summary := safe(card.Summary); summary != "" {
-			line += "  " + summary
+			task += "   " + summary
 		}
 	}
-	// The dispatch keys lead while the selected card offers them.
-	actions := m.boardActions()
-	if actions != "" {
-		lead := []string{"c", "prompt"}
-		if phaseSkills[dispatchPhase(m.cardPhase)].skill != "" {
-			lead = []string{"s", "run skill", "c", "prompt"}
-		}
-		keys = append(lead, keys...)
+	if o, ok := m.boardOffer(); ok {
+		run = m.stripRow("Run", m.runActions(o))
 	}
-	return []string{paint(strings.Repeat("─", m.width), sgrFaint), line, actions, hints(keys...)}
+	keys := m.stripRow("Keys", m.keyHints("⏎", enter, "^F", "search", "i", "inbox", "?", "all keys", "q", "quit"))
+	return []string{m.tint(strings.Repeat("─", m.width), toneRule), task, run, keys}
+}
+
+// stripRow is a strip row: its dim label padded to stripLabel cells, then
+// its content.
+func (m *Model) stripRow(label, content string) string {
+	return m.tint(fmt.Sprintf("%-*s", stripLabel, label), toneDim) + content
+}
+
+// runActions are the dispatch keys the selected card offers: the phase
+// skill on the accent key block, then the custom prompt and the harness
+// switch. When this terminal cannot dispatch, the reason replaces s and c.
+func (m *Model) runActions(o offer) string {
+	var parts []string
+	if o.blocked != "" {
+		parts = append(parts, m.tint("✕ "+o.blocked, toneWarning))
+	} else {
+		if o.skill != "" {
+			skill := m.keyBlock("s") + " " + paint(o.skill, sgrBold) + m.tint(" in "+o.harness.Name(), toneDim)
+			if o.inline {
+				skill += m.tint(" (inline)", toneDim)
+			}
+			parts = append(parts, skill)
+		}
+		parts = append(parts, m.keyHints("c", "custom prompt"))
+	}
+	parts = append(parts, m.keyHints("h", "switch to "+o.harness.other().Name()))
+	return strings.Join(parts, "   ")
 }
 
 // tabs labels the Overview and every phase with its whole-project count
@@ -220,27 +255,40 @@ func (m *Model) selectedStrip() []string {
 // Labels never change with the selection, so the row keeps its width.
 // Counts belong to the displayed snapshot: they are absent while the
 // current request has no data and faint, like the board, when stale.
-func (m *Model) tabs() string {
+// Terminals of outlinedTabsHeight rows or more get outlined tabs.
+func (m *Model) tabs() []string {
 	counts := m.counts
 	if !m.hasData {
 		counts = nil
 	}
+	names := append([]string{"Overview"}, phaseNames...)
+	numbers := make([]string, len(names))
+	total := 0
+	for i := range phaseNames {
+		if n, ok := counts[phases[i]]; ok {
+			numbers[i+1] = fmt.Sprint(n)
+			total += n
+		}
+	}
+	if len(counts) != 0 {
+		numbers[0] = fmt.Sprint(total)
+	}
+	if m.height < outlinedTabsHeight {
+		return []string{m.flatTabs(names, numbers)}
+	}
+	return m.outlinedTabs(names, numbers)
+}
+
+// flatTabs is the one-row form: the selected tab reversed and bold, the
+// others faint. The row scrolls so the selected tab stays visible.
+func (m *Model) flatTabs(names, numbers []string) string {
 	selected := []sgr{sgrReverse, sgrBold}
 	if m.loadErr != nil {
 		selected = []sgr{sgrReverse, sgrFaint}
 	}
-	labels := []string{" Overview "}
-	total := 0
-	for i, name := range phaseNames {
-		label := " " + name + " "
-		if n, ok := counts[phases[i]]; ok {
-			label = fmt.Sprintf(" %s %d ", name, n)
-			total += n
-		}
-		labels = append(labels, label)
-	}
-	if len(counts) != 0 {
-		labels[0] = fmt.Sprintf(" Overview %d ", total)
+	labels := make([]string, len(names))
+	for i, name := range names {
+		labels[i] = " " + strings.TrimSpace(name+" "+numbers[i]) + " "
 	}
 	start := 0
 	for start < m.selection.phase && ansi.StringWidth(strings.Join(labels[start:m.selection.phase+1], " ")) > m.width {
@@ -254,6 +302,74 @@ func (m *Model) tabs() string {
 		}
 	}
 	return strings.Join(labels[start:], " ")
+}
+
+// tabGap is the cells before tab i of the outlined tabs: three between
+// Overview and Backlog, one holding the pipeline's › between phases.
+func tabGap(i int) int {
+	if i == 1 {
+		return 3
+	}
+	return 1
+}
+
+// outlinedTabs draws every tab as a box on a full-width baseline. The
+// selected tab is outlined in the active tone under a purple top edge and
+// open at the bottom; the others are closed by the baseline. Names are
+// bold in their phase tone and counts dim. The row scrolls so the selected
+// tab stays visible.
+func (m *Model) outlinedTabs(names, numbers []string) []string {
+	inner := make([]int, len(names))
+	for i, name := range names {
+		inner[i] = ansi.StringWidth(strings.TrimSpace(name+" "+numbers[i])) + 2
+	}
+	span := func(from, to int) int {
+		w := inner[from] + 2
+		for i := from + 1; i <= to; i++ {
+			w += tabGap(i) + inner[i] + 2
+		}
+		return w
+	}
+	start := 0
+	for start < m.selection.phase && span(start, m.selection.phase) > m.width {
+		start++
+	}
+	outline, active, top, count := m.style(toneOutline), m.style(toneActive), m.style(toneActiveTop), m.style(toneDim)
+	if m.loadErr != nil {
+		active, top, count = m.faded(toneActive), m.faded(toneActiveTop), m.faded(toneDim)
+	}
+	var upper, middle, lower strings.Builder
+	used := 0
+	for i := start; i < len(names); i++ {
+		if i > start {
+			gap := tabGap(i)
+			upper.WriteString(strings.Repeat(" ", gap))
+			lower.WriteString(paint(strings.Repeat("─", gap), active...))
+			if gap == 1 {
+				middle.WriteString(m.tint("›", toneDim))
+			} else {
+				middle.WriteString(strings.Repeat(" ", gap))
+			}
+			used += gap
+		}
+		label := " " + paint(names[i], sgrBold)
+		if i > 0 {
+			label = " " + m.tint(names[i], phaseTones[i-1], sgrBold)
+		}
+		if numbers[i] != "" {
+			label += " " + paint(numbers[i], count...)
+		}
+		edge, roof, floor := outline, outline, "┴"+strings.Repeat("─", inner[i])+"┴"
+		if i == m.selection.phase {
+			edge, roof, floor = active, top, "╯"+strings.Repeat(" ", inner[i])+"╰"
+		}
+		upper.WriteString(paint("╭"+strings.Repeat("─", inner[i])+"╮", roof...))
+		middle.WriteString(paint("│", edge...) + label + " " + paint("│", edge...))
+		lower.WriteString(paint(floor, active...))
+		used += inner[i] + 2
+	}
+	lower.WriteString(paint(strings.Repeat("─", max(0, m.width-used)), active...))
+	return []string{upper.String(), middle.String(), lower.String()}
 }
 
 // boardRows is one full-width list: a header for every status with cards
@@ -289,38 +405,43 @@ func (m *Model) boardRows(space int) []string {
 	return rows[start:min(len(rows), start+space)]
 }
 
-// sectionHeader is the glyph, the bold status name (cyan when the section
-// holds the selection), its count on this page, a ▸ when collapsed and a
-// rule to the edge. A selected collapsed header is reversed like a card.
+// sectionHeader is the glyph in its status tone, the bold status name (in
+// the accent when the section holds the selection), its dim count on this
+// page, a ▸ when collapsed and a rule to the edge. A selected collapsed
+// header sits on the selection band like a card.
 func (m *Model) sectionHeader(s section) string {
 	count := fmt.Sprintf(" %d", len(s.cards))
 	if m.collapsed[s.status] {
 		count += " ▸"
 	}
+	head := s.glyph + " " + s.name + count
+	rule := " " + strings.Repeat("─", max(0, m.width-ansi.StringWidth(head)-1))
 	if m.heading == s.status {
-		style := []sgr{sgrReverse, sgrBold}
 		if m.loadErr != nil {
-			style = []sgr{sgrReverse, sgrFaint}
+			return m.onBand(head + rule)
 		}
-		head := s.glyph + " " + s.name + count
-		return paint(head+" "+strings.Repeat("─", max(0, m.width-ansi.StringWidth(head)-1)), style...)
+		return m.onBand(head+rule, sgrBold)
 	}
-	name := []sgr{sgrBold}
+	name := paint(s.name, sgrBold)
 	if slices.ContainsFunc(s.cards, m.selected) {
-		name = append(name, sgrCyan)
+		name = m.tint(s.name, toneAccent, sgrBold)
 	}
-	head := paint(s.glyph, s.style...) + " " + paint(s.name, name...) + paint(count, sgrFaint)
-	return head + paint(" "+strings.Repeat("─", max(0, m.width-ansi.StringWidth(head)-1)), sgrFaint)
+	glyph := s.glyph
+	if s.tone != nil {
+		glyph = m.tint(s.glyph, *s.tone)
+	}
+	return glyph + " " + name + m.tint(count, toneDim) + m.tint(rule, toneRule)
 }
 
 // cardLine is a 2-cell selection column, the attention gutter, the title
-// and the right-aligned short task ID, after the phase on the Overview tab.
-// The selected row is reversed across the full width, and faint like the
-// selected tab while the board is stale.
+// and the right-aligned short task ID, after the phase word in its phase
+// tone on the Overview tab. Titles are regular weight. The selected row
+// sits on the selection band across the full width with the accent ▌ in
+// its first cell, and is faint while the board is stale.
 func (m *Model) cardLine(card boardCard) string {
-	id, room := shortID(card.TaskID), m.width-14
+	id, phase, room := shortID(card.TaskID), "", m.width-14
 	if m.selection.phase == 0 {
-		id, room = fmt.Sprintf("%-7s  %s", phaseName(card.phase), id), room-9
+		phase, room = fmt.Sprintf("%-7s  ", phaseName(card.phase)), room-9
 	}
 	// A running harness session shows before the ID.
 	mark := m.boardSession(card.TaskID)
@@ -332,21 +453,20 @@ func (m *Model) cardLine(card boardCard) string {
 	if card.Attention {
 		gutter = "! "
 	}
-	pad := strings.Repeat(" ", max(0, m.width-4-ansi.StringWidth(title)-ansi.StringWidth(mark+id)))
+	pad := strings.Repeat(" ", max(0, m.width-4-ansi.StringWidth(title)-ansi.StringWidth(mark+phase+id)))
 	if m.selected(card) {
-		style := []sgr{sgrReverse, sgrBold}
-		if m.loadErr != nil {
-			style = []sgr{sgrReverse, sgrFaint}
-		}
-		return paint("  "+gutter+title+pad+mark+id, style...)
+		return m.marker() + m.onBand(" "+gutter+title+pad+mark+phase+id)
 	}
 	if card.Attention {
-		gutter = paint("!", sgrBold, sgrYellow) + " "
+		gutter = m.tint("!", toneWarning, sgrBold) + " "
 	}
 	if mark != "" {
-		mark = paint(mark, sgrGreen)
+		mark = m.tint(mark, toneSuccess)
 	}
-	return "  " + gutter + title + pad + mark + paint(id, sgrFaint)
+	if i := slices.Index(phases, card.phase); phase != "" && i >= 0 {
+		phase = m.tint(strings.TrimSuffix(phase, "  "), phaseTones[i]) + "  "
+	}
+	return "  " + gutter + title + pad + mark + phase + m.tint(id, toneDim)
 }
 
 // shortID is the leading characters of a task ID.
@@ -367,44 +487,50 @@ func boardMarker(selected bool) string {
 	return "  "
 }
 
+// metricRows is the collapsed metrics row, or the open two rows after m.
+// The collapsed row drops TAD, then WIP, when the terminal is too narrow.
 func (m *Model) metricRows() []string {
 	report := m.saved.board.Metrics
 	if report == nil {
-		return []string{paint("Metrics unavailable", sgrFaint)}
+		return []string{m.tint("Metrics unavailable", toneDim)}
 	}
 	if !report.CaughtUp {
-		return []string{paint("Metrics catching up", sgrFaint)}
+		return []string{m.tint("Metrics catching up", toneDim)}
 	}
-	label := func(s string) string { return paint(s, sgrFaint) }
+	label := func(s string) string { return m.tint(s, toneDim) }
 	figure := func(format string, args ...any) string { return paint(fmt.Sprintf(format, args...), sgrBold) }
 	v := report.MetricsValues
 	gaps := v.History.ImportedTasks != 0 || v.History.WorkflowGaps != 0 || v.History.LegacyAggregateReceipts != 0 ||
 		v.Monitoring.SetupGapWindows != 0 || v.Monitoring.UnknownWindowEligibility != 0
 	stale := ""
 	if m.loadErr != nil {
-		stale = "  " + paint("stale", sgrYellow)
+		stale = "   " + m.tint("stale", toneWarning)
 	}
 	tad := label("TAD ") + figure("%d/%d", v.Monitoring.Covered, v.Monitoring.Due)
 	wip := label("WIP ") + figure("%d", v.Implementation.WIPAtEnd)
+	delivered := figure("%d", v.Implementation.Delivered) + label(" impl · ") +
+		figure("%d", v.AggregateParents.Delivered) + label(" parent · ") + figure("%d", v.ExternalPRReviews.Delivered) + label(" PR")
 	if !m.metricsOpen {
-		row := label("Delivered ") + figure("%d·%d·%d", v.Implementation.Delivered, v.AggregateParents.Delivered, v.ExternalPRReviews.Delivered) +
-			"  " + wip + "  " + tad
+		tail := ""
 		if gaps {
-			row += "  " + paint("! gaps", sgrYellow)
+			tail += "   " + m.tint("! gaps", toneWarning)
 		}
-		return []string{row + stale + "   " + hints("m", "more")}
+		tail += stale + "   " + m.keyHints("m", "more")
+		groups := []string{label("7d Delivered ") + delivered, wip, tad}
+		for len(groups) > 1 && ansi.StringWidth(strings.Join(groups, "   ")+tail) > m.width {
+			groups = groups[:len(groups)-1]
+		}
+		return []string{strings.Join(groups, "   ") + tail}
 	}
 	deploys := label("Deploys ") + figure("%d", v.Deployments.Actual)
 	if n := v.Deployments.ObservedWithoutActual; n != 0 {
 		deploys += label(fmt.Sprintf(" +%d untimed", n))
 	}
-	flow := label("7d  Delivered ") + figure("%d", v.Implementation.Delivered) + label(" impl · ") +
-		figure("%d", v.AggregateParents.Delivered) + label(" parent · ") + figure("%d", v.ExternalPRReviews.Delivered) + label(" PR") +
-		"   " + wip + "   " + deploys + "   " + tad
+	flow := label("7d  Delivered ") + delivered + "   " + wip + "   " + deploys + "   " + tad
 	if gaps {
-		flow += "   " + paint("! evidence gaps", sgrYellow)
+		flow += "   " + m.tint("! evidence gaps", toneWarning)
 	}
-	window := label("to "+report.To.UTC().Format("Jan 02 15:04Z")) + stale + "   " + hints("m", "less")
+	window := label("to "+report.To.UTC().Format("Jan 02 15:04Z")) + stale + "   " + m.keyHints("m", "less")
 	return []string{flow, window}
 }
 

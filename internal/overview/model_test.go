@@ -87,7 +87,7 @@ func TestOverviewModelRefreshAndNavigation(t *testing.T) {
 	// The selection follows the task ID into its new section.
 	equal(t, m.card, "two")
 	contains(t, plainView(m), "■ Blocked 1")
-	contains(t, plainView(m), "two · rev 0 · Blocked")
+	contains(t, plainView(m), "two · Backlog · Blocked · rev 0")
 	cards = cards[1:]
 	apply(m, key(m, 'r', 0))
 	contains(t, plainView(m), "No card selected")
@@ -227,13 +227,13 @@ func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
 	contains(t, m.View().Content, "Metrics catching up")
 	report.CaughtUp, report.MetricsValues = true, &tracking.MetricsValues{}
 	report.History.WorkflowGaps = 1
-	contains(t, plainView(m), "Delivered 0·0·0")
-	contains(t, plainView(m), "TAD 0/0  ! gaps")
+	contains(t, plainView(m), "7d Delivered 0 impl · 0 parent · 0 PR")
+	contains(t, plainView(m), "TAD 0/0   ! gaps")
 	contains(t, m.View().Content, "Monitoring · next")
-	contains(t, plainView(m), "\n  ! Esc")
-	contains(t, m.View().Content, "\x1b[7;1m  ! Esc")
+	contains(t, plainView(m), "\n▌ ! Esc")
+	contains(t, m.View().Content, "\x1b[7m ! Esc")
 	m.loadErr = daemon.ErrUnavailable
-	contains(t, plainView(m), "! gaps  stale")
+	contains(t, plainView(m), "! gaps   stale")
 	for width := 20; width <= 190; width += 7 {
 		_, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: 8})
 		view := m.View()
