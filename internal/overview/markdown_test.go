@@ -42,7 +42,8 @@ const markdownFixture = "# Fix the **login** flow\n" +
 	"Raw <https://example.test/raw>, ~~old~~ text, ![diagram](https://example.test/d.png) and \\*literal\\*.\n"
 
 // descriptionLines opens the summary with the description and returns the
-// styled and plain body lines between its heading and the pinned hints.
+// styled and plain body lines between its ruled header and the next
+// section header.
 func descriptionLines(t *testing.T, description string, width int) (styled, plain []string) {
 	t.Helper()
 	f := newInteractionFixture(t)
@@ -51,11 +52,15 @@ func descriptionLines(t *testing.T, description string, width int) (styled, plai
 	m.width, m.height = width, 200
 	styled = strings.Split(m.View().Content, "\n")
 	plain = strings.Split(ansi.Strip(m.View().Content), "\n")
-	start := slices.Index(plain, "▾ Current description")
+	start := slices.IndexFunc(plain, func(line string) bool { return strings.HasPrefix(line, "▾ Current description ─") })
 	if start < 0 {
 		t.Fatalf("no description heading in %q", plain)
 	}
-	end := len(plain) - 2
+	next := slices.IndexFunc(plain[start+1:], func(line string) bool { return strings.HasPrefix(line, "▾ Relationships") })
+	if next < 0 {
+		t.Fatalf("no section after the description in %q", plain)
+	}
+	end := start + next
 	for end > start && strings.TrimSpace(plain[end]) == "" {
 		end--
 	}

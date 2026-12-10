@@ -3,6 +3,7 @@ package overview
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -23,13 +24,24 @@ type detailRow struct {
 	prefix   string
 	body     string
 	selected bool
-	// words wraps prose at word boundaries; other rows wrap exactly.
+	// words wraps prose at word boundaries within proseWidth columns;
+	// other rows wrap exactly at the full width.
 	words bool
 	// rule draws a faint horizontal line across the remaining width.
 	rule bool
+	// ruled draws the body as a section heading followed by a faint rule to
+	// the edge, like the board's status headers.
+	ruled bool
 }
 
+// proseWidth bounds the line length of evidence prose on wide terminals.
+const proseWidth = 100
+
 func textRow(s string) detailRow { return detailRow{body: s} }
+
+// proseRow is recorded text that reads as sentences: reports, comments,
+// previews and inbox messages. IDs and subjects stay in exact rows.
+func proseRow(s string) detailRow { return detailRow{body: s, words: true} }
 
 func headingRow(s string) detailRow { return detailRow{body: paint(s, sgrBold)} }
 
@@ -63,8 +75,10 @@ func layoutRows(rows []detailRow, width int) (lines []string, first, last int) {
 		switch {
 		case r.rule:
 			wrapped = paint(strings.Repeat("─", limit), sgrFaint)
+		case r.ruled:
+			wrapped = r.body + paint(" "+strings.Repeat("─", max(0, limit-ansi.StringWidth(r.body)-1)), sgrFaint)
 		case r.words:
-			wrapped = ansi.Wrap(r.body, limit, "")
+			wrapped = ansi.Wrap(r.body, min(limit, proseWidth), "")
 		}
 		parts := balance(strings.Split(wrapped, "\n"))
 		if r.selected && first < 0 {
@@ -133,10 +147,7 @@ func (m *Model) breadcrumb(d *detailState) string {
 	case inboxEntry:
 		crumbs = append(crumbs, "Inbox", safe(string(d.data.entry.Kind)))
 	default:
-		if board := m.saved.board; m.hasData && board.ProjectID == d.owner {
-			crumbs = append(crumbs, safe(board.Name))
-		}
-		crumbs = append(crumbs, safe(d.data.task.Title))
+		crumbs = append(crumbs, m.boardName(d), safe(d.data.task.Title))
 		switch d.panel {
 		case versions:
 			crumbs = append(crumbs, "Artifact versions")
@@ -155,6 +166,15 @@ func (m *Model) breadcrumb(d *detailState) string {
 		}
 	}
 	return paint(ansi.Truncate(strings.Join(shown, " / "), m.width, "…"), sgrBold)
+}
+
+// boardName is the displayed project name when the board snapshot belongs to
+// the detail's project, and empty otherwise.
+func (m *Model) boardName(d *detailState) string {
+	if board := m.saved.board; m.hasData && board.ProjectID == d.owner {
+		return safe(board.Name)
+	}
+	return ""
 }
 
 func (d *detailState) tabs() string {
@@ -259,7 +279,7 @@ func (m *Model) detailFrame(d *detailState) (body []string, start, space int) {
 		body, first, last = d.confirmation.lines(m.width)
 		start, follow = d.confirmation.scroll, true
 	default:
-		rows := d.contents()
+		rows := d.contents(m.boardName(d))
 		if d.panel == talks {
 			rows = m.talkRows(d)
 		}
@@ -382,14 +402,14 @@ func (d *detailState) recorded(p tracking.Provenance, at time.Time) detailRow {
 	return fieldRow("Recorded", d.when(at)+" · "+provenanceText(p))
 }
 
-func (d *detailState) contents() []detailRow {
+func (d *detailState) contents(boardName string) []detailRow {
 	switch d.panel {
 	case inbox:
 		return d.inboxRows()
 	case inboxEntry:
 		return d.entryRows()
 	case summary:
-		return d.taskRows()
+		return d.taskRows(boardName)
 	case monitoring:
 		return d.monitoringRows()
 	case native:
@@ -402,7 +422,7 @@ func (d *detailState) contents() []detailRow {
 		}
 		return []detailRow{fieldRow("Artifact", fmt.Sprintf("%s · %s/%d", safe(item.Title), item.ID, item.Version)),
 			fieldRow("Provenance", provenanceText(item.Provenance)+" · "+stamp(item.RecordedAt)), fieldRow("Integrity", integrity),
-			textRow(""), textRow(evidenceText(d.data.body))}
+			textRow(""), proseRow(evidenceText(d.data.body))}
 	default:
 		return d.historyRows()
 	}
@@ -481,21 +501,33 @@ func taskList(list []tracking.TaskID) string {
 	return strings.Join(parts, ", ")
 }
 
-func (d *detailState) taskRows() []detailRow {
+// taskRows is the Summary: identity and state rows that always show, then
+// the collapsible sections: the reports, relationships, release and
+// delivery evidence.
+func (d *detailState) taskRows(boardName string) []detailRow {
 	t := d.data.task
 	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", t.ID, t.Revision)),
-		fieldRow("Phase", string(t.Phase)), fieldRow("Status", string(t.Status)), fieldRow("Project", string(t.ProjectID))}
+		fieldRow("Phase", phaseName(t.Phase)), fieldRow("Status", statusName(t.Status))}
+	if d.releasable() {
+		rows = append(rows, fieldRow("Next", "release a reviewed plan: Artifacts › ⏎ › a"))
+	}
+	projectID := shortText(string(t.ProjectID))
+	if boardName != "" {
+		projectID = boardName + " · " + projectID
+	}
+	rows = append(rows, fieldRow("Project", projectID))
 	if t.ExternalReview {
 		rows = append(rows, textRow("External PR review · QA decisions with PR source or recovery use shipit task retry-qa"))
 	}
 	if t.Stopped {
 		rows = append(rows, textRow(paint("Task stopped", sgrRed)))
 	}
-	// The selected section's header and rows anchor scrolling, so moving to a
+	// Every section starts after a blank line with a ruled header. The
+	// selected section's header and rows anchor scrolling, so moving to a
 	// section shows as much of it as fits, header first.
 	for i, s := range d.sections() {
 		selected := i == d.index
-		rows = append(rows, d.sectionRow(s, selected))
+		rows = append(rows, textRow(""), d.sectionRow(s, selected))
 		if d.folded(s) {
 			continue
 		}
@@ -505,6 +537,22 @@ func (d *detailState) taskRows() []detailRow {
 		}
 	}
 	return rows
+}
+
+// phaseName is the board's tab name of a phase, or the recorded value.
+func phaseName(phase tracking.Phase) string {
+	if i := slices.Index(phases, phase); i >= 0 {
+		return phaseNames[i]
+	}
+	return safe(string(phase))
+}
+
+// statusName is the board's glyph and name of a status, or the recorded value.
+func statusName(status tracking.Status) string {
+	if i := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == status }); i >= 0 {
+		return paint(boardStatuses[i].glyph, boardStatuses[i].style...) + " " + boardStatuses[i].name
+	}
+	return safe(string(status))
 }
 
 func (d *detailState) historyRows() []detailRow {

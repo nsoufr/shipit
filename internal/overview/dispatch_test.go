@@ -41,7 +41,7 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 	equal(t, styled[22], paint("▌", sgrCyan)+paint("Dispatch → Codex", sgrBold, sgrCyan)+"   "+
 		paint("[s]", sgrBold, sgrCyan)+" Run shipit-investigate   "+paint("[c]", sgrBold, sgrCyan)+" Custom prompt   "+
 		paint("[h]", sgrBold, sgrCyan)+" Switch to Claude")
-	equal(t, plain[23], "s run skill  c prompt  ? keys  ⏎ details  ^F search  i inbox  q quit")
+	equal(t, plain[23], "s run skill  c prompt  ? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
 	equal(t, plain[21], "task-1 · rev 4 · Waiting for user")
 
 	// h switches the harness of this phase only; the configured role stays
@@ -67,14 +67,14 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 		m = dispatchBoard(t, f, tab, nil)
 		_, plain = screen(t, m)
 		equal(t, plain[22], "▌Dispatch → Claude   [c] Custom prompt   [h] Switch to Codex")
-		equal(t, plain[23], "c prompt  ? keys  ⏎ details  ^F search  i inbox  q quit")
+		equal(t, plain[23], "c prompt  ? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
 	}
 	// Without a selected card there is no dispatch row and no dispatch hint.
 	m = dispatchBoard(t, f, 1, nil)
 	m.choose(boardCard{})
 	_, plain = screen(t, m)
 	equal(t, plain[22], "")
-	equal(t, plain[23], "? keys  ⏎ details  ^F search  i inbox  q quit")
+	equal(t, plain[23], "? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
 	key(m, 'h', 0)
 	if cmd := key(m, 's', 0); cmd != nil || len(m.harnesses) != 0 || len(m.details) != 0 {
 		t.Fatal("a dispatch key acted without a selected card")

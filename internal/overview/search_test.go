@@ -128,7 +128,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	}
 	equal(t, styled[5], paint(overviewRow("  ", "Shape billing export", "Shaping", "task-s1"), sgrReverse, sgrBold))
 	equal(t, plain[21], "task-s1 · Shaping · rev 2 · Waiting for user")
-	equal(t, plain[23], "s run skill  c prompt  ? keys  ⏎ details  ^F search  i inbox  q quit")
+	equal(t, plain[23], "s run skill  c prompt  ? keys  ⏎ details  space fold  ^F search  i inbox  q quit")
 
 	// The Ship and TAD cards of one task are selected separately.
 	for _, want := range []string{"task-a1/qa", "task-u1/build", "task-b1/backlog", "task-d1/tad", "task-d1/ship"} {
@@ -355,4 +355,59 @@ func TestSearchedCardOpensDetails(t *testing.T) {
 	if key(m, tea.KeyEnter, 0) == nil || len(m.details) != 1 || m.details[0].task != id {
 		t.Fatalf("Enter did not open the matching card: %+v", m.details)
 	}
+}
+
+// Collapsed statuses work on the Overview tab, where one task can have a
+// card in two phases, and keep their header selected while searching.
+func TestOverviewTabCollapsesStatusesWhileSearching(t *testing.T) {
+	r := newPhaseReader()
+	m := New(t.Context(), r, owner, false)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	apply(m, m.load())
+	for range 3 {
+		key(m, tea.KeyDown, 0)
+	}
+	equal(t, selection(m), "task-b1/backlog")
+	key(m, tea.KeySpace, 0)
+	equal(t, selection(m), "/")
+	equal(t, m.heading, tracking.StatusQueued)
+	_, plain := screen(t, m)
+	equal(t, plain[10], heading("○ Queued 2 ▸"))
+	equal(t, plain[11], heading("✓ Complete 1"))
+	equal(t, plain[21], "Queued · 2 collapsed")
+	equal(t, plain[22], "")
+	// The phase of the next card is restored with its task ID.
+	key(m, tea.KeyDown, 0)
+	equal(t, selection(m), "task-d1/ship")
+	key(m, tea.KeyUp, 0)
+	equal(t, m.heading, tracking.StatusQueued)
+
+	// A query that still matches the collapsed status keeps its header
+	// selected; the header counts only the matches.
+	ctrlF(m)
+	typeText(t, m, "deliver")
+	equal(t, m.heading, tracking.StatusQueued)
+	_, plain = screen(t, m)
+	contains(t, strings.Join(plain, "\n"), heading("○ Queued 1 ▸"))
+	// A query without matches in it selects the first matching row.
+	key(m, tea.KeyBackspace, 0)
+	for range 6 {
+		key(m, tea.KeyBackspace, 0)
+	}
+	typeText(t, m, "verify")
+	equal(t, m.heading, "")
+	equal(t, selection(m), "task-a1/qa")
+	// No match leaves nothing selected.
+	typeText(t, m, "zzz")
+	equal(t, selection(m), "/")
+	equal(t, m.heading, "")
+	key(m, tea.KeyEnter, 0)
+	// Space expands the collapsed status on the cleared board.
+	key(m, tea.KeyEscape, 0)
+	for range 4 {
+		key(m, tea.KeyDown, 0)
+	}
+	equal(t, m.heading, tracking.StatusQueued)
+	key(m, tea.KeySpace, 0)
+	equal(t, selection(m), "task-b1/backlog")
 }

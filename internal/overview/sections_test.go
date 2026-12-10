@@ -10,12 +10,13 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-// headers are the visible Summary section headers, in order.
+// headers are the visible Summary section headers, in order, without
+// their rules.
 func headers(m *Model) []string {
 	var found []string
 	for _, row := range detailScreen(m) {
 		if strings.HasPrefix(row, "▾ ") || strings.HasPrefix(row, "▸ ") {
-			found = append(found, strings.TrimRight(row, " "))
+			found = append(found, strings.TrimRight(row, " ─"))
 		}
 	}
 	return found
@@ -37,15 +38,33 @@ func TestSummarySectionsToggleWithSpaceAndEnter(t *testing.T) {
 	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "prod-7"}
 	f.value.OriginalReport = "first line\nsecond line\nthird line"
 	m := tallSummary(t, f)
-	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▾ Relationships (3)", "▾ Release", "▾ Delivery",
-		"▸ Original report (3 lines)", "▾ Current description"}))
+	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▸ Original report (3 lines)", "▾ Current description",
+		"▾ Relationships (3)", "▾ Release", "▾ Delivery"}))
 	// The selected header's marker is cyan; the others are faint.
 	view := m.View().Content
-	contains(t, view, paint("▾", sgrBold, sgrCyan)+" "+paint("Relationships", sgrBold)+" "+paint("(3)", sgrFaint))
+	contains(t, view, paint("▸", sgrBold, sgrCyan)+" "+paint("Original report", sgrBold)+" "+paint("(3 lines)", sgrFaint))
+	contains(t, view, paint("▾", sgrFaint)+" "+paint("Relationships", sgrBold)+" "+paint("(3)", sgrFaint))
 	contains(t, view, paint("▾", sgrFaint)+" "+paint("Release", sgrBold))
 	assertOnlyStyles(t, view)
 
+	// The original report starts collapsed beside a different description;
+	// Space expands the selected section.
+	if strings.Contains(visible(m), "second line") {
+		t.Fatal("superseded original report is expanded by default")
+	}
+	space(m)
+	contains(t, visible(m), "▾ Original report")
+	contains(t, visible(m), "second line")
+	// Down moves between headers and Enter toggles like Space.
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyEnter, 0)
+	contains(t, visible(m), "▸ Current description (1 line)")
+	if strings.Contains(visible(m), "Changed scope") {
+		t.Fatal("collapsed description still visible")
+	}
+
 	// Space folds the selected section to its header and back.
+	key(m, tea.KeyDown, 0)
 	space(m)
 	text := visible(m)
 	contains(t, text, "▸ Relationships (3)")
@@ -58,8 +77,7 @@ func TestSummarySectionsToggleWithSpaceAndEnter(t *testing.T) {
 	space(m)
 	contains(t, visible(m), "Children    child-1")
 
-	// Down moves between headers; Enter toggles like Space and collapsed
-	// headers carry a one-line hint.
+	// Collapsed headers carry a one-line hint.
 	for _, c := range []struct{ header, hidden string }{
 		{"▸ Release · PR linked", "head generation"},
 		{"▸ Delivery · deployed", "prod-7"},
@@ -70,20 +88,6 @@ func TestSummarySectionsToggleWithSpaceAndEnter(t *testing.T) {
 		if strings.Contains(visible(m), c.hidden) {
 			t.Fatalf("%s still shows %q", c.header, c.hidden)
 		}
-	}
-	// The original report starts collapsed beside a different description.
-	if strings.Contains(visible(m), "second line") {
-		t.Fatal("superseded original report is expanded by default")
-	}
-	key(m, tea.KeyDown, 0)
-	space(m)
-	contains(t, visible(m), "▾ Original report")
-	contains(t, visible(m), "second line")
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyEnter, 0)
-	contains(t, visible(m), "▸ Current description (1 line)")
-	if strings.Contains(visible(m), "Changed scope") {
-		t.Fatal("collapsed description still visible")
 	}
 	// Down stops on the last header.
 	key(m, tea.KeyDown, 0)
@@ -105,7 +109,7 @@ func TestSummarySectionDefaultsAndHints(t *testing.T) {
 	f.graph.DependencyIDs = []tracking.TaskID{"dep-1"}
 	f.value.Description = f.value.OriginalReport
 	m = tallSummary(t, f)
-	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▸ Relationships (9)", "▾ Release", "▾ Delivery", "▾ Original report"}))
+	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▾ Original report", "▸ Relationships (9)", "▾ Release", "▾ Delivery"}))
 	contains(t, visible(m), "Original report text")
 	if strings.Contains(visible(m), "child-0") {
 		t.Fatal("a long relationship list is expanded by default")
@@ -117,13 +121,14 @@ func TestSummarySectionDefaultsAndHints(t *testing.T) {
 	m = tallSummary(t, f)
 	contains(t, visible(m), "▾ Relationships (unavailable)")
 	contains(t, visible(m), "Split from  origin · shared plan plan/2")
+	key(m, tea.KeyDown, 0)
 	space(m)
 	contains(t, visible(m), "▸ Relationships (unavailable)")
 	if strings.Contains(visible(m), "Split from") {
 		t.Fatal("collapsed Relationships still shows the split origin")
 	}
 	// Collapsed text sections count their rendered lines.
-	m.detail().index = 3
+	m.detail().index = 0
 	space(m)
 	contains(t, visible(m), "▸ Original report (1 line)")
 	f.value.Delivery = tracking.DeliveryOutcome{}
@@ -142,7 +147,7 @@ func TestExpandAndCollapseEverySection(t *testing.T) {
 		}
 	}
 	// The identity and status rows stay visible.
-	for _, want := range []string{"Task        task-1", "Phase       shaping", "Status      waiting_for_user"} {
+	for _, want := range []string{"Task        task-1", "Phase       Shaping", "Status      ◆ Waiting for user"} {
 		contains(t, visible(m), want)
 	}
 	key(m, '+', 0)
@@ -157,18 +162,17 @@ func TestExpandAndCollapseEverySection(t *testing.T) {
 func TestSummaryFoldsPersistPerTaskForTheSession(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := tallSummary(t, f)
-	space(m) // collapse Relationships
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyDown, 0)
 	space(m) // expand Original report
-	want := []string{"▸ Relationships (0)", "▾ Release", "▾ Delivery", "▾ Original report", "▾ Current description"}
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyDown, 0)
+	space(m) // collapse Relationships
+	want := []string{"▾ Original report", "▾ Current description", "▸ Relationships (0)", "▾ Release", "▾ Delivery"}
 	equal(t, fmt.Sprint(headers(m)), fmt.Sprint(want))
 
 	// A refresh keeps the folds and the selected header by name.
 	apply(m, key(m, 'r', 0))
 	equal(t, fmt.Sprint(headers(m)), fmt.Sprint(want))
-	equal(t, m.detail().index, 3)
+	equal(t, m.detail().index, 2)
 	// Other tabs and a reopened view of the same task keep them too.
 	apply(m, key(m, tea.KeyTab, 0))
 	apply(m, key(m, tea.KeyTab, 0|tea.ModShift))
@@ -181,21 +185,19 @@ func TestSummaryFoldsPersistPerTaskForTheSession(t *testing.T) {
 	f.value.ID = "task-2"
 	key(m, tea.KeyEscape, 0)
 	apply(m, m.openDetail(detailLocation{owner: owner, task: "task-2"}))
-	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▾ Relationships (0)", "▾ Release", "▾ Delivery", "▸ Original report (1 line)", "▾ Current description"}))
+	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▸ Original report (1 line)", "▾ Current description", "▾ Relationships (0)", "▾ Release", "▾ Delivery"}))
 
 	// A refresh that removes the selected section leaves no selection until
 	// the cursor moves.
 	f.value.ID = "task-1"
 	key(m, tea.KeyEscape, 0)
 	apply(m, m.openDetail(detailLocation{owner: owner, task: "task-1"}))
-	for range 4 {
-		key(m, tea.KeyDown, 0)
-	}
+	key(m, tea.KeyDown, 0) // select Current description
 	f.value.Description = f.value.OriginalReport
 	apply(m, key(m, 'r', 0))
 	equal(t, m.detail().index, -1)
 	space(m) // nothing selected: no section changes
-	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▸ Relationships (0)", "▾ Release", "▾ Delivery", "▾ Original report"}))
+	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▾ Original report", "▸ Relationships (0)", "▾ Release", "▾ Delivery"}))
 	key(m, tea.KeyDown, 0)
 	equal(t, m.detail().index, 0)
 }
@@ -223,13 +225,15 @@ func TestFoldingKeepsTheScrollPositionValid(t *testing.T) {
 	_, start, _ := m.detailFrame(m.detail())
 	equal(t, start, 0)
 
-	// Expanding the selected long section shows its header first.
+	// Expanding the selected long section shows its header first. It is
+	// the second section, after the original report.
 	for range 4 {
-		key(m, tea.KeyDown, 0)
+		key(m, tea.KeyUp, 0)
 	}
+	key(m, tea.KeyDown, 0)
 	space(m)
 	rows = detailScreen(m)
-	at := slices.Index(rows, "▾ Current description")
+	at := slices.IndexFunc(rows, func(row string) bool { return strings.HasPrefix(row, "▾ Current description ─") })
 	if at < 0 {
 		t.Fatalf("expanded header scrolled away: %q", rows)
 	}

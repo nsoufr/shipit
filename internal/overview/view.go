@@ -15,10 +15,6 @@ import (
 
 var phaseNames = []string{"Backlog", "Shaping", "Build", "QA", "Ship", "TAD"}
 
-func phaseName(phase tracking.Phase) string {
-	return phaseNames[slices.Index(phases, phase)]
-}
-
 // stripRows is the selected-card strip pinned to the bottom of the board:
 // a rule, the card identity with its summary, its actions and the key hints.
 const stripRows = 4
@@ -177,12 +173,19 @@ func (m *Model) searchLine() string {
 	return line + "   " + keys
 }
 
-// selectedStrip describes the selected card below the list. On the
-// Overview tab it also names the card's phase.
+// selectedStrip describes the selected card or collapsed status below the
+// list, with the keys that act on it. On the Overview tab it also names
+// the card's phase.
 func (m *Model) selectedStrip() []string {
 	line := ""
 	if m.hasData {
 		line = paint("No card selected", sgrFaint)
+	}
+	keys := []string{"?", "keys", "⏎", "details", "space", "fold", "^F", "search", "i", "inbox", "q", "quit"}
+	if i := slices.IndexFunc(m.sections(), m.holds); i >= 0 && m.heading != "" {
+		s := m.sections()[i]
+		line = paint(fmt.Sprintf("%s · %d collapsed", s.name, len(s.cards)), sgrFaint)
+		keys = []string{"?", "keys", "⏎", "expand", "^F", "search", "i", "inbox", "q", "quit"}
 	}
 	cards := m.cards()
 	if i := slices.IndexFunc(cards, m.selected); i >= 0 {
@@ -200,7 +203,6 @@ func (m *Model) selectedStrip() []string {
 			line += "  " + summary
 		}
 	}
-	keys := []string{"?", "keys", "⏎", "details", "^F", "search", "i", "inbox", "q", "quit"}
 	// The dispatch keys lead while the selected card offers them.
 	actions := m.boardActions()
 	if actions != "" {
@@ -255,8 +257,8 @@ func (m *Model) tabs() string {
 }
 
 // boardRows is one full-width list: a header for every status with cards
-// on this page, in display order, followed by its cards. The list scrolls
-// to keep the selected card visible. View draws the board only from 8 rows,
+// on this page, in display order, followed by its cards unless the status
+// is collapsed. The list scrolls to keep the selected row visible. View draws the board only from 8 rows,
 // which leaves at least one row of space.
 func (m *Model) boardRows(space int) []string {
 	sections := m.sections()
@@ -269,7 +271,13 @@ func (m *Model) boardRows(space int) []string {
 	var rows []string
 	focus := 0
 	for _, s := range sections {
+		if m.heading == s.status {
+			focus = len(rows)
+		}
 		rows = append(rows, m.sectionHeader(s))
+		if m.collapsed[s.status] {
+			continue
+		}
 		for _, card := range s.cards {
 			if m.selected(card) {
 				focus = len(rows)
@@ -282,13 +290,26 @@ func (m *Model) boardRows(space int) []string {
 }
 
 // sectionHeader is the glyph, the bold status name (cyan when the section
-// holds the selection), its count on this page and a rule to the edge.
+// holds the selection), its count on this page, a ▸ when collapsed and a
+// rule to the edge. A selected collapsed header is reversed like a card.
 func (m *Model) sectionHeader(s section) string {
+	count := fmt.Sprintf(" %d", len(s.cards))
+	if m.collapsed[s.status] {
+		count += " ▸"
+	}
+	if m.heading == s.status {
+		style := []sgr{sgrReverse, sgrBold}
+		if m.loadErr != nil {
+			style = []sgr{sgrReverse, sgrFaint}
+		}
+		head := s.glyph + " " + s.name + count
+		return paint(head+" "+strings.Repeat("─", max(0, m.width-ansi.StringWidth(head)-1)), style...)
+	}
 	name := []sgr{sgrBold}
 	if slices.ContainsFunc(s.cards, m.selected) {
 		name = append(name, sgrCyan)
 	}
-	head := paint(s.glyph, s.style...) + " " + paint(s.name, name...) + paint(fmt.Sprintf(" %d", len(s.cards)), sgrFaint)
+	head := paint(s.glyph, s.style...) + " " + paint(s.name, name...) + paint(count, sgrFaint)
 	return head + paint(" "+strings.Repeat("─", max(0, m.width-ansi.StringWidth(head)-1)), sgrFaint)
 }
 
@@ -330,7 +351,12 @@ func (m *Model) cardLine(card boardCard) string {
 
 // shortID is the leading characters of a task ID.
 func shortID(id tracking.TaskID) string {
-	return ansi.Truncate(safe(string(id)), idWidth, "")
+	return shortText(string(id))
+}
+
+// shortText is the leading idWidth characters of an identifier or revision.
+func shortText(s string) string {
+	return ansi.Truncate(safe(s), idWidth, "")
 }
 
 // boardMarker is the selection prefix of the project picker.

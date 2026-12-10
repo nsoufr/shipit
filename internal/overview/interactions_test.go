@@ -185,7 +185,8 @@ func TestDetailEvidencePagesAndExplicitPreview(t *testing.T) {
 	at := detailLocation{owner: owner, task: f.value.ID}
 	apply(m, m.openDetail(at))
 	contains(t, visible(m), f.value.Description)
-	contains(t, visible(m), f.graph.GraphRevision)
+	// Summary shows the short graph revision; Release subjects keep it whole.
+	contains(t, visible(m), "none · graph "+f.graph.GraphRevision[:idWidth])
 	f.graphErr = errors.New("secret unverified graph")
 	apply(m, key(m, 'r', 0))
 	contains(t, visible(m), "Relationship evidence unavailable")
@@ -328,6 +329,8 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	f.value.Phase, f.value.Status = tracking.PhaseQA, tracking.StatusFailed
 	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "exact production", Evidence: "Proof"}
 	f.value.ExternalReview = true
+	// Delivery follows the reports, so keep the whole Summary on screen.
+	m.height = 60
 	apply(m, m.openDetail(at))
 	contains(t, visible(m), "External PR review")
 	// The delivery section is below the pinned dispatch panel's fold.
@@ -500,6 +503,10 @@ func TestReleaseRequiresAnExplicitReviewedPreview(t *testing.T) {
 	apply(m, key(m, 'r', 0))
 	key(m, 'a', 0)
 	key(m, tea.KeyEnter, 0)
+	// The Summary shortens the graph revision; the reviewed subject does not.
+	if subject := m.detail().confirmation.items[0].subject; !strings.HasSuffix(subject, " · graph "+f.graph.GraphRevision) {
+		t.Fatalf("release subject lost the full graph revision: %q", subject)
+	}
 	_, _ = m.Update(tea.PasteMsg{Content: "reviewer\x1b"})
 	key(m, tea.KeyEnter, 0)
 	enterText(m, "a")
