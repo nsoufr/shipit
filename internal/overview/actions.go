@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -29,6 +30,9 @@ type intent struct {
 	session    NativeHandoff
 	dispatch   Dispatch
 	task       tracking.Task
+	// attach returns to a running session; end ends one.
+	attach sessionhost.Session
+	end    sessionhost.Session
 }
 
 type confirmation struct {
@@ -42,6 +46,8 @@ type confirmation struct {
 	output string
 	// limit is the input size in bytes; zero is the 256-byte default.
 	limit int
+	// background is a dispatch that starts a background session.
+	background bool
 }
 
 type actionResult struct {
@@ -203,6 +209,10 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		case "up", "down":
 			c.index = move(c.index, len(c.items), key)
 		case "enter":
+			if item := c.items[c.index]; item.attach.ID != "" {
+				m.attach, d.confirmation = item.attach, nil
+				return tea.Quit
+			}
 			c.chosen = true
 			c.inputs = c.items[c.index].fields()
 		}
@@ -254,6 +264,9 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		m.handoff = req.session
 		return tea.Quit
 	}
+	if req.end.ID != "" {
+		return m.endSession(req.end)
+	}
 	d.busy, d.output = true, "Submitting exact displayed subject…"
 	generation := m.generation
 	return func() tea.Msg {
@@ -267,7 +280,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 type inputField struct{ label, prompt string }
 
 func (i intent) fields() []inputField {
-	if i.session.RunID != "" {
+	if i.session.RunID != "" || i.end.ID != "" {
 		return nil
 	}
 	fields := []inputField{{"Actor", "Actor (audit label)"}}
@@ -284,7 +297,7 @@ func (i intent) fields() []inputField {
 }
 
 func (i intent) withInput(values []string) (intent, error) {
-	if i.session.RunID != "" {
+	if i.session.RunID != "" || i.end.ID != "" {
 		return i, nil
 	}
 	actor := values[0]

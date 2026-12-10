@@ -44,6 +44,9 @@ func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, ho
 	if login, ok := value.(todoistLogin); ok {
 		value, err = login.run(ctx, stderr)
 	}
+	if launch, ok := value.(sessionLaunch); ok {
+		return launch.run(stderr)
+	}
 	if session, ok := value.(overviewSession); ok {
 		err = session.run(ctx, stdout)
 		if err == nil {
@@ -117,6 +120,12 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 			return versionInfo{Version: version}, nil
 		}
 		return helpText(rootHelp), nil
+	case sessionLauncher:
+		// Internal: tmux runs it for each background session.
+		if len(rest) != 1 {
+			return nil, argumentError
+		}
+		return sessionLaunch(rest[0]), nil
 	case "init":
 		return initCommand(ctx, *opts, host, rest)
 	case "skills":

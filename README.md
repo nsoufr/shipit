@@ -91,7 +91,10 @@ within the current user manager. See [systemd](docs/systemd.md) and
 Run the task and inbox commands in the registered worktree. The overview
 (`shipit` alone) runs from any directory: outside a registered worktree it
 opens the project picker, and its dispatch starts harnesses in the project's
-registered repository.
+registered repository. tmux 3 or later is optional: with it on `PATH`,
+dispatched harnesses keep running in background sessions you can leave with
+Ctrl-b d and return to from the overview; without it they run in the
+foreground. See [background sessions](docs/overview.md#background-sessions).
 
 ```sh
 shipit task create --title "Fix search pagination" --original-report "Page 2 omits results"

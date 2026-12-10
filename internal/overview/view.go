@@ -301,22 +301,31 @@ func (m *Model) cardLine(card boardCard) string {
 	if m.selection.phase == 0 {
 		id, room = fmt.Sprintf("%-7s  %s", phaseName(card.phase), id), room-9
 	}
+	// A running harness session shows before the ID.
+	mark := m.boardSession(card.TaskID)
+	if mark != "" {
+		mark += "  "
+		room -= ansi.StringWidth(mark)
+	}
 	gutter, title := "  ", ansi.Truncate(safe(card.Title), max(0, room), "…")
 	if card.Attention {
 		gutter = "! "
 	}
-	pad := strings.Repeat(" ", max(0, m.width-4-ansi.StringWidth(title)-ansi.StringWidth(id)))
+	pad := strings.Repeat(" ", max(0, m.width-4-ansi.StringWidth(title)-ansi.StringWidth(mark+id)))
 	if m.selected(card) {
 		style := []sgr{sgrReverse, sgrBold}
 		if m.loadErr != nil {
 			style = []sgr{sgrReverse, sgrFaint}
 		}
-		return paint("  "+gutter+title+pad+id, style...)
+		return paint("  "+gutter+title+pad+mark+id, style...)
 	}
 	if card.Attention {
 		gutter = paint("!", sgrBold, sgrYellow) + " "
 	}
-	return "  " + gutter + title + pad + paint(id, sgrFaint)
+	if mark != "" {
+		mark = paint(mark, sgrGreen)
+	}
+	return "  " + gutter + title + pad + mark + paint(id, sgrFaint)
 }
 
 // shortID is the leading characters of a task ID.

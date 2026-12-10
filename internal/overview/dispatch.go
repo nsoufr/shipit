@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -152,6 +154,11 @@ type offer struct {
 	blocked string
 	checked bool
 	inline  bool
+	// sessions are the task's running sessions, newest first, as of now.
+	// background says why dispatch runs in the foreground.
+	sessions   []sessionhost.Session
+	now        time.Time
+	background string
 }
 
 // inlineNote explains a skill sent inline and how to install it.
@@ -201,6 +208,9 @@ func (o offer) row() string {
 		parts = append(parts, dispatchMark("c", true)+" Custom prompt")
 	}
 	parts = append(parts, dispatchMark("h", true)+" Switch to "+o.harness.other().Name())
+	if len(o.sessions) > 0 {
+		parts = append(parts, dispatchMark("r", true)+" Return to "+sessionHarness(o.sessions[0]), dispatchMark("x", true)+" End")
+	}
 	return strings.Join(parts, "   ")
 }
 
@@ -237,6 +247,16 @@ func (o offer) panel(width int) []string {
 	} else if o.dir != "" {
 		prose("In "+safe(o.dir), sgrFaint)
 	}
+	switch n := len(o.sessions); {
+	case n == 1:
+		s := o.sessions[0]
+		add(dispatchMark("r", true) + "  Return to " + sessionHarness(s) + " session " + paint("(started "+age(o.now, s.Started)+")", sgrFaint))
+		add(dispatchMark("x", true) + "  End session")
+	case n > 1:
+		s := o.sessions[0]
+		add(dispatchMark("r", true) + "  Return to a session " + paint(fmt.Sprintf("(%d running, newest %s %s)", n, sessionHarness(s), age(o.now, s.Started)), sgrFaint))
+		add(dispatchMark("x", true) + "  End a session")
+	}
 	if o.skill != "" {
 		add(dispatchMark("s", enabled) + "  " + label("Run skill  ", enabled) + paint(o.skill, sgrBold) + label(o.mode(), enabled))
 		if o.inline && enabled {
@@ -247,6 +267,9 @@ func (o offer) panel(width int) []string {
 	add(dispatchMark("h", true) + "  Switch to " + o.harness.other().Name())
 	if o.note != "" {
 		prose(o.note, sgrFaint)
+	}
+	if o.background != "" {
+		prose(o.background, sgrFaint)
 	}
 	return append(lines, border("╰"+strings.Repeat("─", outer-2)+"╯"))
 }
@@ -297,7 +320,7 @@ func (m *Model) detailActions(d *detailState) []string {
 		skill = phaseSkills[phase].skill
 	}
 	o := m.offerFor(d.owner, m.harnessFor(d.owner, phase), skill)
-	o.note = note
+	o.note, o.sessions, o.now, o.background = note, m.sessionTarget(d), d.now(), m.sessionNote
 	if m.width < panelMinWidth || m.height < panelMinHeight {
 		return []string{o.row()}
 	}
@@ -352,7 +375,7 @@ func (m *Model) dispatchReview(d *detailState, skill string) *confirmation {
 	h := m.harnessFor(d.owner, dispatchPhase(t.Phase))
 	dir, _ := m.dispatchTarget(d.owner, h)
 	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Inline: m.inlineSkill(h, skill), Dir: dir}
-	c := &confirmation{chosen: true, items: []intent{dispatchIntent(t, request)}}
+	c := &confirmation{chosen: true, items: []intent{dispatchIntent(t, request)}, background: m.sessions != nil}
 	if skill == "" {
 		c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + request.Harness.Name() + " (Ctrl-J adds a line)"}}, promptLimit
 	}

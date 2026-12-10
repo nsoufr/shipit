@@ -7,11 +7,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -20,9 +18,9 @@ import (
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/overview"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
-	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -34,6 +32,7 @@ type overviewSession struct {
 	client       daemon.Client
 	settings     config.Config
 	targets      *dispatchTargets
+	runtime      string
 }
 
 // overviewCommand opens the overview for bare shipit. Its scope is automatic:
@@ -55,7 +54,7 @@ func overviewCommand(ctx context.Context, opts globalOptions) (any, error) {
 	// canceled context ends the session as soon as it starts.
 	owner, _ := trackingOptions{}.project(resolveCtx)
 	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings,
-		targets: &dispatchTargets{}}, nil
+		targets: &dispatchTargets{}, runtime: runtime}, nil
 }
 
 func (session overviewSession) run(ctx context.Context, stdout io.Writer) error {
@@ -69,6 +68,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	model.SetRoles(session.roles)
 	model.SetDispatchCheck(session.dispatchCheck)
 	model.SetSkillInstalled(skillInstalled)
+	host := session.sessionHost(model)
 	for {
 		size, err := foregroundSize(int(os.Stdin.Fd()))
 		if err != nil {
@@ -77,25 +77,56 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(output),
 			tea.WithWindowSize(int(size.Col), int(size.Row)), tea.WithoutSignalHandler())
 		_, err = program.Run()
-		request, dispatch := model.Handoff(), model.Dispatch()
-		if err != nil || ctx.Err() != nil || request.RunID == "" && dispatch.TaskID == "" {
+		request, dispatch, attach := model.Handoff(), model.Dispatch(), model.Reattach()
+		if err != nil || ctx.Err() != nil || request.RunID == "" && dispatch.TaskID == "" && attach.ID == "" {
 			return errors.Join(ctx.Err(), err)
 		}
-		if dispatch.TaskID != "" {
-			err = runDispatch(ctx, session.client, dispatch)
+		ending := sessionhost.Exited
+		switch {
+		case dispatch.TaskID != "":
+			attach, ending, err = runDispatch(ctx, session.client, host, dispatch)
 			// The next panel resolves the directory again.
 			session.targets.clear()
-		} else {
+		case attach.ID != "":
+			ending, err = host.Attach(ctx, attach.ID, terminal)
+			if err != nil {
+				err = problem{"session_attach", "Shipit could not show the session. Check that tmux is on PATH.", 1}
+			}
+		default:
 			review := tracking.NativeOpenReview{TaskRevision: request.Revision, LastAttempt: request.Last}
 			_, err = runNativeTerminal(ctx, session.client, request.ProjectID, request.TaskID, request.RunID, &review)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if ending == sessionhost.Detached {
+			model.ReturnDetached(attach)
+			continue
+		}
 		var known problem
 		_ = errors.As(err, &known)
 		model.ReturnFromNative(err, known.Message)
 	}
+}
+
+// terminal is the person's terminal, which sessions are shown in.
+var terminal = sessionhost.Terminal{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
+
+// backgroundUnavailable is the dispatch panel's note without tmux.
+const backgroundUnavailable = "Background sessions need tmux; dispatch runs in the foreground."
+
+// sessionHost keeps dispatched sessions running in the background on
+// Shipit's own tmux server in the runtime directory when tmux is usable,
+// and otherwise runs them in the foreground.
+func (session overviewSession) sessionHost(model *overview.Model) sessionhost.Host {
+	self, _ := os.Executable()
+	tmux := sessionhost.NewTmux(session.runtime, []string{self, sessionLauncher})
+	if tmux.Available() != nil {
+		model.SetSessions(nil, backgroundUnavailable)
+		return sessionhost.NewForeground()
+	}
+	model.SetSessions(tmux, "")
+	return tmux
 }
 
 // roles maps the project's configured role routes to dispatch harnesses.
@@ -207,42 +238,67 @@ func skillInstalled(h overview.Harness, skill string) bool {
 	return skills.PersonalSkillCurrent(skills.Target(h), skill, os.Getenv("SHIPIT_"+strings.ToUpper(string(h))+"_SKILLS_DIR"))
 }
 
-// runDispatch hands this terminal to a fresh interactive harness session in
-// a worktree of the task's project, as if the person had started it there,
-// and takes the terminal back when it exits. It resolves the directory
-// again and refuses one that is no longer the reviewed directory. It records
-// nothing and starts no daemon execution.
-func runDispatch(ctx context.Context, client daemon.Client, request overview.Dispatch) error {
+// runDispatch starts a fresh interactive harness session in a worktree of
+// the task's project, as if the person had started it there, and shows it
+// in this terminal until the person detaches from it or it exits. It
+// resolves the directory again and refuses one that is no longer the
+// reviewed directory. It records nothing and starts no daemon execution.
+func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Host, request overview.Dispatch) (sessionhost.Session, sessionhost.Ending, error) {
 	name := request.Harness.Name()
 	root, reason := dispatchWorktree(ctx, client, request.ProjectID)
 	if reason != "" {
-		return problem{"dispatch_worktree", reason, 4}
+		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", reason, 4}
 	}
 	if homeDir(root) != request.Dir {
-		return problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
+		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
 	}
 	cmd, err := harness.DispatchCommand(string(request.Harness), root, request.Prompt)
 	if err != nil {
-		return problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
+		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}
-	// The harness gets its own foreground process group, so Ctrl-C and
-	// Ctrl-Z reach it and not the overview.
-	fd := int(os.Stdin.Fd())
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Foreground: true, Ctty: fd}
-	signal.Ignore(syscall.SIGTTOU)
-	defer signal.Reset(syscall.SIGTTOU)
-	err = cmd.Run()
-	// A background process group takes the terminal back without SIGTTOU.
-	_ = unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp())
-	var exit *exec.ExitError
+	kind := request.Skill
+	if kind == "" {
+		kind = "custom"
+	}
+	task := string(request.TaskID)
+	started, err := host.Start(ctx, sessionhost.Spec{Dir: root, Argv: cmd.Args, Env: cmd.Env,
+		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: task, Harness: string(request.Harness), Kind: kind},
+		Title:  "task " + task[:min(8, len(task))] + " · " + name})
+	if err != nil {
+		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_start", "Shipit could not start a session for " + name + ". Check tmux and try again.", 1}
+	}
+	ending, err := host.Attach(ctx, started.ID, terminal)
+	var exit *sessionhost.ExitError
 	switch {
-	case errors.As(err, &exit) && exit.ExitCode() < 0:
-		return problem{"dispatch_signal", name + " was stopped by a signal.", 1}
+	case errors.As(err, &exit) && exit.Code < 0:
+		err = problem{"dispatch_signal", name + " was stopped by a signal.", 1}
 	case errors.As(err, &exit):
-		return problem{"dispatch_exit", fmt.Sprintf("%s exited with status %d.", name, exit.ExitCode()), 1}
+		err = problem{"dispatch_exit", fmt.Sprintf("%s exited with status %d.", name, exit.Code), 1}
 	case err != nil:
-		return problem{"dispatch_start", name + " could not start. Check the executable on PATH.", 1}
+		err = problem{"dispatch_start", name + " could not start. Check the executable on PATH.", 1}
 	}
-	return nil
+	return started, ending, err
+}
+
+// sessionLauncher is the internal command tmux runs for a background
+// session: shipit session-exec <launch file>.
+const sessionLauncher = "session-exec"
+
+// sessionLaunch runs the harness of a background session in its tmux pane
+// and exits with its status (see sessionhost.Launch).
+type sessionLaunch string
+
+func (path sessionLaunch) run(stderr io.Writer) int {
+	err := sessionhost.Launch(string(path), terminal)
+	var exit *sessionhost.ExitError
+	switch {
+	case errors.As(err, &exit) && exit.Code < 0:
+		return 128 + int(exit.Signal)
+	case errors.As(err, &exit):
+		return exit.Code
+	case err != nil:
+		_, _ = fmt.Fprintln(stderr, "shipit: the session could not start.")
+		return 1
+	}
+	return 0
 }

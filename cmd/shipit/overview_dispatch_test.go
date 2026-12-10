@@ -9,10 +9,12 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/overview"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -112,6 +114,18 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	expect("FIXTURE HARNESS claude on a terminal")
 	send("\x03")
 	expect("Claude was stopped by a signal.")
+	// Ctrl-Z stops the harness. Shipit is no job-control shell, so it
+	// continues the harness instead of waiting on it forever.
+	expect("Background sessions need tmux")
+	send("s")
+	expect("Run shipit-investigate in Claude")
+	send("\r")
+	expect("FIXTURE HARNESS claude on a terminal")
+	send("\x1a")
+	// Let the stop land before the harness has input to read.
+	time.Sleep(300 * time.Millisecond)
+	send("done\r")
+	expect("Claude session ended")
 	send("q")
 	wait(0)
 
@@ -308,11 +322,12 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	}
 	request := overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "/shipit-investigate brief", Dir: homeDir(root)}
 	var known problem
-	if err := runDispatch(t.Context(), client, request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
+	foreground := sessionhost.NewForeground()
+	if _, _, err := runDispatch(t.Context(), client, foreground, request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
 		t.Fatalf("missing harness: %v", err)
 	}
 	request.Dir = homeDir(linkedRoot)
-	if err := runDispatch(t.Context(), client, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
+	if _, _, err := runDispatch(t.Context(), client, foreground, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
 		known.Message != "The project's directory changed since the review. Review the dispatch again." {
 		t.Fatalf("changed directory: %v", err)
 	}
@@ -322,7 +337,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 		t.Fatalf("the panel check was not cached: %q %q", dir, reason)
 	}
 	request.Dir = homeDir(root)
-	if err := runDispatch(t.Context(), client, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
+	if _, _, err := runDispatch(t.Context(), client, foreground, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
 		t.Fatalf("launch after the repository moved: %v", err)
 	}
 	session.targets.clear()

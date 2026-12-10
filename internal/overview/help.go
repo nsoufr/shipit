@@ -47,6 +47,9 @@ var (
 	dispatchKeys = []string{"s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
 		"h", "Switch between Claude and Codex"}
 	workflowActions = "Workflow actions: decisions and native sessions"
+	// sessionKeys act on the task's running harness sessions; without one,
+	// r reloads.
+	sessionKeys = []string{"r", "Return to the running session, or reload without one", "x", "End a running session"}
 )
 
 func (m *Model) helpKeys() (string, []string) {
@@ -96,8 +99,8 @@ func (m *Model) helpKeys() (string, []string) {
 	case monitoring:
 		keys = append(keys, "e", "Preview the linked QA report")
 	}
-	keys = append(slices.Concat(dispatchKeys, keys), "a", workflowActions)
-	return detailTabs[d.panel], append(keys, back...)
+	keys = append(slices.Concat(dispatchKeys, sessionKeys, keys), "a", workflowActions)
+	return detailTabs[d.panel], append(keys, "Esc", "Back")
 }
 
 func (m *Model) helpView() []string {

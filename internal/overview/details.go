@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -94,6 +96,9 @@ type detailState struct {
 	output       string
 	// pending is a board dispatch key that applies once the task loads.
 	pending string
+	// returnTo is the session the person just left running; Enter returns
+	// to it until the next key.
+	returnTo string
 	// folds is the session's Summary section state, shared by every view.
 	folds map[foldKey]bool
 	// now is the display clock for relative ages; tests inject a fake.
@@ -304,6 +309,23 @@ func (m *Model) detailKey(key string) tea.Cmd {
 	if d.confirmation != nil {
 		return m.confirmKey(key)
 	}
+	returnTo := d.returnTo
+	d.returnTo = ""
+	sessions := m.sessionTarget(d)
+	switch key {
+	case "r", "x", "enter":
+		if i := slices.IndexFunc(sessions, func(s sessionhost.Session) bool { return s.ID == returnTo }); key == "enter" && i >= 0 {
+			m.attach = sessions[i]
+			return tea.Quit
+		}
+		if key == "r" && len(sessions) > 0 {
+			return m.returnKey(d, sessions)
+		}
+		if key == "x" && len(sessions) > 0 {
+			m.endKey(d, sessions)
+			return nil
+		}
+	}
 	switch key {
 	case "esc":
 		m.generation++
@@ -418,13 +440,16 @@ type NativeHandoff struct {
 func (m *Model) Handoff() NativeHandoff { return m.handoff }
 
 // ReturnFromNative preserves the location and invalidates all previous evidence and inputs.
-// It also ends a dispatch, whose harness session records nothing.
+// It also ends a dispatch or a return to a running session, which record nothing.
 func (m *Model) ReturnFromNative(err error, message string) {
 	success := "Native session returned"
-	if m.dispatch.TaskID != "" {
+	switch {
+	case m.dispatch.TaskID != "":
 		success = m.dispatch.Harness.Name() + " session ended"
+	case m.attach.ID != "":
+		success = sessionHarness(m.attach) + " session ended"
 	}
-	m.handoff, m.dispatch = NativeHandoff{}, Dispatch{}
+	m.handoff, m.dispatch, m.attach = NativeHandoff{}, Dispatch{}, sessionhost.Session{}
 	m.inFlight = false
 	d := m.detail()
 	d.busy, d.data, d.index, d.scroll, d.free = false, detailPage{}, 0, 0, false
@@ -432,5 +457,5 @@ func (m *Model) ReturnFromNative(err error, message string) {
 	if message != "" {
 		d.output = message
 	}
-	m.resume = m.loadDetail()
+	m.resume = tea.Batch(m.loadDetail(), m.listSessions())
 }

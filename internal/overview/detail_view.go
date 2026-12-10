@@ -170,7 +170,7 @@ func (d *detailState) tabs() string {
 	return strings.Join(tabs, " ")
 }
 
-func (d *detailState) hints() string {
+func (d *detailState) hints(sessions bool) string {
 	if c := d.confirmation; c != nil {
 		switch {
 		case !c.chosen:
@@ -184,6 +184,9 @@ func (d *detailState) hints() string {
 	}
 	// The dispatch keys lead while the dispatch panel is shown.
 	var lead []keyHint
+	if sessions {
+		lead = append(lead, keyHint{"r", "return"}, keyHint{"x", "end"})
+	}
 	if d.taskLoaded() {
 		if skillGap(d.data.task) == "" {
 			lead = append(lead, keyHint{"s", "run skill"})
@@ -224,7 +227,7 @@ func (m *Model) detailView() []string {
 	for len(body) < space {
 		body = append(body, "")
 	}
-	lines = append(append(lines, body...), d.hints())
+	lines = append(append(lines, body...), d.hints(len(m.sessionTarget(d)) > 0))
 	// Truncation keeps escape sequences, so cut lines still reset their style.
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, m.width, "")
@@ -595,7 +598,11 @@ const confirmationWidth = 66
 // subject the daemon re-checks. The subject is wrapped, never truncated.
 func (c *confirmation) lines(width int) ([]string, int, int) {
 	if !c.chosen {
-		rows := []detailRow{headingRow("Workflow actions")}
+		heading := "Workflow actions"
+		if first := c.items; len(first) > 0 && (first[0].attach.ID != "" || first[0].end.ID != "") {
+			heading = "Running sessions"
+		}
+		rows := []detailRow{headingRow(heading)}
 		if c.output != "" {
 			rows = append(rows, textRow(c.output))
 		}
@@ -609,7 +616,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 	inner := outer - 4
 	title := ansi.Truncate(item.label, outer-6, "…")
 	styles := []sgr{sgrBold}
-	if item.decision.Action == tracking.Stop || item.decision.Action == tracking.ReturnToShaping {
+	if item.decision.Action == tracking.Stop || item.decision.Action == tracking.ReturnToShaping || item.end.ID != "" {
 		styles = append(styles, sgrRed)
 	}
 	lines := []string{"┌─ " + paint(title, styles...) + " " + strings.Repeat("─", outer-5-ansi.StringWidth(title)) + "┐"}
@@ -657,8 +664,15 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		if item.dispatch.Dir != "" {
 			where = " in " + safe(item.dispatch.Dir)
 		}
-		plain("Opens "+item.dispatch.Harness.Name()+where+" and returns on exit.", words, sgrFaint)
-		plain("Shipit records nothing and starts no background run.", words, sgrFaint)
+		if c.background {
+			plain("Opens "+item.dispatch.Harness.Name()+where+" in a background session. Ctrl-b d returns here and leaves it running.", words, sgrFaint)
+			plain("Shipit records nothing and starts no daemon run.", words, sgrFaint)
+		} else {
+			plain("Opens "+item.dispatch.Harness.Name()+where+" and returns on exit.", words, sgrFaint)
+			plain("Shipit records nothing and starts no background run.", words, sgrFaint)
+		}
+	} else if item.end.ID != "" {
+		plain("Ends the session and its harness. Work the harness has not saved is lost.", words, sgrFaint)
 	} else {
 		labelled("Check", "the daemon re-checks this subject before it applies")
 	}

@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -118,6 +119,13 @@ type Model struct {
 	// folds keeps collapsed and expanded Summary sections per task for the
 	// session. It is view state only.
 	folds map[foldKey]bool
+	// sessions hosts background harness sessions; live is its latest list
+	// and attach a session the person asked to return to. sessionNote says
+	// why there are no background sessions.
+	sessions    Sessions
+	sessionNote string
+	live        []sessionhost.Session
+	attach      sessionhost.Session
 }
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {
@@ -132,7 +140,7 @@ func (m *Model) Init() tea.Cmd {
 		m.resume = nil
 		return tea.Batch(cmd, tick())
 	}
-	return tea.Batch(m.load(), tick())
+	return tea.Batch(m.load(), tick(), m.listSessions())
 }
 
 func tick() tea.Cmd {
@@ -210,13 +218,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.acceptDetail(msg)
 	case actionResult:
 		return m, m.acceptAction(msg)
+	case sessionsListed:
+		m.acceptSessions(msg)
+	case sessionEnded:
+		return m, m.acceptEnded(msg)
 	case tea.WindowSizeMsg:
 		m.width, m.height = clamp(msg.Width, 0, 190), clamp(msg.Height, 0, 70)
 	case refreshTick:
 		if len(m.details) == 0 {
-			return m, tea.Batch(m.load(), tick())
+			return m, tea.Batch(m.load(), tick(), m.listSessions())
 		}
-		return m, tick()
+		return m, tea.Batch(tick(), m.listSessions())
 	case tea.PasteMsg:
 		if len(m.details) != 0 {
 			m.detail().inputText(msg.Content)
