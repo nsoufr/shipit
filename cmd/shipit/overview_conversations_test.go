@@ -17,15 +17,17 @@ import (
 )
 
 // conversationHarness is a fake Claude Code 2.1.341 that offers
-// --session-id, or a fake Codex. Launches record the working directory and
-// every argument, one per line; capability probes record nothing. It never
-// calls a model.
+// --session-id, or a fake Codex that takes the keymap override. Launches
+// record the working directory, Claude's agent view variable and every
+// argument, one per line; capability probes record nothing. It never calls
+// a model.
 const conversationHarness = `#!/bin/sh
 case "$1" in
 --version) echo '2.1.341 (Claude Code)'; exit 0;;
 --help) printf '%s\n' 'Usage: claude [options] [prompt]' '  --session-id <uuid>  Use a specific session ID' '  -r, --resume [value]  Resume'; exit 0;;
+-c) [ "$3" = features ] && exit 0;;
 esac
-{ pwd -P; printf '%s\n' "$@"; } > "$0.log"
+{ pwd -P; printf '%s\n' "${CLAUDE_CODE_DISABLE_AGENT_VIEW-}" "$@"; } > "$0.log"
 [ -t 0 ] && echo "FIXTURE HARNESS ${0##*/} on a terminal"
 read line
 exit 0
@@ -137,7 +139,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	expect("Resume Claude conversation")
 	send("\r")
 	expect("FIXTURE HARNESS claude on a terminal")
-	if got := launched("claude"); !reflect.DeepEqual(got, []string{root, "--resume", claudeID}) {
+	if got := launched("claude"); !reflect.DeepEqual(got, []string{root, "1", "--resume", claudeID}) {
 		t.Fatalf("claude resumed with %q", got)
 	}
 	detach()
@@ -161,7 +163,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	expect("FIXTURE HARNESS codex on a terminal")
 	send("done\r")
 	expect("Codex session ended")
-	if got := launched("codex"); !reflect.DeepEqual(got, []string{linkedRoot, "resume", codexID}) {
+	if got := launched("codex"); !reflect.DeepEqual(got, []string{linkedRoot, "", "resume", "-c", "tui.keymap.global.open_agents=[]", codexID}) {
 		t.Fatalf("codex resumed with %q", got)
 	}
 	// Without the harness on PATH, the resume says so.
@@ -191,13 +193,13 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("FIXTURE HARNESS claude on a terminal")
 	got := launched("claude")
-	if len(got) != 4 || got[0] != root || got[1] != "--session-id" || !regexp.MustCompile(`^[0-9a-f-]{36}$`).MatchString(got[2]) ||
-		!strings.HasPrefix(got[3], "/shipit-investigate "+marker) {
+	if len(got) != 5 || got[0] != root || got[1] != "1" || got[2] != "--session-id" || !regexp.MustCompile(`^[0-9a-f-]{36}$`).MatchString(got[3]) ||
+		!strings.HasPrefix(got[4], "/shipit-investigate "+marker) {
 		t.Fatalf("claude dispatched with %q", got)
 	}
 	detach()
 	expect("Claude is still running")
-	if sessions := listed(); sessions != string(task.ID)+" shipit-investigate "+got[2]+"\n" {
+	if sessions := listed(); sessions != string(task.ID)+" shipit-investigate "+got[3]+"\n" {
 		t.Fatalf("sessions %q", sessions)
 	}
 	send("x")

@@ -20,6 +20,8 @@ import (
 // changes the person's tmux server or sessions. The server reads no
 // configuration file (-f /dev/null): Shipit sets the few options it needs
 // on each session, so keys and the status line are the same everywhere.
+// Ctrl+Shift+Left detaches without the prefix, so one chord returns to
+// Shipit from anywhere in a session; the prefix Ctrl-b and d still work.
 // The server exits with its last session.
 //
 // A session's labels are tmux user options (@shipit-project, @shipit-task,
@@ -42,6 +44,10 @@ type Tmux struct {
 const maxSocketPath = 103
 
 const namePrefix = "shipit-"
+
+// ReturnKeys are the keys that leave a session running and return to
+// Shipit, as people read them.
+const ReturnKeys = "Ctrl+Shift+← or Ctrl-b d"
 
 // NewTmux uses the server socket runtimeDir/tmux.sock and keeps launch files
 // in runtimeDir/sessions. launcher is the absolute command that runs a
@@ -121,13 +127,17 @@ func startArgs(name string, spec Spec, command []string) []string {
 		{"set-option", "-t", target, "@shipit-conversation", spec.Labels.Conversation},
 		{"set-option", "-t", target, "@shipit-dir", spec.Dir},
 		{"set-option", "-t", target, "status-style", "bg=cyan,fg=black"},
-		{"set-option", "-t", target, "status-left", " Shipit · " + title + " · Ctrl-b d returns to Shipit "},
+		{"set-option", "-t", target, "status-left", " Shipit · " + title + " · " + ReturnKeys + " returns to Shipit "},
 		{"set-option", "-t", target, "status-left-length", "200"},
 		{"set-option", "-t", target, "status-right", ""},
 		{"set-option", "-w", "-t", target, "window-status-format", ""},
 		{"set-option", "-w", "-t", target, "window-status-current-format", ""},
 		// Escape reaches the harness at once instead of after 500 ms.
 		{"set-option", "-s", "escape-time", "10"},
+		// Ctrl+Shift+Left, which xterm-style terminals send as ESC [1;6D
+		// and tmux reads as C-S-Left, detaches without the prefix. The
+		// binding is on Shipit's server only; the prefix and d still work.
+		{"bind-key", "-n", "C-S-Left", "detach-client"},
 	}
 	var args []string
 	for i, cmd := range sequence {
@@ -195,8 +205,8 @@ func newestFirst(a, b Session) int {
 	return strings.Compare(b.ID, a.ID)
 }
 
-// Attach shows the session in term until the person detaches with the tmux
-// prefix and d, or the session ends. tmux does not report the harness exit
+// Attach shows the session in term until the person detaches with
+// Ctrl+Shift+Left or the tmux prefix and d, or the session ends. tmux does not report the harness exit
 // status.
 func (t *Tmux) Attach(ctx context.Context, id string, term Terminal) (Ending, error) {
 	argv, err := t.argv("attach-session", "-t", "="+id)

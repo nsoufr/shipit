@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -69,7 +70,7 @@ func NativeCommand(ctx context.Context, adapter, override, session, dir, termina
 func nativeResumeArgs(adapter, session, dir, version, help string, env []string) ([]string, []string, error) {
 	if adapter == "codex" {
 		options := cliHelpOptions(codexHelpOption, help)
-		if version != "codex-cli 0.174.0" || !strings.Contains(help, "Usage: codex resume [OPTIONS] [SESSION_ID]") ||
+		if version != codexRelease || !strings.Contains(help, "Usage: codex resume [OPTIONS] [SESSION_ID]") ||
 			options["--no-daemon"] == "" || options["--cd"] == "" {
 			return nil, nil, ErrNativeIncompatible
 		}
@@ -84,13 +85,32 @@ func nativeResumeArgs(adapter, session, dir, version, help string, env []string)
 		append(env, "CLAUDE_CODE_DISABLE_AGENT_VIEW=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"), nil
 }
 
+// codexRelease is the Codex release whose interfaces Shipit verified.
+const codexRelease = "codex-cli 0.174.0"
+
+// Shipit's own sessions keep the person in Shipit's background session
+// instead of the harness's own view of its agents, for that process only:
+// Shipit never changes the harness's configuration files.
+const (
+	// claudeAgentViewOff turns off Claude Code's agent view, and with it
+	// background agents, --bg and /background, so ← on the prompt does not
+	// background the session into Claude's own agent view.
+	claudeAgentViewOff = "CLAUDE_CODE_DISABLE_AGENT_VIEW"
+	// codexAgentsKeyOff unbinds the key that opens Codex's agent command
+	// center. Codex refuses to start on a keymap it cannot read, so Shipit
+	// passes it only to a Codex that accepts it (CodexAgentsKeyOffSupported).
+	codexAgentsKeyOff = "tui.keymap.global.open_agents=[]"
+)
+
 // DispatchCommand opens an interactive harness in dir with one initial
 // prompt operand, exactly as a person would start it. The prompt is a
 // single argument, never shell text, and cannot be read as an option.
 // A Claude session can be given its conversation's UUID up front with
 // --session-id, when ClaudeSessionIDSupported says Claude takes one.
+// Claude starts without its agent view; Codex starts without its agents
+// key when agentsKeyOff says it accepts that.
 // The session is not bound to a context: the person ends it.
-func DispatchCommand(adapter, dir, prompt, sessionID string) (*exec.Cmd, error) {
+func DispatchCommand(adapter, dir, prompt, sessionID string, agentsKeyOff bool) (*exec.Cmd, error) {
 	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || prompt == "" || strings.HasPrefix(prompt, "-") ||
 		sessionID != "" && (adapter != "claude" || NativeSessionID(sessionID) != sessionID) {
 		return nil, ErrNativeIncompatible
@@ -99,33 +119,60 @@ func DispatchCommand(adapter, dir, prompt, sessionID string) (*exec.Cmd, error) 
 	if sessionID != "" {
 		args = []string{"--session-id", sessionID, prompt}
 	}
-	return personCommand(adapter, dir, args)
+	return personCommand(adapter, dir, nil, args, agentsKeyOff)
 }
 
 // ResumeCommand reopens one of the person's own harness conversations, by
 // its exact UUID, interactively in dir: claude --resume <id> or codex
-// resume <id>.
-func ResumeCommand(adapter, dir, sessionID string) (*exec.Cmd, error) {
+// resume <id>, as DispatchCommand starts them.
+func ResumeCommand(adapter, dir, sessionID string, agentsKeyOff bool) (*exec.Cmd, error) {
 	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || sessionID == "" || NativeSessionID(sessionID) != sessionID {
 		return nil, ErrNativeIncompatible
 	}
-	args := []string{"--resume", sessionID}
 	if adapter == "codex" {
-		args = []string{"resume", sessionID}
+		return personCommand(adapter, dir, []string{"resume"}, []string{sessionID}, agentsKeyOff)
 	}
-	return personCommand(adapter, dir, args)
+	return personCommand(adapter, dir, nil, []string{"--resume", sessionID}, agentsKeyOff)
 }
 
 // personCommand runs the harness on PATH in dir with the person's
-// environment.
-func personCommand(adapter, dir string, args []string) (*exec.Cmd, error) {
+// environment: claude with its agent view off, and codex, after its
+// subcommand, with its agents key unbound when agentsKeyOff.
+func personCommand(adapter, dir string, subcommand, args []string, agentsKeyOff bool) (*exec.Cmd, error) {
 	path, err := exec.LookPath(adapter)
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrNativeUnavailable
 	}
-	cmd := localCommand(context.Background(), path, args, os.Environ())
+	env := os.Environ()
+	if adapter == "claude" {
+		env = append(slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, claudeAgentViewOff+"=") }),
+			claudeAgentViewOff+"=1")
+	} else if agentsKeyOff {
+		subcommand = append(subcommand, "-c", codexAgentsKeyOff)
+	}
+	cmd := localCommand(context.Background(), path, append(subcommand, args...), env)
 	cmd.Dir = dir
 	return cmd, nil
+}
+
+// CodexAgentsKeyOffSupported reports whether the codex on PATH starts with
+// its agents key unbound: the verified release does, and any other must
+// load its configuration with the override, which codex -c ... features
+// list checks without starting a session.
+func CodexAgentsKeyOffSupported(ctx context.Context) bool {
+	path, err := exec.LookPath("codex")
+	if err != nil || !filepath.IsAbs(path) {
+		return false
+	}
+	// The probes read the configuration the session will, so they get the
+	// person's environment.
+	env := os.Environ()
+	version, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "--version")
+	if err == nil && strings.TrimSpace(version) == codexRelease {
+		return true
+	}
+	_, err = probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "-c", codexAgentsKeyOff, "features", "list")
+	return err == nil
 }
 
 // ClaudeSessionIDSupported reports whether the claude on PATH is a

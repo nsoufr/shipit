@@ -88,7 +88,7 @@ func (i Invocation) Command(ctx context.Context) *exec.Cmd {
 }
 
 func localCommand(ctx context.Context, path string, args, env []string) *exec.Cmd {
-	// #nosec G204 -- The daemon validates trusted adapter invocations; native resume uses discovered absolute executables, fixed options, a verified UUID and a daemon-owned workspace. Read-only capability probes use fixed argv. An overview dispatch passes one non-option prompt operand, and optionally --session-id with a verified UUID, to a discovered absolute claude or codex executable; an overview resume passes only --resume or resume with a verified UUID.
+	// #nosec G204 -- The daemon validates trusted adapter invocations; native resume uses discovered absolute executables, fixed options, a verified UUID and a daemon-owned workspace. Read-only capability probes use fixed argv. An overview dispatch passes one non-option prompt operand, and optionally --session-id with a verified UUID, to a discovered absolute claude or codex executable; an overview resume passes only --resume or resume with a verified UUID; either may add the fixed Codex keymap override -c tui.keymap.global.open_agents=[], which a fixed-argv probe checks first.
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = append([]string{}, env...)
 	return cmd

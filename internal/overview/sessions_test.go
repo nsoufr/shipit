@@ -246,7 +246,8 @@ func TestBackgroundSessionsNeedAHost(t *testing.T) {
 	contains(t, visible(m), "and returns on exit.")
 	m, _ = withSessions(t, f)
 	key(m, 'c', 0)
-	contains(t, visible(m), "in a background session. Ctrl-b d returns")
+	contains(t, visible(m), "in a background session. Ctrl+Shift+← or")
+	contains(t, visible(m), "Ctrl-b d returns here and leaves it running.")
 	contains(t, visible(m), "Shipit records nothing and starts no daemon run.")
 	// Without sessions, r reloads.
 	key(m, tea.KeyEscape, 0)

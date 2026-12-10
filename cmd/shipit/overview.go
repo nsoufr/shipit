@@ -34,6 +34,7 @@ type overviewSession struct {
 	client       daemon.Client
 	settings     config.Config
 	targets      *dispatchTargets
+	codex        *codexKeys
 	runtime      string
 }
 
@@ -56,7 +57,7 @@ func overviewCommand(ctx context.Context, opts globalOptions) (any, error) {
 	// canceled context ends the session as soon as it starts.
 	owner, _ := trackingOptions{}.project(resolveCtx)
 	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings,
-		targets: &dispatchTargets{}, runtime: runtime}, nil
+		targets: &dispatchTargets{}, codex: &codexKeys{}, runtime: runtime}, nil
 }
 
 func (session overviewSession) run(ctx context.Context, stdout io.Writer) error {
@@ -69,6 +70,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	model := overview.New(ctx, session.client, session.owner, session.watchCurrent)
 	model.SetRoles(session.roles)
 	model.SetDispatchCheck(session.dispatchCheck)
+	model.SetLaunchNote(session.codex.note)
 	model.SetSkillInstalled(skillInstalled)
 	model.SetConversations(session.conversationFinder(os.Getenv))
 	host := session.sessionHost(model)
@@ -87,11 +89,13 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		ending := sessionhost.Exited
 		switch {
 		case dispatch.TaskID != "":
-			attach, ending, err = runDispatch(ctx, session.client, host, dispatch)
-			// The next panel resolves the directory again.
+			attach, ending, err = runDispatch(ctx, session.client, host, session.codex, dispatch)
+			// The next panel resolves the directory and checks Codex again.
 			session.targets.clear()
+			session.codex.clear()
 		case reopen.TaskID != "":
-			attach, ending, err = runReopen(ctx, host, reopen)
+			attach, ending, err = runReopen(ctx, host, session.codex, reopen)
+			session.codex.clear()
 		case attach.ID != "":
 			ending, err = host.Attach(ctx, attach.ID, terminal)
 			if err != nil {
@@ -193,6 +197,42 @@ func (c *dispatchTargets) clear() {
 	c.targets = nil
 }
 
+// codexKeys remembers whether the codex on PATH starts with its agents key
+// unbound (harness.CodexAgentsKeyOffSupported), so the panel probes it once
+// and the next launch agrees with what the panel said.
+type codexKeys struct {
+	mu      sync.Mutex
+	checked bool
+	off     bool
+}
+
+// codexKeysKept is the panel's note for a Codex that refuses the override.
+const codexKeysKept = "This Codex does not accept Shipit's keymap override, so its agents key still opens Codex's own agents view."
+
+func (k *codexKeys) agentsKeyOff() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.checked {
+		k.off, k.checked = harness.CodexAgentsKeyOffSupported(context.Background()), true
+	}
+	return k.off
+}
+
+func (k *codexKeys) clear() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.checked = false
+}
+
+// note says when a Codex session starts with its agents key bound. A
+// Codex that is not on PATH has its own reason in the panel.
+func (k *codexKeys) note(h overview.Harness) string {
+	if path, err := exec.LookPath(string(h)); h != overview.Codex || err != nil || !filepath.IsAbs(path) || k.agentsKeyOff() {
+		return ""
+	}
+	return codexKeysKept
+}
+
 // dispatchWorktree is the directory a dispatch for owner starts in, or why
 // there is none. The Git worktree shipit was started in wins when it belongs
 // to the project, since the person is working there. Otherwise it is the
@@ -282,7 +322,7 @@ func (session overviewSession) conversationFinder(getenv func(string) string) ov
 // in this terminal until the person detaches from it or it exits. It
 // resolves the directory again and refuses one that is no longer the
 // reviewed directory. It records nothing and starts no daemon execution.
-func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Host, request overview.Dispatch) (sessionhost.Session, sessionhost.Ending, error) {
+func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Host, codex *codexKeys, request overview.Dispatch) (sessionhost.Session, sessionhost.Ending, error) {
 	name := request.Harness.Name()
 	root, reason := dispatchWorktree(ctx, client, request.ProjectID)
 	if reason != "" {
@@ -297,7 +337,8 @@ func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Hos
 	if request.Harness == overview.Claude && harness.ClaudeSessionIDSupported(ctx) {
 		conversation = harness.NewSessionID()
 	}
-	cmd, err := harness.DispatchCommand(string(request.Harness), root, request.Prompt, conversation)
+	cmd, err := harness.DispatchCommand(string(request.Harness), root, request.Prompt, conversation,
+		request.Harness == overview.Codex && codex.agentsKeyOff())
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}
@@ -314,14 +355,14 @@ func runDispatch(ctx context.Context, client daemon.Client, host sessionhost.Hos
 // session in its directory, once Git confirms that the directory is still
 // a worktree of the task's project. It records nothing and starts no
 // daemon execution.
-func runReopen(ctx context.Context, host sessionhost.Host, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
+func runReopen(ctx context.Context, host sessionhost.Host, codex *codexKeys, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
 	c := request.Conversation
 	name := overview.Harness(c.Harness).Name()
 	if _, err := project.VerifyWorktree(ctx, request.ProjectID, c.Dir); err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_worktree",
 			"The conversation's directory is no longer a worktree of this project, so Shipit will not resume it there.", 4}
 	}
-	cmd, err := harness.ResumeCommand(c.Harness, c.Dir, c.ID)
+	cmd, err := harness.ResumeCommand(c.Harness, c.Dir, c.ID, c.Harness == string(overview.Codex) && codex.agentsKeyOff())
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}

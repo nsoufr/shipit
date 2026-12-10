@@ -161,6 +161,7 @@ func (m *Model) talkKey(d *detailState) tea.Cmd {
 		label:   "Resume " + Harness(c.Harness).Name() + " conversation",
 		subject: fmt.Sprintf("Conversation %s · task %s · updated %s", safe(c.ID), d.task, stamp(c.Updated)),
 		reopen:  request,
+		note:    m.harnessNote(Harness(c.Harness)),
 	}}}
 	return nil
 }
@@ -180,7 +181,7 @@ func reopenLines(c *confirmation, request Reopen) []string {
 	name := Harness(request.Conversation.Harness).Name()
 	where := " in " + safe(request.Conversation.Dir)
 	if c.background {
-		return []string{"Resumes " + name + where + " in a background session. Ctrl-b d returns here and leaves it running.",
+		return []string{"Resumes " + name + where + " in a background session. " + sessionhost.ReturnKeys + " returns here and leaves it running.",
 			"Shipit checks the directory is still a worktree of this project, records nothing and starts no daemon run."}
 	}
 	return []string{"Resumes " + name + where + " and returns on exit.",

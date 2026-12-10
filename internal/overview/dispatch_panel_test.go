@@ -54,6 +54,44 @@ func TestDispatchPanelAndReviewNameTheDirectory(t *testing.T) {
 	contains(t, visible(m), "Opens Claude here and returns on exit.")
 }
 
+// A harness's launch note shows, sanitized, in its panel and its launch
+// review, and follows h; the other harness shows none.
+func TestLaunchNoteFollowsTheHarness(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.value.Phase = tracking.PhaseBacklog
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	m.SetLaunchNote(func(h Harness) string {
+		if h == Codex {
+			return "Codex keeps its agents key.\x1b[31m"
+		}
+		return ""
+	})
+	absent := func() {
+		t.Helper()
+		if strings.Contains(visible(m), "keeps its agents key") {
+			t.Fatalf("note shown for Claude: %q", visible(m))
+		}
+	}
+	absent()
+	key(m, 'h', 0)
+	contains(t, visible(m), "Codex keeps its agents key. [31m")
+	assertOnlyStyles(t, m.View().Content)
+	key(m, 's', 0)
+	contains(t, visible(m), "Run shipit-investigate in Codex")
+	contains(t, visible(m), "Codex keeps its agents key. [31m")
+	key(m, 'h', 0)
+	contains(t, visible(m), "Run shipit-investigate in Claude")
+	absent()
+	key(m, 'h', 0)
+	contains(t, visible(m), "Codex keeps its agents key. [31m")
+	// A blocked harness shows its reason instead.
+	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	m.SetLaunchNote(func(Harness) string { return "Codex keeps its agents key." })
+	blockClaude(t, m, "Claude is not on PATH.")
+	contains(t, visible(m), "Claude is not on PATH.")
+	absent()
+}
+
 // The dispatch panel is the featured block of the task details: pinned
 // above the tabs on every task tab and while the Summary scrolls and folds.
 func TestDispatchPanelIsPinnedAboveEveryTaskTab(t *testing.T) {

@@ -3,29 +3,66 @@ package harness
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
-func TestDispatchCommandPassesThePromptAsOneOperand(t *testing.T) {
-	bin, work := t.TempDir(), t.TempDir()
+func fakeHarnesses(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
 	for _, name := range []string{"claude", "codex"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", bin)
-	const prompt = "/shipit-investigate Shipit task 'x'; $(touch nope) `id`"
-	for _, adapter := range []string{"claude", "codex"} {
-		cmd, err := DispatchCommand(adapter, work, prompt, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := []string{filepath.Join(bin, adapter), prompt}; !reflect.DeepEqual(cmd.Args, want) || cmd.Dir != work || cmd.Env == nil {
-			t.Fatalf("dispatch %q in %q", cmd.Args, cmd.Dir)
+	t.Setenv("FIXTURE_PERSON", "kept")
+	t.Setenv("CLAUDE_CODE_DISABLE_AGENT_VIEW", "0")
+	return bin
+}
+
+// launched checks what a person session runs: claude always with its agent
+// view off, whatever the person's environment says, and codex with the
+// person's value. Neither has background tasks turned off, and the rest of
+// the environment is the person's.
+func launched(t *testing.T, cmd *exec.Cmd, err error, dir string, args ...string) {
+	t.Helper()
+	if err != nil || !reflect.DeepEqual(cmd.Args, args) || cmd.Dir != dir || !slices.Contains(cmd.Env, "FIXTURE_PERSON=kept") {
+		t.Fatalf("launched %q in %q: %v", cmd.Args, cmd.Dir, err)
+	}
+	var view []string
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "CLAUDE_CODE_DISABLE_AGENT_VIEW=") {
+			view = append(view, kv)
 		}
 	}
+	want := []string{"CLAUDE_CODE_DISABLE_AGENT_VIEW=0"}
+	if filepath.Base(args[0]) == "claude" {
+		want = []string{"CLAUDE_CODE_DISABLE_AGENT_VIEW=1"}
+	}
+	if !reflect.DeepEqual(view, want) || slices.ContainsFunc(cmd.Env, func(kv string) bool {
+		return strings.HasPrefix(kv, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=")
+	}) {
+		t.Fatalf("%s environment %q", args[0], cmd.Env)
+	}
+}
+
+func TestDispatchCommandPassesThePromptAsOneOperand(t *testing.T) {
+	bin, work := fakeHarnesses(t), t.TempDir()
+	const prompt = "/shipit-investigate Shipit task 'x'; $(touch nope) `id`"
+	claude, codex := filepath.Join(bin, "claude"), filepath.Join(bin, "codex")
+	for _, keysOff := range []bool{false, true} {
+		cmd, err := DispatchCommand("claude", work, prompt, "", keysOff)
+		launched(t, cmd, err, work, claude, prompt)
+	}
+	cmd, err := DispatchCommand("codex", work, prompt, "", false)
+	launched(t, cmd, err, work, codex, prompt)
+	cmd, err = DispatchCommand("codex", work, prompt, "", true)
+	launched(t, cmd, err, work, codex, "-c", "tui.keymap.global.open_agents=[]", prompt)
 	for _, c := range []struct {
 		adapter, dir, prompt string
 		want                 error
@@ -35,62 +72,99 @@ func TestDispatchCommandPassesThePromptAsOneOperand(t *testing.T) {
 		{"claude", work, "", ErrNativeIncompatible},
 		{"claude", work, "--dangerously-skip-permissions", ErrNativeIncompatible},
 	} {
-		if _, err := DispatchCommand(c.adapter, c.dir, c.prompt, ""); !errors.Is(err, c.want) {
+		if _, err := DispatchCommand(c.adapter, c.dir, c.prompt, "", false); !errors.Is(err, c.want) {
 			t.Fatalf("%+v: %v", c, err)
 		}
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, err := DispatchCommand("codex", work, prompt, ""); !errors.Is(err, ErrNativeUnavailable) {
+	if _, err := DispatchCommand("codex", work, prompt, "", true); !errors.Is(err, ErrNativeUnavailable) {
 		t.Fatalf("missing executable: %v", err)
 	}
 }
 
 func TestDispatchCommandNamesANewClaudeConversation(t *testing.T) {
-	bin, work := t.TempDir(), t.TempDir()
-	for _, name := range []string{"claude", "codex"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin)
+	bin, work := fakeHarnesses(t), t.TempDir()
 	id := NewSessionID()
 	if NativeSessionID(id) != id || id[14] != '4' || NewSessionID() == id {
 		t.Fatalf("session ID %q", id)
 	}
-	cmd, err := DispatchCommand("claude", work, "Shipit task x", id)
-	if err != nil || !reflect.DeepEqual(cmd.Args, []string{filepath.Join(bin, "claude"), "--session-id", id, "Shipit task x"}) {
-		t.Fatalf("claude dispatch %q %v", cmd.Args, err)
-	}
+	cmd, err := DispatchCommand("claude", work, "Shipit task x", id, true)
+	launched(t, cmd, err, work, filepath.Join(bin, "claude"), "--session-id", id, "Shipit task x")
 	for _, c := range []struct{ adapter, id string }{{"codex", id}, {"claude", "latest"}, {"claude", "0199A213-81C0-7800-8AA1-BBAB2A035A53"}} {
-		if _, err := DispatchCommand(c.adapter, work, "prompt", c.id); !errors.Is(err, ErrNativeIncompatible) {
+		if _, err := DispatchCommand(c.adapter, work, "prompt", c.id, false); !errors.Is(err, ErrNativeIncompatible) {
 			t.Fatalf("%+v: %v", c, err)
 		}
 	}
 }
 
 func TestResumeCommandReopensOneConversationInItsDirectory(t *testing.T) {
-	bin, work := t.TempDir(), t.TempDir()
-	for _, name := range []string{"claude", "codex"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
-			t.Fatal(err)
-		}
+	bin, work := fakeHarnesses(t), t.TempDir()
+	claude, codex := filepath.Join(bin, "claude"), filepath.Join(bin, "codex")
+	for _, keysOff := range []bool{false, true} {
+		cmd, err := ResumeCommand("claude", work, testNativeID, keysOff)
+		launched(t, cmd, err, work, claude, "--resume", testNativeID)
 	}
-	t.Setenv("PATH", bin)
-	for adapter, want := range map[string][]string{"claude": {"--resume", testNativeID}, "codex": {"resume", testNativeID}} {
-		cmd, err := ResumeCommand(adapter, work, testNativeID)
-		if err != nil || !reflect.DeepEqual(cmd.Args, append([]string{filepath.Join(bin, adapter)}, want...)) || cmd.Dir != work || cmd.Env == nil {
-			t.Fatalf("%s resume %q in %q: %v", adapter, cmd.Args, cmd.Dir, err)
-		}
-	}
+	cmd, err := ResumeCommand("codex", work, testNativeID, false)
+	launched(t, cmd, err, work, codex, "resume", testNativeID)
+	// The override follows the subcommand, whose options include -c.
+	cmd, err = ResumeCommand("codex", work, testNativeID, true)
+	launched(t, cmd, err, work, codex, "resume", "-c", "tui.keymap.global.open_agents=[]", testNativeID)
 	for _, c := range []struct{ adapter, dir, id string }{{"other", work, testNativeID}, {"claude", "relative", testNativeID},
 		{"codex", work, ""}, {"codex", work, "--last"}} {
-		if _, err := ResumeCommand(c.adapter, c.dir, c.id); !errors.Is(err, ErrNativeIncompatible) {
+		if _, err := ResumeCommand(c.adapter, c.dir, c.id, false); !errors.Is(err, ErrNativeIncompatible) {
 			t.Fatalf("%+v: %v", c, err)
 		}
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, err := ResumeCommand("codex", work, testNativeID); !errors.Is(err, ErrNativeUnavailable) {
+	if _, err := ResumeCommand("codex", work, testNativeID, true); !errors.Is(err, ErrNativeUnavailable) {
 		t.Fatalf("missing executable: %v", err)
+	}
+}
+
+// The verified Codex release takes the override; any other must load its
+// configuration with it, without starting a session. The probes see the
+// person's environment, which names the configuration.
+func TestCodexAgentsKeyOffNeedsTheVerifiedReleaseOrAnAcceptedOverride(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	if CodexAgentsKeyOffSupported(t.Context()) {
+		t.Fatal("no codex on PATH")
+	}
+	log, home := filepath.Join(bin, "probes"), filepath.Join(bin, "codex-home")
+	t.Setenv("CODEX_HOME", home)
+	codex := func(script string) {
+		t.Helper()
+		_ = os.Remove(log)
+		if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho \"$CODEX_HOME|$*\" >> '"+log+"'\n"+script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probes := func() string {
+		data, _ := os.ReadFile(log)
+		return string(data)
+	}
+	version := home + "|--version\n"
+	override := home + "|-c tui.keymap.global.open_agents=[] features list\n"
+	accepts := `[ "$*" = "-c tui.keymap.global.open_agents=[] features list" ] && exit 0; exit 1`
+	for _, c := range []struct {
+		version, probe string
+		want           bool
+		probes         string
+	}{
+		{"echo 'codex-cli 0.174.0'", "exit 1", true, version},
+		{"echo 'codex-cli 0.175.0'", accepts, true, version + override},
+		{"echo 'codex-cli 0.175.0'", "echo 'failed to load bootstrap configuration' >&2; exit 1", false, version + override},
+		// A version probe that fails still lets the override probe decide.
+		{"exit 9", accepts, true, version + override},
+		{"exit 9", "exit 1", false, version + override},
+	} {
+		codex("if [ \"$1\" = --version ]; then " + c.version + "; exit $?; fi\n" + c.probe + "\n")
+		if got := CodexAgentsKeyOffSupported(t.Context()); got != c.want || probes() != c.probes {
+			t.Fatalf("%+v: %v after %q", c, got, probes())
+		}
+	}
+	if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the probes wrote Codex's configuration directory: %v", err)
 	}
 }
 

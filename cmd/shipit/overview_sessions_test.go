@@ -67,9 +67,14 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	expect("Run shipit-investigate in Claude")
 	send("\r")
 	expect("FIXTURE HARNESS claude on a terminal")
-	expect("Ctrl-b d returns to Shipit")
-	// Detaching returns to the task and leaves the harness running.
-	detach()
+	expect("Ctrl+Shift+← or Ctrl-b d returns to Shipit")
+	// Claude runs in the session with its agent view off.
+	if log, err := os.ReadFile(filepath.Join(bin, "claude.log")); err != nil || !strings.Contains(string(log), "\n1||\n1|/shipit-investigate ") {
+		t.Fatalf("claude launched with %q: %v", log, err)
+	}
+	// Ctrl+Shift+Left returns to the task and leaves the harness running.
+	time.Sleep(500 * time.Millisecond)
+	send("\x1b[1;6D")
 	expect("Claude is still running · ⏎ or r to return")
 	expect("Return to Claude session")
 	name := "shipit-" + string(task.ID)[:8] + "-claude-1"
@@ -109,7 +114,8 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	expect("Codex session ended")
 	log, err := os.ReadFile(filepath.Join(bin, "codex.log"))
 	sessionOK(t, err)
-	if want := "1|Shipit task " + string(task.ID); !strings.Contains(string(log), want) || !strings.HasSuffix(string(log), "\n\nWhy does it fail?") {
+	if want := "\n||tui.keymap.global.open_agents=[]\n1|Shipit task " + string(task.ID); !strings.Contains(string(log), want) ||
+		!strings.HasSuffix(string(log), "\n\nWhy does it fail?") {
 		t.Fatalf("codex launched with %q", log)
 	}
 

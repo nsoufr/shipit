@@ -117,6 +117,19 @@ func (m *Model) dispatchTarget(owner project.ID, h Harness) (dir, blocked string
 	return dir, safe(blocked)
 }
 
+// SetLaunchNote supplies a side-effect-free note on how sessions in a
+// harness start differently than usual, such as a Codex that keeps its own
+// agents key, or nothing. The dispatch panel and the launch and resume
+// reviews show it.
+func (m *Model) SetLaunchNote(note func(Harness) string) { m.launchNote = note }
+
+func (m *Model) harnessNote(h Harness) string {
+	if m.launchNote == nil {
+		return ""
+	}
+	return safe(m.launchNote(h))
+}
+
 // SetSkillInstalled supplies a side-effect-free check of whether a harness
 // has the intact current version of a phase skill in its personal skills.
 // Shipit sends a skill that is not installed inline, as its full bundled
@@ -132,7 +145,7 @@ func (m *Model) inlineSkill(h Harness, skill string) bool {
 func (m *Model) offerFor(owner project.ID, h Harness, skill string) offer {
 	dir, blocked := m.dispatchTarget(owner, h)
 	return offer{harness: h, skill: skill, dir: dir, blocked: blocked,
-		checked: m.installed != nil, inline: m.inlineSkill(h, skill)}
+		checked: m.installed != nil, inline: m.inlineSkill(h, skill), launch: m.harnessNote(h)}
 }
 
 func (h Harness) other() Harness {
@@ -152,6 +165,8 @@ type offer struct {
 	dir     string
 	note    string
 	blocked string
+	// launch says how the harness starts differently than usual.
+	launch  string
 	checked bool
 	inline  bool
 	// sessions are the task's running sessions, newest first, as of now.
@@ -283,6 +298,9 @@ func (o offer) panel(width int) []string {
 	if o.note != "" {
 		prose(o.note, sgrFaint)
 	}
+	if o.launch != "" && enabled {
+		prose(o.launch, sgrFaint)
+	}
 	if o.background != "" {
 		prose(o.background, sgrFaint)
 	}
@@ -390,14 +408,14 @@ func (m *Model) dispatchReview(d *detailState, skill string) *confirmation {
 	h := m.harnessFor(d.owner, dispatchPhase(t.Phase))
 	dir, _ := m.dispatchTarget(d.owner, h)
 	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Inline: m.inlineSkill(h, skill), Dir: dir}
-	c := &confirmation{chosen: true, items: []intent{dispatchIntent(t, request)}, background: m.sessions != nil}
+	c := &confirmation{chosen: true, items: []intent{m.dispatchIntent(t, request)}, background: m.sessions != nil}
 	if skill == "" {
 		c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + request.Harness.Name() + " (Ctrl-J adds a line)"}}, promptLimit
 	}
 	return c
 }
 
-func dispatchIntent(t tracking.Task, request Dispatch) intent {
+func (m *Model) dispatchIntent(t tracking.Task, request Dispatch) intent {
 	label := "Custom prompt to " + request.Harness.Name()
 	if request.Inline {
 		label = "Run " + request.Skill + " in " + request.Harness.Name() + " (sent inline)"
@@ -405,7 +423,7 @@ func dispatchIntent(t tracking.Task, request Dispatch) intent {
 		label = "Run " + request.Skill + " in " + request.Harness.Name()
 	}
 	return intent{label: label, subject: fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(string(t.Phase))),
-		dispatch: request, task: t}
+		dispatch: request, task: t, note: m.harnessNote(request.Harness)}
 }
 
 // maxPrompt bounds the initial prompt, a single argument, in bytes below
@@ -448,7 +466,7 @@ func (m *Model) launchKey(d *detailState, c *confirmation, key string) tea.Cmd {
 		m.toggleHarness(d.owner, dispatchPhase(item.task.Phase))
 		item.dispatch.Harness = m.harnessFor(d.owner, dispatchPhase(item.task.Phase))
 		item.dispatch.Inline = m.inlineSkill(item.dispatch.Harness, item.dispatch.Skill)
-		c.items[c.index] = dispatchIntent(item.task, item.dispatch)
+		c.items[c.index] = m.dispatchIntent(item.task, item.dispatch)
 	case "enter", "y":
 		request := item.dispatch
 		prompt, err := m.dispatchPrompt(request, item.task, strings.Join(c.values, ""))

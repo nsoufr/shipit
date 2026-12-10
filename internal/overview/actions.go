@@ -35,6 +35,9 @@ type intent struct {
 	end    sessionhost.Session
 	// reopen resumes a conversation.
 	reopen Reopen
+	// note says how the harness of a dispatch or resume starts differently
+	// than usual.
+	note string
 }
 
 type confirmation struct {

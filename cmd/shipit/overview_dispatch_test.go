@@ -19,11 +19,19 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-// dispatchHarness records the working directory and the single prompt
-// operand of each launch, proves it owns the terminal and exits with 3
-// when told to fail. It never calls a model.
+// dispatchHarness records the working directory, Claude's agent view and
+// background task variables, the Codex keymap override and the single
+// prompt operand of each launch, proves it owns the terminal and exits with
+// 3 when told to fail. Capability probes record nothing; the keymap probe
+// fails while $0.refuses-keys exists. It never calls a model.
 const dispatchHarness = `#!/bin/sh
-{ pwd -P; printf '%s|%s' "$#" "$1"; } > "$0.log"
+case "$1" in
+--version|--help) exit 0;;
+-c) if [ "$3" = features ]; then [ -e "$0.refuses-keys" ] && exit 1; exit 0; fi
+	keys="$2"; shift 2;;
+esac
+{ pwd -P; printf '%s|%s|%s\n' "${CLAUDE_CODE_DISABLE_AGENT_VIEW-}" "${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS-}" "${keys-}"
+  printf '%s|%s' "$#" "$1"; } > "$0.log"
 [ -t 0 ] && echo "FIXTURE HARNESS ${0##*/} on a terminal"
 read line
 [ "$line" = fail ] && exit 3
@@ -66,18 +74,35 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
 	// Installed skills run by name.
 	successJSON[skillsSyncResult](t, f, syncSkillArgs(t, f)...)
+	// Every Claude launch has its agent view off and every Codex launch its
+	// agents key unbound, unless Codex refuses the override.
 	launched := func(name string) (string, string) {
 		t.Helper()
 		log, err := os.ReadFile(filepath.Join(bin, name+".log"))
 		sessionOK(t, err)
-		dir, args, _ := strings.Cut(string(log), "\n")
+		dir, rest, _ := strings.Cut(string(log), "\n")
+		env, args, _ := strings.Cut(rest, "\n")
+		want := "||tui.keymap.global.open_agents=[]"
+		if _, err := os.Stat(filepath.Join(bin, "codex.refuses-keys")); err == nil {
+			want = "||"
+		}
+		if name == "claude" {
+			want = "1||"
+		}
+		if env != want {
+			t.Fatalf("%s launched with %q, want %q", name, env, want)
+		}
 		return dir, args
 	}
+	// Harness configuration lives here for the overview and its harnesses;
+	// nothing may write it.
+	harnessConfig := filepath.Join(f.root, "harness-config")
+	configEnv := []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(harnessConfig, "claude"), "CODEX_HOME=" + filepath.Join(harnessConfig, "codex")}
 	brief := "Shipit task " + string(task.ID) + " in project " + string(owner.ID) + " (backlog, revision 1): Broken login"
 
 	cmd := f.command(t)
 	cmd.Dir = repo
-	cmd.Env = append(cmd.Env, "PATH="+bin)
+	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait := runOverviewTTY(t, cmd)
 	// The configured investigate role makes Codex the Backlog default.
 	expect(" Run shipit-investigate   ")
@@ -155,7 +180,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	sessionOK(t, os.RemoveAll(filepath.Join(f.root, "skills", "codex", "shipit-investigate")))
 	cmd = f.command(t)
 	cmd.Dir = repo
-	cmd.Env = append(cmd.Env, "PATH="+bin)
+	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect(" Run shipit-investigate (inline)   ")
 	send("s")
@@ -176,7 +201,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	// Started in a linked worktree of the project, it runs there.
 	cmd = f.command(t)
 	cmd.Dir = linked
-	cmd.Env = append(cmd.Env, "PATH="+bin)
+	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect("Broken login")
 	send("\r")
@@ -195,7 +220,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 
 	// Started anywhere else, it runs in the registered repository.
 	cmd = f.command(t)
-	cmd.Env = append(cmd.Env, "PATH="+bin)
+	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect("Dispatch Fixture")
 	send("\r")
@@ -214,10 +239,36 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("q")
 	wait(0)
 
+	// A Codex that refuses the keymap override starts without it, and the
+	// review and the panel say so.
+	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex.refuses-keys"), nil, 0o600))
+	cmd = f.command(t)
+	cmd.Dir = repo
+	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
+	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect(" Run shipit-investigate (inline)   ")
+	send("s")
+	expect("Run shipit-investigate in Codex (sent inline)")
+	expect("This Codex does not accept")
+	send("\r")
+	expect("FIXTURE HARNESS codex on a terminal")
+	send("done\r")
+	expect("Codex session ended")
+	expect("This Codex does not accept")
+	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(args, brief) {
+		t.Fatalf("codex launched with %q", args)
+	}
+	send("q")
+	wait(0)
+	sessionOK(t, os.Remove(filepath.Join(bin, "codex.refuses-keys")))
+	if _, err := os.Stat(harnessConfig); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dispatch wrote harness configuration: %v", err)
+	}
+
 	// A registered repository that is gone blocks dispatch with the reason.
 	sessionOK(t, os.Rename(repo, repo+"-moved"))
 	cmd = f.command(t)
-	cmd.Env = append(cmd.Env, "PATH="+bin)
+	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect("Dispatch Fixture")
 	send("\r")
@@ -323,11 +374,11 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	request := overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "/shipit-investigate brief", Dir: homeDir(root)}
 	var known problem
 	foreground := sessionhost.NewForeground()
-	if _, _, err := runDispatch(t.Context(), client, foreground, request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
+	if _, _, err := runDispatch(t.Context(), client, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
 		t.Fatalf("missing harness: %v", err)
 	}
 	request.Dir = homeDir(linkedRoot)
-	if _, _, err := runDispatch(t.Context(), client, foreground, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
+	if _, _, err := runDispatch(t.Context(), client, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
 		known.Message != "The project's directory changed since the review. Review the dispatch again." {
 		t.Fatalf("changed directory: %v", err)
 	}
@@ -337,7 +388,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 		t.Fatalf("the panel check was not cached: %q %q", dir, reason)
 	}
 	request.Dir = homeDir(root)
-	if _, _, err := runDispatch(t.Context(), client, foreground, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
+	if _, _, err := runDispatch(t.Context(), client, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
 		t.Fatalf("launch after the repository moved: %v", err)
 	}
 	session.targets.clear()

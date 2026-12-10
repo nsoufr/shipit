@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/contribyard/shipit/internal/sessionhost"
 )
 
 // press routes the key overlay before the current view. The overlay only
@@ -50,7 +51,8 @@ var (
 	// sessionKeys act on the task's running harness sessions; without one,
 	// r reloads.
 	sessionKeys = []string{"r", "Return to the running session, or reload without one", "x", "End a running session",
-		"v", "Show the task's harness conversations"}
+		"v", "Show the task's harness conversations",
+		sessionhost.ReturnKeys, "In a background session: return here and leave it running"}
 )
 
 func (m *Model) helpKeys() (string, []string) {

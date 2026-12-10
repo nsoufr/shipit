@@ -10,6 +10,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -669,8 +670,11 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		if item.dispatch.Dir != "" {
 			where = " in " + safe(item.dispatch.Dir)
 		}
+		if item.note != "" {
+			plain(item.note, words, sgrFaint)
+		}
 		if c.background {
-			plain("Opens "+item.dispatch.Harness.Name()+where+" in a background session. Ctrl-b d returns here and leaves it running.", words, sgrFaint)
+			plain("Opens "+item.dispatch.Harness.Name()+where+" in a background session. "+sessionhost.ReturnKeys+" returns here and leaves it running.", words, sgrFaint)
 			plain("Shipit records nothing and starts no daemon run.", words, sgrFaint)
 		} else {
 			plain("Opens "+item.dispatch.Harness.Name()+where+" and returns on exit.", words, sgrFaint)
@@ -679,6 +683,9 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 	} else if item.end.ID != "" {
 		plain("Ends the session and its harness. Work the harness has not saved is lost.", words, sgrFaint)
 	} else if resume {
+		if item.note != "" {
+			plain(item.note, words, sgrFaint)
+		}
 		for _, line := range reopenLines(c, item.reopen) {
 			plain(line, words, sgrFaint)
 		}

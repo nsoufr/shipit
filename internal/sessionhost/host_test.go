@@ -341,24 +341,42 @@ done
 
 	term := newTerminal(t)
 	result := attach(host, session.ID, term.Terminal)
-	waitShown(t, term, "Ctrl-b d returns to Shipit")
+	waitShown(t, term, "Ctrl+Shift+← or Ctrl-b d returns to Shipit")
 	if !strings.Contains(term.shown(), "task 01234567 · Claude #[bg=red]") {
 		t.Fatalf("status line %q", term.shown())
 	}
 	_, err = io.WriteString(term.master, "hello\r")
 	ok(t, err)
 	await(t, log, "got hello")
+	// Ctrl+Shift+Left, as an xterm-style terminal sends it, detaches
+	// without the prefix.
+	_, err = io.WriteString(term.master, "\x1b[1;6D")
+	ok(t, err)
+	if got := finished(t, result); got != (attached{Detached, nil}) {
+		t.Fatalf("Ctrl+Shift+Left returned %+v", got)
+	}
+	// Still running, it is attached again. Each attach runs tmux as the
+	// session leader of its terminal, which ends with it, so every attach
+	// gets a fresh terminal. The prefix and d still detach.
+	term = newTerminal(t)
+	result = attach(host, session.ID, term.Terminal)
+	waitShown(t, term, "Ctrl+Shift+← or Ctrl-b d returns to Shipit")
+	_, err = io.WriteString(term.master, "between\r")
+	ok(t, err)
+	await(t, log, "got between")
+	// tmux kept the chord; the harness never read it.
+	if data, _ := os.ReadFile(log); strings.Contains(string(data), "1;6") {
+		t.Fatalf("the harness read the return chord: %q", data)
+	}
 	_, err = io.WriteString(term.master, "\x02d")
 	ok(t, err)
 	if got := finished(t, result); got != (attached{Detached, nil}) {
 		t.Fatalf("detach returned %+v", got)
 	}
-	// Still running, it is attached again and ends with its harness. Each
-	// attach runs tmux as the session leader of its terminal, which ends with
-	// it, so every attach gets a fresh terminal.
+	// It ends with its harness.
 	term = newTerminal(t)
 	result = attach(host, session.ID, term.Terminal)
-	waitShown(t, term, "Ctrl-b d returns to Shipit")
+	waitShown(t, term, "Ctrl+Shift+← or Ctrl-b d returns to Shipit")
 	_, err = io.WriteString(term.master, "again\r")
 	ok(t, err)
 	await(t, log, "got again")
@@ -460,10 +478,10 @@ func TestTmuxArgumentsStayWhole(t *testing.T) {
 	if args[0] != "new-session" || !reflect.DeepEqual(args[4:6], []string{`/bin/launcher\;`, "/r/x.json"}) || args[6] != ";" {
 		t.Fatalf("start %q", args)
 	}
-	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Ctrl-b d returns to Shipit ") {
+	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Ctrl+Shift+← or Ctrl-b d returns to Shipit ") {
 		t.Fatalf("options %q", args)
 	}
-	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 13 {
+	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 14 {
 		t.Fatalf("%d separators in %q", n, args)
 	}
 }

@@ -103,6 +103,9 @@ type Model struct {
 	// check explains why this terminal cannot dispatch to a harness for a
 	// project, or returns nothing. The launch re-checks either way.
 	check func(project.ID, Harness) (string, string)
+	// launchNote says how a launch in a harness differs from usual, or
+	// returns nothing.
+	launchNote func(Harness) string
 	// installed reports whether a harness has the current phase skill
 	// installed; bundled supplies a skill's text to send it inline.
 	installed   func(Harness, string) bool

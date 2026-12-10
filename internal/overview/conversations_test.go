@@ -48,6 +48,12 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 	live := running(f.value.ID, Claude, "shipit-task-1-claude-1", 12*time.Minute)
 	live.Labels.Conversation = claudeTalk
 	m, asked := talking(t, f, taskTalks(), nil, live)
+	m.SetLaunchNote(func(h Harness) string {
+		if h == Codex {
+			return "Codex keeps its agents key."
+		}
+		return ""
+	})
 	if len(*asked) != 1 || (*asked)[0] != f.value.ID {
 		t.Fatalf("asked for %v", *asked)
 	}
@@ -80,6 +86,8 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 	}
 	screen = visible(m)
 	contains(t, screen, "Resume Codex conversation")
+	// The resume review says how Codex starts.
+	contains(t, screen, "Codex keeps its agents key.")
 	contains(t, m.detail().confirmation.items[0].subject, "Conversation "+codexTalk+" · task task-1 · updated 2026-12-07T08:00:00Z")
 	contains(t, screen, "Resumes Codex in /work/linked in a background session.")
 	contains(t, screen, "⏎ resume   esc cancel")
