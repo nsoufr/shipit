@@ -204,7 +204,7 @@ func (c Codex) Invocation(req CodexRequest) (Invocation, error) {
 	invocation := Invocation{
 		Adapter: "codex", Executable: c.path, Args: append(args, "-"),
 		Env: slices.Clone(c.env), Stdin: req.Prompt, Timeout: req.Timeout,
-		Decode: decoder.decode, SensitiveValues: slices.Clone(req.SensitiveValues),
+		Decode: decoder.decode, OversizedProgress: codexOversizedProgress, SensitiveValues: slices.Clone(req.SensitiveValues),
 	}
 	if !invocation.Valid() {
 		return Invocation{}, ErrCodexInvocation

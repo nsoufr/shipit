@@ -294,3 +294,56 @@ func TestClaudeRunnerFinalizationBoundaries(t *testing.T) {
 		})
 	}
 }
+
+// claudeTypeFirst moves the frame type to the leading member, as Claude Code
+// emits it. The fixture helpers otherwise marshal members in sorted order.
+func claudeTypeFirst(frame, kind string) string {
+	member := `"type":"` + kind + `"`
+	return "{" + member + "," + strings.Replace(strings.TrimPrefix(frame, "{"), ","+member, "", 1)
+}
+
+func TestClaudeRunnerSkipsOversizedMessageRecords(t *testing.T) {
+	big := strings.Repeat("o", harness.MaxLineBytes+1024)
+	start := claudeInit(t, 1, "/owned", claudeFixtureModel, "dontAsk")
+	toolUse := claudeTypeFirst(claudeAssistant(t, 2, claudeFixtureModel, big, nil), "assistant")
+	toolResult := claudeTypeFirst(claudeFrame(t, 3, "user", map[string]any{"parent_tool_use_id": nil, "message": map[string]any{"role": "user",
+		"content": []map[string]any{{"type": "tool_result", "tool_use_id": "toolu_fixture", "content": big}}}}), "user")
+	result := claudeResult(t, 4, 0, "success", nil)
+	p, o, x := harness.EventProgress, harness.EventOversizedProgress, harness.EventOversized
+	for _, tc := range []struct {
+		name, output string
+		outcome      tracking.HarnessOutcome
+		observed     []harness.EventKind
+	}{
+		{"oversized tool messages", start + toolUse + toolResult + result, tracking.HarnessSucceeded,
+			[]harness.EventKind{p, o, o, p, harness.EventResult}},
+		{"oversized result", start + claudeTypeFirst(claudeResult(t, 4, 0, "success", map[string]any{"result": big}), "result"),
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, x}},
+		{"oversized notice", start + claudeTypeFirst(claudeFrame(t, 2, "system", map[string]any{"subtype": "informational", "content": big}), "system") + result,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, x, p}},
+		{"oversized message without leading type", start + claudeAssistant(t, 2, claudeFixtureModel, big, nil) + result,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, x, p}},
+		{"oversized conflicting message", start + strings.Replace(toolUse, `"role":"assistant"`, `"role":"user"`, 1) + result,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, harness.EventMalformed, harness.EventMalformed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResourceFixture(t)
+			run := f.run(t, tc.name)
+			_, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, nil)
+			resourceOK(t, err)
+			runner, err := NewRunner(f.resources)
+			resourceOK(t, err)
+			// Large records exceed a single argv string on Linux.
+			stream := filepath.Join(t.TempDir(), "stdout")
+			resourceOK(t, os.WriteFile(stream, []byte(tc.output), 0600))
+			claude := claudeFixture(t, "/bin/cat "+codexShellLiteral(stream)+"\n")
+			invocation, err := claude.Invocation(harness.ClaudeRequest{Model: claudeFixtureModel, Prompt: "fixture", Timeout: 4 * time.Second})
+			resourceOK(t, err)
+			got, err := runner.Execute(t.Context(), f.owner, run.ID, run.Revision, invocation, nil)
+			resourceOK(t, err)
+			if got.Completion == nil || got.Completion.Outcome != tc.outcome || !reflect.DeepEqual(got.Completion.Observations, tc.observed) {
+				t.Fatalf("unexpected completion %+v", got.Completion)
+			}
+		})
+	}
+}

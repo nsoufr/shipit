@@ -219,7 +219,7 @@ func harnessCompletion(process *harnessProcess, invocation harness.Invocation, s
 		code := state.ExitCode()
 		completion.ExitCode = &code
 	}
-	observations, result, invalid := harnessObservations(stdout.data, invocation.Decode)
+	observations, result, invalid := harnessObservations(stdout.data, invocation)
 	if stdout.truncated {
 		result, invalid = nil, true
 	}
@@ -250,7 +250,7 @@ func harnessCompletion(process *harnessProcess, invocation harness.Invocation, s
 	return completion
 }
 
-func harnessObservations(data []byte, decode func([]byte) harness.Event) ([]harness.EventKind, *harness.Result, bool) {
+func harnessObservations(data []byte, invocation harness.Invocation) ([]harness.EventKind, *harness.Result, bool) {
 	var observations []harness.EventKind
 	var result *harness.Result
 	var invalid bool
@@ -265,9 +265,9 @@ func harnessObservations(data []byte, decode func([]byte) harness.Event) ([]harn
 		event := harness.Event{Kind: harness.EventPartial}
 		switch {
 		case len(line) > harness.MaxLineBytes:
-			event.Kind = harness.EventOversized
+			event = decodeOversized(line, complete, invocation)
 		case complete:
-			event = decode(line)
+			event = invocation.Decode(line)
 		}
 		switch event.Kind {
 		case harness.EventResult:
@@ -277,7 +277,7 @@ func harnessObservations(data []byte, decode func([]byte) harness.Event) ([]harn
 				copy := *event.Result
 				result = &copy
 			}
-		case harness.EventProgress, harness.EventUnknown:
+		case harness.EventProgress, harness.EventUnknown, harness.EventOversizedProgress:
 		case harness.EventPartial, harness.EventOversized:
 			invalid = true
 		default:
@@ -289,6 +289,28 @@ func harnessObservations(data []byte, decode func([]byte) harness.Event) ([]harn
 		result = nil
 	}
 	return observations, result, invalid
+}
+
+// decodeOversized admits a complete record above the ordinary line bound only
+// when the adapter classifies its bounded prefix as non-result progress and it
+// stays within the absolute ceiling. The adapter's decoder then validates the
+// whole record, so lifecycle state such as pending items stays balanced.
+// Anything else, including a record the decoder reports as a result, remains
+// oversized and invalidates the stream. The capture already holds the record,
+// so this adds no unbounded buffering.
+func decodeOversized(line []byte, complete bool, invocation harness.Invocation) harness.Event {
+	if !complete || len(line) > harness.MaxProgressLineBytes || invocation.OversizedProgress == nil ||
+		!invocation.OversizedProgress(line[:harness.MaxClassifyPrefixBytes]) {
+		return harness.Event{Kind: harness.EventOversized}
+	}
+	switch event := invocation.Decode(line); event.Kind {
+	case harness.EventProgress:
+		return harness.Event{Kind: harness.EventOversizedProgress}
+	case harness.EventMalformed:
+		return event
+	default:
+		return harness.Event{Kind: harness.EventOversized}
+	}
 }
 
 func harnessOutcome(confirmed bool, interrupted, waitErr error, completion tracking.HarnessCompletion, invalid bool) tracking.HarnessOutcome {

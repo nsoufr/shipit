@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -220,4 +221,77 @@ func TestCodexRunnerCancelsWithUnreadStdin(t *testing.T) {
 	}
 	_, err = f.local.Reservations(f.settings).ActiveForTask(f.owner, run.TaskID)
 	resourceError(t, err, tracking.ErrNotFound)
+}
+
+// codexCommandItem renders one command_execution lifecycle record in Codex's
+// own member order, with aggregated output padded to the requested size.
+func codexCommandItem(event, id, status string, output int) string {
+	text, _ := json.Marshal(strings.Repeat("o", output))
+	return `{"type":"` + event + `","item":{"id":"` + id + `","type":"command_execution","command":"/bin/zsh -lc 'rg -n x'","aggregated_output":` +
+		string(text) + `,"exit_code":null,"status":"` + status + `"}}` + "\n"
+}
+
+func TestCodexRunnerSkipsOversizedProgressRecords(t *testing.T) {
+	f := newResourceFixture(t)
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	report, _ := json.Marshal(strings.Repeat("r", harness.MaxLineBytes))
+	oversizedAnswer := `{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":` + string(report) + "}}\n"
+	answer := `{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":"done"}}` + "\n"
+	big := harness.MaxLineBytes + 1024
+	tool := codexCommandItem("item.started", "cmd", "in_progress", 0) + codexCommandItem("item.completed", "cmd", "completed", big)
+	padded := strings.Replace(codexFixtureComplete, `"usage"`, strings.Repeat(" ", big)+`"usage"`, 1)
+	lateID := strings.Replace(codexCommandItem("item.completed", "cmd", "completed", big), `"item":{`, `"item":{`+strings.Repeat(" ", harness.MaxClassifyPrefixBytes), 1)
+	reordered := `{"item":{"id":"cmd","type":"command_execution","aggregated_output":"` + strings.Repeat("o", big) + `","status":"completed"},"type":"item.completed"}` + "\n"
+	p, o, x := harness.EventProgress, harness.EventOversizedProgress, harness.EventOversized
+	for _, tc := range []struct {
+		name, output string
+		outcome      tracking.HarnessOutcome
+		observed     []harness.EventKind
+	}{
+		{"oversized command output", codexFixtureStart + tool + answer + codexFixtureComplete,
+			tracking.HarnessSucceeded, []harness.EventKind{p, p, p, o, p, harness.EventResult}},
+		{"oversized start balances its completion", codexFixtureStart + codexCommandItem("item.started", "cmd", "in_progress", big) +
+			codexCommandItem("item.completed", "cmd", "completed", 0) + answer + codexFixtureComplete,
+			tracking.HarnessSucceeded, []harness.EventKind{p, p, o, p, p, harness.EventResult}},
+		{"oversized start still requires completion", codexFixtureStart + codexCommandItem("item.started", "cmd", "in_progress", big) +
+			answer + codexFixtureComplete, tracking.HarnessInvalidOutput, []harness.EventKind{p, p, o, p, harness.EventMalformed}},
+		{"oversized record keeps status validation", codexFixtureStart + codexCommandItem("item.completed", "cmd", "in_progress", big) +
+			codexFixtureComplete, tracking.HarnessInvalidOutput, []harness.EventKind{p, p, harness.EventMalformed, harness.EventMalformed}},
+		{"oversized final answer", codexFixtureStart + tool + oversizedAnswer + codexFixtureComplete,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, p, p, o, x, harness.EventResult}},
+		{"oversized turn result", codexFixtureStart + answer + padded,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, p, p, x}},
+		{"identity beyond the classified prefix", codexFixtureStart + lateID + codexFixtureComplete,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, p, x, harness.EventResult}},
+		{"unclassifiable member order", codexFixtureStart + reordered + codexFixtureComplete,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, p, x, harness.EventResult}},
+		{"progress beyond the absolute ceiling", codexFixtureStart + codexCommandItem("item.completed", "cmd", "completed", harness.MaxProgressLineBytes) +
+			answer + codexFixtureComplete, tracking.HarnessInvalidOutput, []harness.EventKind{p, p, x, p, harness.EventResult}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := f.run(t, tc.name)
+			_, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, nil)
+			resourceOK(t, err)
+			// Large records exceed a single argv string on Linux, so the
+			// synthetic harness replays them from a private file.
+			stream := filepath.Join(t.TempDir(), "stdout")
+			resourceOK(t, os.WriteFile(stream, []byte(tc.output), 0600))
+			adapter := codexFixture(t, "/bin/cat >/dev/null\n/bin/cat "+codexShellLiteral(stream)+"\n")
+			invocation, err := adapter.Invocation(harness.CodexRequest{Prompt: "inspect", Timeout: 5 * time.Second})
+			resourceOK(t, err)
+			got, err := runner.Execute(t.Context(), f.owner, run.ID, run.Revision, invocation, nil)
+			resourceOK(t, err)
+			completion := got.Completion
+			if completion == nil || completion.Outcome != tc.outcome || !reflect.DeepEqual(completion.Observations, tc.observed) ||
+				(completion.Result != nil) != (tc.outcome == tracking.HarnessSucceeded) || completion.Stdout.Truncated {
+				t.Fatalf("unexpected completion %+v", completion)
+			}
+			artifacts, err := tracking.OpenArtifacts(f.local, f.data)
+			resourceOK(t, err)
+			if raw := readHarnessArtifact(t, artifacts, run, completion.Stdout.Artifact); raw != tc.output {
+				t.Fatalf("stdout artifact changed: %d bytes, want %d", len(raw), len(tc.output))
+			}
+		})
+	}
 }

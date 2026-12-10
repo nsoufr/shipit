@@ -17,10 +17,17 @@ import (
 )
 
 const (
-	MaxLineBytes    = 16 << 10
-	MaxObservations = 256
-	MaxCaptureBytes = 1 << 20
-	MaxStdinBytes   = 64 << 10
+	MaxLineBytes = 16 << 10
+	// MaxProgressLineBytes is the absolute ceiling for one stdout record that
+	// the adapter classifies as non-result progress. It stays well inside
+	// MaxCaptureBytes, so a single tool record cannot consume the capture.
+	MaxProgressLineBytes = 512 << 10
+	// MaxClassifyPrefixBytes bounds the leading bytes an adapter inspects to
+	// classify a record longer than MaxLineBytes.
+	MaxClassifyPrefixBytes = 4 << 10
+	MaxObservations        = 256
+	MaxCaptureBytes        = 1 << 20
+	MaxStdinBytes          = 64 << 10
 )
 
 var adapterName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -44,6 +51,12 @@ type Invocation struct {
 	// Decode emits progress for those records. After complete bounded stdout,
 	// Finalize returns the sole normalized result, or false for an invalid stream.
 	Finalize func() (*Result, bool)
+	// OversizedProgress is optional. It receives the first MaxClassifyPrefixBytes
+	// of a complete record longer than MaxLineBytes and reports whether that
+	// prefix identifies a provider progress record that never carries the
+	// result. Only then does the runner pass the whole record, up to
+	// MaxProgressLineBytes, to Decode. Any other oversized record is invalid.
+	OversizedProgress func(prefix []byte) bool
 	// SensitiveValues lists known credential bytes, including any encoded
 	// representations the adapter permits the harness to print. Adapters
 	// must avoid other secret-bearing output and never use it as authority.
@@ -103,7 +116,10 @@ const (
 	EventMalformed EventKind = "malformed"
 	EventPartial   EventKind = "partial"
 	EventOversized EventKind = "oversized"
-	EventLimit     EventKind = "observation_limit"
+	// EventOversizedProgress is a decoded progress record longer than
+	// MaxLineBytes. It remains in raw stdout and does not invalidate the stream.
+	EventOversizedProgress EventKind = "oversized_progress"
+	EventLimit             EventKind = "observation_limit"
 )
 
 // Event contains normalized metadata. Free-form output is kept in bounded

@@ -283,7 +283,7 @@ func validateHarnessCompletion(db recordGetter, row HarnessExecution, c HarnessC
 	results, invalid := 0, c.Stdout.Truncated
 	for i, event := range c.Observations {
 		switch event {
-		case harness.EventProgress, harness.EventUnknown:
+		case harness.EventProgress, harness.EventUnknown, harness.EventOversizedProgress:
 		case harness.EventResult:
 			results++
 		case harness.EventMalformed, harness.EventPartial, harness.EventOversized:

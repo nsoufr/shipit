@@ -204,7 +204,7 @@ func (c Claude) Invocation(req ClaudeRequest) (Invocation, error) {
 		records: make(map[string]bool)}
 	invocation := Invocation{
 		Adapter: "claude", Executable: c.path, Args: args, Env: slices.Clone(c.env),
-		Stdin: req.Prompt, Timeout: req.Timeout, Decode: decoder.decode, Finalize: decoder.finalize,
+		Stdin: req.Prompt, Timeout: req.Timeout, Decode: decoder.decode, Finalize: decoder.finalize, OversizedProgress: claudeOversizedProgress,
 		SensitiveValues: slices.Clone(req.SensitiveValues),
 	}
 	if !invocation.Valid() {

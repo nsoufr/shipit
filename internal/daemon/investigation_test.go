@@ -609,6 +609,37 @@ func TestInvestigationLeavesFailedOrPausedPreparationUnlaunched(t *testing.T) {
 	}
 }
 
+func TestInvestigationAcceptsOversizedToolOutput(t *testing.T) {
+	f := newResourceFixture(t)
+	run, spec := bindInvestigationFixture(t, f, config.Codex)
+	_, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, nil)
+	resourceOK(t, err)
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	// A real Codex search emitted a 16,841-byte command record before a
+	// well-formed report. The record stays in raw stdout as progress.
+	tool := codexCommandItem("item.started", "search", "in_progress", 0) +
+		codexCommandItem("item.completed", "search", "completed", harness.MaxLineBytes+500)
+	output := strings.Replace(investigationCodexOutput(investigationReport(f.commit)), codexFixtureStart, codexFixtureStart+tool, 1)
+	stream := filepath.Join(t.TempDir(), "stdout")
+	resourceOK(t, os.WriteFile(stream, []byte(output), 0600))
+	fixture := codexFixture(t, "/bin/cat "+codexShellLiteral(stream)+"\n")
+	inv, err := fixture.Invocation(harness.CodexRequest{Model: "test-model", Prompt: "test", Timeout: 5 * time.Second})
+	resourceOK(t, err)
+	execution, err := runner.Execute(t.Context(), f.owner, run.ID, run.Revision, inv, nil)
+	resourceOK(t, err)
+	completion := *execution.Completion
+	if completion.Outcome != tracking.HarnessSucceeded || !slices.Contains(completion.Observations, harness.EventOversizedProgress) {
+		t.Fatalf("oversized tool output invalidated the run: %+v", completion)
+	}
+	run, err = f.local.GetRun(f.owner, run.ID)
+	resourceOK(t, err)
+	result := investigator{runner: runner}.stopped(t.Context(), run, spec, completion)
+	if result.Outcome != tracking.InvestigationHandoff {
+		t.Fatalf("the well-formed report was discarded: %+v", result)
+	}
+}
+
 func TestInvestigationEvidenceFaultsKeepHandoffClosed(t *testing.T) {
 	for _, scenario := range []string{"removed worktree", "missing stdout blob", "forged stdout size", "redacted stdout", "wrong session", "partial artifact collision"} {
 		t.Run(scenario, func(t *testing.T) {

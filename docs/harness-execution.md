@@ -23,7 +23,30 @@ operation or workflow action is provided here.
 
 The runner drains stdout and stderr separately, retaining the first MiB of
 each. It bounds individual stdout records at 16 KiB and persists at most 256
-ordered event kinds followed by an overflow marker if needed. The adapter
+ordered event kinds followed by an overflow marker if needed.
+
+A provider adapter may admit a longer record when it is tool or reasoning
+progress that never carries the result. The adapter classifies a complete
+record longer than 16 KiB from its first 4 KiB only. For Codex, the leading
+members must be `type` (`item.started`, `item.updated` or `item.completed`),
+then `item` with `id` and `type`, in that order, naming a command, file change,
+MCP or collaboration tool call, web search, to-do list or reasoning item. For
+Claude Code, the leading member must be `type` with `assistant` or `user`, the
+messages that carry tool calls and results. The adapter's ordinary decoder then
+validates the whole record, so status enums, identities and pending items keep
+their rules. An oversized `item.started` still requires its completion before
+the turn can finish. The record is observed as `oversized_progress`, and its
+raw bytes stay in the stdout artifact. Such a record may be at most 512 KiB.
+Stdout capture is limited to 1 MiB and its truncation already invalidates the
+stream, so a ceiling of 1 MiB or more could never apply. 512 KiB is over 30
+times the largest record seen in practice and leaves half the capture for the
+rest of the stream. Anything else above 16 KiB stays invalid: a Codex agent
+message, error item or turn record, a Claude result or system record, an
+unfinished record, a record whose identity is not within the prefix in that
+order, and any record above the ceiling. The runner adds no buffering,
+because the record is already within the bounded capture.
+
+The adapter
 supplies known sensitive values and their expected encoded forms, avoids other
 secret-bearing output and limits opaque context to non-secret identifiers.
 Before artifact publication, the runner replaces known values and trailing
@@ -104,7 +127,7 @@ Warnings and individual tool failures remain observations. A stream error,
 a provider notice of dropped events, or a reported model reroute blocks a
 successful result. Codex JSONL provides no general effective-model
 attestation. Shipit never retries the request with a different model or
-provider. Unknown, malformed, incomplete, oversized or conflicting records
+provider. Unknown, malformed, incomplete or conflicting records, and oversized records other than the tool progress described above,
 prevent acceptance. The runner's stdout and observation limits still apply.
 [Codex 0.174.0 event types](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/exec/src/exec_events.rs),
 [Codex 0.174.0 JSONL emitter](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs).

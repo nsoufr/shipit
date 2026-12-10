@@ -308,6 +308,19 @@ func TestHarnessStartFailureAndTimeout(t *testing.T) {
 	}
 }
 
+func TestHarnessOversizedClassificationNeverAdmitsResults(t *testing.T) {
+	// A permissive classifier cannot turn an oversized result or an
+	// unrecognized record into skipped progress.
+	invocation := harness.Invocation{Decode: harness.DecodeJSONEvent, OversizedProgress: func([]byte) bool { return true }}
+	pad := strings.Repeat(" ", harness.MaxLineBytes)
+	stream := `{"type":"result",` + pad + `"status":"success"}` + "\n" + `{"type":"new",` + pad + `"x":1}` + "\n" + `{"type":"progress"` + pad + "}\n"
+	observations, result, invalid := harnessObservations([]byte(stream), invocation)
+	want := []harness.EventKind{harness.EventOversized, harness.EventOversized, harness.EventOversizedProgress}
+	if !reflect.DeepEqual(observations, want) || result != nil || !invalid {
+		t.Fatalf("got %v %+v %t", observations, result, invalid)
+	}
+}
+
 func TestHarnessBoundsOutputAndRedactsKnownSecrets(t *testing.T) {
 	f := newResourceFixture(t)
 	runner, err := NewRunner(f.resources)
