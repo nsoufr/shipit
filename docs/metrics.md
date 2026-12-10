@@ -19,3 +19,13 @@ Deployment frequency uses distinct project-scoped deployment IDs. `actual` count
 TAD metrics use the monitored delivery's task population. The project rollup includes evidence with missing task provenance, which also appears in `unclassified_tad`. Aggregate-parent monitoring totals are zero. Coverage uses originally due windows in the requested period, with separately reported setup gaps. A window canceled before it was due is excluded only when a superseded job has a valid UTC supersession time at or after schedule creation. Contradictory timestamps cause the query to fail. A window superseded at or after its original due time remains due. An older superseded window without that time contributes to the due count and to an explicit eligibility gap. Skipped and missed windows remain in the due cohort. A due window is covered when there is a complete, current, conclusive native monitoring attempt in retained evidence by `as_of`. A confirmed defect can therefore be an observed window. Outcome totals use attempt completion time in the requested period, independently of the due cohort.
 
 Production defects use the first authoritative scoped observation of each linked defect task. Repeated findings that reuse the same link count once. Verified recovery measures detection to a strictly later, current, fully passed attempt on the same monitored task, deployment, revision, environment, service and reviewed check definition. A later result can measure recovery for the original detection window. A missing, historical, inconclusive, partial or differently scoped check supplies no recovery proof. The metrics do not attribute recovery to a later deployment without an existing authoritative link.
+
+## Approved intervals, not yet implemented
+
+Task 47 adds two throughput intervals; until it lands, this report does not contain them. Endpoints:
+
+- Ready to build: the task's first audited entry into Build, the same start as Build cycle.
+- PR open: the Build run's draft-PR publication receipt. A task without that receipt contributes an unknown sample.
+- Merged: GitHub's `merged_at` when the merge receipt has it, else Shipit's first observed merge time; the report records which.
+
+Each interval reports its sample count, unknown samples, average and nearest-rank p75, p90, p95 and p99 over a 30-day window anchored at the interval's end. Implementation tasks, aggregate parents and external PR reviews stay separate, a repair run or replacement PR is not counted twice, and historical tasks without receipts stay unknown. Daily reports keep their current figures. Token and quota accounting (Task 48) is described in PRODUCT.md.

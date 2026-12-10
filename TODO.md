@@ -1131,3 +1131,38 @@ Binding and synchronization can write independently of execution pause. Keep sch
 - Root independently verified 20,978/20,978 production statements, 15,043 blocks, 806,560,413 raw hits, 199 sources, 1,173 actual-main hits, all 47 smokes, race/vet/format/build, gosec zero findings with four inherited annotations, four platform inventories, both Darwin executable headers and the seven-fixture packaged journey. All 450 tracked files, 88 frozen helpers and 193 final evidence hashes match; all 82 validation containers are absent. No second review or duplicate completed full gate. See ignored `45/coordinator-acceptance.md` and sibling `task-45-fix1/artifacts/validation/45/fix1/report.md`.
 - The accepted Linux executable is installed and the user service is healthy. Codex and Claude skill setup completed, with prior custom skills archived intact. After the user's own OAuth consent, the real Kurumin binding was verified. Private before/after snapshots and a read-only audit of an offline bbolt copy establish that all 59 original tasks, 154 task comments, original IDs/content/placement/native relationships and nine legacy sections survived. The existing local user task was published once, making 60 mapped tasks. Four empty canonical sections were added; the project-level note remains intact in Todoist and is not claimed as a local task comment.
 - All 30 journaled writes are confirmed. The 30 advanced historical tasks retain explicit placement holds for normal human workflow reconciliation; migration does not invent released plans, approvals, deployment or TAD evidence. Execution remains paused, roles unconfigured and the deployment probe unaccepted. These are prerequisites for enabling automated work, not unfinished implementation. The actual TUI rendered, changed phase with Tab and restored the foreground terminal; the daily report returned caught-up metrics without fabricated historical deliveries. Complete private rollback snapshots include the matching binary, configuration, database, artifacts and OAuth storage. Native macOS remains explicitly deferred.
+
+## Task 46 — Overview presentation redesign
+
+Apply the presentation-only parts of `docs/design/overview-redesign-handoff.md`. No new data, daemon API or persisted state. Draw outlined tabs with the Overview tab set apart and the phases joined by `›`. Colour phase words on cards, add the selection band with a `▌` accent marker, and give the strip labelled `Task`/`Run`/`Keys` rows. Use the truecolor palette when the terminal declares support (`COLORTERM=truecolor` or `24bit`), and the documented ANSI-16 mapping otherwise. `NO_COLOR` and non-terminal output stay unchanged. Purple is reserved for selection, focus and the primary key; yellow, green and red mean status only. Leave the background unpainted. Below 30 rows, draw today's one-row tabs. The `m` hint stays `more`.
+
+Key bindings, status order and glyphs, paging, collapse, search, stale and disconnected behaviour, and the strip height are unchanged; the board's row budget shrinks only by the tab rows. Update docs/overview.md (replacing its "Approved redesign" note) and the `style.go` comment.
+
+Test-first: render tests for each palette mode (truecolor, ANSI-16, `NO_COLOR`, non-terminal), tab layout at and below the height threshold, narrow-width scrolling, the selected row and selected collapsed header, no card selected, no data yet, stale or disconnected board, and Unicode width, plus an actual PTY overview check.
+
+Process (user decision, 2026-12-10, fast mode for Tasks 46–48): one implementation agent; focused checks on the Fedora devcontainer through Make (`make lint`, focused `make test-cli`, `make security`, `make coverage` with exact 100% statements and no exclusions); push to main, rebuild and reinstall the user's runtime after checking for running work. The full `make validate` gate and the adversarial review round are skipped for these tasks; record any unrelated failure instead of dismissing it.
+
+## Task 47 — Throughput intervals and percentiles
+
+Add "Ready to build → PR open" and "PR open → merged" to the persisted metrics, `shipit metrics` human and JSON output, and the open metrics view. Endpoints, as recorded in docs/metrics.md:
+
+- Ready to build: first audited entry into Build.
+- PR open: the Build run's draft-PR publication receipt.
+- Merged: GitHub `merged_at`, else Shipit's first observed merge, recording which one.
+
+Report n, unknown samples, avg, p75, p90, p95 and p99 by nearest rank over a 30-day window anchored at each interval's end. Missing or contradictory endpoints are unknown samples. Implementation tasks, parent tasks and external PR reviews stay separate. A repair run or replacement PR must not double count. Historical tasks without receipts stay unknown and are never backfilled. Daily reports keep their current figures. Durations print with two units (`52m`, `1h52m`, `1d02h`); zero samples show `—`. Throughput and the later Tokens table share one column grid. The collapsed `m` hint does not change in this task.
+
+Test-first: fake clocks, real bbolt and the synthetic SCM, covering missing, contradictory, repaired, reopened, external-review and legacy cases, percentile edges (n = 1, 2, 100) and lagging or unavailable metrics. Process as in Task 46.
+
+## Task 48 — Harness token and quota accounting
+
+Begin with a read-only check of what each pinned harness actually writes about token usage, model and rate-limit windows, using synthetic fixtures, and record the findings in docs before proposing storage. Sources, as recorded in PRODUCT.md:
+
+- Tokens: Shipit's own recorded runs, plus deterministic read-only ingestion of task-attributed harness session files (same attribution as the Conversations tab), deduplicated by the harness's turn or message identity.
+- Quota: only a percentage and reset time the harness itself reported, with its observation time. Anything else reads `unknown`, with no bar and never a warning.
+
+Harness data is untrusted input; the daemon stays the only database writer. Quota is account-wide, and the board labels it that way. Cost stays deferred.
+
+Add the Quota table, Tokens by vendor and model (in, out, cache reads, total, share; omit the model row for a single-model vendor), the collapsed warning row with a configurable threshold (default 80%), and change the `m` hint to `quota, throughput, tokens`. Token figures use one decimal and a unit (`58.1M`, `940.2K`); reset times are relative. Update docs/metrics.md and docs/overview.md, removing their "not yet implemented" notes once Tasks 46–48 have all landed.
+
+Test-first: malformed, oversized and duplicate records, session files that rotate or are truncated, a harness that never reports limits, stale snapshots, the threshold boundary, one model per vendor and formatting. Never real accounts, real harness stores or paid calls; synthetic session stores only. Process as in Task 46.

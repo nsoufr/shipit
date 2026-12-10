@@ -240,3 +240,14 @@ Shipit returns the foreground terminal to the stored harness and session,
 using its original workspace. The overview then restores its terminal and
 reloads the task evidence. If ownership is held or the outcome is uncertain,
 inspect `shipit session status` before opening again.
+
+## Approved redesign, not yet implemented
+
+Tasks 46 and 48 change this view as described in [the redesign handoff](design/overview-redesign-handoff.md) and PRODUCT.md. Until they land, the sections above describe the actual behaviour. Decisions taken on 2026-12-10:
+
+- Colour: fixed truecolor palette when `COLORTERM` is `truecolor` or `24bit`, the handoff's ANSI-16 mapping otherwise. `NO_COLOR` and non-terminal output are unchanged.
+- Background: unpainted; the terminal's own background shows.
+- Tabs: outlined three-row tabs at 30 or more terminal rows, today's one-row tabs below.
+- Strip: labelled `Task`, `Run` and `Keys` rows with the current height and bindings.
+- The `m` hint stays `more` until Tasks 47 and 48 supply throughput, quota and tokens.
+- Quota warning: at 80% of a harness-reported window by default, configurable.
