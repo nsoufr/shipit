@@ -33,8 +33,8 @@ Scheduler defaults: 20 executing tasks per project, no global cap unless configu
 
 ## Commands and onboarding
 
-- `shipit init`: register current repository, configure its project/backend/role routing, install user-wide versioned skills, and offer deployment-probe investigation. Try both harnesses by default; report unavailable executables without installing them. Preserve existing skill edits with backups/conflict handling; avoid duplicate legacy skill installs. Repeated init is safe.
-- `shipit skills sync`: install or update the same user-wide skills with the same installer and safety, without registering a repository or contacting the daemon. Report per-target results and fail with partial results when a target needs attention.
+- `shipit init`: register current repository, configure its project/backend/role routing, install user-wide versioned skills, and offer deployment-probe investigation. Try both harnesses by default; report unavailable executables without installing them. Replace conflicting skills (edited, unmanaged, unrecognized or legacy duplicates) only with explicit consent, after a backup of the whole existing entry; a kept version counts as synchronized. Avoid duplicate legacy skill installs. Repeated init is safe.
+- `shipit skills sync`: install or update the same user-wide skills with the same installer and safety, without registering a repository or contacting the daemon. On a terminal it asks whether to replace or keep each conflict (replace all and keep all included; default keep) and remembers a keep for the same content and bundle version; `--replace-conflicts`/`--keep-conflicts` answer non-interactively. Report per-target results and fail with partial results when a target needs attention.
 - `shipit project ...`: configuration and enable/pause execution. Initialization does not automatically start processing backlog.
 - `shipit task ...`: CRUD, comments, artifacts, splitting, dependencies, and explicit phase/status transitions.
 - `shipit session open <task>`: resume native harness session, then return to Shipit; prevent concurrent resume of the same session.

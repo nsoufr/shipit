@@ -22,7 +22,7 @@ import (
 
 const initHelp = `Usage: shipit [global options] init [--repo DIR] [--name NAME] [--backend local]
        [--role ROLE=HARNESS[:MODEL] ...] [--global-role ROLE=HARNESS[:MODEL] ...]
-       [--skill-target codex|claude ...] [--skill-backup-dir DIR]
+       [--skill-target codex|claude ...] [--skill-backup-dir DIR] [--replace-conflicts | --keep-conflicts]
        [--codex-executable PATH] [--codex-skills-dir DIR --codex-legacy-dir DIR]
        [--claude-executable PATH] [--claude-skills-dir DIR --claude-legacy-dir DIR]
        [--unit-dir DIR | --no-service]
@@ -31,13 +31,15 @@ Register the current Git repository and install personal Codex and Claude skills
 Routes use codex or claude-code. An omitted model uses the harness default.
 If no daemon is available, try to install and start the user service.
 Use --no-service with a foreground daemon at the selected directories.
+On a terminal without --json, init asks whether to replace or keep each
+conflicting skill; see shipit skills sync --help.
 `
 
 var (
 	initRepositoryPath = problem{"onboarding_repository_path", "Select Shipit and skill directories outside the repository and its Git metadata.", 1}
 	initForeground     = problem{"unavailable", "Run shipit daemon in a separate terminal with the same directory settings, then rerun init.", 3}
 	initSkillOptions   = problem{"onboarding_skill_options", "Check the requested skill targets, executable and root overrides, and backup directory.", 2}
-	initSkillsProblem  = problem{"onboarding_skills", "One or more requested skill installations need attention. Inspect the target results and rerun init after resolving them.", 1}
+	initSkillsProblem  = problem{"onboarding_skills", "One or more requested skill installations need attention. Inspect the target results, then rerun init on a terminal to choose, or with --replace-conflicts or --keep-conflicts.", 1}
 )
 
 type initOptions struct {
@@ -69,7 +71,7 @@ type initResult struct {
 }
 
 func initCommand(ctx context.Context, global globalOptions, host serviceHost, args []string) (any, error) {
-	opts, err := readInitOptions(args)
+	opts, err := readInitOptions(args, global.json)
 	if errors.Is(err, flag.ErrHelp) {
 		return helpText(initHelp), nil
 	}
@@ -79,7 +81,7 @@ func initCommand(ctx context.Context, global globalOptions, host serviceHost, ar
 	return opts.execute(ctx, global, host)
 }
 
-func readInitOptions(args []string) (initOptions, error) {
+func readInitOptions(args []string, structured bool) (initOptions, error) {
 	var opts initOptions
 	f := newFlags()
 	text := func(name string, target *string) {
@@ -96,7 +98,7 @@ func readInitOptions(args []string) (initOptions, error) {
 	text("backend", &opts.backend)
 	text("unit-dir", &opts.unitDir)
 	f.boolean("no-service", &opts.noService)
-	overrides := skillFlags(f, &opts.skills, "skill-target")
+	finish := skillFlags(f, &opts.skills, "skill-target")
 	opts.settings.Roles = make(map[string]config.Route)
 	opts.settings.GlobalRoles = make(map[string]config.Route)
 	f.Func("role", "", initRoute(opts.settings.Roles))
@@ -107,11 +109,10 @@ func readInitOptions(args []string) (initOptions, error) {
 		}
 		return opts, argumentError
 	}
-	if f.NArg() != 0 || opts.noService && opts.unitDir != "" {
+	if f.NArg() != 0 || opts.noService && opts.unitDir != "" || finish(structured) != nil {
 		return opts, argumentError
 	}
 	opts.settings.Backend = config.Backend(opts.backend)
-	opts.skills.Overrides = overrides()
 	return opts, nil
 }
 

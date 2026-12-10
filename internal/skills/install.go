@@ -37,6 +37,8 @@ const (
 	Updated     Status = "updated"
 	Unchanged   Status = "unchanged"
 	Conflict    Status = "conflict"
+	Replaced    Status = "replaced"
+	Kept        Status = "kept"
 	Failed      Status = "failed"
 	Uncertain   Status = "uncertain"
 )
@@ -64,6 +66,10 @@ type Options struct {
 	Overrides map[Target]Override
 	// ProtectedDirs are checkout and Git metadata paths outside install targets.
 	ProtectedDirs []string
+	// Conflicts decides conflicting skills; Ask answers them for AskConflicts.
+	// Install calls Ask while it holds the target's writer lock.
+	Conflicts Policy
+	Ask       func(context.Context, SkillConflict) Decision
 }
 
 // TargetResult distinguishes discovery failures from mixed skill outcomes.
@@ -81,13 +87,16 @@ type TargetResult struct {
 // SkillResult reports the destination, retained backup or conflict, and
 // unmodified companions in the skill directory.
 type SkillResult struct {
-	Name         string   `json:"name"`
-	Status       Status   `json:"status"`
-	Path         string   `json:"path"`
-	BackupPath   string   `json:"backup_path,omitempty"`
-	ConflictPath string   `json:"conflict_path,omitempty"`
-	Companions   []string `json:"companions,omitempty"`
-	Error        string   `json:"error,omitempty"`
+	Name         string        `json:"name"`
+	Status       Status        `json:"status"`
+	Path         string        `json:"path"`
+	BackupPath   string        `json:"backup_path,omitempty"`
+	ConflictPath string        `json:"conflict_path,omitempty"`
+	Reason       Reason        `json:"reason,omitempty"`
+	KeptPath     string        `json:"kept_path,omitempty"`
+	Replaced     []Replacement `json:"replaced,omitempty"`
+	Companions   []string      `json:"companions,omitempty"`
+	Error        string        `json:"error,omitempty"`
 }
 
 type targetPolicy struct {
@@ -153,7 +162,7 @@ func install(ctx context.Context, opts Options, b bundle, env environment) ([]Ta
 	}
 	results := make([]TargetResult, 0, len(targets))
 	for _, target := range targets {
-		results = append(results, installTarget(ctx, target, roots[target], opts.BackupDir, b))
+		results = append(results, installTarget(ctx, target, roots[target], opts, b))
 	}
 	return results, nil
 }
@@ -313,7 +322,7 @@ func atOrBelow(path, parent string) bool {
 	return false
 }
 
-func installTarget(ctx context.Context, target Target, roots Override, backups string, b bundle) TargetResult {
+func installTarget(ctx context.Context, target Target, roots Override, opts Options, b bundle) TargetResult {
 	result := TargetResult{Target: target, SkillsDir: roots.SkillsDir, LegacyDir: roots.LegacyDir, BundleVersion: b.manifest.Version}
 	version, err := policies[target].probe(ctx, roots.Executable)
 	if err != nil {
@@ -321,7 +330,7 @@ func installTarget(ctx context.Context, target Target, roots Override, backups s
 		return result
 	}
 	result.Version = version
-	result.Skills, err = installPersonal(ctx, target, roots, backups, b)
+	result.Skills, err = installPersonal(ctx, target, roots, opts, b)
 	if err != nil {
 		result.Status, result.Error = Incomplete, err.Error()
 		return result
@@ -335,7 +344,7 @@ func installTarget(ctx context.Context, target Target, roots Override, backups s
 	return result
 }
 
-func installPersonal(ctx context.Context, target Target, roots Override, backups string, b bundle) ([]SkillResult, error) {
+func installPersonal(ctx context.Context, target Target, roots Override, opts Options, b bundle) ([]SkillResult, error) {
 	root, err := openDirectory(roots.SkillsDir, true)
 	if err != nil {
 		return nil, err
@@ -351,15 +360,10 @@ func installPersonal(ctx context.Context, target Target, roots Override, backups
 	if err != nil {
 		return nil, err
 	}
+	p := personal{target: target, root: root, roots: roots, opts: opts, bundle: b, conflicts: conflicts, kept: loadKept(opts.BackupDir)}
 	results := make([]SkillResult, 0, len(b.manifest.Skills))
 	for _, skill := range b.manifest.Skills {
-		result := SkillResult{Name: skill.Name, Path: filepath.Join(roots.SkillsDir, skill.Name, skillFile)}
-		if path := conflicts[skill.Name]; path != "" {
-			result.Status, result.ConflictPath = Conflict, path
-		} else {
-			result = installSkill(ctx, root, backups, b, skill, result)
-		}
-		results = append(results, result)
+		results = append(results, p.resolve(ctx, skill))
 	}
 	return results, nil
 }
@@ -374,16 +378,20 @@ func installSkill(ctx context.Context, root *os.File, backups string, b bundle, 
 		return result.finish(status, err)
 	}
 	if err != nil {
-		return result.finish(statusFor(err), err)
+		return result.inspected(err)
 	}
 	defer dir.Close()
 	result.Companions, err = companions(dir, filepath.Dir(result.Path))
 	current, readErr := readInstalled(dir)
 	if err := errors.Join(err, readErr); err != nil {
-		return result.finish(statusFor(err), err)
+		return result.inspected(err)
 	}
 	switch version := b.installedVersion(skill.Name, current); {
 	case version == 0:
+		result.Reason = ReasonUnmanaged
+		if bytes.Contains(current, []byte(receiptPrefix)) {
+			result.Reason = ReasonEdited
+		}
 		return result.finish(Conflict, errors.New("existing skill is unmanaged, edited, or from an unrecognized bundle version"))
 	case version == b.manifest.Version:
 		result.Status = Unchanged
@@ -405,6 +413,16 @@ func statusFor(err error) Status {
 		return Conflict
 	}
 	return Failed
+}
+
+// inspected reports a destination that cannot be read as a skill. Its
+// conflicts can be resolved; failures and races during publication cannot.
+func (result SkillResult) inspected(err error) SkillResult {
+	status := statusFor(err)
+	if status == Conflict {
+		result.Reason = ReasonUnrecognized
+	}
+	return result.finish(status, err)
 }
 
 func (result SkillResult) finish(status Status, err error) SkillResult {

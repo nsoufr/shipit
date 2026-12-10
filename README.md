@@ -63,9 +63,13 @@ aliases available to you. Init starts the user service when needed, registers
 the repository with execution paused, and attempts to install the bundled
 personal skills. Use `--skill-target codex` or `--skill-target claude` to
 select one installer. Review an init receipt marked partial before retrying
-with the same directories. Existing edits and conflicting skill definitions
-stay in place. Review them with their companion files before deciding which
-definition to keep. Run `shipit skills sync` to install or update the
+with the same directories. On a terminal, init and `shipit skills sync` ask
+whether to replace or keep each edited, unmanaged or unrecognized skill and
+each legacy duplicate. Replacing backs up the whole existing entry first; a
+kept skill counts as synchronized and is not asked about again until it or
+the bundle changes. `--replace-conflicts` or `--keep-conflicts` answers all
+of them; without a terminal or a flag, conflicts stay in place and are
+reported. Run `shipit skills sync` to install or update the
 skills alone, without registering a repository. The overview sends a phase
 skill's full text when the harness does not have it installed. See
 [skill installation and updates](docs/skills.md).
@@ -164,8 +168,9 @@ Use `shipit todoist disconnect` to clear local authorization.
    old definition and registration explicitly before installing a new one.
 5. Run `shipit service start`, then check service status, health, and the
    registered project. When you next run init, inspect the skill receipt.
-   Shipit preserves edited skills and backs up a recognized bundled skill
-   before replacing it.
+   Shipit backs up a recognized bundled skill before updating it, and
+   replaces an edited or unrecognized skill only with your consent, after a
+   backup.
 
 For rollback, stop the new daemon and preserve its data and configuration
 in a separate private location. Restore the previous binary at the saved

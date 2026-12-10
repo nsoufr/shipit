@@ -81,8 +81,12 @@ executable override and a pair of absolute skill and legacy directory
 overrides. See `shipit init --help` for their names. The backup location
 defaults to `skill-backups` under the Shipit data directory and accepts
 an absolute `--skill-backup-dir` override. Shipit confines setup writes
-to user directories outside the repository, preserves edited skills and
-reports unavailable or incompatible harnesses.
+to user directories outside the repository and reports unavailable or
+incompatible harnesses. Conflicting skills are handled as in
+`shipit skills sync`: on a terminal without `--json`, init asks whether to
+replace (after a backup) or keep each one; `--replace-conflicts` or
+`--keep-conflicts` answers them all; otherwise they are left unchanged and
+reported, and init is `partial`. See [Personal skills](skills.md).
 
 A successful init records a deployment-probe investigation offer in the
 project inbox. Repeating init preserves the existing offer and its

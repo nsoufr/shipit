@@ -15,6 +15,7 @@ repository or contacting the daemon:
 ```sh
 shipit skills sync
 shipit skills sync --target claude
+shipit skills sync --keep-conflicts
 shipit --json skills sync --target codex --codex-skills-dir DIR --codex-legacy-dir DIR
 ```
 
@@ -24,12 +25,71 @@ directory. `--codex-executable`, `--claude-executable` and the paired
 `--codex-skills-dir`/`--codex-legacy-dir` and
 `--claude-skills-dir`/`--claude-legacy-dir` override discovery as in init.
 The human result lists each target with its harness version and bundle
-version, then each skill as `installed`, `updated`, `unchanged`, `conflict`,
-`failed` or `uncertain`, with conflict and backup paths; `--json` returns the
-same target results. When any requested target is not `complete` the result
-is `partial`, it is written to standard error with the `skills_sync` problem,
-and the exit status is 1. Invalid targets or overrides exit 2 with
-`skills_options`. Rerunning is safe and reports unchanged skills.
+version, then each skill as `installed`, `updated`, `unchanged`, `replaced`,
+`kept`, `conflict`, `failed` or `uncertain`, with conflict, kept and backup
+paths and the conflict reason; `--json` returns the same target results.
+When any requested target is not `complete` the result is `partial`, it is
+written to standard error with the `skills_sync` problem, and the exit
+status is 1. Invalid targets or overrides exit 2 with `skills_options`; both
+conflict flags together exit 2 with `invalid_arguments`. Rerunning is safe and reports unchanged skills.
+
+## Conflicts
+
+A conflict is an existing entry that would shadow or be overwritten by a
+bundled skill:
+
+- `edited`: a managed skill whose Shipit receipt no longer matches its bytes.
+- `unmanaged`: a skill with the bundled name and no Shipit receipt.
+- `unrecognized`: a destination Shipit cannot read as a skill, such as a
+  directory without `SKILL.md`, a file, or a link.
+- `legacy_duplicate`: another entry exposing the same name, such as a
+  deprecated Codex skill, a Claude command, or a nested personal skill.
+
+When standard input and output are terminals and `--json` is not set,
+`skills sync` and `init` ask about each conflict in turn:
+
+```text
+codex skill shipit-qa conflicts with an edited managed skill.
+  Bundled destination "/home/me/.agents/skills/shipit-qa/SKILL.md"
+  Existing "/home/me/.agents/skills/shipit-qa"
+Replacing backs up the existing entry first.
+Replace it? r = replace, k = keep, ra = replace all, ka = keep all [k]:
+```
+
+Enter keeps. `ra` and `ka` answer the remaining questions of the run. Any
+other answer asks again; end of input or an interrupt leaves the conflict
+reported. `--replace-conflicts` and `--keep-conflicts` answer every conflict
+without asking and cannot be combined. Without a terminal or a flag, or
+with `--json`, conflicts are left unchanged and reported; the error message
+names both flags.
+
+Replace sets the entry aside under a hidden name in its own directory, checks
+that its content still matches what was shown, and copies it to
+`<backup-dir>/<target>-<skill>-<random>` with the same names, bytes,
+permissions and link targets. Links are copied as links and never followed;
+a directory below a link is not opened. The copy is read back and compared
+before the original is removed, and the bundled skill is then published
+with the usual staged write. If the content changed, the backup cannot be
+made or verified, or the name is taken again, the entry is put back and the
+skill is reported as `conflict` or `failed`. The result's `replaced` list
+gives each replaced path, its reason and `backup_path`. Only explicit
+consent replaces an unmanaged or unrecognized entry; each entry is replaced
+at most once per run.
+
+Keep leaves the entry unchanged and reports the skill as `kept` with
+`kept_path` and `reason`. A kept skill counts as synchronized: the target is
+`complete` and the exit status is 0 when nothing else failed. Shipit
+remembers the choice in `kept-skills.json` in the backup directory, keyed by
+harness, skill, path, bundle version and a SHA-256 over the entry's names,
+permissions, bytes and link targets. Later runs report the same entry as
+`kept` without asking, also without a terminal. Editing the entry, moving
+it, or a new bundle version asks again; `--replace-conflicts` replaces it.
+An entry larger than 4096 paths or 64 MiB, or containing special files,
+cannot be fingerprinted: it can be kept for the run but the choice is not
+remembered, and it cannot be replaced. Shipit asks while it holds the
+target's writer lock, so a concurrent sync of the same target fails fast.
+The overview still sends the bundled text inline for a kept skill, because
+it is not the intact current bundled version.
 
 The overview does not need the skills installed. When the harness lacks the
 intact current version of a phase skill, dispatch sends the bundled text
@@ -78,11 +138,11 @@ outside this personal installation API.
 ## Updates and interruption
 
 The final Markdown comment records the installed version and digest. The
-installer verifies the exact bytes against a known bundled identity. It
-preserves local changes, unknown versions, and unrelated files. Companion
-paths are included in the result where the skill directory was inspected.
-Keep a locally customized skill with its associated files, or move it out of
-active discovery before requesting the bundled version.
+installer verifies the exact bytes against a known bundled identity. Without
+consent it preserves local changes, unknown versions, and unrelated files.
+Companion paths are included in the result where the skill directory was
+inspected. A replacement with consent backs up the whole skill directory,
+companions included; see [Conflicts](#conflicts).
 
 An update first writes and syncs a private backup of the prior file. The
 reported backup path is under the Shipit backup directory. The installer
@@ -97,4 +157,7 @@ or a hidden staging file. Inspect those paths before removing any residue.
 An update interrupted after publication is reconciled on the next run by
 checking the installed bytes. A post-publication cleanup or sync failure
 returns `uncertain` and keeps the backup. The installer does not remove
-files from an earlier attempt or silently adopt an unowned directory.
+files from an earlier attempt or silently adopt an unowned directory. If a
+replacement cannot remove the set-aside entry after its verified backup,
+the skill is `failed`, the result names the backup and the hidden
+`.shipit-replacing-*` path, and the bundled skill is not published.

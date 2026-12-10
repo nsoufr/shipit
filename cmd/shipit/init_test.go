@@ -487,6 +487,31 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 	if onlyClaude.Status != "complete" || len(onlyClaude.Skills) != 1 || onlyClaude.Skills[0].Target != skills.Claude {
 		t.Fatalf("single target still counted the Codex conflict: %+v", onlyClaude)
 	}
+
+	// Init resolves conflicts with the same choices as skills sync.
+	got = f.call(t, append([]string{"--json"}, args...)...)
+	jsonError(t, got, 1, "onboarding_skills")
+	if !strings.Contains(got.errOut, "--replace-conflicts") || !strings.Contains(got.errOut, "--keep-conflicts") {
+		t.Fatalf("init hint: %s", got.errOut)
+	}
+	jsonError(t, f.call(t, append(append([]string{"--json"}, args...), "--keep-conflicts", "--replace-conflicts")...), 2, "invalid_arguments")
+	kept := successJSON[initResult](t, f, append(args, "--keep-conflicts")...)
+	if kept.Status != "complete" || kept.Skills[0].Status != skills.Complete {
+		t.Fatalf("init keep: %+v", kept)
+	}
+	for _, skill := range kept.Skills[0].Skills {
+		if skill.Name == "shipit-qa" && (skill.Status != skills.Kept || skill.KeptPath != filepath.Dir(edit)) {
+			t.Fatalf("init kept skill: %+v", skill)
+		}
+	}
+	writeOnboardingFile(t, edit, "Changed again")
+	replaced := successJSON[initResult](t, f, append(args, "--replace-conflicts")...)
+	for _, skill := range replaced.Skills[0].Skills {
+		if skill.Name == "shipit-qa" && (skill.Status != skills.Replaced || len(skill.Replaced) != 1 ||
+			filepath.Dir(skill.Replaced[0].BackupPath) != filepath.Join(f.root, "skill-backups")) {
+			t.Fatalf("init replaced skill: %+v", skill)
+		}
+	}
 }
 
 func partialInitReceipt(t *testing.T, got cliResult) initResult {
