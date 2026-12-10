@@ -88,6 +88,25 @@ func TestLoadConfiguration(t *testing.T) {
 	}
 }
 
+func TestQuotaWarningPercent(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want int
+	}{
+		{`{"version":1}`, DefaultQuotaWarningPercent},
+		{`{"version":1,"quota_warning_percent":1}`, 1},
+		{`{"version":1,"quota_warning_percent":100}`, 100},
+	} {
+		cfg, err := Load(configFixture(t, tc.data))
+		if err != nil || cfg.QuotaWarningPercent() != tc.want {
+			t.Fatalf("%s: threshold %d, %v; want %d", tc.data, cfg.QuotaWarningPercent(), err, tc.want)
+		}
+	}
+	if cfg, err := Load(filepath.Join(t.TempDir(), "config.json")); err != nil || cfg.QuotaWarningPercent() != 80 {
+		t.Fatalf("default threshold %d, %v", cfg.QuotaWarningPercent(), err)
+	}
+}
+
 func TestMinimalConfigurationRetainsDefaults(t *testing.T) {
 	cfg, err := Load(configFixture(t, `{"version":1,"projects":{"`+string(fixtureProject)+`":{"backend":"todoist"}}}`))
 	if err != nil {
@@ -122,6 +141,9 @@ func TestRejectInvalidConfigurationWithoutEchoingInput(t *testing.T) {
 		{name: "unsupported backend", data: `{"version":1,"backend":"` + secret + `"}`, diagnostic: "backend"},
 		{name: "zero default project limit", data: `{"version":1,"project_concurrency":0}`, diagnostic: "project_concurrency"},
 		{name: "negative global limit", data: `{"version":1,"global_concurrency":-1}`, diagnostic: "global_concurrency"},
+		{name: "zero quota warning", data: `{"version":1,"quota_warning_percent":0}`, diagnostic: "quota_warning_percent"},
+		{name: "quota warning over 100", data: `{"version":1,"quota_warning_percent":101}`, diagnostic: "quota_warning_percent"},
+		{name: "decimal quota warning", data: `{"version":1,"quota_warning_percent":79.9}`, diagnostic: "JSON"},
 		{name: "decimal global limit", data: `{"version":1,"global_concurrency":1.5}`, diagnostic: "JSON"},
 		{name: "blank role", data: `{"version":1,"roles":{" ":{"harness":"codex","model":"` + secret + `"}}}`, diagnostic: "role"},
 		{name: "unknown harness in dynamic role", data: `{"version":1,"roles":{"` + secret + `":{"harness":"` + secret + `"}}}`, diagnostic: "harness"},

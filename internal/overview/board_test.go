@@ -127,11 +127,11 @@ func TestBoardDesktopLayout(t *testing.T) {
 
 	// Collapsed metrics keep populations separate and flag gaps, with dim
 	// labels and bold figures.
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m quota, throughput, tokens")
 	contains(t, styled[2], paint("7d Delivered ", sgrFaint)+paint("3", sgrBold)+paint(" impl · ", sgrFaint)+paint("1", sgrBold)+
 		paint(" parent · ", sgrFaint)+paint("0", sgrBold)+paint(" PR", sgrFaint)+"   "+paint("WIP ", sgrFaint)+paint("4", sgrBold))
 	contains(t, styled[2], paint("! gaps", sgrYellow))
-	contains(t, styled[2], paint("m", sgrBold)+" "+paint("more", sgrFaint))
+	contains(t, styled[2], paint("m", sgrBold)+" "+paint("quota, throughput, tokens", sgrFaint))
 
 	// One full-width list: statuses with cards on this page, who has to act
 	// first, each under a section header. Failed has no cards and is hidden.
@@ -464,14 +464,14 @@ func TestBoardMetricsExpandAndStates(t *testing.T) {
 	contains(t, styled[3], paint("stale", sgrYellow))
 	key(m, 'm', 0)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   stale   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   stale   m quota, throughput, tokens")
 
 	snapshot := boardSnapshot()
 	v := snapshot.Metrics.MetricsValues
 	v.History.WorkflowGaps, v.Deployments.ObservedWithoutActual = 0, 0
 	m = desktopBoard(t, snapshot)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   m quota, throughput, tokens")
 	key(m, 'm', 0)
 	_, plain = screen(t, m)
 	equal(t, plain[2], "7d  Delivered 3 impl · 1 parent · 0 PR   WIP 4   Deploys 2   TAD 3/4")

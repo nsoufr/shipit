@@ -181,6 +181,8 @@ type store struct {
 	root  string
 	mu    sync.Mutex
 	cache map[string]cached
+	// usage holds each transcript's parsed token usage for Usage.
+	usage map[string]*usageFile
 }
 
 type cached struct {

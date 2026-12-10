@@ -33,9 +33,9 @@ func throughputBoard(t *testing.T, p Palette) *Model {
 
 func TestThroughputTableOpensBelowMetricRows(t *testing.T) {
 	m := throughputBoard(t, PaletteANSI16)
-	// The collapsed hint does not change.
+	// The collapsed hint names the open tables.
 	_, plain := screen(t, m)
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m quota, throughput, tokens")
 	equal(t, strings.Contains(strings.Join(plain, "\n"), "Throughput"), false)
 
 	key(m, 'm', 0)

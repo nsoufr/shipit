@@ -40,6 +40,14 @@ A missing configuration uses the local tracking backend, 20 executing tasks per 
 
 A project can override its tracking backend (`local` or `todoist`), its concurrency, and any role. Each role override specifies the full route. An omitted or empty model uses the chosen harness's default. Omitted project roles inherit the global route for that role. JSON keys are case-sensitive. Unknown or duplicate keys and `null` values are rejected.
 
+## Quota warning
+
+`quota_warning_percent` is the harness quota use, in percent, at which the overview's collapsed metrics show a warning row for that harness. It is a whole number from 1 to 100 and defaults to 80. A window is at the threshold when its reported percentage, rounded down, reaches it: with 80, a window at 79.9% does not warn and one at 80% does. It is set in `config.json` only; no command changes it, and onboarding preserves it.
+
+```json
+{"version": 1, "quota_warning_percent": 90}
+```
+
 ## Launch settings
 
 A project's `launch` object sets how the [overview](overview.md#launch-settings) starts its Claude and Codex sessions: every dispatch kind (phase skill, skill sent inline, custom prompt) and every conversation resume. Each harness key (`claude-code` or `codex`) has an optional `default` profile and optional per-phase overrides under `phases` (`backlog`, `shaping`, `build`, `qa`, `ship`, `tad`).

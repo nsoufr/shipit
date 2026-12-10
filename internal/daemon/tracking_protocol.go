@@ -272,6 +272,12 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		})
 	case metricsQueryMethod:
 		return dispatchMetrics(ctx, local, req)
+	case usageRunsMethod:
+		var cfg Config
+		if len(configs) != 0 {
+			cfg = configs[0]
+		}
+		return dispatchUsageRuns(ctx, local, cfg.DataDir, req)
 	case dailyQuery, dailyPublished, dailyScheduleGet, dailyScheduleChange:
 		return dispatchDailyReport(ctx, local, req)
 	case tadInspect, tadPublish, tadDecide, tadHistory:

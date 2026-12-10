@@ -487,8 +487,9 @@ func boardMarker(selected bool) string {
 	return "  "
 }
 
-// metricRows is the collapsed metrics row, or the open two rows after m.
-// The collapsed row drops TAD, then WIP, when the terminal is too narrow.
+// metricRows is the collapsed metrics row with any quota warnings, or the
+// open two rows after m with the Quota, Throughput and Tokens tables. The
+// collapsed row drops TAD, then WIP, when the terminal is too narrow.
 func (m *Model) metricRows() []string {
 	report := m.saved.board.Metrics
 	if report == nil {
@@ -515,12 +516,12 @@ func (m *Model) metricRows() []string {
 		if gaps {
 			tail += "   " + m.tint("! gaps", toneWarning)
 		}
-		tail += stale + "   " + m.keyHints("m", "more")
+		tail += stale + "   " + m.keyHints("m", "quota, throughput, tokens")
 		groups := []string{label("7d Delivered ") + delivered, wip, tad}
 		for len(groups) > 1 && ansi.StringWidth(strings.Join(groups, "   ")+tail) > m.width {
 			groups = groups[:len(groups)-1]
 		}
-		return []string{strings.Join(groups, "   ") + tail}
+		return append([]string{strings.Join(groups, "   ") + tail}, m.quotaWarnings()...)
 	}
 	deploys := label("Deploys ") + figure("%d", v.Deployments.Actual)
 	if n := v.Deployments.ObservedWithoutActual; n != 0 {
@@ -532,12 +533,18 @@ func (m *Model) metricRows() []string {
 	}
 	window := label("to "+report.To.UTC().Format("Jan 02 15:04Z")) + stale + "   " + m.keyHints("m", "less")
 	rows := []string{flow, window}
+	if quota := m.quotaTable(); len(quota) != 0 {
+		rows = append(append(rows, ""), quota...)
+	}
 	if t := v.Throughput; t != nil {
 		i := t.Implementation
 		rows = append(rows, "",
 			m.tableRow("Throughput · 30d", label("n"), label("avg"), label("p75"), label("p90"), label("p95"), label("p99")),
 			m.intervalRow("Ready to build → PR open", i.ReadyToPROpen),
 			m.intervalRow("PR open → merged", i.PROpenToMerged.IntervalMetrics))
+	}
+	if tokens := m.tokenTable(); len(tokens) != 0 {
+		rows = append(append(rows, ""), tokens...)
 	}
 	return rows
 }
@@ -551,7 +558,7 @@ const (
 
 // tableRow pads a plain label and right-aligns already painted cells.
 func (m *Model) tableRow(name string, cells ...string) string {
-	row := name + strings.Repeat(" ", max(tableLabel-ansi.StringWidth(name), 1))
+	row := name + strings.Repeat(" ", max(tableLabel-ansi.StringWidth(name), 0))
 	for _, cell := range cells {
 		row += strings.Repeat(" ", max(tableColumn-ansi.StringWidth(cell), 1)) + cell
 	}

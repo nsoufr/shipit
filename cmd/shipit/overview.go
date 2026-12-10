@@ -73,7 +73,10 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	model.SetLaunchNote(session.codex.note)
 	model.SetLaunchProfile(session.launchProfile)
 	model.SetSkillInstalled(skillInstalled)
-	model.SetConversations(session.conversationFinder(os.Getenv))
+	claude, codex := harnessStores(os.Getenv)
+	model.SetConversations(session.conversationFinder(claude, codex))
+	model.SetUsage(usageReader{client: session.client, sources: []conversations.UsageSource{claude, codex}}.overview,
+		session.settings.QuotaWarningPercent())
 	model.SetPalette(overview.DetectPalette(os.Getenv))
 	host := session.sessionHost(model)
 	for {
@@ -311,38 +314,49 @@ func skillInstalled(h overview.Harness, skill string) bool {
 	return skills.PersonalSkillCurrent(skills.Target(h), skill, os.Getenv("SHIPIT_"+strings.ToUpper(string(h))+"_SKILLS_DIR"))
 }
 
+// harnessStores opens the Claude and Codex stores. SHIPIT_CLAUDE_CONFIG_DIR
+// and SHIPIT_CODEX_HOME name them explicitly; otherwise CLAUDE_CONFIG_DIR
+// and CODEX_HOME, else ~/.claude and ~/.codex. Each keeps what it read of a
+// transcript while the transcript is unchanged.
+func harnessStores(getenv func(string) string) (*conversations.Claude, *conversations.Codex) {
+	return conversations.NewClaude(conversations.StoreRoot(getenv, "SHIPIT_CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", ".claude")),
+		conversations.NewCodex(conversations.StoreRoot(getenv, "SHIPIT_CODEX_HOME", "CODEX_HOME", ".codex"))
+}
+
 // conversationFinder finds a task's conversations in the Claude and Codex
 // stores, among transcripts recorded in a worktree Git lists for the
-// project's registered repository. SHIPIT_CLAUDE_CONFIG_DIR and
-// SHIPIT_CODEX_HOME name the stores explicitly; otherwise CLAUDE_CONFIG_DIR
-// and CODEX_HOME, else ~/.claude and ~/.codex. The sources keep what each
-// transcript said while it is unchanged.
-func (session overviewSession) conversationFinder(getenv func(string) string) overview.ConversationFinder {
-	sources := []conversations.Source{
-		conversations.NewClaude(conversations.StoreRoot(getenv, "SHIPIT_CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", ".claude")),
-		conversations.NewCodex(conversations.StoreRoot(getenv, "SHIPIT_CODEX_HOME", "CODEX_HOME", ".codex")),
-	}
+// project's registered repository.
+func (session overviewSession) conversationFinder(claude *conversations.Claude, codex *conversations.Codex) overview.ConversationFinder {
+	sources := []conversations.Source{claude, codex}
 	return func(ctx context.Context, owner project.ID, task tracking.TaskID) ([]conversations.Conversation, error) {
-		repository, err := session.client.GetProjectRepository(ctx, owner)
+		dirs, err := projectDirs(ctx, session.client, owner)
 		if err != nil {
 			return nil, err
 		}
-		listed, err := project.ListedWorktrees(ctx, project.Identity{ID: owner, CommonDir: repository.CommonDir})
-		if err != nil {
-			return nil, err
-		}
-		// Harnesses record the physical directory; Git lists the path
-		// the worktree was added at.
-		dirs := listed
-		for _, dir := range listed {
-			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-				dirs = append(dirs, resolved)
-			}
-		}
-		slices.Sort(dirs)
-		dirs = slices.Compact(dirs)
 		return conversations.Find(ctx, sources, conversations.Query{Task: string(task), Dirs: dirs})
 	}
+}
+
+// projectDirs lists the worktrees Git lists for the project's registered
+// repository, as listed and resolved: harnesses record the physical
+// directory, and Git lists the path the worktree was added at.
+func projectDirs(ctx context.Context, client daemon.Client, owner project.ID) ([]string, error) {
+	repository, err := client.GetProjectRepository(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := project.ListedWorktrees(ctx, project.Identity{ID: owner, CommonDir: repository.CommonDir})
+	if err != nil {
+		return nil, err
+	}
+	dirs := listed
+	for _, dir := range listed {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dirs = append(dirs, resolved)
+		}
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs), nil
 }
 
 // runDispatch starts a fresh interactive harness session in a worktree of

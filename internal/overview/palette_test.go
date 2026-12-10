@@ -299,10 +299,10 @@ func TestMetricsRowNarrows(t *testing.T) {
 		width int
 		want  string
 	}{
-		{73, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m more"},
-		{72, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   m more"},
-		{63, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   m more"},
-		{62, "7d Delivered 3 impl · 1 parent · 0 PR   ! gaps   m more"},
+		{94, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m quota, throughput, tokens"},
+		{93, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   m quota, throughput, tokens"},
+		{84, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   m quota, throughput, tokens"},
+		{83, "7d Delivered 3 impl · 1 parent · 0 PR   ! gaps   m quota, throughput, tokens"},
 		{40, "7d Delivered 3 impl · 1 parent · 0 PR   "},
 	} {
 		_, _ = m.Update(tea.WindowSizeMsg{Width: c.width, Height: 24})
@@ -311,9 +311,9 @@ func TestMetricsRowNarrows(t *testing.T) {
 	}
 	// The stale marker counts toward the width.
 	m.loadErr = daemon.ErrUnavailable
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 72, Height: 24})
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 93, Height: 24})
 	_, plain := screen(t, m)
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   stale   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   stale   m quota, throughput, tokens")
 }
 
 // Wide titles are cut with … at a cell boundary; the session mark, phase

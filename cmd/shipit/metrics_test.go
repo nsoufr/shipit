@@ -166,11 +166,11 @@ func TestMetricsCLIArguments(t *testing.T) {
 }
 
 func TestMetricsHumanDistinguishesLagAndKnownTiming(t *testing.T) {
-	lag := formatMetrics(tracking.MetricsReport{EvidenceWatermark: 5, SourceWatermark: 8})
+	lag := tracking.FormatMetrics(tracking.MetricsReport{EvidenceWatermark: 5, SourceWatermark: 8})
 	if !strings.Contains(lag, "5 of 8") || !strings.Contains(lag, "catching up") || strings.Contains(lag, "Implementation") {
 		t.Fatalf("reported partial statistics: %q", lag)
 	}
-	report := formatMetrics(tracking.MetricsReport{CaughtUp: true, MetricsValues: &tracking.MetricsValues{
+	report := tracking.FormatMetrics(tracking.MetricsReport{CaughtUp: true, MetricsValues: &tracking.MetricsValues{
 		Implementation: tracking.FlowMetrics{LeadTime: tracking.DurationMetrics{Samples: 2, TotalSeconds: 9, Unknown: 1}}}})
 	if !strings.Contains(report, "4.500s mean (2 measured, 1 unknown)") {
 		t.Fatalf("human report hid denominator: %q", report)

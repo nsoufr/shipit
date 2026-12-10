@@ -15,6 +15,7 @@ import (
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
+	"github.com/contribyard/shipit/internal/usage"
 )
 
 var phases = []tracking.Phase{tracking.PhaseBacklog, tracking.PhaseShaping, tracking.PhaseBuild, tracking.PhaseQA, tracking.PhaseShip, tracking.PhaseTAD}
@@ -144,6 +145,18 @@ type Model struct {
 	// resume of one.
 	finder ConversationFinder
 	reopen Reopen
+	// usageRead reads the open project's token usage and the account's
+	// quota; usage is its latest report for usageOwner, read at usageAt.
+	// quotaThreshold is the percentage the collapsed metrics warn at.
+	usageRead      UsageReader
+	quotaThreshold int
+	usage          *usage.Report
+	usageOwner     project.ID
+	usageAt        time.Time
+	usageErr       error
+	usageInFlight  bool
+	// clock is the time usage is read at; nil is the wall clock.
+	clock func() time.Time
 }
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {
@@ -232,6 +245,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.automatic = false
 		m.save(msg)
+		return m, m.loadUsage()
+	case usageLoaded:
+		return m, m.acceptUsage(msg)
 	case detailLoaded:
 		m.acceptDetail(msg)
 	case actionResult:
@@ -297,6 +313,7 @@ func (m *Model) save(msg loaded) {
 func (m *Model) open(next location) tea.Cmd {
 	if next.owner != m.selection.owner {
 		m.counts = nil
+		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false
 	}
 	m.selection, m.hasData, m.loadErr = next, false, nil

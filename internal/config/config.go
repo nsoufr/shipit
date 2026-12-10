@@ -63,6 +63,8 @@ type configDocument struct {
 	GlobalConcurrency  int                            `json:"global_concurrency"`
 	Roles              map[string]Route               `json:"roles"`
 	Projects           map[project.ID]projectOverride `json:"projects"`
+	// QuotaWarningPercent is the account quota use the overview warns at.
+	QuotaWarningPercent *int `json:"quota_warning_percent,omitempty"`
 }
 
 type projectOverride struct {
@@ -166,6 +168,19 @@ func (cfg Config) GlobalLimit() int {
 	return cfg.document.GlobalConcurrency
 }
 
+// DefaultQuotaWarningPercent is the quota use the overview warns at unless
+// the configuration sets quota_warning_percent.
+const DefaultQuotaWarningPercent = 80
+
+// QuotaWarningPercent is the account quota use, in percent, at which the
+// overview shows a warning.
+func (cfg Config) QuotaWarningPercent() int {
+	if cfg.document.QuotaWarningPercent == nil {
+		return DefaultQuotaWarningPercent
+	}
+	return *cfg.document.QuotaWarningPercent
+}
+
 // Project returns effective settings and whether the repository has a configured
 // entry. The settings map can be edited independently of the loaded configuration.
 func (cfg Config) Project(id project.ID) (Project, bool) {
@@ -196,6 +211,8 @@ func (doc configDocument) validate() error {
 		return fmt.Errorf("%w: project_concurrency must be positive", ErrInvalid)
 	case doc.GlobalConcurrency < 0:
 		return fmt.Errorf("%w: global_concurrency must be nonnegative", ErrInvalid)
+	case doc.QuotaWarningPercent != nil && (*doc.QuotaWarningPercent < 1 || *doc.QuotaWarningPercent > 100):
+		return fmt.Errorf("%w: quota_warning_percent must be from 1 to 100", ErrInvalid)
 	}
 	if problem := routeProblem(doc.Roles); problem != "" {
 		return fmt.Errorf("%w: roles: %s", ErrInvalid, problem)

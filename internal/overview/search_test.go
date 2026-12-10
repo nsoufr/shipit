@@ -193,7 +193,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	styled, plain := screen(t, m)
 	equal(t, plain[2], "/    6 of 6 in Ship   ⏎ keep  Esc clear")
 	contains(t, styled[2], paint("/", sgrBold, sgrCyan)+" "+paint(" ", sgrReverse))
-	equal(t, plain[3], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m more")
+	equal(t, plain[3], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m quota, throughput, tokens")
 
 	// Matching ignores case and filters live; the selection moves to the
 	// first match when the selected card stops matching.
@@ -265,7 +265,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, m.selection.owner, owner)
 	equal(t, m.card, "task-q1")
 	_, plain = screen(t, m)
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m more")
+	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m quota, throughput, tokens")
 	equal(t, plain[4], heading("◆ Waiting for user 1"))
 
 	// Esc while typing also clears the query.

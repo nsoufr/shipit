@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"os"
 	"time"
 
 	"github.com/contribyard/shipit/internal/daemon"
@@ -44,9 +45,13 @@ func metricsCommand(ctx context.Context, global globalOptions, args []string) (a
 		return nil, err
 	}
 	client := daemon.Client{RuntimeDir: runtime}
-	return client.QueryMetrics(ctx, tracking.MetricsQuery{ProjectID: owner, From: start, To: end})
-}
-
-func formatMetrics(r tracking.MetricsReport) string {
-	return tracking.FormatMetrics(r)
+	report, err := client.QueryMetrics(ctx, tracking.MetricsQuery{ProjectID: owner, From: start, To: end})
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := newUsageReader(client, os.Getenv).report(ctx, owner, start, end, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return metricsResult{MetricsReport: report, Tokens: tokens.Tokens, Quota: tokens.Quota}, nil
 }
