@@ -107,6 +107,9 @@ type Model struct {
 	// counts are the latest whole-project phase counts of the open project.
 	// They stay visible while another phase of the same project loads.
 	counts map[tracking.Phase]int
+	// folds keeps collapsed and expanded Summary sections per task for the
+	// session. It is view state only.
+	folds map[foldKey]bool
 }
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {

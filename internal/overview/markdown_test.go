@@ -51,7 +51,7 @@ func descriptionLines(t *testing.T, description string, width int) (styled, plai
 	m.width, m.height = width, 200
 	styled = strings.Split(m.View().Content, "\n")
 	plain = strings.Split(ansi.Strip(m.View().Content), "\n")
-	start := slices.Index(plain, "Current description")
+	start := slices.Index(plain, "▾ Current description")
 	if start < 0 {
 		t.Fatalf("no description heading in %q", plain)
 	}

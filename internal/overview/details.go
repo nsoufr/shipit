@@ -94,6 +94,8 @@ type detailState struct {
 	output       string
 	// pending is a board dispatch key that applies once the task loads.
 	pending string
+	// folds is the session's Summary section state, shared by every view.
+	folds map[foldKey]bool
 	// now is the display clock for relative ages; tests inject a fake.
 	now func() time.Time
 }
@@ -181,7 +183,10 @@ func (m *Model) openDetail(at detailLocation) tea.Cmd {
 	if len(m.details) != 0 {
 		now = m.detail().now
 	}
-	m.details = append(m.details, detailState{detailLocation: at, now: now})
+	if m.folds == nil {
+		m.folds = map[foldKey]bool{}
+	}
+	m.details = append(m.details, detailState{detailLocation: at, now: now, folds: m.folds})
 	return m.loadDetail()
 }
 
@@ -254,6 +259,12 @@ func (d *detailState) itemCount() int {
 		}
 	case native:
 		return len(d.data.native.Candidates)
+	case summary:
+		// A reload keeps the previous sections until it lands, so the
+		// selected header is restored by name.
+		if d.data.task.ID != "" {
+			return len(d.sections())
+		}
 	}
 	return 0
 }
@@ -278,6 +289,8 @@ func (d *detailState) itemID(index int) string {
 	case monitoring:
 		schedule := d.data.monitoring.Schedule
 		return fmt.Sprintf("%s/%d/%d", schedule.ID, index+1, schedule.Jobs[index].Revision)
+	case summary:
+		return d.sections()[index].name
 	default: // native
 		return string(d.data.native.Candidates[index])
 	}
@@ -313,6 +326,10 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		if d.taskLoaded() {
 			m.dispatchKey(d, key)
 		}
+	case "space", "+", "-":
+		if d.panel == summary && d.taskLoaded() {
+			m.foldSection(key)
+		}
 	case "left", "right":
 		m.scrollDetail(key, 1)
 	case "up", "down":
@@ -322,7 +339,9 @@ func (m *Model) detailKey(key string) tea.Cmd {
 			m.scrollDetail(key, 1)
 		}
 	case "a", "enter", "v", "t", "e":
-		if !d.loading && d.data.err == nil {
+		if key == "enter" && d.panel == summary && d.taskLoaded() {
+			m.foldSection(key)
+		} else if !d.loading && d.data.err == nil {
 			return m.openSelected(key)
 		}
 	}

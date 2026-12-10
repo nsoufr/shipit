@@ -84,6 +84,9 @@ func (m *Model) helpKeys() (string, []string) {
 	}
 	keys := append([]string{"Tab / Shift-Tab", "Next or previous section", "↑ ↓", "Select a record, or scroll without records"}, detailPages...)
 	switch d.panel {
+	case summary:
+		keys = append([]string{"Tab / Shift-Tab", "Next or previous section", "↑ ↓", "Select a section header"}, scrollKeys...)
+		keys = append(keys, "Space / ⏎ Enter", "Collapse or expand the selected section", "+ / -", "Expand or collapse every section")
 	case artifacts:
 		keys = append(keys, "⏎ Enter", "Preview the selected version", "v", "Browse versions of the selected artifact")
 	case monitoring:

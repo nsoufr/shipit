@@ -457,7 +457,8 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 		keys  []string
 	}{
 		{detailLocation{panel: summary}, "Keys · Summary", []string{"Choose an action", "Next or previous section",
-			"Select a record, or scroll without records", "Scroll a line", "Previous or next page of records, or scroll a page"}},
+			"Select a section header", "Scroll a line", "Scroll a page", "Collapse or expand the selected section",
+			"Expand or collapse every section"}},
 		{detailLocation{panel: native}, "Keys · Native", []string{"Select a record, or scroll without records", "Scroll a line"}},
 		{detailLocation{panel: artifacts}, "Keys · Artifacts", []string{"Browse versions of the selected artifact", "Preview the selected version"}},
 		{detailLocation{panel: monitoring}, "Keys · Monitoring", []string{"Preview the linked QA report"}},

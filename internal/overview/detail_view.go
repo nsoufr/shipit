@@ -195,6 +195,9 @@ func (d *detailState) hints() string {
 		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"⏎", "preview"}, keyHint{"v", "versions"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
 	case monitoring:
 		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"e", "report"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
+	case summary:
+		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"↑↓", "section"}, keyHint{"space", "fold"},
+			keyHint{"a", "actions"}, keyHint{"esc", "back"})
 	default:
 		return detailHints(keyHint{"?", "keys"}, keyHint{"tab", "view"}, keyHint{"a", "actions"}, keyHint{"esc", "back"})
 	}
@@ -475,42 +478,18 @@ func (d *detailState) taskRows() []detailRow {
 	if t.Stopped {
 		rows = append(rows, textRow(paint("Task stopped", sgrRed)))
 	}
-	rows = append(rows, headingRow("Relationships"))
-	if d.graphReady() {
-		graph := d.data.graph
-		parent := []tracking.TaskID{}
-		if graph.ParentID != "" {
-			parent = append(parent, graph.ParentID)
+	// The selected section's header and rows anchor scrolling, so moving to a
+	// section shows as much of it as fits, header first.
+	for i, s := range d.sections() {
+		selected := i == d.index
+		rows = append(rows, d.sectionRow(s, selected))
+		if d.folded(s) {
+			continue
 		}
-		rows = append(rows, fieldRow("Graph", graph.GraphRevision), fieldRow("Parent", taskList(parent)), fieldRow("Children", taskList(graph.ChildIDs)),
-			fieldRow("Depends on", taskList(graph.DependencyIDs)), fieldRow("Dependents", taskList(graph.DependentIDs)))
-	} else {
-		rows = append(rows, textRow("Relationship evidence unavailable"))
-	}
-	if t.Split.ParentID != "" {
-		rows = append(rows, fieldRow("Split from", fmt.Sprintf("%s · shared plan %s/%d", t.Split.ParentID, t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)))
-	}
-	pr, _ := prSubject(t.PR)
-	rows = append(rows, headingRow("Release"), fieldRow("PR", fmt.Sprintf("%s · head generation %d", pr, t.PRHeadRevision)),
-		fieldRow("Plan", fmt.Sprintf("%s/%d · decision %d · Build decision %d", t.Plan.ArtifactID, t.Plan.Version, t.DecisionVersion, t.BuildDecisionVersion)),
-		headingRow("Delivery"))
-	delivery := t.Delivery
-	switch {
-	case delivery.State == "":
-		rows = append(rows, textRow("No recorded delivery evidence"))
-	case delivery.Aggregate:
-		rows = append(rows, fieldRow("State", fmt.Sprintf("Aggregate delivery · %s", delivery.State)), fieldRow("Observed", d.when(delivery.ObservedAt)))
-	default:
-		rows = append(rows, fieldRow("State", string(delivery.State)), fieldRow("Deployment", fmt.Sprintf("%s · revision %s · attempt %s", safe(delivery.DeploymentID), delivery.Revision, delivery.Attempt)),
-			fieldRow("Actual", d.when(delivery.ActualAt)),
-			fieldRow("Observed", d.when(delivery.ObservedAt)), fieldRow("Time source", safe(delivery.TimeSource)))
-	}
-	if delivery.Reason != "" || delivery.Evidence != "" {
-		rows = append(rows, fieldRow("Reason", evidenceText(delivery.Reason)), fieldRow("Evidence", evidenceText(delivery.Evidence)))
-	}
-	rows = append(append(rows, headingRow("Original report")), markdownRows(t.OriginalReport)...)
-	if t.Description != t.OriginalReport {
-		rows = append(append(rows, headingRow("Current description")), markdownRows(t.Description)...)
+		for _, r := range s.rows {
+			r.selected = selected
+			rows = append(rows, r)
+		}
 	}
 	return rows
 }

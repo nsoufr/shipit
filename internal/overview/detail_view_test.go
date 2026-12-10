@@ -109,7 +109,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	if rows[1] != " Summary   Comments   Artifacts   Decisions   Monitoring   Native " {
 		t.Fatalf("tabs = %q", rows[1])
 	}
-	if rows[23] != "? keys  tab view  a actions  esc back" {
+	if rows[23] != "? keys  tab view  ↑↓ section  space fold  a actions  esc back" {
 		t.Fatalf("pinned hints = %q", rows[23])
 	}
 	view := m.View().Content
@@ -155,7 +155,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	contains(t, m.View().Content, paint("Original report", sgrBold))
 	contains(t, m.View().Content, paint("Current description", sgrBold))
 	contains(t, visible(m), "Changed scope")
-	if rows := detailScreen(m); rows[23] != "? keys  tab view  a actions  esc back" {
+	if rows := detailScreen(m); rows[23] != "? keys  tab view  ↑↓ section  space fold  a actions  esc back" {
 		t.Fatalf("hints are not pinned while scrolled: %q", rows[23])
 	}
 }

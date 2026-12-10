@@ -69,7 +69,21 @@ as plain text, and terminal control sequences in the source are removed before
 rendering. Artifact previews stay verbatim.
 
 Summary shows task relationships, released plan and PR revision alongside
-delivery evidence and its time source. Artifacts and linked inbox entries keep
+delivery evidence and its time source. The task, phase, status and project rows
+stay at the top. Below them Relationships, Release, Delivery, Original report
+and, when it differs, Current description are sections that collapse to one
+header line: ▾ marks an expanded section and ▸ a collapsed one. Up and Down move
+between section headers and the view shows as much of the selected section as
+fits. Space or Enter collapses or expands the selected section, + expands every
+section and - collapses every section. Left, Right, Page Up and Page Down still
+scroll by line or page. The Relationships header always counts its related
+tasks, for example `Relationships (3)`, and other collapsed headers carry a
+hint: the PR link, the delivery state or the number of rendered lines. A
+Relationships section with more than eight related tasks and an original report
+superseded by a different current description start collapsed; the other
+sections start expanded. Your choices stay per task until the overview exits,
+across reloads, tabs and reopening the task. Collapsing is display state only
+and changes no record. Artifacts and linked inbox entries keep
 QA reports, findings and verification gaps available by version. Monitoring
 shows its own schedule, window decisions, attempts and evidence gaps. If a
 source QA report is linked, press e to preview its exact version.
