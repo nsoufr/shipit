@@ -60,6 +60,14 @@ version. The preview verifies artifacts up to 32 KiB and renders terminal-safe
 text. Larger artifacts show their recorded size and digest. Export their exact
 version with `shipit task artifact export`.
 
+Task reports, descriptions, comments and inbox messages render common Markdown:
+headings, bullet, numbered and task lists, block quotes, fenced code, pipe
+tables, rules, bold, italic, strikethrough, inline code and links. Text wraps at
+words to the terminal width and reflows on resize. Every line break in the
+source is kept, so plain text keeps its shape. Links show their text and target
+as plain text, and terminal control sequences in the source are removed before
+rendering. Artifact previews stay verbatim.
+
 Summary shows task relationships, released plan and PR revision alongside
 delivery evidence and its time source. Artifacts and linked inbox entries keep
 QA reports, findings and verification gaps available by version. Monitoring

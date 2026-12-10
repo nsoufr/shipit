@@ -22,6 +22,10 @@ type detailRow struct {
 	prefix   string
 	body     string
 	selected bool
+	// words wraps prose at word boundaries; other rows wrap exactly.
+	words bool
+	// rule draws a faint horizontal line across the remaining width.
+	rule bool
 }
 
 func textRow(s string) detailRow { return detailRow{body: s} }
@@ -53,7 +57,15 @@ func layoutRows(rows []detailRow, width int) (lines []string, first, last int) {
 	first, last = -1, -1
 	for _, r := range rows {
 		indent := ansi.StringWidth(r.prefix)
-		parts := balance(strings.Split(ansi.Hardwrap(r.body, max(1, width-indent), true), "\n"))
+		limit := max(1, width-indent)
+		wrapped := ansi.Hardwrap(r.body, limit, true)
+		switch {
+		case r.rule:
+			wrapped = paint(strings.Repeat("─", limit), sgrFaint)
+		case r.words:
+			wrapped = ansi.Wrap(r.body, limit, "")
+		}
+		parts := balance(strings.Split(wrapped, "\n"))
 		if r.selected && first < 0 {
 			first = len(lines)
 		}
@@ -419,9 +431,9 @@ func (d *detailState) entryRows() []detailRow {
 	for i, item := range entry.Artifacts {
 		rows = append(rows, recordRow(i == d.index, fmt.Sprintf("%s/%d", item.ID, item.Version)))
 	}
-	rows = append(rows, headingRow("Message"), textRow(evidenceText(entry.Message)))
+	rows = append(append(rows, headingRow("Message")), markdownRows(entry.Message)...)
 	if entry.ActionHint != "" {
-		rows = append(rows, headingRow("Recorded hint"), textRow(evidenceText(entry.ActionHint)))
+		rows = append(append(rows, headingRow("Recorded hint")), markdownRows(entry.ActionHint)...)
 	}
 	rows = append(rows, fieldRow("Read", read), fieldRow("Resolution", resolution))
 	if entry.Resolution != nil && entry.Resolution.Note != "" {
@@ -496,9 +508,9 @@ func (d *detailState) taskRows() []detailRow {
 	if delivery.Reason != "" || delivery.Evidence != "" {
 		rows = append(rows, fieldRow("Reason", evidenceText(delivery.Reason)), fieldRow("Evidence", evidenceText(delivery.Evidence)))
 	}
-	rows = append(rows, headingRow("Original report"), textRow(evidenceText(t.OriginalReport)))
+	rows = append(append(rows, headingRow("Original report")), markdownRows(t.OriginalReport)...)
 	if t.Description != t.OriginalReport {
-		rows = append(rows, headingRow("Current description"), textRow(evidenceText(t.Description)))
+		rows = append(append(rows, headingRow("Current description")), markdownRows(t.Description)...)
 	}
 	return rows
 }
@@ -510,7 +522,8 @@ func (d *detailState) historyRows() []detailRow {
 			nestedRow(d.recorded(item.Provenance, item.RecordedAt)))
 	}
 	for _, item := range d.data.comments {
-		rows = append(rows, fieldRow("Comment", string(item.ID)), d.recorded(item.Provenance, item.RecordedAt), textRow(evidenceText(item.Body)))
+		rows = append(rows, fieldRow("Comment", string(item.ID)), d.recorded(item.Provenance, item.RecordedAt))
+		rows = append(rows, markdownRows(item.Body)...)
 	}
 	for _, item := range d.data.decisions {
 		pr, _ := prSubject(item.PR)

@@ -32,7 +32,7 @@ func TestPaintWrapsOnlyStyledText(t *testing.T) {
 const injected = "\x1b[31mevil\x1b[38;5;196mred\x1b]8;;https://example.invalid\x07link\x1b]8;;\x1b\\\x1b[5;1mblink\x1b[m"
 
 // ownParameters are the only SGR parameters paint emits.
-var ownParameters = []string{string(sgrBold), string(sgrFaint), string(sgrUnderline), string(sgrReverse),
+var ownParameters = []string{string(sgrBold), string(sgrFaint), string(sgrItalic), string(sgrUnderline), string(sgrReverse), string(sgrStrike),
 	string(sgrRed), string(sgrGreen), string(sgrYellow), string(sgrCyan)}
 
 // assertNoInjectedEscapes proves every escape in the view is an SGR made of

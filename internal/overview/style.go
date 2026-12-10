@@ -9,8 +9,10 @@ type sgr string
 const (
 	sgrBold      sgr = "1"
 	sgrFaint     sgr = "2"
+	sgrItalic    sgr = "3"
 	sgrUnderline sgr = "4"
 	sgrReverse   sgr = "7"
+	sgrStrike    sgr = "9"
 	sgrRed       sgr = "31"
 	sgrGreen     sgr = "32"
 	sgrYellow    sgr = "33"
