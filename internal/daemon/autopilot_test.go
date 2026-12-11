@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -351,11 +352,23 @@ exit 9
 		!strings.Contains(args, "--add-dir="+f.data) {
 		t.Fatalf("wrong unattended Claude profile: %+v", invocation.Args)
 	}
-	for _, command := range []string{"task artifact get", "task artifact list", "task artifact versions", "task artifact export",
-		"task decision get", "task decision list", "task comment get", "task comment list"} {
-		if !strings.Contains(args, "--allowedTools=Bash(/fixture/shipit --json "+command+" *)") {
-			t.Errorf("Claude CLI permission missing for %s", command)
+	// Check the complete set so a new write or broader wildcard cannot silently gain permission.
+	wantTools := []string{
+		"task get", "task report", "task move", "task create", "inbox create",
+		"task artifact get", "task artifact list", "task artifact versions", "task artifact export --stdout",
+		"task decision get", "task decision list", "task comment get", "task comment list",
+	}
+	for i, command := range wantTools {
+		wantTools[i] = "--allowedTools=Bash(/fixture/shipit --json " + command + " *)"
+	}
+	var gotTools []string
+	for _, arg := range invocation.Args {
+		if strings.HasPrefix(arg, "--allowedTools") {
+			gotTools = append(gotTools, arg)
 		}
+	}
+	if !slices.Equal(gotTools, wantTools) {
+		t.Errorf("Claude allow-list = %q, want %q", gotTools, wantTools)
 	}
 	profile.AddDirs = nil
 	_, err = w.invocation(t.Context(), "codex", profile, "fixture", "/fixture/shipit")

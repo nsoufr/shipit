@@ -55,6 +55,12 @@ func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, ho
 			return 0
 		}
 	}
+	if stream, ok := value.(artifactStdout); ok {
+		err = writeOutput(ctx, 0, func() error { return stream(stdout) })
+		if err == nil {
+			return 0
+		}
+	}
 	if err == nil {
 		var grace time.Duration
 		if _, stopped := value.(daemonStatus); stopped {

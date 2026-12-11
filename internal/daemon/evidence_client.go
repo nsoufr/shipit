@@ -165,7 +165,8 @@ func readUploadReady(ctx context.Context, reader *bufio.Reader) error {
 }
 
 // ExportArtifact verifies the exact response scope, version and streamed body.
-// The caller must keep any bytes written to destination unpublished until success.
+// Bytes can reach destination before verification completes. The caller must
+// treat them as unverified until ExportArtifact returns successfully.
 func (c Client) ExportArtifact(ctx context.Context, owner project.ID, task tracking.TaskID, id tracking.ArtifactID, version uint64, destination io.Writer) (tracking.ArtifactVersion, error) {
 	if destination == nil {
 		return tracking.ArtifactVersion{}, tracking.ErrInvalid

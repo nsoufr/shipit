@@ -254,6 +254,28 @@ func TestArtifactCLILostAcknowledgmentAndInterruptedExport(t *testing.T) {
 	assertNoExport(t, f.root, output)
 	await()
 
+	t.Run("stdout digest mismatch", func(t *testing.T) {
+		proxy, listener := f.withPeer(t, "stdout-broken")
+		corrupt := strings.Repeat("x", len(body))
+		await := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
+			if req.Method != "artifact.export" {
+				return fmt.Errorf("unexpected export method %q", req.Method)
+			}
+			if err := json.NewEncoder(conn).Encode(map[string]any{"version": 1, "result": version}); err != nil {
+				return err
+			}
+			_, err := io.WriteString(conn, corrupt+"shipit-artifact-complete\n")
+			return err
+		})
+		got := proxy.call(t, append([]string{"--json", "task", "artifact", "export", "--stdout", "--artifact-id", string(version.ID), "--version", "1"}, scope...)...)
+		if got.out != corrupt {
+			t.Errorf("stdout before digest failure = %q, want %q", got.out, corrupt)
+		}
+		got.out = ""
+		jsonError(t, got, 1, "protocol_error")
+		await()
+	})
+
 	result := f.call(t, export[1:]...)
 	if result.code != 0 || result.errOut != "" || !strings.Contains(result.out, "Exported to") ||
 		!strings.Contains(result.out, version.SHA256) || strings.Contains(result.out, "\x00") {
