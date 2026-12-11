@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -78,6 +80,8 @@ func TestAutopilotHarnessReportsThroughCLI(t *testing.T) {
 	bin := filepath.Join(f.root, "synthetic-providers")
 	sessionOK(t, os.Mkdir(bin, 0700))
 	receipt := filepath.Join(f.root, "skill receipt")
+	evidenceDir := filepath.Join(f.root, "card evidence")
+	sessionOK(t, os.Mkdir(evidenceDir, 0700))
 	script := fmt.Sprintf(`#!/bin/sh
 set -eu
 case "$*" in
@@ -90,17 +94,38 @@ test "$1" = exec
 test "$4" = -
 test "$SHIPIT_BIN" = %s
 test -n "$SHIPIT_FLOW_CREDENTIAL"
+coverage=%s
+if [ -n "$coverage" ]; then
+    export GOCOVERDIR="$coverage"
+fi
 read -r task project revision run <<DATA
 $(awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
 DATA
 test -n "$run"
+evidence=%s
+read -r own_artifact other_task other_artifact <"$evidence/subjects"
+read_evidence() {
+    name=$1
+    shift
+    code=0
+    "$SHIPIT_BIN" --json task "$@" --project-id "$project" >"$evidence/$name.out" 2>"$evidence/$name.err" || code=$?
+    printf '%%s\n' "$code" >"$evidence/$name.code"
+}
+read_evidence own-artifact artifact get --task-id "$task" --artifact-id "$own_artifact" --version 1
+read_evidence own-decision decision get --task-id "$task" --version 1
+read_evidence other-artifact artifact get --task-id "$other_task" --artifact-id "$other_artifact" --version 1
+read_evidence other-decision decision get --task-id "$other_task" --version 1
 "$SHIPIT_BIN" --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status complete --to-phase done --summary "Synthetic skill completed." >%s
 printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":"Reported card progress."}}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}'
-`, quoteBuildFixtureArg(f.binary), quoteBuildFixtureArg(receipt))
+`, quoteBuildFixtureArg(f.binary), quoteBuildFixtureArg(os.Getenv("SHIPIT_COVERAGE_DIR")),
+		quoteBuildFixtureArg(evidenceDir), quoteBuildFixtureArg(receipt))
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700))
-	daemon := f.command(t, "daemon")
-	daemon.Env = append(daemon.Env, "PATH="+bin+":"+os.Getenv("PATH"))
-	stop := startCLIDaemon(t, daemon, f.run)
+	start := func() func(os.Signal) cliResult {
+		daemon := f.command(t, "daemon")
+		daemon.Env = append(daemon.Env, "PATH="+bin+":"+os.Getenv("PATH"))
+		return startCLIDaemon(t, daemon, f.run)
+	}
+	stop := start()
 	cmd := f.command(t, append([]string{"--json", "init", "--no-service"}, prepareOnboardingSkills(t, f)...)...)
 	cmd.Dir = repo
 	var registered observedOnboarding
@@ -111,6 +136,45 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 	writeOnboardingFile(t, filepath.Join(f.config, "config.json"), `{"version":1,"flows":{"test":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done"}],"done":"done"}},"projects":{"`+string(registered.Owner)+`":{"flow":"test"}}}`)
 	successJSON[tracking.AutopilotState](t, f, "flow", "autopilot", "on", "--phase", "intake", "--project-id", string(registered.Owner))
 	task := successJSON[tracking.Task](t, f, "task", "create", "--project-id", string(registered.Owner), "--title", "CLI skill card")
+	other := successJSON[tracking.Task](t, f, "task", "create", "--project-id", string(registered.Owner), "--title", "Other card")
+	other = successJSON[tracking.CardReceipt](t, f, "task", "move", "--project-id", string(registered.Owner),
+		"--task-id", string(other.ID), "--revision", fmt.Sprint(other.Revision), "--actor", "fixture", "--phase", "intake", "--status", "blocked").Task
+	plan := filepath.Join(evidenceDir, "fixture plan")
+	sessionOK(t, os.WriteFile(plan, []byte("Archived plan"), 0600))
+	attachPlan := func(card tracking.Task) tracking.ArtifactVersion {
+		return successJSON[tracking.ArtifactVersion](t, f, "task", "artifact", "create", "--project-id", string(card.ProjectID),
+			"--task-id", string(card.ID), "--title", card.Title, "--input", plan)
+	}
+	artifact, otherArtifact := attachPlan(task), attachPlan(other)
+	sessionOK(t, os.WriteFile(filepath.Join(evidenceDir, "subjects"),
+		[]byte(fmt.Sprintf("%s %s %s\n", artifact.ID, other.ID, otherArtifact.ID)), 0600))
+
+	if got := stop(syscall.SIGTERM); got.code != 0 {
+		t.Fatalf("stop for historical fixture: %+v", got)
+	}
+	db, err := store.Open(filepath.Join(f.data, "shipit.db"))
+	sessionOK(t, err)
+	seedDecision := func(card tracking.Task, plan tracking.ArtifactVersion) tracking.HumanDecision {
+		decision := tracking.HumanDecision{ProjectID: card.ProjectID, TaskID: card.ID, Version: 1, ReviewedRevision: card.Revision,
+			Action: tracking.Release, Plan: tracking.PlanVersion{ArtifactID: plan.ID, Version: plan.Version},
+			Actor: "fixture operator", RecordedAt: card.UpdatedAt}
+		card.Revision++
+		card.DecisionVersion = decision.Version
+		card.Plan = decision.Plan
+		taskRow, err := json.Marshal(card)
+		sessionOK(t, err)
+		decisionRow, err := json.Marshal(decision)
+		sessionOK(t, err)
+		sessionOK(t, db.Write([]store.Change{
+			{Namespace: "tracking.tasks." + string(card.ProjectID), Key: string(card.ID), Value: taskRow},
+			{Namespace: "tracking.decisions." + string(card.ProjectID) + "." + string(card.ID), Key: "0000000000000001", Value: decisionRow},
+		}, []store.NewEvent{{Namespace: "historical-fixture"}}))
+		return decision
+	}
+	decision := seedDecision(task, artifact)
+	seedDecision(other, otherArtifact)
+	sessionOK(t, db.Close())
+	stop = start()
 	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", string(registered.Owner), "--revision", "0", "--actor", "fixture")
 	deadline := time.Now().Add(8 * time.Second)
 	for {
@@ -124,6 +188,34 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	readResult := func(name string) cliResult {
+		read := func(suffix string) string {
+			data, err := os.ReadFile(filepath.Join(evidenceDir, name+suffix))
+			sessionOK(t, err)
+			return string(data)
+		}
+		var result cliResult
+		_, err := fmt.Sscan(read(".code"), &result.code)
+		sessionOK(t, err)
+		result.out, result.errOut = read(".out"), read(".err")
+		return result
+	}
+	t.Run("own artifact", func(t *testing.T) {
+		got := readResult("own-artifact")
+		var version tracking.ArtifactVersion
+		if got.code != 0 || got.errOut != "" || json.Unmarshal([]byte(got.out), &version) != nil || !reflect.DeepEqual(version, artifact) {
+			t.Fatalf("credential did not return assigned artifact: %+v", got)
+		}
+	})
+	t.Run("own decision", func(t *testing.T) {
+		got := readResult("own-decision")
+		var recorded tracking.HumanDecision
+		if got.code != 0 || got.errOut != "" || json.Unmarshal([]byte(got.out), &recorded) != nil || !reflect.DeepEqual(recorded, decision) {
+			t.Fatalf("credential did not return assigned decision: %+v", got)
+		}
+	})
+	jsonError(t, readResult("other-artifact"), 4, "flow_credential_denied")
+	jsonError(t, readResult("other-decision"), 4, "flow_credential_denied")
 	now := time.Now().UTC()
 	metrics := successJSON[tracking.MetricsReport](t, f, "metrics", "--project-id", string(registered.Owner),
 		"--from", now.Add(-time.Hour).Format(time.RFC3339Nano), "--to", now.Format(time.RFC3339Nano))

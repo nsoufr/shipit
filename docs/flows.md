@@ -227,15 +227,26 @@ and the board shows an enabled autopilot as paused.
 
 The daemon supplies a run-scoped credential and its absolute executable
 path in `SHIPIT_BIN`. The run-scoped credential confines a delegated process
-that uses it to the operations assigned to its role. An agent can read, report
-on and move its own card and create cards and inbox items in its project. A
-phase script can submit `flow run` for its own project and phase. A watcher
-can read, report on and move only its assigned card. The credential expires
-at process exit or daemon restart. A process running as the daemon user can
-omit the credential to use the socket with full user authority and allocate
-a terminal to satisfy the CLI confirmation. The harness sandbox and skill
-permissions provide containment. An OS-level isolation boundary can further
-restrict a process running under the daemon user.
+that uses it to the operations assigned to its role. An agent can report on
+and move its assigned card and create cards and inbox items in its project.
+A watcher can report on and move its assigned card. A phase script can submit
+`flow run` for its own project and phase.
+
+Agents and watchers with a card grant can use these reads for that exact
+project and task. Pass `--project-id` and `--task-id` to identify the card.
+
+- `task get` reads the card and its pinned plan and decision references.
+- `task artifact get`, `task artifact list` and `task artifact versions` read
+  artifact metadata. `task artifact export` retrieves the bytes of an exact
+  version into a local file without changing the card or its artifacts.
+- `task decision get` and `task decision list` read recorded decisions.
+- `task comment get` and `task comment list` read card comments.
+
+The credential expires at process exit or daemon restart. A process running
+as the daemon user can omit the credential to use the socket with full user
+authority and allocate a terminal to satisfy the CLI confirmation. The harness
+sandbox and skill permissions provide containment. An OS-level isolation
+boundary can further restrict a process running under the daemon user.
 
 An unset Codex sandbox leaves its harness default in effect. For unattended
 Claude Code in modes that require preapproved shell calls, set

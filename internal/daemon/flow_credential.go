@@ -60,7 +60,9 @@ func (c *flowCredentials) allows(req *request) bool {
 		return false
 	}
 	switch req.Method {
-	case taskGet, cardMove, cardReport:
+	case taskGet, cardMove, cardReport,
+		artifactGetVersion, artifactList, artifactListVersions, artifactExport,
+		decisionGet, decisionList, commentGet, commentList:
 		req.flowRun = grant.run
 		return (grant.role == flowAgent || grant.role == flowWatcher) && grant.task != "" && grant.task == subject.TaskID &&
 			(subject.RunID == "" || subject.RunID == grant.run)

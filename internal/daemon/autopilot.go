@@ -322,7 +322,11 @@ func (w autopilotWorker) invocation(ctx context.Context, provider string, p conf
 	attempt, err := adapter.Invocation(harness.ClaudeRequest{Model: p.Model, Permission: harness.ClaudePermission(p.Permission),
 		Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilotTimeout})
 	if err == nil && p.AllowShipitCLI {
-		for _, command := range []string{"task get", "task report", "task move", "task create", "inbox create"} {
+		for _, command := range []string{
+			"task get", "task report", "task move", "task create", "inbox create",
+			"task artifact get", "task artifact list", "task artifact versions", "task artifact export",
+			"task decision get", "task decision list", "task comment get", "task comment list",
+		} {
 			attempt.Args = append(attempt.Args, "--allowedTools=Bash("+binary+" --json "+command+" *)")
 		}
 	}
