@@ -180,7 +180,9 @@ func (o LaunchOptions) args(adapter string) ([]string, error) {
 	if o.Effort != "" {
 		option("-c", `model_reasoning_effort="`+o.Effort+`"`)
 	}
-	option("-s", o.Sandbox)
+	if o.Sandbox != "" {
+		args = append(args, CodexAccess(o.Sandbox).sandboxArg())
+	}
 	option("-a", o.Approval)
 	for _, dir := range o.AddDirs {
 		option("--add-dir", dir)

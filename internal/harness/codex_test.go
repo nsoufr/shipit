@@ -151,7 +151,7 @@ func TestCodexRejectsInvalidRequest(t *testing.T) {
 		{Prompt: "invalid\xffUTF-8", Timeout: time.Second},
 		{Prompt: "prompt", Model: "bad\x00model", Timeout: time.Second},
 		{Prompt: "prompt", Timeout: 0},
-		{Prompt: "prompt", Access: "danger-full-access", Timeout: time.Second},
+		{Prompt: "prompt", Access: "full", Timeout: time.Second},
 		{Prompt: "prompt", Timeout: time.Second, SensitiveValues: []string{""}},
 	} {
 		if _, err := codex.Invocation(req); !errors.Is(err, ErrCodexInvocation) {

@@ -34,7 +34,7 @@ case "$1" in
 	keys="$2"; shift 2;;
 esac
 { pwd -P; printf '%s|%s|%s\n' "${CLAUDE_CODE_DISABLE_AGENT_VIEW-}" "${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS-}" "${keys-}"
-  printf '%s|%s' "$#" "$1"; } > "$0.log"
+  printf '%s|%s' "$#" "$*"; } > "$0.log"
 [ -t 0 ] && echo "FIXTURE HARNESS ${0##*/} on a terminal"
 read line
 [ "$line" = fail ] && exit 3
@@ -73,6 +73,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	if got := runCommand(t, onboard); got.code != 0 {
 		t.Fatalf("onboarding: %#v", got)
 	}
+	successJSON[launchResult](t, f, append([]string{"project", "launch", "set", "--harness", "codex", "--sandbox", "danger-full-access"}, scope...)...)
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
 	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
 	// Installed skills run by name.
@@ -110,11 +111,12 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	expect(" in Codex")
 	send("s")
 	expect("Run shipit-investigate in Codex")
+	expect("full access")
 	send("\r")
 	expect("FIXTURE HARNESS codex on a terminal")
 	send("done\r")
 	expect("Codex session ended")
-	if dir, args := launched("codex"); dir != root || args != "1|$shipit-investigate "+brief {
+	if dir, args := launched("codex"); dir != root || args != "2|--sandbox=danger-full-access $shipit-investigate "+brief {
 		t.Fatalf("codex launched in %q with %q", dir, args)
 	}
 	// A custom prompt, switched to Claude in review, fails with status 3.
@@ -193,7 +195,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	expect("Codex session ended")
 	doc, err := (skills.Source{}).Skill("shipit-investigate", "shipit-investigate/SKILL.md")
 	sessionOK(t, err)
-	inline := "1|Shipit sent the shipit-investigate skill inline because it is not installed in Codex."
+	inline := "2|--sandbox=danger-full-access Shipit sent the shipit-investigate skill inline because it is not installed in Codex."
 	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(args, doc.Text()+"\n</shipit-skill>\n\n"+brief) {
 		t.Fatalf("inline codex prompt %q", args)
 	}
@@ -419,7 +421,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 		"projects":{"`+string(owner.ID)+`":{"roles":{},"launch":{
 		"claude-code":{"default":{"model":"opus","effort":"high","permission":"plan","add_dirs":["`+extra+`"]},
 			"phases":{"build":{"permission":"acceptEdits"},"qa":{"add_dirs":["`+extra+`/gone"]}}},
-		"codex":{"phases":{"qa":{"model":"gpt-x","effort":"low","sandbox":"read-only","approval":"on-request","add_dirs":["`+extra+`"]}}}}}}}`), 0600))
+		"codex":{"phases":{"qa":{"model":"gpt-x","effort":"low","sandbox":"danger-full-access","approval":"on-request","add_dirs":["`+extra+`"]}}}}}}}`), 0600))
 	settings, err := config.Load(settingsPath)
 	sessionOK(t, err)
 	host := &recordingHost{}
@@ -435,15 +437,21 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	host.launched(t, root, filepath.Join(bin, "codex"), "-c", "tui.keymap.global.open_agents=[]", "-m", "role-model", "brief")
+	request.Phase = tracking.PhaseQA
+	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request, ""); err != nil {
+		t.Fatal(err)
+	}
+	host.launched(t, root, filepath.Join(bin, "codex"), "-c", "tui.keymap.global.open_agents=[]", "-m", "gpt-x",
+		"-c", `model_reasoning_effort="low"`, "--sandbox=danger-full-access", "-a", "on-request", "--add-dir", extra, "brief")
 	reopen := overview.Reopen{ProjectID: owner.ID, TaskID: "task", Phase: tracking.PhaseQA,
 		Conversation: conversations.Conversation{Harness: "codex", ID: "22222222-2222-4222-8222-222222222222", Dir: root}}
 	if _, _, err := runReopen(t.Context(), settings, host, keys, reopen); err != nil {
 		t.Fatal(err)
 	}
 	host.launched(t, root, filepath.Join(bin, "codex"), "resume", "-c", "tui.keymap.global.open_agents=[]", "-m", "gpt-x",
-		"-c", `model_reasoning_effort="low"`, "-s", "read-only", "-a", "on-request", "--add-dir", extra, reopen.Conversation.ID)
+		"-c", `model_reasoning_effort="low"`, "--sandbox=danger-full-access", "-a", "on-request", "--add-dir", extra, reopen.Conversation.ID)
 	session = overviewSession{settings: settings}
-	if got := session.launchProfile(owner.ID, overview.Codex, tracking.PhaseQA); got != "gpt-x · effort low · read-only · approval on-request · +1 dir" {
+	if got := session.launchProfile(owner.ID, overview.Codex, tracking.PhaseQA); got != "gpt-x · effort low · full access · approval on-request · +1 dir" {
 		t.Fatalf("codex profile %q", got)
 	}
 	if got := session.launchProfile(owner.ID, overview.Claude, tracking.PhaseShip); got != "opus · effort high · plan mode · +1 dir" {
@@ -460,7 +468,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	if _, _, err := runReopen(t.Context(), settings, host, keys, reopen); !errors.As(err, &known) || known.Code != "launch_directory" {
 		t.Fatalf("missing extra directory on resume: %v", err)
 	}
-	if len(host.specs) != 3 {
+	if len(host.specs) != 4 {
 		t.Fatalf("refused launches started sessions: %d", len(host.specs))
 	}
 }
