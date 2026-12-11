@@ -175,11 +175,7 @@ func phaseChoices(view tracking.FlowView, phase tracking.Phase) []string {
 func (d *detailState) skillGap() string {
 	t := d.data.task
 	if len(phaseChoices(d.flow, t.Phase)) == 0 {
-		name := safe(string(t.Phase))
-		if i := slices.Index(phases, t.Phase); i >= 0 {
-			name = phaseNames[i]
-		}
-		return name + " has no phase skill."
+		return phaseName(t.Phase) + " has no phase skill."
 	}
 	return ""
 }

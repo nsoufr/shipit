@@ -370,7 +370,7 @@ func (m *Model) outlinedTabs(names, numbers []string) []string {
 		}
 		label := " " + paint(names[i], sgrBold)
 		if i > 0 {
-			label = " " + m.tint(names[i], phaseTones[i-1], sgrBold)
+			label = " " + m.tint(names[i], phaseTone(m.tabPhases()[i-1]), sgrBold)
 		}
 		if numbers[i] != "" {
 			label += " " + paint(numbers[i], count...)
@@ -457,7 +457,8 @@ func (m *Model) sectionHeader(s section) string {
 func (m *Model) cardLine(card boardCard) string {
 	id, phase, room := shortID(card.TaskID), "", m.width-14
 	if m.selection.phase == 0 {
-		phase, room = fmt.Sprintf("%-7s  ", phaseName(card.phase)), room-9
+		w := m.phaseWidth()
+		phase, room = phaseWord(card.phase, w)+"  ", room-w-2
 	}
 	// A running harness session shows before the ID.
 	mark := m.boardSession(card.TaskID)
@@ -479,10 +480,33 @@ func (m *Model) cardLine(card boardCard) string {
 	if mark != "" {
 		mark = m.tint(mark, toneSuccess)
 	}
-	if i := slices.Index(phases, card.phase); phase != "" && i >= 0 {
-		phase = m.tint(strings.TrimSuffix(phase, "  "), phaseTones[i]) + "  "
+	if phase != "" {
+		phase = m.tint(strings.TrimSuffix(phase, "  "), phaseTone(card.phase)) + "  "
 	}
 	return "  " + gutter + title + pad + mark + phase + m.tint(id, toneDim)
+}
+
+// phaseWordCap is the most cells a card row's phase word takes; longer
+// phase names end in an ellipsis.
+const phaseWordCap = 12
+
+// phaseWidth is the width of the Overview tab's phase column: the widest
+// name among the flow's phases and the page's cards, up to phaseWordCap.
+func (m *Model) phaseWidth() int {
+	w := 0
+	for _, phase := range m.tabPhases() {
+		w = max(w, ansi.StringWidth(phaseName(phase)))
+	}
+	for _, card := range m.saved.all {
+		w = max(w, ansi.StringWidth(phaseName(card.phase)))
+	}
+	return min(w, phaseWordCap)
+}
+
+// phaseWord is a phase name truncated and padded to w cells.
+func phaseWord(phase tracking.Phase, w int) string {
+	name := ansi.Truncate(phaseName(phase), w, "…")
+	return name + strings.Repeat(" ", w-ansi.StringWidth(name))
 }
 
 // shortID is the leading characters of a task ID.

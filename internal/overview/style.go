@@ -2,8 +2,11 @@ package overview
 
 import (
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
+
+	"github.com/contribyard/shipit/internal/tracking"
 )
 
 // sgr is one SGR parameter, or one complete extended colour such as
@@ -99,8 +102,9 @@ var (
 	toneWarning   = tone{hex(0xe5, 0xc0, 0x7b), []sgr{sgrYellow}}
 	toneFailure   = tone{hex(0xf0, 0x78, 0x7d), []sgr{sgrRed}}
 	toneSuccess   = tone{hex(0x7f, 0xd8, 0x8f), []sgr{sgrGreen}}
-	// phaseTones colour each phase name in phases order; in ANSI-16 only
-	// Backlog is faint and the name alone says the phase.
+	// phaseTones colour the six known phases, in phases order and chosen by
+	// phase ID; in ANSI-16 only Backlog is faint and the name alone says the
+	// phase.
 	phaseTones = []tone{
 		{hex(0xa6, 0xa6, 0xb0), []sgr{sgrFaint}},
 		{hex(0xf4, 0x9a, 0xc8), nil},
@@ -109,7 +113,29 @@ var (
 		{hex(0x5f, 0xd3, 0xe6), nil},
 		{hex(0xc3, 0xc8, 0xff), nil},
 	}
+	// extraPhaseTones colour flow phases other than the six known ones:
+	// turquoise, clay, steel blue and peach. They avoid the purple of
+	// selection and the yellow, green and red of status, read on black and
+	// stay apart from the known phase tones. In ANSI-16 they carry no colour.
+	extraPhaseTones = [...]tone{
+		{hex(0x40, 0xd8, 0xc0), nil},
+		{hex(0xc0, 0x8c, 0x78), nil},
+		{hex(0x5f, 0x9c, 0xc8), nil},
+		{hex(0xf2, 0xc0, 0xa8), nil},
+	}
 )
+
+// phaseTone is a phase's colour by its ID: a known phase keeps its own
+// tone, and any other phase gets an extra tone chosen from the FNV-1a hash
+// of its name, so reordering a flow never changes its colours.
+func phaseTone(phase tracking.Phase) tone {
+	if i := slices.Index(phases, phase); i >= 0 {
+		return phaseTones[i]
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(phase))
+	return extraPhaseTones[h.Sum32()%uint32(len(extraPhaseTones))]
+}
 
 // Selection band and primary key colours of the truecolor theme.
 var (
