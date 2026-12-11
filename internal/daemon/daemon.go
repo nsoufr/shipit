@@ -125,6 +125,9 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		}
 		resources.phaseRuns = &phaseRuns{autopilotWorker{cfg, runner}, ctx, &requests}
 	}
+	if resources.changes == nil {
+		resources.changes = newChangeWaits(changeWaitTimeout)
+	}
 	resources.todoistAuth = newTodoistAuth(ctx, cfg, os.Getenv("SHIPIT_TODOIST_OAUTH_FIXTURE"))
 
 	resources.todoist = todoist.NewBackend(db, resources.local, resources.todoistAuth.trackingClient, time.Now, func(owner project.ID) (tracking.FlowView, error) {
@@ -163,8 +166,10 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			return fmt.Errorf("accept daemon connection: %w", err)
 		}
 		requests.Go(func() {
-			defer func() { <-slots }()
-			handle(ctx, conn, resources, cfg, nativeSlots)
+			var once sync.Once
+			release := func() { once.Do(func() { <-slots }) }
+			defer release()
+			handle(ctx, conn, resources, cfg, nativeSlots, release)
 		})
 	}
 }

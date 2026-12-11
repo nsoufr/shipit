@@ -44,6 +44,9 @@ type Store struct {
 	owner     *os.File
 	closeOnce sync.Once
 	closeErr  error
+	// committed is closed by the next successful write transaction.
+	committedMu sync.Mutex
+	committed   chan struct{}
 }
 
 // Change replaces a record's value or deletes the record if Delete is set.
@@ -169,7 +172,31 @@ func (s *Store) write(ctx context.Context, update func(*bolt.Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.db.Update(update)
+	err := s.db.Update(update)
+	if err == nil {
+		s.announce()
+	}
+	return err
+}
+
+// Committed returns a channel that the next successful write transaction
+// closes. Take it before reading so that no commit is missed.
+func (s *Store) Committed() <-chan struct{} {
+	s.committedMu.Lock()
+	defer s.committedMu.Unlock()
+	if s.committed == nil {
+		s.committed = make(chan struct{})
+	}
+	return s.committed
+}
+
+func (s *Store) announce() {
+	s.committedMu.Lock()
+	defer s.committedMu.Unlock()
+	if s.committed != nil {
+		close(s.committed)
+		s.committed = nil
+	}
 }
 
 func applyBatch(tx *bolt.Tx, records *bolt.Bucket, changes []Change, events []NewEvent) error {

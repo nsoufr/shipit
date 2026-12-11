@@ -91,6 +91,7 @@ var remoteErrors = map[errorCode]error{
 	codeInternal:             ErrServer,
 	codePhaseCapacity:        ErrPhaseCapacity,
 	codeFlowDenied:           ErrFlowCredential,
+	codeWaitLimit:            ErrWaitLimit,
 }
 
 // claimReleaseRefusals name why an interrupted claim release was refused, each

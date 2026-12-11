@@ -45,6 +45,7 @@ type Resources struct {
 	todoistAuth     *todoistAuth
 	phaseRuns       *phaseRuns
 	flowCredentials flowCredentials
+	changes         *changeWaits
 	dataDir         string
 	configFile      string
 	mu              sync.Mutex

@@ -166,6 +166,37 @@ the caller does not guarantee rollback. Read the current records and
 revision to reconcile an uncertain write before deciding whether to
 submit another change.
 
+## Project change waits
+
+`project.changes.wait` lets a client such as the overview learn that a
+project changed without polling. Its parameters are `project_id` and an
+optional `after` watermark. The reply is `{"watermark":N,"changed":B}`, where
+`watermark` is the committed event head that metrics report as
+`source_watermark`: the latest event ID, ignoring derived metric checkpoints.
+
+- Without `after`, the daemon replies at once with the current watermark and
+  `changed` false. Use that reply as the first `after`.
+- With `after`, the daemon replies as soon as a committed event after it may
+  concern the project, with `changed` true. Otherwise it replies after 25
+  seconds with `changed` false and the current watermark. An `after` beyond
+  the log, for example after the store was restored, and a backlog of more
+  than 4,096 events reply `changed` true at once.
+- An event concerns a project when its `project_id` (or the `Project` of a
+  Todoist sync event) names it. An event that names no project concerns
+  every project, so a wait can report a change that leaves the project as it
+  was, but never misses one.
+
+The wait only reads. Commits wake it; it reads only the events committed
+since its last check, never the database on a timer. A connection carries
+one request, so it holds one wait. The daemon holds at most 8 waits at once
+and answers another with `wait_limit`. A held wait gives its request slot
+back, so waits never delay other calls. Closing the connection or stopping
+the daemon ends the wait. The client allows 27 seconds for the reply.
+
+There is no separate capability handshake. A daemon from before this method
+answers `unknown_method`, which the client reports as
+`daemon.ErrUnknownMethod`; callers then keep polling.
+
 ## Task evidence
 
 The version 1 transport also supports these one-request calls. The evidence

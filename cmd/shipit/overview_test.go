@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -254,4 +255,43 @@ func TestOverviewCLIArguments(t *testing.T) {
 	if got := f.call(t); got.code != 4 || !strings.Contains(got.errOut, "terminal") || got.out != "" {
 		t.Fatalf("overview without a terminal: %+v", got)
 	}
+}
+
+// Another CLI process changes a task while the overview shows it. The open
+// task view is never polled, so only the daemon's change wait can show the
+// change, and it does so before the 5-second board refresh.
+func TestOverviewCLIPushUpdates(t *testing.T) {
+	f := newCLIFixture(t)
+	repo, _ := prepareOnboardingRepo(t, f)
+	owner, err := project.Discover(t.Context(), repo)
+	sessionOK(t, err)
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
+	scope := []string{"--project-id", string(owner.ID)}
+	successJSON[tracking.Project](t, f, append([]string{"project", "create", "--name", "Push Fixture"}, scope...)...)
+	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Card before"}, scope...)...)
+
+	cmd := f.command(t)
+	cmd.Dir = repo
+	expect, send, resize, wait := runOverviewTTY(t, cmd)
+	resize(30, 120)
+	expect("Card before")
+	expect("live · as of")
+	// A new card appears on the board without waiting for the refresh.
+	start := time.Now()
+	successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Card pushed"}, scope...)...)
+	expect("Card pushed")
+	if elapsed := time.Since(start); elapsed >= 4*time.Second {
+		t.Fatalf("board change took %s", elapsed)
+	}
+	// Open the first card's task view; its title changes in place.
+	send("\r")
+	expect("Comments")
+	successJSON[tracking.Task](t, f, append([]string{"task", "update", "--task-id", string(task.ID), "--revision",
+		strconv.FormatUint(task.Revision, 10), "--title", "Title pushed"}, scope...)...)
+	expect("Title pushed")
+	send("\x1b")
+	expect("Card pushed")
+	send("q")
+	wait(0)
 }

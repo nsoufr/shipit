@@ -171,7 +171,9 @@ func exchangeProbe[T any](conn io.ReadWriter, method string) (T, error) {
 	return reply, nil
 }
 
-func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}) {
+// handle serves one request. release gives the connection's request slot
+// back early; a held change wait uses it.
+func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}, release func()) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -200,6 +202,9 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		return
 	case r.Method == sessionOpen:
 		serveNativeOpen(ctx, conn, reader, resources, cfg, nativeSlots, r)
+		return
+	case r.Method == changeWaitMethod:
+		serveChangeWait(ctx, conn, reader, resources, r, release)
 		return
 	case isTodoistAuthMethod(r.Method) && resources.todoistAuth != nil:
 		_ = conn.SetDeadline(time.Now().Add(todoistAuthRPCBudget))

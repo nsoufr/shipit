@@ -163,6 +163,8 @@ type Model struct {
 	usageInFlight  bool
 	// clock is the time usage is read at; nil is the wall clock.
 	clock func() time.Time
+	// push is the daemon change wait of the open project.
+	push push
 }
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {
@@ -172,12 +174,14 @@ func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *
 }
 
 func (m *Model) Init() tea.Cmd {
+	// A wait of an earlier program no longer delivers its reply.
+	m.stopWatch()
 	if m.resume != nil {
 		cmd := m.resume
 		m.resume = nil
-		return tea.Batch(cmd, tick())
+		return tea.Batch(cmd, tick(), m.watch())
 	}
-	return tea.Batch(m.load(), tick(), m.listSessions())
+	return tea.Batch(m.load(), tick(), m.listSessions(), m.watch())
 }
 
 func tick() tea.Cmd {
@@ -278,55 +282,66 @@ func (m *Model) readAll(ctx context.Context, at location) (tracking.OverviewSnap
 	return board, all, nil
 }
 
+// Update handles one message, then starts a reload queued by a change once
+// nothing holds it back.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	cmd := m.update(msg)
+	return m, tea.Batch(cmd, m.flush())
+}
+
+func (m *Model) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case changed:
+		return m.acceptChange(msg)
+	case rewait:
+		return m.acceptRewait(msg)
 	case loaded:
 		m.inFlight = false
 		if msg.location != m.selection {
-			return m, m.load()
+			return m.load()
 		}
 		if msg.err != nil {
 			if m.automatic && errors.Is(msg.err, tracking.ErrNotFound) {
 				m.automatic = false
-				return m, m.open(location{})
+				return m.open(location{})
 			}
 			m.loadErr = msg.err
-			return m, nil
+			return nil
 		}
 		m.automatic = false
 		m.flowPhases = msg.flowPhases
 		m.selection.phase = msg.activePhase
 		m.save(msg)
-		return m, m.loadUsage()
+		return m.loadUsage()
 	case autopilotToggled:
-		return m, m.acceptAutopilot(msg)
+		return m.acceptAutopilot(msg)
 	case usageLoaded:
-		return m, m.acceptUsage(msg)
+		return m.acceptUsage(msg)
 	case detailLoaded:
 		m.acceptDetail(msg)
 	case actionResult:
-		return m, m.acceptAction(msg)
+		return m.acceptAction(msg)
 	case conversationsListed:
 		m.acceptConversations(msg)
 	case sessionsListed:
 		m.acceptSessions(msg)
 	case sessionEnded:
-		return m, m.acceptEnded(msg)
+		return m.acceptEnded(msg)
 	case tea.WindowSizeMsg:
 		m.width, m.height = clamp(msg.Width, 0, 190), clamp(msg.Height, 0, 70)
 	case refreshTick:
 		if len(m.details) == 0 {
-			return m, tea.Batch(m.load(), tick(), m.listSessions())
+			return tea.Batch(m.load(), tick(), m.listSessions())
 		}
-		return m, tea.Batch(tick(), m.listSessions())
+		return tea.Batch(tick(), m.listSessions())
 	case tea.PasteMsg:
 		if len(m.details) != 0 {
 			m.detail().inputText(msg.Content)
 		}
 	case tea.KeyPressMsg:
-		return m, m.press(msg)
+		return m.press(msg)
 	}
-	return m, nil
+	return nil
 }
 
 func (m *Model) save(msg loaded) {
@@ -374,7 +389,7 @@ func (m *Model) open(next location) tea.Cmd {
 	m.selection, m.hasData, m.loadErr = next, false, nil
 	m.heading, m.project, m.saved = "", "", loaded{}
 	m.choose(boardCard{})
-	return m.load()
+	return tea.Batch(m.load(), m.watch())
 }
 
 func (m *Model) key(key string) tea.Cmd {

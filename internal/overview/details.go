@@ -202,11 +202,24 @@ func (m *Model) detail() *detailState {
 }
 
 func (m *Model) loadDetail() tea.Cmd {
+	d := m.detail()
+	d.loading, d.confirmation = true, nil
+	return m.fetchDetail()
+}
+
+// refreshDetail reloads the open view in place: it keeps showing the loaded
+// records, tab, scroll and selection until the reply replaces the records.
+func (m *Model) refreshDetail() tea.Cmd {
+	cmd := m.fetchDetail()
+	m.push.refreshing = m.generation
+	return cmd
+}
+
+func (m *Model) fetchDetail() tea.Cmd {
 	m.generation++
 	generation := m.generation
 	d := m.detail()
 	at := d.detailLocation
-	d.loading, d.confirmation = true, nil
 	return tea.Batch(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, detailTimeout)
 		defer cancel()
@@ -218,6 +231,7 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 	if len(m.details) == 0 || msg.generation != m.generation {
 		return
 	}
+	m.push.refreshing = 0
 	d := m.detail()
 	old := d.selectedID()
 	d.data, d.loading = msg.detailPage, false

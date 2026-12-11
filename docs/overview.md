@@ -51,6 +51,16 @@ The `Quota · account` table has one row per harness (Claude, Codex) with a 20-c
 
 The dashboard reads the local daemon for both tracking backends. Viewing or navigating it does not change workflow, require provider access, or start a harness; only a reviewed dispatch starts one. Inbox entries are also available through `shipit inbox`. Overview is interactive and requires terminal input and output. Other Shipit commands continue to provide structured JSON.
 
+## Refresh
+
+The overview keeps one daemon change wait (`project.changes.wait`, see [the daemon](daemon.md#project-change-waits)) open for the open project, so a change another client makes, such as an agent running `shipit task update`, shows within about a second. When the wait reports a change, the board reloads and keeps the selected card. If task details or the inbox are open, the open view reloads too, in place: the tab, page, selection, scroll position and Summary folds stay as they were, and the loaded records stay on screen until the new ones arrive.
+
+- A reload waits while input is open: the board search, or an action being chosen, reviewed, typed (a decision note or custom prompt) or run. It starts when the input closes.
+- Changes coalesce: one reload runs at a time, and changes during it queue at most one more.
+- Switching projects ends the wait and opens one for the new project; the project picker holds none.
+- The board also still refreshes every 5 seconds, which keeps time-based figures and session markers current and is the only refresh against a daemon without change waits. Task details are not refreshed on that timer.
+- A wait that fails is retried after 5 seconds, doubling up to a minute, while the 5-second refresh carries on. A daemon from before change waits answers `unknown_method`; the overview then polls until it switches project. The header shows the live, stale or disconnected state from the board reads as before.
+
 ## Running a skill or a prompt
 
 Dispatch is the featured action. The strip's `Run` row shows the selected card's dispatch, for example `Run        s  shipit-investigate in Codex   c custom prompt   h switch to Claude`, with the phase skill's key drawn as a block in the accent colour. When this terminal cannot dispatch, the reason replaces `s` and `c`. Task details pin a framed Dispatch panel between the breadcrumb and the tabs, on every task tab and while the Summary scrolls or folds:
