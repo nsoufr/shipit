@@ -162,8 +162,9 @@ func TestFlowAcceptanceUsesOneAtomicPauseEpisode(t *testing.T) {
 	assertError(t, err, ErrInvalid)
 	accepted, err := local.ReviewFlow(base, first, first.Digest)
 	require(t, err)
-	_, err = local.ReviewFlow(base, first, "")
-	assertError(t, err, ErrConflict)
+	again, err := local.ReviewFlow(base, first, "")
+	require(t, err)
+	assertEqual(t, again.AcceptedDigest, first.Digest)
 	_, err = badClock.ReviewFlow(accepted, nil, "")
 	if err == nil {
 		t.Fatal("notice with invalid timestamps succeeded")
@@ -208,10 +209,10 @@ func TestFlowAcceptanceUsesOneAtomicPauseEpisode(t *testing.T) {
 	assertEqual(t, entry, resolved)
 	record, _, err := read(db, flowNamespace, string(owner), decodeFlowAcceptance)
 	require(t, err)
-	_, projectRow, err := local.readProject(owner)
-	require(t, err)
-	stale := flowAcceptance{Manifest: *first}
-	assertError(t, local.writeFlowAcceptance(owner, projectRow, nil, flowAcceptance{}, &stale), ErrConflict)
+	stale := base
+	stale.Repository = first
+	_, err = local.ReviewFlow(stale, first, first.Digest)
+	assertError(t, err, ErrConflict)
 	current, err := local.CurrentFlow(base)
 	require(t, err)
 	assertEqual(t, current.AcceptedDigest, record.Manifest.Digest)
@@ -229,4 +230,94 @@ func TestFlowAcceptanceUsesOneAtomicPauseEpisode(t *testing.T) {
 	if cleared.Resolution == nil || cleared.Resolution.Actor != "shipit-flow" {
 		t.Fatalf("acceptance did not resolve its own notice: %+v", cleared)
 	}
+}
+
+func TestCorrectionFlowObservationAcrossAcceptance(t *testing.T) {
+	local, _ := backendFixture(t)
+	owner := createProject(t, local, projectID(93)).ID
+	dir := t.TempDir()
+	require(t, os.WriteFile(filepath.Join(dir, flow.RepositoryFile), []byte(`{"phases":[{"name":"intake"}],"done":"intake"}`), 0600))
+	manifest, err := flow.ReadRepository(dir)
+	require(t, err)
+	view := FlowView{ProjectID: owner, Definition: flow.Default(), Repository: manifest}
+	_, err = local.ReviewFlow(view, manifest, manifest.Digest)
+	require(t, err)
+	current, err := local.ReviewFlow(view, manifest, "")
+	require(t, err)
+	assertEqual(t, current.AcceptedDigest, manifest.Digest)
+}
+
+func TestCorrectionWatcherFailureEpisode(t *testing.T) {
+	local, _ := backendFixture(t)
+	owner := createProject(t, local, projectID(93)).ID
+	task := createTask(t, local, owner)
+	entries := func() []InboxEntry {
+		page, err := local.ListInboxEntries(owner, InboxFilter{}, PageRequest{})
+		require(t, err)
+		return page.Items
+	}
+	created, err := local.EnsureWatcherFailure(owner, task.ID, "watch/first", "first", "first.log")
+	require(t, err)
+	assertEqual(t, created, true)
+	created, err = local.EnsureWatcherFailure(owner, task.ID, "watch/first", "repeated", "repeat.log")
+	require(t, err)
+	assertEqual(t, created, false)
+	assertEqual(t, len(entries()), 1)
+	first := entries()[0]
+	_, err = local.ResolveInboxEntry(owner, first.ID, first.Revision, InboxResolutionInput{Actor: "fixture", Disposition: InboxAcknowledged})
+	require(t, err)
+	created, err = local.EnsureWatcherFailure(owner, task.ID, "watch/first", "second", "second.log")
+	require(t, err)
+	assertEqual(t, created, true)
+	assertEqual(t, len(entries()), 2)
+}
+
+func TestCorrectionStableAutopilotsDoNotWaitForWriter(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := createProject(t, local, projectID(93)).ID
+	view := FlowView{ProjectID: owner, Definition: flow.Definition{Done: "intake", Phases: []flow.Phase{
+		{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex"}},
+	}}}
+	view, err := local.ObserveAutopilots(t.Context(), view, "", 0)
+	require(t, err)
+	locked, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- db.WriteFromView(func(store.RecordView) ([]store.Change, []store.NewEvent, error) {
+			close(locked)
+			<-release
+			return nil, nil, nil
+		})
+	}()
+	<-locked
+	defer func() { close(release); require(t, <-done) }()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err = local.ObserveAutopilots(ctx, view, "", 0)
+	require(t, err)
+}
+
+func TestCorrectionWatcherNoticeRejectsCorruptIndex(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := createProject(t, local, projectID(93)).ID
+	task := createTask(t, local, owner)
+	key := "watch/first/latest.log"
+	directory := "watch/first"
+	write := func(value string) {
+		t.Helper()
+		damageDeliveryFixture(t, db, watcherNoticeNamespace, key, []byte(value))
+	}
+	_, err := local.EnsureWatcherFailure(owner, task.ID, strings.Repeat("x", 33000), "fixture", "failure.log")
+	assertError(t, err, store.ErrInvalid)
+	write("invalid")
+	_, err = local.EnsureWatcherFailure(owner, task.ID, directory, "fixture", "failure.log")
+	assertError(t, err, store.ErrCorrupt)
+	write(strings.Repeat("f", 32))
+	_, err = local.EnsureWatcherFailure(owner, task.ID, directory, "fixture", "failure.log")
+	assertError(t, err, ErrNotFound)
+	notice, err := local.CreateInboxEntry(owner, InboxDraft{Kind: InboxIntegrationFailure, TaskID: task.ID, Message: "Other notice",
+		Provenance: Provenance{Source: SourceUnknown, Author: "fixture"}})
+	require(t, err)
+	write(string(notice.ID))
+	_, err = local.EnsureWatcherFailure(owner, task.ID, directory, "fixture", "failure.log")
+	assertError(t, err, store.ErrCorrupt)
 }

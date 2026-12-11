@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/tracking"
 )
 
 func executionCommand(ctx context.Context, global globalOptions, args []string) (any, error) {
@@ -54,6 +55,14 @@ func executionCommand(ctx context.Context, global globalOptions, args []string) 
 		return nil, err
 	}
 	client := daemon.Client{RuntimeDir: settings.RuntimeDir}
+	if mutates {
+		if !tracking.ValidInboxActor(actor) {
+			return nil, tracking.ErrInvalid
+		}
+		if err := confirmFlowControl(ctx, fmt.Sprintf("Project %s execution: %s (revision %d).", owner, action, revision)); err != nil {
+			return nil, err
+		}
+	}
 	switch action {
 	case "get":
 		return client.GetProjectExecution(ctx, owner)

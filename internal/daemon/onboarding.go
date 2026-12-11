@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -113,7 +114,8 @@ func dispatchOnboarding(ctx context.Context, local *tracking.Local, cfg Config, 
 		if result.Failure != "" {
 			return result, nil
 		}
-		return registerOnboarding(local, worktree.Identity, draft, result), nil
+		view, _ := configuredFlow(cfg.ConfigFile, params.ProjectID)
+		return registerOnboarding(local, worktree.Identity, draft, result, view.Definition), nil
 	})
 }
 
@@ -161,12 +163,16 @@ func onboardingConfigFailure(err error) OnboardingFailure {
 	}
 }
 
-func registerOnboarding(local *tracking.Local, identity project.Identity, draft tracking.ProjectDraft, result OnboardingReceipt) OnboardingReceipt {
+func registerOnboarding(local *tracking.Local, identity project.Identity, draft tracking.ProjectDraft, result OnboardingReceipt, initial ...flow.Definition) OnboardingReceipt {
 	id := identity.ID
 	record, err := local.GetProject(id)
 	registration := "existing"
 	if errors.Is(err, tracking.ErrNotFound) {
-		record, err = local.CreateProject(id, draft)
+		if len(initial) != 0 {
+			record, err = local.CreateProjectWithFlow(id, draft, initial[0])
+		} else {
+			record, err = local.CreateProject(id, draft)
+		}
 		registration = "created"
 		if errors.Is(err, tracking.ErrConflict) {
 			record, err = local.GetProject(id)

@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/contribyard/shipit/internal/tracking"
 )
 
 const (
@@ -53,9 +55,11 @@ func ValidServiceIdentity(id string) bool {
 }
 
 type request struct {
-	Version int            `json:"version"`
-	Method  string         `json:"method"`
-	Params  jsontext.Value `json:"params,omitempty"`
+	Version    int            `json:"version"`
+	Method     string         `json:"method"`
+	Params     jsontext.Value `json:"params,omitempty"`
+	flowRun    tracking.RunID
+	Credential string `json:"credential,omitempty"`
 }
 
 type response struct {
@@ -185,6 +189,10 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		reply.Error = codeInvalidRequest
 	case r.Version != protocolVersion:
 		reply.Error = codeUnsupportedVersion
+	case r.Credential != "" && !resources.flowCredentials.allows(&r):
+		reply.Error = codeFlowDenied
+		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
+		return
 	case r.Method == "health":
 		reply.Status = "ready"
 	case r.Method == identityMethod && cfg.ServiceID != "":

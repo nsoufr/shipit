@@ -27,7 +27,7 @@ func TestPhaseWatcherCLI(t *testing.T) {
 	}
 	owner := string(registered.Owner)
 	scope := []string{"--project-id", owner}
-	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"), `{"phases":[{"name":"intake","watchers":[{"script":"./watch","args":["$task_id","prefix=$phase","$project_id","literal; exit 99"],"interval":"1s","timeout":"3s","statuses":["waiting_for_user"]}]},{"name":"done"}],"done":"done"}`)
+	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"), `{"phases":[{"name":"intake","watchers":[{"script":"./watch","args":["$task_id","prefix=$phase","$project_id","literal; exit 99"],"interval":"10s","timeout":"3s","statuses":["waiting_for_user"]}]},{"name":"done"}],"done":"done"}`)
 	script := filepath.Join(repo, "watch")
 	content := fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -107,6 +107,10 @@ esac
 		t.Fatalf("queued card received filtered watcher: %v", err)
 	}
 	writeOnboardingFile(t, action, "hang")
+	// A new execution generation starts a new attempt immediately. Exercise
+	// timeout without extending this fixture's original observation deadline.
+	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "pause", "--project-id", owner, "--revision", "1", "--actor", "fixture")
+	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", owner, "--revision", "2", "--actor", "fixture")
 	inbox := func() []tracking.InboxEntry {
 		t.Helper()
 		page := successJSON[tracking.Page[tracking.InboxEntry]](t, f, append([]string{"inbox", "list"}, scope...)...)

@@ -51,11 +51,20 @@ case "$mode:$deployed" in
         deployed_at=$(printf '%s' "$statuses" | jq -er '.[0].created_at | fromdateiso8601')
         result=$(gh api --hostname github.com "repos/$repository/commits/$sha/status")
         verification=$(printf '%s' "$result" | jq -r --arg sha "$sha" --arg check "$check" --argjson after "$deployed_at" '
-            select(.sha == $sha) | [.statuses[] | select(.context == $check)][0] |
-            select((try (.updated_at | fromdateiso8601) catch -1) >= $after) | .state // ""')
+            select(.sha == $sha) | .statuses as $statuses |
+            [{label:"immediate", context:$check, offset:0},
+             {label:"+1h", context:($check + "/1h"), offset:3600},
+             {label:"+1d", context:($check + "/1d"), offset:86400}] |
+            map(. as $window | .state = (
+                [([$statuses[] | select(.context == $window.context)][0]) |
+                    select((try (.updated_at | fromdateiso8601) catch -1) >= ($after + $window.offset)) |
+                    .state][0] // "")) |
+            if any(.[]; .state == "failure" or .state == "error") then
+                [.[] | select(.state == "failure" or .state == "error") | "\(.label) \(.state)"] | join(", ")
+            elif all(.[]; .state == "success") then "success" else "" end')
         case "$verification" in
-            success) report --status complete --summary "$check passed on $sha for deployment $repository/$deployment." ;;
-            failure|error) report --status failed --summary "$check reported $verification on $sha for deployment $repository/$deployment." ;;
+            success) report --status complete --summary "$check passed at the immediate, +1h and +1d windows on $sha for deployment $repository/$deployment." ;;
+            ?*) report --status failed --summary "$check reported $verification on $sha for deployment $repository/$deployment." ;;
         esac
         ;;
 esac

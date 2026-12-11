@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -60,6 +63,7 @@ func (w autopilotWorker) loopWatchers(ctx context.Context, host scriptHost) {
 	var processes sync.WaitGroup
 	defer processes.Wait()
 	states := make(map[watcherKey]watcherAttempt)
+	var desired map[watcherKey]watcherSpec
 	start := func(child context.Context, key watcherKey, spec watcherSpec) <-chan struct{} {
 		done := make(chan struct{})
 		processes.Go(func() {
@@ -69,8 +73,8 @@ func (w autopilotWorker) loopWatchers(ctx context.Context, host scriptHost) {
 		return done
 	}
 	for ctx.Err() == nil {
-		desired := w.desiredWatchers(ctx)
-		reconcileWatchers(ctx, time.Now(), states, desired, start)
+		desired = w.desiredWatchers(ctx, desired)
+		reconcileWatchers(ctx, time.Now(), states, maps.Clone(desired), start)
 		select {
 		case <-ctx.Done():
 			return
@@ -109,29 +113,53 @@ func reconcileWatchers(ctx context.Context, now time.Time, states map[watcherKey
 	}
 }
 
-func (w autopilotWorker) desiredWatchers(ctx context.Context) map[watcherKey]watcherSpec {
+func (w autopilotWorker) desiredWatchers(ctx context.Context, prior ...map[watcherKey]watcherSpec) map[watcherKey]watcherSpec {
 	local := w.runner.resources.local
+	var previous map[watcherKey]watcherSpec
+	if len(prior) != 0 {
+		previous = prior[0]
+	}
 	result := make(map[watcherKey]watcherSpec)
 	settings, err := config.Load(w.cfg.ConfigFile)
 	if err != nil {
-		return result
+		return previous
 	}
 	for page := (tracking.PageRequest{}); ctx.Err() == nil; {
 		projects, err := local.ListProjects(page)
 		if err != nil {
-			break
+			return previous
 		}
 		for _, p := range projects.Items {
+			keep := func() {
+				for key, spec := range previous {
+					if key.project == p.ID {
+						result[key] = spec
+					}
+				}
+			}
 			control, err := local.GetProjectExecution(p.ID)
-			if err != nil || control.State != tracking.ExecutionEnabled {
+			if err != nil {
+				keep()
+				continue
+			}
+			if control.State != tracking.ExecutionEnabled {
 				continue
 			}
 			name, definition := settings.Flow(p.ID)
 			current, err := local.CurrentFlow(tracking.FlowView{ProjectID: p.ID, Name: name, Definition: definition})
-			if err != nil || !slices.ContainsFunc(current.Definition.Phases, func(phase flow.Phase) bool { return len(phase.Watchers) > 0 }) {
+			if err != nil {
+				keep()
 				continue
 			}
-			w.projectWatchers(ctx, p.ID, control.Revision, result)
+			if !slices.ContainsFunc(current.Definition.Phases, func(phase flow.Phase) bool { return len(phase.Watchers) > 0 }) {
+				continue
+			}
+			specs := make(map[watcherKey]watcherSpec)
+			if w.projectWatchers(ctx, p.ID, control.Revision, specs, previous) {
+				maps.Copy(result, specs)
+			} else {
+				keep()
+			}
 		}
 		if projects.NextCursor == "" {
 			break
@@ -141,38 +169,39 @@ func (w autopilotWorker) desiredWatchers(ctx context.Context) map[watcherKey]wat
 	return result
 }
 
-func (w autopilotWorker) projectWatchers(ctx context.Context, owner project.ID, control uint64, result map[watcherKey]watcherSpec) {
+func (w autopilotWorker) projectWatchers(ctx context.Context, owner project.ID, control uint64, result map[watcherKey]watcherSpec, prior ...map[watcherKey]watcherSpec) bool {
 	local := w.runner.resources.local
 	view, err := resolveFlow(ctx, local, w.cfg.ConfigFile, owner, "")
-	if err != nil {
-		return
+	if err != nil || view.ObservationUnavailable {
+		return false
 	}
 	repo, err := local.GetProjectRepository(owner)
 	if err != nil {
-		return
+		return false
 	}
 	tree, err := project.MainWorktree(ctx, project.Identity{ID: owner, CommonDir: repo.CommonDir})
 	if err != nil {
-		return
+		return false
 	}
 	byPhase := make(map[tracking.Phase]map[int]watcherSpec)
+	unavailable := make(map[tracking.Phase]map[int]bool)
 	for _, phase := range view.Definition.Phases {
 		if !view.PhaseTrusted(phase.Name) {
 			continue
 		}
+		name := tracking.Phase(phase.Name)
+		byPhase[name] = make(map[int]watcherSpec)
+		unavailable[name] = make(map[int]bool)
 		for index, watcher := range phase.Watchers {
 			source, content, err := w.readPhaseExecutable(view, watcher.Script)
 			if err != nil {
+				unavailable[name][index+1] = true
 				continue
 			}
 			interval, _ := time.ParseDuration(watcher.Interval)
 			timeout := defaultWatcherTimeout
 			if watcher.Timeout != "" {
 				timeout, _ = time.ParseDuration(watcher.Timeout)
-			}
-			name := tracking.Phase(phase.Name)
-			if byPhase[name] == nil {
-				byPhase[name] = make(map[int]watcherSpec)
 			}
 			byPhase[name][index+1] = watcherSpec{phaseScript{phaseScriptKey{owner, phase.Name}, tree.Root, source, content},
 				watcher, sha256.Sum256(content), control, interval, timeout}
@@ -181,7 +210,7 @@ func (w autopilotWorker) projectWatchers(ctx context.Context, owner project.ID, 
 	for page := (tracking.PageRequest{}); len(byPhase) != 0 && ctx.Err() == nil; {
 		tasks, err := local.ListTasks(owner, page)
 		if err != nil {
-			return
+			return false
 		}
 		for _, task := range tasks.Items {
 			for index, spec := range byPhase[task.Phase] {
@@ -190,12 +219,22 @@ func (w autopilotWorker) projectWatchers(ctx context.Context, owner project.ID, 
 					result[watcherKey{spec.script.key, index, task.ID}] = spec
 				}
 			}
+			for index := range unavailable[task.Phase] {
+				key := watcherKey{phaseScriptKey{owner, string(task.Phase)}, index, task.ID}
+				if len(prior) != 0 {
+					if spec, found := prior[0][key]; found && (len(spec.definition.Statuses) == 0 ||
+						slices.Contains(spec.definition.Statuses, string(task.Status))) {
+						result[key] = spec
+					}
+				}
+			}
 		}
 		if tasks.NextCursor == "" {
-			return
+			break
 		}
 		page.Cursor = tasks.NextCursor
 	}
+	return true
 }
 
 func (w autopilotWorker) runWatcher(ctx context.Context, key watcherKey, spec watcherSpec, host scriptHost) {
@@ -207,7 +246,9 @@ func (w autopilotWorker) runWatcher(ctx context.Context, key watcherKey, spec wa
 		args[i] = substitute.Replace(arg)
 	}
 	dir := key.logDirectory()
-	err := w.runPhaseProcess(timeout, spec.script, host, filepath.Join(w.runner.resources.dataDir, dir), key.task, args)
+	absolute := filepath.Join(w.runner.resources.dataDir, dir)
+	var output bytes.Buffer
+	err := w.runPhaseProcess(timeout, spec.script, host, absolute, key.task, args, &output)
 	if ctx.Err() != nil || err == nil {
 		return
 	}
@@ -215,7 +256,39 @@ func (w autopilotWorker) runWatcher(ctx context.Context, key watcherKey, spec wa
 	if errors.Is(timeout.Err(), context.DeadlineExceeded) {
 		message = fmt.Sprintf("Watcher %d in phase %s timed out.", key.number, key.phase)
 	}
-	if err := w.runner.resources.local.EnsureWatcherFailure(key.project, key.task, dir, message); err != nil {
+	if saveErr := w.recordWatcherFailure(key, dir, absolute, message, output.Bytes()); saveErr != nil {
 		log.Printf("shipit: watcher inbox notice needs attention for project %s phase %s", key.project, key.phase)
 	}
 }
+
+func (w autopilotWorker) recordWatcherFailure(key watcherKey, dir, absolute, message string, output []byte) error {
+	if err := ownedDirectory(absolute, true, true); err != nil {
+		return err
+	}
+	file, err := createWatcherLog(absolute, "failure-*.log")
+	if err != nil {
+		return err
+	}
+	retain := false
+	defer func() {
+		if !retain {
+			_ = os.Remove(file.Name())
+		}
+	}()
+	if len(output) == 0 {
+		output = []byte(message + "\n")
+	}
+	if err := persistWatcherLog(file, output); err != nil {
+		return err
+	}
+	retain, err = w.runner.resources.local.EnsureWatcherFailure(key.project, key.task, dir, message, filepath.Base(file.Name()))
+	return err
+}
+
+// The log is written before its reference can be published to the inbox.
+func persistWatcherLog(file *os.File, output []byte) error {
+	_, err := file.Write(output)
+	return errors.Join(err, file.Sync(), file.Close())
+}
+
+var createWatcherLog = os.CreateTemp

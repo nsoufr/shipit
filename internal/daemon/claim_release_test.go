@@ -201,3 +201,15 @@ func TestClaimReleaseErrorsPropagateOnWire(t *testing.T) {
 	_, err := Client{}.ReleaseInterruptedClaim(t.Context(), projectOne, tracking.TaskID(strings.Repeat("b", 32)), 0, tracking.ClaimReleaseInput{})
 	resourceError(t, err, tracking.ErrInvalid)
 }
+
+func TestCorrectionFlowReleaseRejectsCardScopedSubject(t *testing.T) {
+	f := newResourceFixture(t)
+	for _, request := range []request{
+		{Method: phaseReleaseClaim, Params: []byte(`{"project_id":"` + string(f.owner) + `","task_id":"` + strings.Repeat("a", 32) + `"}`)},
+		{Method: decisionReleaseClaim, Params: []byte(`{"project_id":"` + string(f.owner) + `"}`)},
+	} {
+		if _, code := dispatchTracking(t.Context(), f.local, request); code != codeInvalidInput {
+			t.Fatalf("wrong subject accepted via %s: %s", request.Method, code)
+		}
+	}
+}

@@ -171,24 +171,38 @@ func TestPhaseWatcherDeduplicatesFailuresAcrossRestart(t *testing.T) {
 	run(t.Context())
 	items := read()
 	if len(items) != 1 || items[0].TaskID != task.ID || items[0].Kind != tracking.InboxIntegrationFailure ||
-		!strings.Contains(items[0].Message, "failed") || items[0].Provenance.Reference != filepath.Join(key.logDirectory(), "latest.log") {
+		!strings.Contains(items[0].Message, "failed") || filepath.Dir(items[0].Provenance.Reference) != key.logDirectory() {
 		t.Fatalf("wrong first notice: %+v", items)
 	}
 	entry := items[0]
+	firstLog, err := os.ReadFile(filepath.Join(f.data, entry.Provenance.Reference))
+	resourceOK(t, err)
+	if !strings.Contains(string(firstLog), "failed") {
+		t.Fatalf("failure notice did not retain its log: %q", firstLog)
+	}
 	resolved, err := f.local.ResolveInboxEntry(f.owner, entry.ID, entry.Revision, tracking.InboxResolutionInput{Actor: "fixture", Disposition: tracking.InboxDismissed})
 	resourceOK(t, err)
 	f.reopen(t)
 	run(t.Context())
 	items = read()
-	if len(items) != 1 || items[0].ID != resolved.ID || items[0].Revision != resolved.Revision || items[0].Resolution == nil {
-		t.Fatalf("repeat failure replaced the resolved notice: %+v", items)
+	if len(items) != 2 || !slices.ContainsFunc(items, func(item tracking.InboxEntry) bool {
+		return item.ID == resolved.ID && item.Revision == resolved.Revision && item.Resolution != nil
+	}) || !slices.ContainsFunc(items, func(item tracking.InboxEntry) bool {
+		return item.ID != resolved.ID && item.Resolution == nil && item.Provenance.Reference != entry.Provenance.Reference
+	}) {
+		t.Fatalf("repeat failure did not begin a new episode: %+v", items)
+	}
+	log, err := os.ReadFile(filepath.Join(f.data, entry.Provenance.Reference))
+	resourceOK(t, err)
+	if string(log) != string(firstLog) {
+		t.Fatal("new failure overwrote the previous episode's log")
 	}
 
 	// Teardown and a failed notice cannot manufacture a card or transfer the
 	// first notice to a different subject.
 	key.task = tracking.TaskID(strings.Repeat("f", 32))
 	run(t.Context())
-	if got := read(); len(got) != 1 || got[0].ID != resolved.ID {
+	if got := read(); len(got) != 2 {
 		t.Fatalf("watcher failure created a notice for a missing card: %+v", got)
 	}
 
@@ -196,9 +210,9 @@ func TestPhaseWatcherDeduplicatesFailuresAcrossRestart(t *testing.T) {
 	spec.timeout = 0
 	run(t.Context())
 	items = read()
-	if len(items) != 2 || !slices.ContainsFunc(items, func(entry tracking.InboxEntry) bool {
+	if len(items) != 3 || !slices.ContainsFunc(items, func(entry tracking.InboxEntry) bool {
 		return entry.TaskID == task.ID && strings.Contains(entry.Message, "timed out") &&
-			entry.Provenance.Reference == filepath.Join(key.logDirectory(), "latest.log")
+			filepath.Dir(entry.Provenance.Reference) == key.logDirectory()
 	}) {
 		t.Fatalf("expired watcher did not record a timeout for its card: %+v", items)
 	}
@@ -251,4 +265,37 @@ func TestPhaseWatcherStopsSchedulingWhenRepositoryTrustLapses(t *testing.T) {
 	}
 	accept()
 	requireScript()
+}
+
+func TestCorrectionWatcherLogPublishFailureDoesNotCreateNotice(t *testing.T) {
+	f := newResourceFixture(t)
+	task, err := f.local.CreateTask(f.owner, tracking.NewTask{Title: "Watch"})
+	resourceOK(t, err)
+	key := watcherKey{phaseScriptKey{f.owner, "backlog"}, 1, task.ID}
+	w := autopilotWorker{runner: &Runner{resources: f.resources}}
+	dir := key.logDirectory()
+	absolute := filepath.Join(f.data, dir)
+	badParent := filepath.Join(f.data, "regular")
+	resourceOK(t, os.WriteFile(badParent, nil, 0600))
+	if err := w.recordWatcherFailure(key, dir, badParent, "failure", nil); err == nil {
+		t.Fatal("recorded a log in a regular file")
+	}
+
+	create := createWatcherLog
+	defer func() { createWatcherLog = create }()
+	createWatcherLog = func(string, string) (*os.File, error) { return nil, os.ErrPermission }
+	resourceError(t, w.recordWatcherFailure(key, dir, absolute, "failure", nil), os.ErrPermission)
+	createWatcherLog = func(path, pattern string) (*os.File, error) {
+		file, err := create(path, pattern)
+		if err == nil {
+			err = file.Close()
+		}
+		return file, err
+	}
+	resourceError(t, w.recordWatcherFailure(key, dir, absolute, "failure", []byte("bounded output")), os.ErrClosed)
+	page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+	resourceOK(t, err)
+	if len(page.Items) != 0 {
+		t.Fatal("published a notice before a log was committed")
+	}
 }

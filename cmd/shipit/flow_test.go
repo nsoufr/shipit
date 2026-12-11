@@ -55,9 +55,10 @@ func TestFlowCLISmoke(t *testing.T) {
 	if got := read("show"); got.Source != "user" || got.Name != "personal" {
 		t.Fatalf("user flow: %+v", got)
 	}
-	write(repo, "SKILL.md", "fixture skill\n")
+	sessionOK(t, os.Mkdir(filepath.Join(repo, "inspect"), 0700))
+	write(repo, "inspect/SKILL.md", "fixture skill\n")
 	write(repo, "watch", "#!/bin/sh\nexit 91\n")
-	def := `{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done","watchers":[{"script":"./watch","interval":"5m"}]}],"done":"done"}`
+	def := `{"phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done","watchers":[{"script":"./watch","interval":"5m"}]}],"done":"done"}`
 	write(repo, "shipit.flow.json", def)
 	if got := read("show"); got.Source != "user" || got.Repository == nil {
 		t.Fatalf("unaccepted repo displaced user flow: %+v", got)
@@ -65,6 +66,11 @@ func TestFlowCLISmoke(t *testing.T) {
 	digest := read("validate").Repository.Digest
 	accept := func(hash string) observedFlow {
 		return successJSON[observedFlow](t, f, append(append([]string{"flow", "accept"}, scope...), "--digest", hash)...)
+	}
+	decline := f.command(t, append(append([]string{"--json", "flow", "accept"}, scope...), "--digest", digest)...)
+	jsonError(t, runConfirmedCommand(t, decline, "no\n"), 4, "confirmation_declined")
+	if current := read("show"); current.Source == "repository" {
+		t.Fatal("declining consent changed repository trust")
 	}
 	if got := accept(digest); got.Source != "repository" || len(got.Paused) != 0 {
 		t.Fatalf("accept: %+v", got)
@@ -88,7 +94,7 @@ func TestFlowCLISmoke(t *testing.T) {
 		t.Fatalf("watcher change: %+v", got)
 	}
 	write(repo, "watch", "#!/bin/sh\nexit 92\n")
-	write(repo, "SKILL.md", "changed skill\n")
+	write(repo, "inspect/SKILL.md", "changed skill\n")
 	if got := read("show"); !slices.Equal(got.Paused, []string{"intake", "done"}) {
 		t.Fatalf("skill change: %+v", got)
 	}
@@ -164,4 +170,50 @@ func TestFlowCLIArguments(t *testing.T) {
 	jsonError(t, f.call(t, "--json", "--runtime-dir", "relative", "flow", "show"), 1, "unsafe_path")
 	jsonError(t, f.call(t, "--json", "flow", "validate", "--project-id", "bad"), 4, "invalid_input")
 	jsonError(t, f.call(t, "--json", "flow", "show", "--project-id", strings.Repeat("a", 64)), 3, "unavailable")
+}
+
+func TestCorrectionControlCommandsRequireTTY(t *testing.T) {
+	f := newCLIFixture(t)
+	f.startDaemon(t, "daemon")
+	owner := successJSON[tracking.Project](t, f, "project", "create", "--project-id", strings.Repeat("a", 64), "--name", "Fixture").ID
+	for _, action := range [][]string{
+		{"flow", "accept", "--digest", strings.Repeat("a", 64)},
+		{"project", "execution", "enable", "--revision", "0", "--actor", "fixture"},
+		{"project", "execution", "pause", "--revision", "0", "--actor", "fixture"},
+		{"flow", "autopilot", "on", "--phase", "backlog"},
+		{"flow", "run", "--phase", "backlog", "--input", "{}"},
+	} {
+		args := append([]string{"--json"}, action...)
+		args = append(args, "--project-id", string(owner))
+		got := runCommand(t, f.command(t, args...))
+		if !strings.Contains(got.out+got.errOut, "interactive terminal") {
+			t.Errorf("%v: %+v", action, got)
+		}
+	}
+}
+
+func TestCorrectionPhaseHelperWithoutDescriptors(t *testing.T) {
+	f := newCLIFixture(t)
+	got := f.call(t, "__phase-script", "/missing")
+	if got.code != 2 || strings.Contains(got.errOut, "runtime:") {
+		t.Fatalf("helper adopted ambient descriptors: %+v", got)
+	}
+	ordinary, err := os.CreateTemp(f.root, "ordinary")
+	sessionOK(t, err)
+	defer ordinary.Close()
+	cmd := f.command(t, "__phase-script", "/bin/true")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.ExtraFiles = []*os.File{ordinary, ordinary, ordinary}
+	if got := runCommand(t, cmd); got.code != 2 || strings.Contains(got.errOut, "runtime:") {
+		t.Fatalf("helper adopted regular descriptors: %+v", got)
+	}
+	reader, writer, err := os.Pipe()
+	sessionOK(t, err)
+	defer reader.Close()
+	defer writer.Close()
+	cmd = f.command(t, "__phase-script", "relative")
+	cmd.ExtraFiles = []*os.File{reader, ordinary, writer}
+	if got := runCommand(t, cmd); got.code != 2 {
+		t.Fatalf("helper accepted invalid path or group: %+v", got)
+	}
 }

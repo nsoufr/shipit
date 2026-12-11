@@ -17,7 +17,10 @@ cp -R internal/skills/bundle/shipit-* "$TARGET/"
 
 Run `shipit flow validate` from the target worktree. Read the definition, skills
 and watcher before accepting the reported digest with `shipit flow accept`.
-Then run `shipit skills sync`. Autopilots initially stay off. Watchers run only
+Copy the `launch` field from `launch.json` into the project's entry under
+`projects` in the Shipit user configuration. The example uses Codex read-only
+by default and workspace write for Build. Then run `shipit skills sync`.
+Autopilots initially stay off. Watchers run only
 while project execution is enabled. Set up `gh` and `jq` on the daemon's PATH.
 The watcher uses the daemon user's GitHub access. It needs read access to the
 linked PR, its deployments and commit statuses.
@@ -35,9 +38,12 @@ shipit task create --title "Review change" --phase qa --pr-url https://github.co
   separate reports. The merge operation is interactive. The Ship skill asks
   the user to approve the current head. `merge-github URL HEAD` is an
   optional standalone example that uses GitHub's normal merge gates.
-- In TAD, the watcher looks for the named commit status on the exact deployed
-  revision. Configure the named status to be published by your independent
-  post-deploy check. Missing or pending evidence leaves the card queued.
+- In TAD, the watcher looks for independent commit statuses on the exact deployed revision.
+  Configure the provider to publish the base context at deployment, and the
+  same context with `/1h` and `/1d` suffixes at the next two windows. Each
+  status must be at or after its due time, measured from confirmed deployment.
+  The watcher completes the card after all three pass. Missing or pending
+  observations leave the card queued.
   The TAD skill can perform checks that need human context or interpretation.
 - The scripts are examples for a GitHub deployment with a single environment
   and an independently published commit status. For multiple services,

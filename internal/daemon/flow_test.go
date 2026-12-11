@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -122,4 +123,109 @@ func TestFlowReadFailsClosedOnDamagedState(t *testing.T) {
 	if code != codeCorruptStore {
 		t.Fatalf("invalid acceptance permitted overview: %s", code)
 	}
+}
+
+func TestCorrectionMissingWorktreeIsNotContentChange(t *testing.T) {
+	f := newResourceFixture(t)
+	identity, err := project.Discover(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(identity)
+	resourceOK(t, err)
+	resourceOK(t, os.WriteFile(filepath.Join(f.repo, flow.RepositoryFile), []byte(`{"phases":[{"name":"backlog"}],"done":"backlog"}`), 0600))
+	view, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+	resourceOK(t, err)
+	_, err = resolveFlow(t.Context(), f.local, "", f.owner, view.Repository.Digest)
+	resourceOK(t, err)
+	resourceOK(t, os.Rename(f.repo, f.repo+"-moved"))
+	missing, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+	resourceOK(t, err)
+	if missing.Problem == "" || len(missing.Paused) != 0 {
+		t.Fatalf("missing worktree treated as changed content: %+v", missing)
+	}
+}
+
+func TestCorrectionTransientObservationRetainsWorkers(t *testing.T) {
+	f := newResourceFixture(t)
+	identity, err := project.Discover(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(identity)
+	resourceOK(t, err)
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config.json")
+	w := autopilotWorker{Config{ConfigFile: configFile}, &Runner{resources: f.resources}}
+	cfg := []byte(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","script":"worker","default":"on"},"watchers":[{"script":"worker","interval":"10s"}]}],"done":"intake"}},"projects":{"` + string(f.owner) + `":{"flow":"fixture"}}}`)
+	script := filepath.Join(dir, "worker")
+	resourceOK(t, os.WriteFile(configFile, cfg, 0600))
+	resourceOK(t, os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0600))
+	resourceOK(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("Synthetic skill"), 0600))
+	view, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
+	resourceOK(t, err)
+	_, err = f.local.CreateFlowTask(view, tracking.NewTask{Title: "Watch this card"})
+	resourceOK(t, err)
+	scripts := w.desiredScripts(t.Context())
+	watchers := w.desiredWatchers(t.Context())
+	if len(scripts) != 1 || len(watchers) != 1 {
+		t.Fatal("fixture did not select a script and a watcher")
+	}
+	verify := func() {
+		t.Helper()
+		if len(w.desiredScripts(t.Context(), scripts)) != 1 || len(w.desiredWatchers(t.Context(), watchers)) != 1 {
+			t.Fatal("a transient observation cleared the last known desired state")
+		}
+	}
+	resourceOK(t, os.WriteFile(configFile, []byte("invalid config"), 0600))
+	verify()
+	resourceOK(t, os.WriteFile(configFile, cfg, 0600))
+	resourceOK(t, os.Rename(f.repo, f.repo+"-unavailable"))
+	verify()
+	resourceOK(t, os.Rename(f.repo+"-unavailable", f.repo))
+	resourceOK(t, os.Remove(script))
+	verify()
+	for _, namespace := range []string{"project.execution", "project.flow.acceptance"} {
+		original, err := f.db.Get(namespace, string(f.owner))
+		resourceOK(t, err)
+		resourceOK(t, f.db.Write([]store.Change{{Namespace: namespace, Key: string(f.owner), Value: []byte("broken")}}, []store.NewEvent{{Namespace: "fixture"}}))
+		verify()
+		resourceOK(t, f.db.Write([]store.Change{{Namespace: namespace, Key: string(f.owner), Value: original, Delete: original == nil}}, []store.NewEvent{{Namespace: "fixture"}}))
+	}
+	realGit, err := exec.LookPath("git")
+	resourceOK(t, err)
+	bin := t.TempDir()
+	listed := filepath.Join(bin, "listed")
+	shim := "#!/bin/sh\nif [ \"$1 $2\" = \"worktree list\" ]; then\n"
+	shim += "  test ! -e " + codexShellLiteral(listed) + " || exit 1\n  : > " + codexShellLiteral(listed) + "\nfi\n"
+	shim += "exec " + codexShellLiteral(realGit) + " \"$@\"\n"
+	resourceOK(t, os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if len(w.desiredWatchers(t.Context(), watchers)) != 1 {
+		t.Fatal("a failed second worktree listing discarded the watcher")
+	}
+
+	_, err = f.local.PauseProjectExecution(f.owner, 1, "operator")
+	resourceOK(t, err)
+	if len(w.desiredScripts(t.Context(), scripts)) != 0 || len(w.desiredWatchers(t.Context(), watchers)) != 0 {
+		t.Fatal("an observed project pause must stop workers")
+	}
+}
+
+func TestCorrectionRepositoryObservationDoesNotPauseWhenUnreadable(t *testing.T) {
+	f := newResourceFixture(t)
+	identity, err := project.Discover(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(identity)
+	resourceOK(t, err)
+	filename := filepath.Join(f.repo, flow.RepositoryFile)
+	resourceOK(t, os.WriteFile(filename, []byte(`{"phases":[{"name":"backlog"}],"done":"backlog"}`), 0600))
+	view, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+	resourceOK(t, err)
+	view, err = resolveFlow(t.Context(), f.local, "", f.owner, view.Repository.Digest)
+	resourceOK(t, err)
+	resourceOK(t, os.Chmod(filename, 0))
+	unavailable, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+	resourceOK(t, err)
+	if !unavailable.ObservationUnavailable || len(unavailable.Paused) != 0 {
+		t.Fatalf("read failure persisted a trust pause: %+v", unavailable)
+	}
+	_, err = resolveFlow(t.Context(), f.local, "", f.owner, view.AcceptedDigest)
+	resourceError(t, err, tracking.ErrConflict)
 }

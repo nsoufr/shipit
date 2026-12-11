@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"os"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -19,6 +20,9 @@ type cardParams struct {
 
 func dispatchCard(ctx context.Context, local *tracking.Local, configFile string, req request) (any, errorCode) {
 	return track(ctx, req.Params, func(p cardParams) (tracking.CardReceipt, error) {
+		if req.Method == cardReport && p.RunID == "" {
+			p.RunID = req.flowRun
+		}
 		view, _ := configuredFlow(configFile, p.ProjectID)
 		return local.UpdateCard(view, p.TaskID, p.Revision, p.CardUpdate, req.Method == cardReport)
 	})
@@ -51,7 +55,7 @@ func (c Client) updateCard(ctx context.Context, owner project.ID, task tracking.
 		}
 		return scope.matches(t) && updatedRevision(revision, t.Revision) && t.Phase == phase && t.Status == input.TargetStatus() &&
 			a.Kind == kind && a.ProjectID == owner && a.TaskID == task && a.Actor == input.Actor &&
-			a.Summary == input.Summary && a.ReportedStatus == reportedStatus && a.RunID == input.RunID && a.Revision == t.Revision &&
+			a.Summary == input.Summary && a.ReportedStatus == reportedStatus && (a.RunID == input.RunID || method == cardReport && input.RunID == "" && os.Getenv(FlowLeaseEnv) != "" && a.RunID.Valid()) && a.Revision == t.Revision &&
 			a.At.Equal(t.UpdatedAt) && a.Phase == t.Phase && a.Status == t.Status && a.PreviousPhase != "" && a.PreviousStatus != ""
 	}
 	return callTracking(ctx, c, method, cardParams{taskRevisionParams{scope, revision}, input}, valid, true)

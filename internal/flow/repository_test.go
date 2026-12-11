@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -164,5 +165,121 @@ func TestRepositoryConfinement(t *testing.T) {
 	put(t, dir, "source", strings.Repeat("a", maxFile+1))
 	if _, err := ReadRepository(dir); err == nil {
 		t.Fatal("oversized file accepted")
+	}
+}
+
+func TestCorrectionRepositoryCompanion(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "inspect"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, RepositoryFile, strings.Replace(fixtureDefinition, "SKILL.md", "inspect/SKILL.md", 1))
+	put(t, dir, "inspect/SKILL.md", "instructions")
+	put(t, dir, "inspect/reference.txt", "first")
+	put(t, dir, "source", "source")
+	put(t, dir, "watch", "watch")
+	first, err := ReadRepository(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "inspect/reference.txt", "second")
+	second, err := ReadRepository(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Digest == second.Digest || !slices.Equal(first.ChangedPhases(second), []string{"triage"}) {
+		t.Fatalf("companion edit did not invalidate triage: %v", first.ChangedPhases(second))
+	}
+}
+
+func TestCorrectionWatcherInterval(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, RepositoryFile, strings.Replace(fixtureDefinition, "5m", "9s", 1))
+	put(t, dir, "SKILL.md", "instructions")
+	put(t, dir, "source", "source")
+	put(t, dir, "watch", "watch")
+	if _, err := ReadRepository(dir); err == nil {
+		t.Fatal("accepted a watcher interval below ten seconds")
+	}
+}
+
+func TestCorrectionRepositorySkillTreeBoundaries(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"skill", "skill/.git", "skill/nested"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, dir, RepositoryFile, `{"phases":[{"name":"triage","skills":{"inspect":"skill/SKILL.md","other":"skill/SKILL.md"},"watchers":[{"script":"watch","interval":"10s"}]}],"done":"triage"}`)
+	put(t, dir, "watch", "watch")
+	put(t, dir, "skill/SKILL.md", "instructions")
+	put(t, dir, "skill/.git/internal", "private metadata")
+	put(t, dir, "skill/nested/evidence", "companion")
+	good, err := ReadRepository(dir)
+	if err != nil || !good.Valid() || len(good.SkillTrees) != 1 {
+		t.Fatalf("unexpected skill tree: %v", err)
+	}
+	for _, trees := range []map[string]string{
+		{"other": good.SkillTrees["skill"]},
+		{"skill": good.SkillTrees["skill"], "other": good.SkillTrees["skill"]},
+	} {
+		bad := *good
+		bad.SkillTrees = trees
+		bad.Digest = bad.digest()
+		if bad.Valid() {
+			t.Fatal("accepted a manifest with a deceptive skill tree map")
+		}
+	}
+
+	mustMode := func(name string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unavailable := func(name string) {
+		t.Helper()
+		mustMode(name, 0)
+		defer mustMode(name, 0600)
+		_, err := ReadRepository(dir)
+		if !errors.Is(err, ErrObservationUnavailable) {
+			t.Fatalf("%s: expected observation error, got %v", name, err)
+		}
+	}
+	unavailable(RepositoryFile)
+	unavailable("watch")
+	unavailable("skill/nested/evidence")
+	mustMode("skill/nested", 0)
+	_, err = ReadRepository(dir)
+	mustMode("skill/nested", 0700)
+	if !errors.Is(err, ErrObservationUnavailable) {
+		t.Fatalf("unreadable companion directory: %v", err)
+	}
+
+	companion := filepath.Join(dir, "skill", "linked")
+	if err := os.Symlink("SKILL.md", companion); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := ReadRepository(dir)
+	if err == nil || errors.Is(err, ErrObservationUnavailable) || !slices.Equal(good.ChangedPhases(changed), []string{"triage"}) {
+		t.Fatalf("symlink must require renewed skill review: %v", err)
+	}
+}
+
+func TestCorrectionFailedSkillReadsReturnFilesystemErrors(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "fixture")
+	file, err := os.OpenFile(filename, os.O_WRONLY|os.O_CREATE, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := readOpenedFile(file, maxFile); !errors.Is(err, unix.EBADF) {
+		t.Fatalf("expected the read failure, got %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readOpenedFile(file, maxFile); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("expected the stat failure, got %v", err)
 	}
 }

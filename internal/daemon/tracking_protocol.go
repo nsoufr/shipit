@@ -90,6 +90,7 @@ var remoteErrors = map[errorCode]error{
 	codeArtifactContent:      tracking.ErrArtifactContent,
 	codeInternal:             ErrServer,
 	codePhaseCapacity:        ErrPhaseCapacity,
+	codeFlowDenied:           ErrFlowCredential,
 }
 
 // claimReleaseRefusals name why an interrupted claim release was refused, each
@@ -115,7 +116,7 @@ func claimReleaseRefusal(err error) errorCode {
 func localMetadataErrorAllowed(code errorCode, mutates bool) bool {
 	switch code {
 	case codeInvalidRequest, codeRequestTooLarge, codeResponseTooLarge, codeUnsupportedVersion, codeUnknownMethod,
-		codeInvalidInput, codeNotFound, codeCorruptStore, codeInternal:
+		codeInvalidInput, codeNotFound, codeCorruptStore, codeInternal, codeFlowDenied:
 		return true
 	case codeConflict:
 		return mutates
@@ -195,7 +196,7 @@ func trackingPrefix(prefix []byte) bool {
 			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, projectRepositoryGet, taskCreate, taskGet, taskUpdate, taskList, taskSplit, cardMove, cardReport,
 				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
 				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
-				decisionGet, decisionList, decisionReleaseClaim:
+				decisionGet, decisionList, decisionReleaseClaim, phaseReleaseClaim, phaseRunMethod:
 				return true
 			default:
 				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String()) || isTADMethod(method.String())
@@ -320,7 +321,8 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 
 	case projectCreate:
 		return track(ctx, req.Params, func(p createProjectDraft) (tracking.Project, error) {
-			return local.CreateProject(p.ProjectID, p.ProjectDraft)
+			view, _ := configuredFlow(configFile, p.ProjectID)
+			return local.CreateProjectWithFlow(p.ProjectID, p.ProjectDraft, view.Definition)
 		})
 	case projectGet:
 		return track(ctx, req.Params, func(p projectScope) (tracking.Project, error) {
@@ -361,8 +363,11 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		})
 	case relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet:
 		return dispatchRelationship(ctx, local, req)
-	case decisionReleaseClaim:
+	case decisionReleaseClaim, phaseReleaseClaim:
 		return track(ctx, req.Params, func(p claimReleaseParams) (ClaimReleaseReceipt, error) {
+			if (req.Method == phaseReleaseClaim) != (p.TaskID == "") {
+				return ClaimReleaseReceipt{}, tracking.ErrInvalid
+			}
 			return releaseClaim(local, p)
 		})
 	case decisionGet, decisionList:

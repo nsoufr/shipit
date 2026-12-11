@@ -40,13 +40,14 @@ type OwnedResources struct {
 // daemon uses one instance. Calls are serialized across the Git operations and
 // durable journal transitions. No call grants permission to launch a run.
 type Resources struct {
-	local       *tracking.Local
-	todoist     *todoist.Backend
-	todoistAuth *todoistAuth
-	phaseRuns   *phaseRuns
-	dataDir     string
-	configFile  string
-	mu          sync.Mutex
+	local           *tracking.Local
+	todoist         *todoist.Backend
+	todoistAuth     *todoistAuth
+	phaseRuns       *phaseRuns
+	flowCredentials flowCredentials
+	dataDir         string
+	configFile      string
+	mu              sync.Mutex
 }
 
 func NewResources(local *tracking.Local, dataDir string) (*Resources, error) {

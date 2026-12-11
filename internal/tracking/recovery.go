@@ -182,6 +182,9 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 			},
 			Revision: 1, CreatedAt: at, UpdatedAt: at,
 		}
+		if claim.TaskID == "" {
+			entry.ActionHint = fmt.Sprintf("Verify the process has stopped, then run shipit flow release-claim --project-id %s --run-id %s --actor OPERATOR --note NOTE --resolve-inbox.", owner, run.ID)
+		}
 		var change store.Change
 		change, event, writeErr = inboxWrite(entry, "inbox.created")
 		changes = []store.Change{change}

@@ -63,6 +63,7 @@ exec sleep 120
 `, quoteBuildFixtureArg(repo), quoteBuildFixtureArg(receipt), quoteBuildFixtureArg(receipt), quoteBuildFixtureArg(marker))
 	sessionOK(t, os.WriteFile(filepath.Join(f.config, "discover"), []byte(script), 0700))
 	writeOnboardingFile(t, filepath.Join(f.config, "config.json"), `{"version":1,"flows":{"test":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","script":"./discover","default":"on"}},{"name":"done"}],"done":"done"}},"projects":{"`+owner+`":{"flow":"test"}}}`)
+	successJSON[tracking.AutopilotState](t, f, "flow", "autopilot", "on", "--phase", "intake", "--project-id", owner)
 	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", owner, "--revision", "0", "--actor", "fixture")
 
 	runArgs := []string{"flow", "run", "--project-id", owner, "--phase", "intake"}
@@ -107,9 +108,7 @@ exec sleep 120
 	if len(page.Items) != 0 {
 		t.Fatalf("cardless run created a card: %+v", page.Items)
 	}
-	client := daemon.Client{RuntimeDir: f.run}
-	state, err := client.ToggleAutopilot(t.Context(), registered.Owner, "intake", 1)
-	sessionOK(t, err)
+	state := successJSON[tracking.AutopilotState](t, f, "flow", "autopilot", "off", "--phase", "intake", "--project-id", owner)
 	if state.Enabled {
 		t.Fatal("autopilot stayed on")
 	}
@@ -124,8 +123,7 @@ exec sleep 120
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	state, err = client.ToggleAutopilot(t.Context(), registered.Owner, "intake", state.Revision)
-	sessionOK(t, err)
+	state = successJSON[tracking.AutopilotState](t, f, "flow", "autopilot", "on", "--phase", "intake", "--project-id", owner)
 	if !state.Enabled {
 		t.Fatal("autopilot stayed off")
 	}
@@ -135,6 +133,53 @@ exec sleep 120
 	}
 	stop = start()
 	waitFile(marker, func(data string) bool { return data == strings.Repeat(owner+" intake\n", 3) })
+
+	// Interrupt a real cardless attempt after its launch intent. Releasing it
+	// by the run named in the inbox must free the only slot after restart.
+	sessionOK(t, os.Remove(barrier))
+	interrupted := successJSON[daemon.PhaseRunReceipt](t, f, append(runArgs, "--input", `{"interrupt":true}`)...)
+	waitFile(prompt, func(data string) bool { return strings.Contains(data, `{"interrupt":true}`) })
+	if got := stop(syscall.SIGKILL); got.code == 0 {
+		t.Fatalf("expected a forced daemon exit: %+v", got)
+	}
+	stop = start()
+	inbox := successJSON[tracking.Page[tracking.InboxEntry]](t, f, "inbox", "list", "--project-id", owner)
+	found := false
+	for _, item := range inbox.Items {
+		if item.Kind == tracking.InboxInterruptedRun && item.TaskID == "" && item.Provenance.Reference == string(interrupted.RunID) {
+			found = strings.Contains(item.ActionHint, "flow release-claim") && strings.Contains(item.ActionHint, string(interrupted.RunID))
+		}
+	}
+	if !found {
+		t.Fatalf("cardless interruption is missing release instructions: %+v", inbox)
+	}
+	jsonError(t, f.call(t, append([]string{"--json"}, append(runArgs, "--input", "{}")...)...), 4, "phase_capacity")
+	release := []string{"--json", "flow", "release-claim", "--project-id", owner, "--run-id", string(interrupted.RunID),
+		"--actor", "fixture", "--note", "The synthetic harness has exited.", "--resolve-inbox"}
+	jsonError(t, f.call(t, release...), 6, "claim_process_live")
+	writeOnboardingFile(t, barrier, "")
+	deadline = time.Now().Add(8 * time.Second)
+	for {
+		got := f.call(t, release...)
+		if got.code == 0 {
+			var receipt daemon.ClaimReleaseReceipt
+			sessionOK(t, json.Unmarshal([]byte(got.out), &receipt))
+			if receipt.Release.RunID != interrupted.RunID || !receipt.Release.InboxResolved || receipt.Release.TaskID != "" {
+				t.Fatalf("wrong cardless release: %+v", receipt)
+			}
+			break
+		}
+		if !strings.Contains(got.errOut, "claim_process_live") || time.Now().After(deadline) {
+			t.Fatalf("release of cardless claim: %+v", got)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if replay := f.call(t, release[1:]...); replay.code != 0 || !strings.Contains(replay.out, string(interrupted.RunID)) {
+		t.Fatalf("human release receipt: %+v", replay)
+	}
+	if next := successJSON[daemon.PhaseRunReceipt](t, f, append(runArgs, "--input", "{}")...); next.RunID == interrupted.RunID {
+		t.Fatal("new invocation reused the interrupted run")
+	}
 	if got := stop(syscall.SIGTERM); got.code != 0 {
 		t.Fatalf("restart stop: %+v", got)
 	}
@@ -149,6 +194,10 @@ func TestPhaseRunCLIArguments(t *testing.T) {
 	}
 	jsonError(t, f.call(t, append(base, "{}", "--task-id", "bad")...), 2, "invalid_arguments")
 	jsonError(t, f.call(t, append(base, "{}")...), 3, "unavailable")
+	if got := f.call(t, "flow", "release-claim", "--help"); got.code != 0 || !strings.Contains(got.out, "--confirm-live") {
+		t.Fatalf("release claim help: %+v", got)
+	}
+	jsonError(t, f.call(t, "--json", "flow", "release-claim", "--project-id", owner, "--run-id", "invalid"), 2, "invalid_arguments")
 	if got := f.call(t, "flow", "run", "--help"); got.code != 0 || !strings.Contains(got.out, "--input JSON") {
 		t.Fatalf("phase run help: %+v", got)
 	}
@@ -157,6 +206,11 @@ func TestPhaseRunCLIArguments(t *testing.T) {
 	}
 	proc := f.command(t, daemon.PhaseScriptHelper, filepath.Join(f.root, "missing-snapshot"))
 	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	reader, writer, err := os.Pipe()
+	sessionOK(t, err)
+	defer reader.Close()
+	defer writer.Close()
+	proc.ExtraFiles = []*os.File{reader, reader, writer}
 	if got := runCommand(t, proc); got.code != 1 {
 		t.Fatalf("phase helper setup error: %+v", got)
 	}
@@ -196,6 +250,7 @@ func TestPhaseScriptRepositoryTrustCLI(t *testing.T) {
 		t.Fatal("repository candidate missing")
 	}
 	successJSON[tracking.FlowView](t, f, "flow", "accept", "--project-id", owner, "--digest", view.Repository.Digest)
+	successJSON[tracking.AutopilotState](t, f, "flow", "autopilot", "on", "--phase", "intake", "--project-id", owner)
 	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", owner, "--revision", "0", "--actor", "fixture")
 	snapshot := filepath.Join(f.data, "phase-scripts", owner, "intake", "script")
 	until := func(label string, check func() bool) {

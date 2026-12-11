@@ -19,15 +19,17 @@ func TestOwnedWorktreeUsesOnlyEffectiveFlowSkills(t *testing.T) {
 			ctx := t.Context()
 			run := f.run(t, mode)
 			path := filepath.Join(f.repo, flow.RepositoryFile)
-			skillPath := filepath.Join(f.repo, "SKILL.md")
+			skillPath := filepath.Join(f.repo, "author", "SKILL.md")
 			cfgFile := filepath.Join(f.data, "skill-config.json")
-			definition := `{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"}}],"done":"intake"}`
+			definition := `{"phases":[{"name":"intake","skills":{"inspect":"author/SKILL.md"}}],"done":"intake"}`
+			resourceOK(t, os.Mkdir(filepath.Dir(skillPath), 0700))
 			wantSkill := false
 			switch mode {
 			case "user":
 				f.resources.configFile = cfgFile
 				resourceOK(t, os.WriteFile(cfgFile, []byte(`{"version":1,"flows":{"named":`+definition+`},"projects":{"`+string(f.owner)+`":{"flow":"named"}}}`), 0600))
-				resourceOK(t, os.WriteFile(filepath.Join(f.data, "SKILL.md"), []byte(skill), 0600))
+				resourceOK(t, os.Mkdir(filepath.Join(f.data, "author"), 0700))
+				resourceOK(t, os.WriteFile(filepath.Join(f.data, "author", "SKILL.md"), []byte(skill), 0600))
 				wantSkill = true
 			case "invalid configuration":
 				f.resources.configFile = cfgFile

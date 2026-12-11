@@ -51,20 +51,22 @@ func TestAutopilotBoardTogglePersistsCLI(t *testing.T) {
 	expect("Autopilot card")
 	expect("autopilot off")
 	send("A")
-	inspect("on")
+	inspect("paused")
 	send("\t")
-	expect("intake · autopilot on")
+	expect("intake · autopilot paused")
 	send("A")
 	inspect("off")
+	// Bubble Tea repaints just the changed cells on this frame.
+	expect("off ")
 	send("A")
-	inspect("on")
+	inspect("paused")
 	send("q")
 	wait(0)
 	if got := stop(syscall.SIGTERM); got.code != 0 {
 		t.Fatalf("stop: %+v", got)
 	}
 	stop = f.startDaemon(t, "daemon")
-	inspect("on")
+	inspect("paused")
 	if got := stop(syscall.SIGTERM); got.code != 0 {
 		t.Fatalf("stop restarted daemon: %+v", got)
 	}
@@ -85,12 +87,14 @@ case "$*" in
     exit ;;
 esac
 test "$1" = exec
-test "$4" = --sandbox=workspace-write
+test "$4" = -
+test "$SHIPIT_BIN" = %s
+test -n "$SHIPIT_FLOW_CREDENTIAL"
 read -r task project revision run <<DATA
 $(awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
 DATA
 test -n "$run"
-%s --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status complete --to-phase done --summary "Synthetic skill completed." >%s
+"$SHIPIT_BIN" --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status complete --to-phase done --summary "Synthetic skill completed." >%s
 printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":"Reported card progress."}}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}'
 `, quoteBuildFixtureArg(f.binary), quoteBuildFixtureArg(receipt))
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700))
@@ -105,6 +109,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 	}
 	writeOnboardingFile(t, filepath.Join(f.config, "SKILL.md"), "---\nname: inspect\ndescription: Synthetic fixture\n---\nReport work through Shipit.\n")
 	writeOnboardingFile(t, filepath.Join(f.config, "config.json"), `{"version":1,"flows":{"test":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done"}],"done":"done"}},"projects":{"`+string(registered.Owner)+`":{"flow":"test"}}}`)
+	successJSON[tracking.AutopilotState](t, f, "flow", "autopilot", "on", "--phase", "intake", "--project-id", string(registered.Owner))
 	task := successJSON[tracking.Task](t, f, "task", "create", "--project-id", string(registered.Owner), "--title", "CLI skill card")
 	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", string(registered.Owner), "--revision", "0", "--actor", "fixture")
 	deadline := time.Now().Add(8 * time.Second)

@@ -73,11 +73,12 @@ func TestProjectSkillsUseAcceptedRepositoryBytes(t *testing.T) {
 	defer stop(syscall.SIGTERM)
 	init := append([]string{"init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)
 	record := successJSON[initResult](t, f, init...)
-	source := filepath.Join(repo, "SKILL.md")
+	sessionOK(t, os.Mkdir(filepath.Join(repo, "inspect"), 0700))
+	source := filepath.Join(repo, "inspect", "SKILL.md")
 	content := "---\nname: inspect\ndescription: Inspect the intake.\n---\nInspect the first revision.\n"
 	writeOnboardingFile(t, source, content)
 	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"),
-		`{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"}}],"done":"intake"}`)
+		`{"phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"}}],"done":"intake"}`)
 	args := syncSkillArgs(t, f)
 	sync := func(extra ...string) cliResult {
 		t.Helper()
@@ -319,8 +320,9 @@ func TestInitPreservesRegistrationWhenFlowSkillsNeedAttention(t *testing.T) {
 	stop := f.startDaemon(t, "daemon")
 	defer stop(syscall.SIGTERM)
 	def := filepath.Join(repo, "shipit.flow.json")
-	source := filepath.Join(repo, "SKILL.md")
-	writeOnboardingFile(t, def, `{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"}}],"done":"intake"}`)
+	sessionOK(t, os.Mkdir(filepath.Join(repo, "inspect"), 0700))
+	source := filepath.Join(repo, "inspect", "SKILL.md")
+	writeOnboardingFile(t, def, `{"phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"}}],"done":"intake"}`)
 	writeOnboardingFile(t, source, "missing frontmatter\n")
 	init := append([]string{"--json", "init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)
 	jsonError(t, f.call(t, init...), 1, "skill_source")

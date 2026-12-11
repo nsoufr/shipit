@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"time"
 
 	"github.com/contribyard/shipit/internal/project"
@@ -116,10 +117,11 @@ func callTracking[P, R any](ctx context.Context, c Client, method string, params
 
 func trackingRequest(method string, params any) ([]byte, error) {
 	message := struct {
-		Version int    `json:"version"`
-		Method  string `json:"method"`
-		Params  any    `json:"params"`
-	}{protocolVersion, method, params}
+		Version    int    `json:"version"`
+		Method     string `json:"method"`
+		Params     any    `json:"params"`
+		Credential string `json:"credential,omitempty"`
+	}{protocolVersion, method, params, os.Getenv(FlowLeaseEnv)}
 	frame, err := marshalTrackingFrame(message, maxTrackingRequest, ErrRequestTooLarge)
 	if err != nil && !errors.Is(err, ErrRequestTooLarge) {
 		return nil, tracking.ErrInvalid

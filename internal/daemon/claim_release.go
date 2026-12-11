@@ -16,6 +16,7 @@ import (
 )
 
 const decisionReleaseClaim = "decision.release_claim"
+const phaseReleaseClaim = "flow.release_claim"
 
 const lsofTimeout = 10 * time.Second
 
@@ -162,7 +163,7 @@ func appendLiveProcess(found []tracking.LiveProcess, pid int, command string) []
 func (c Client) ReleaseInterruptedClaim(ctx context.Context, owner project.ID, task tracking.TaskID, revision uint64,
 	input tracking.ClaimReleaseInput) (ClaimReleaseReceipt, error) {
 	scope := taskScope{projectScope{owner}, task}
-	if !scope.valid() || revision == 0 || !input.Valid() {
+	if !owner.Valid() || task == "" && revision != 0 || task != "" && (!scope.valid() || revision == 0) || !input.Valid() {
 		return ClaimReleaseReceipt{}, tracking.ErrInvalid
 	}
 	valid := func(r ClaimReleaseReceipt) bool {
@@ -170,11 +171,15 @@ func (c Client) ReleaseInterruptedClaim(ctx context.Context, owner project.ID, t
 			return r.Task.ID == "" && r.Release.RunID == "" && r.Refused.Valid() && r.Refused.Outcome == tracking.ProcessCheckLive
 		}
 		release := r.Release
-		return scope.matches(r.Task) && release.Valid() && release.ProjectID == owner && release.TaskID == task &&
+		return (task == "" && r.Task.ID == "" || scope.matches(r.Task)) && release.Valid() && release.ProjectID == owner && release.TaskID == task &&
 			release.RunID == input.RunID && release.Actor == input.Actor && release.Note == input.Note &&
 			release.ReviewedRevision == revision && r.Task.Revision >= release.TaskRevision
 	}
-	receipt, err := callTracking(ctx, c, decisionReleaseClaim, claimReleaseParams{taskRevisionParams{scope, revision}, input}, valid, true)
+	method := decisionReleaseClaim
+	if task == "" {
+		method = phaseReleaseClaim
+	}
+	receipt, err := callTracking(ctx, c, method, claimReleaseParams{taskRevisionParams{scope, revision}, input}, valid, true)
 	if err == nil && receipt.Refused != nil {
 		err = tracking.ErrClaimProcessLive
 	}

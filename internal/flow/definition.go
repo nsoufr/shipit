@@ -115,9 +115,10 @@ func (p Phase) validate() error {
 		}
 	}
 	for i, w := range p.Watchers {
-		if !validFile(w.Script) || !positiveDuration(w.Interval) || w.Timeout != "" && !positiveDuration(w.Timeout) ||
+		interval, _ := time.ParseDuration(w.Interval)
+		if !validFile(w.Script) || interval < 10*time.Second || w.Timeout != "" && !positiveDuration(w.Timeout) ||
 			slices.ContainsFunc(w.Args, func(arg string) bool { return strings.ContainsRune(arg, 0) }) {
-			return fmt.Errorf("watcher %d needs a relative script, valid arguments and positive interval and timeout", i+1)
+			return fmt.Errorf("watcher %d needs a relative script, valid arguments and an interval of at least 10 seconds and a positive timeout", i+1)
 		}
 		for j, status := range w.Statuses {
 			if !ValidStatus(status) || slices.Contains(w.Statuses[:j], status) {

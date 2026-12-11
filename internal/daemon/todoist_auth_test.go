@@ -923,3 +923,34 @@ func TestTodoistStatusUsesExpiryAtProofCompletion(t *testing.T) {
 		})
 	}
 }
+
+func TestCorrectionOAuthCallbackClosesBrowserConnection(t *testing.T) {
+	auth, _ := oauthManager(t, oauthTestScript{respond: func(path string, w http.ResponseWriter, r *http.Request) {
+		if path != "/oauth/register" {
+			http.NotFound(w, r)
+			return
+		}
+		var request struct {
+			Redirects []string `json:"redirect_uris"`
+		}
+		check(t, json.NewDecoder(r.Body).Decode(&request))
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": oauthTestID, "token_endpoint_auth_method": "none", "redirect_uris": request.Redirects})
+	}})
+	started := auth.begin(t.Context())
+	if started.State != "waiting" {
+		t.Fatalf("callback did not start: %s", started.State)
+	}
+	page, err := url.Parse(started.Authorize)
+	check(t, err)
+	callback := "http://" + started.Callback + oauthCallback + "?" +
+		url.Values{"state": {page.Query().Get("state")}, "error": {"access_denied"}}.Encode()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, callback, nil)
+	check(t, err)
+	reply, err := http.DefaultClient.Do(request)
+	check(t, err)
+	defer reply.Body.Close()
+	if reply.StatusCode != http.StatusOK || !reply.Close {
+		t.Fatalf("callback left its authorization connection reusable: status=%d close=%t", reply.StatusCode, reply.Close)
+	}
+}

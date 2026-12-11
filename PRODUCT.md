@@ -24,7 +24,7 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 
 - A flow is an ordered list of phases. Each phase declares a name, its skills, whether its runs use an isolated per-card worktree (the default) or the project's main worktree, an optional autopilot, an optional supervised script and optional watchers. The flow names the phase that counts as done for metrics.
 - Flows live in the Shipit user configuration, named and reusable across projects. A repository may carry its own flow file with the scripts and skills it references; when present, it defines that project's flow and takes precedence over the user configuration.
-- Shipit uses a repository flow only after the user accepts its exact content, including every referenced script and skill. A later change to any of them pauses the autopilot, scripts and watchers of the affected phases and creates an inbox item until the user accepts the new content. Flows in the user configuration need no acceptance.
+- Shipit uses a repository flow only after the user accepts its exact content, including every referenced script and each declared skill directory with its companion files. Files sourced by a script at runtime are covered only if independently declared. A later change to any of them pauses the autopilot, scripts and watchers of the affected phases and creates an inbox item until the user accepts the new content. Flows in the user configuration need no acceptance.
 - Status stays separate from phase and keeps the values queued, running, waiting for user, blocked, failed and complete.
 - Existing projects and tasks migrate to a default flow identical to Backlog, Shaping, Build, QA, Ship and TAD. Their decisions, delivery, deployment and monitoring history stays readable and is never rewritten or fabricated.
 
@@ -33,7 +33,7 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 - Each phase carries a group of skills, authored as `SKILL.md` files alongside the flow. The user edits them and adds new ones. The current bundled skills become the files of the example flow, rewritten for this model.
 - A skill instructs its agent to report status and a summary through the CLI and, when the work should leave the phase, to request a move and name the destination it suggests from its context. The skill decides whether to ask the user for approval inside the harness session, whether to send an item to the inbox, and what to publish to a pull request, including third-party ones.
 - Shipit applies and audits what the harness reports: the run, actor, previous and new phase and status, and summary. It does not validate evidence or gate a move behind a plan release, a PR head or a QA verdict. The user can move any card to any phase and status from the board or the CLI at any time.
-- A run that ends without a report, or crashes, leaves its card failed in the same phase with an inbox item. The autopilot does not pick it up again until it returns to queued.
+- A run that ends without a terminal report, or crashes, leaves its card failed in the same phase with an inbox item. The autopilot does not pick it up again until it returns to queued.
 
 ### Skills installation
 
@@ -43,8 +43,8 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 ### Autopilot
 
 - A phase declares its autopilot in the project configuration, for example `{"autopilot": {"concurrency": 1, "skill": "delegate", "default": "on"}}`. Phases without a declared autopilot never run automatically. Concurrency defaults to 1 and is a per-phase limit.
-- With the autopilot on, a deterministic loop takes the phase's queued cards, highest priority then oldest creation, respecting dependencies, and runs the declared skill for each card in the declared harness and launch settings, up to the phase's concurrency. Claims and run identities persist and recover without duplicate launches.
-- `default` sets the initial state for a new project. Migrated projects start with every autopilot off. `Shift+A` on the board turns the autopilot of the open phase tab, or of the selected card's phase on the Overview tab, on or off; the state persists in the daemon and the board marks each phase's autopilot state.
+- With the autopilot on, a deterministic loop takes the phase's queued cards, highest priority then oldest creation, respecting dependencies (a prerequisite is satisfied at its first audited entry into the done phase), and runs the declared skill for each card in the declared harness and launch settings, up to the phase's concurrency. Claims and run identities persist and recover without duplicate launches.
+- `default` applies at project creation. A phase added later starts off. Migrated projects start with every autopilot off. `Shift+A` on the board turns the autopilot of the open phase tab, or of the selected card's phase on the Overview tab, on or off; the state persists in the daemon and the board marks each phase's autopilot state.
 
 ### Phase scripts
 
@@ -52,10 +52,13 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 
 ### Watchers
 
-- A phase may declare watchers, for example `{"watchers": [{"script": "./is_merged", "args": ["$task_id"], "interval": "5m"}]}`, optionally limited to some statuses. Shipit runs each watcher for every card in that phase at its interval, with a timeout. The script calls the `shipit` CLI when it wants to report or move the card; Shipit logs its output and never interprets it.
+- A phase may declare watchers, for example `{"watchers": [{"script": "./is_merged", "args": ["$task_id"], "interval": "5m"}]}`, optionally limited to some statuses. Shipit runs each watcher for every card in that phase at its interval, with a timeout and an interval of at least 10 seconds. The script calls the `shipit` CLI when it wants to report or move the card; Shipit logs its output and never interprets it.
 - PR observation, merge, deployment observation and post-deploy verification leave the core and become skills, watchers and scripts of the example flow. External PR review is a card with a linked PR created in the phase the user chooses.
 
 ### Scripts and trust
+
+- Autopilot, scripts and watchers require enabled project execution. Execution paused in a project is visible on its board. A transient observation failure preserves the last successfully observed desired state.
+- Trust and control decisions belong to the user. Flow acceptance, project execution changes and CLI autopilot changes require interactive confirmation. Delegated processes receive a run-scoped credential permitting only their project, phase or card operations. A cardless run with uncertain process ownership can be released by run ID after a workspace process check.
 
 - Phase scripts and watchers run with the daemon user's permissions, with that user's environment plus Shipit-scoped `SHIPIT_*` variables. Shipit never passes its own credentials, such as the Todoist token, to them. Arguments are passed as an argument vector, never interpolated into a shell.
 

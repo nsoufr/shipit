@@ -117,9 +117,10 @@ type ClaimRelease struct {
 
 // Valid reports whether the record is internally consistent.
 func (r ClaimRelease) Valid() bool {
-	return r.ProjectID.Valid() && r.TaskID.Valid() && r.ClaimID.Valid() && r.RunID == runIDForClaim(r.ClaimID) &&
+	return r.ProjectID.Valid() && r.ClaimID.Valid() && r.RunID == runIDForClaim(r.ClaimID) &&
 		r.InboxID == InboxID(r.ClaimID) && (ClaimReleaseInput{RunID: r.RunID, Actor: r.Actor, Note: r.Note}).Valid() &&
-		r.ReviewedRevision != 0 && r.ReviewedRevision != math.MaxUint64 && r.TaskRevision == r.ReviewedRevision+1 &&
+		(r.TaskID == "" && r.ReviewedRevision == 0 && r.TaskRevision == 0 ||
+			r.TaskID.Valid() && r.ReviewedRevision != 0 && r.ReviewedRevision != math.MaxUint64 && r.TaskRevision == r.ReviewedRevision+1) &&
 		validInboxTime(r.RecordedAt) && r.ProcessCheck.Valid() && r.ConfirmedLive == (r.ProcessCheck.Outcome == ProcessCheckLive)
 }
 
@@ -154,7 +155,7 @@ type claimReleasePlan struct {
 // atomically. Replaying the same request returns the recorded release.
 func (l *Local) ReleaseInterruptedClaim(owner project.ID, taskID TaskID, expectedRevision uint64, input ClaimReleaseInput,
 	inspect func(RunResources) ProcessCheck) (Task, ClaimRelease, error) {
-	if !owner.Valid() || !taskID.Valid() || expectedRevision == 0 || !input.Valid() || inspect == nil {
+	if !owner.Valid() || taskID == "" && expectedRevision != 0 || taskID != "" && (!taskID.Valid() || expectedRevision == 0) || !input.Valid() || inspect == nil {
 		return Task{}, ClaimRelease{}, ErrInvalid
 	}
 	var plan claimReleasePlan
@@ -190,33 +191,36 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 			err = ErrClaimReleaseRecorded
 		}
 		p.existing = &existing
-		if err == nil {
+		if err == nil && taskID != "" {
 			p.task, _, err = readTask(db, owner, taskID)
 		}
 		return p, err
 	}
-	p.task, _, err = readTask(db, owner, taskID)
-	switch {
-	case err != nil:
-		return p, err
-	case p.task.Revision != expectedRevision || p.task.Revision == math.MaxUint64:
-		return p, ErrDecisionRevision
-	}
-	active, err := readActiveReservation(db, owner, taskID)
-	if errors.Is(err, ErrNotFound) {
-		return p, ErrClaimNotHeld
-	}
-	if err != nil {
-		return p, err
-	}
-	if runIDForClaim(active.claim.ID) != input.RunID {
-		return p, ErrClaimRunMismatch
+	if taskID != "" {
+		p.task, _, err = readTask(db, owner, taskID)
+		switch {
+		case err != nil:
+			return p, err
+		case p.task.Revision != expectedRevision || p.task.Revision == math.MaxUint64:
+			return p, ErrDecisionRevision
+		}
+		active, err := readActiveReservation(db, owner, taskID)
+		if errors.Is(err, ErrNotFound) {
+			return p, ErrClaimNotHeld
+		}
+		if err != nil {
+			return p, err
+		}
+		if runIDForClaim(active.claim.ID) != input.RunID {
+			return p, ErrClaimRunMismatch
+		}
 	}
 	p.run, p.binding, err = readRun(db, owner, input.RunID)
 	if err != nil {
 		return p, inboxReferenceError(err)
 	}
-	if p.run.State != RunLaunchIntended || p.run.HarnessAdapter == "" {
+	if p.run.State != RunLaunchIntended || p.run.HarnessAdapter == "" || p.run.TaskID != taskID ||
+		p.binding.active.ID != p.run.ClaimID || taskID == "" && p.run.Skill == "" {
 		return p, ErrClaimNotHeld
 	}
 	// The exact active reservation above is revision one. The harness
@@ -245,18 +249,22 @@ func (l *Local) commitClaimRelease(conditions []store.Condition, p claimReleaseP
 	changes, claimEvent, err := reservationWrite(head, claim, false)
 	events := []store.NewEvent{claimEvent}
 
-	event := workflowAudit(task, "workflow.interrupted_claim_released")
-	event.Actor, event.RunID, event.Summary = input.Actor, input.RunID, input.Note
-	task.Revision++
-	task.UpdatedAt = at
-	event.Revision, event.At, event.Phase, event.Status, event.PR = task.Revision, at, task.Phase, task.Status, task.PR
-	taskRow, taskErr := jsonv2.Marshal(task)
-	audit, auditErr := jsonv2.Marshal(event)
-	changes = append(changes, store.Change{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Value: taskRow})
-	events = append(events, store.NewEvent{Namespace: auditNamespace, Data: audit})
+	var taskErr, auditErr error
+	if task.ID != "" {
+		var taskRow, audit []byte
+		event := workflowAudit(task, "workflow.interrupted_claim_released")
+		event.Actor, event.RunID, event.Summary = input.Actor, input.RunID, input.Note
+		task.Revision++
+		task.UpdatedAt = at
+		event.Revision, event.At, event.Phase, event.Status, event.PR = task.Revision, at, task.Phase, task.Status, task.PR
+		taskRow, taskErr = jsonv2.Marshal(task)
+		audit, auditErr = jsonv2.Marshal(event)
+		changes = append(changes, store.Change{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Value: taskRow})
+		events = append(events, store.NewEvent{Namespace: auditNamespace, Data: audit})
 
+	}
 	release := ClaimRelease{
-		ProjectID: task.ProjectID, TaskID: task.ID, RunID: run.ID, ClaimID: run.ClaimID, InboxID: p.entry.ID,
+		ProjectID: run.ProjectID, TaskID: task.ID, RunID: run.ID, ClaimID: run.ClaimID, InboxID: p.entry.ID,
 		Actor: input.Actor, Note: input.Note, ReviewedRevision: expectedRevision, TaskRevision: task.Revision,
 		RecordedAt: at, ProcessCheck: check, ConfirmedLive: check.Outcome == ProcessCheckLive,
 		InboxResolved: p.entry.Resolution == nil,

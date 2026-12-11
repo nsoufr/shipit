@@ -125,7 +125,11 @@ func runCommand(t *testing.T, cmd *exec.Cmd) cliResult {
 
 func (f cliFixture) call(t *testing.T, args ...string) cliResult {
 	t.Helper()
-	return runCommand(t, f.command(t, args...))
+	cmd := f.command(t, args...)
+	if flowControlArgs(args) {
+		return runConfirmedCommand(t, cmd)
+	}
+	return runCommand(t, cmd)
 }
 
 func successJSON[T any](t *testing.T, f cliFixture, args ...string) T {
@@ -211,6 +215,15 @@ func startCLIDaemon(t *testing.T, cmd *exec.Cmd, runtimeDir string) func(os.Sign
 		}
 		select {
 		case err := <-done:
+			if signal == syscall.SIGKILL {
+				var exit *exec.ExitError
+				if errors.As(err, &exit) {
+					if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
+						return cliResult{code: exit.ExitCode(), out: stdout.String(), errOut: stderr.String()}
+					}
+				}
+				t.Fatalf("daemon did not exit from SIGKILL: %v", err)
+			}
 			if err != nil || stderr.Len() != 0 {
 				t.Fatalf("daemon exit: %v, stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 			}

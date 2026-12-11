@@ -1375,6 +1375,38 @@ Receipts are under `artifacts/validation/57/codex/continue/`, abbreviated `$C`. 
 - The focused `make test-cli` and `make test-cli-race` commands each exited 0. Both ran 38 top-level tests. See `$C/verified/cli.command`, `$C/verified/cli-race.command`, and their corresponding logs and exit receipts. The before and after source hashes match, and `git diff --check` exited 0.
 - Task-level checks are complete for the uncommitted working tree. The coordinator owns the full integration gate. Task 58 covers the real runtime cutover.
 
+### Correction round 1
+
+Reviewed base `48a1510`. Evidence is retained in `artifacts/validation/flow/fix1/`, with one directory per ID. The branch is left uncommitted. Exit codes below are host Make exit codes unless marked as shell fixture exit codes.
+
+| ID | Regression | Red | Green |
+| --- | --- | ---: | ---: |
+| D1 | `TestCorrectionControlCommandsRequireTTY`, `TestCorrectionFlowCredentialOverSocket` and `TestCorrectionCredentialRoleSubjects` | 2 | 0 |
+| D2 | `TestCorrectionDependencyAfterDone` | 2 | 0 |
+| D3 | `TestPhaseScriptUncertainRunKeepsItsSlotWithoutACard` and `TestPhaseScriptCLI` | 2 | 0 |
+| D4 | `TestCorrectionCodexSandboxUnset` | 2 | 0 |
+| D5 | `TestCorrectionTransientObservationRetainsWorkers` | 2 (overlay) | 0 |
+| S1 | `TestCorrectionFlowObservationAcrossAcceptance` and `TestFlowCLISmoke` | 2 | 0 |
+| S2 | `TestCorrectionPhaseHelperWithoutDescriptors` | 2 (overlay) | 0 |
+| S3 | `TestCorrectionProjectPausedLabel` and `TestAutopilotBoardTogglePersistsCLI` | 2 | 0 |
+| S4 | `TestCorrectionClaudeRejectsPlanMode`, `TestCorrectionClaudeRefusalRecordsSettingsInInbox` and `TestAutopilotHarnessReportsThroughCLI` | 2 | 0 |
+| S5 | `TestCorrectionMissingWorktreeIsNotContentChange` | 2 | 0 |
+| S6 | `TestCorrectionDefaultOnlyAtCreation` | 2 | 0 |
+| S7 | `TestCorrectionRunningReportIsNotTerminal` | 2 | 0 |
+| S8 | `TestCorrectionWatcherFailureEpisode` and `TestPhaseWatcherDeduplicatesFailuresAcrossRestart` | 2 | 0 |
+| S9 | `TestCorrectionWatcherInterval` and `TestCorrectionStableAutopilotsDoNotWaitForWriter` | 2, 2 (overlay) | 0 |
+| G1 | `TestCorrectionBundledSkillsEvidence` | 2 | 0 |
+| G2 | `TestCorrectionOAuthCallbackClosesBrowserConnection` and `TestAutopilotBoardTogglePersistsCLI` | 2 | 0 |
+| G3 | `TestCorrectionRepositoryCompanion` | 2 | 0 |
+| G4 | `examples/six-phase/test-fixture.sh` | 1 (shell) | 0 (shell) |
+
+- D1 uses a per-process daemon credential and an explicit terminal confirmation for operator CLI actions. The credential scopes Shipit's delegated interface within the daemon user's existing Unix socket trust boundary.
+- Repository skill trees require regular readable companion files. A recorded pause needs fresh acceptance. Temporary discovery or reading errors retain the last desired state. The example supplies explicit project launch settings alongside the flow file.
+- D3 records the run-specific release command in the inbox hint. It uses the existing workspace process inspection and requires the operator's note. The example verifies three separately published status contexts against the exact deployed revision.
+- G2's original Task 50 and Task 55 raw logs were unavailable here. The OAuth callback keep-alive fault and the board fixture sequencing and incremental-render traps were reproduced independently. See `reproduction-notes.md` under the evidence root.
+- `make lint`, `make security`, `make test-race-packages`, `make coverage`, foundation smoke and focused normal and race CLI runs exited 0. Both focused CLI runs passed 43 top-level tests. The merged profile contains **19,977 covered, 0 uncovered, 19,977 total statements across 222 sources**, including 2,318 CLI statements. Gosec reported zero issues and six existing annotations. The synthetic example fixture and `git diff --check` exited 0. See `final-commands.txt`, the exact check logs and the independent count under the evidence root.
+- The coordinator owns the full `make validate` gate.
+
 ## Task 58 — Real runtime cutover to the default flow
 
 Upgrade the live runtime after checking for running work, with a private snapshot and rollback path. Migrate the Kurumin project to the default flow with every autopilot off, preserve its 60 mapped tasks, history and the 30 placement holds, and verify the board and Todoist sections. Enabling any autopilot is the user's decision.

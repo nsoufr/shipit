@@ -244,3 +244,10 @@ func TestConfigureLaunchChangesOneProfile(t *testing.T) {
 		t.Fatalf("failed publication: %v", err)
 	}
 }
+
+func TestCorrectionClaudeReportingAllowanceIsHarnessSpecific(t *testing.T) {
+	profile := LaunchProfile{AllowShipitCLI: true}
+	if profile.Problem(Codex) == "" || profile.Problem(ClaudeCode) != "" {
+		t.Fatal("Claude reporting allowance applied to the wrong harness")
+	}
+}

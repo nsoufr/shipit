@@ -106,4 +106,19 @@ func TestPhaseScriptUncertainRunKeepsItsSlotWithoutACard(t *testing.T) {
 	reloaded, err := local.GetRun(owner, intended.ID)
 	require(t, err)
 	assertEqual(t, reloaded, intended)
+	input := ClaimReleaseInput{RunID: intended.ID, Actor: "operator", Note: "Verified the prior process is gone.", ResolveInbox: true}
+	inspect := func(RunResources) ProcessCheck {
+		return ProcessCheck{Outcome: ProcessCheckLive, Directory: "/fixture", Processes: []LiveProcess{{PID: 42}}}
+	}
+	_, _, err = local.ReleaseInterruptedClaim(owner, "", 0, input, inspect)
+	assertError(t, err, ErrClaimProcessLive)
+	_, _, err = local.ReleaseInterruptedClaim(owner, "", 0, input, func(RunResources) ProcessCheck {
+		return ProcessCheck{Outcome: ProcessCheckClear, Directory: "/fixture"}
+	})
+	require(t, err)
+	next, _, err := local.ReserveScriptRun(view, "intake", "")
+	require(t, err)
+	if next.ID == claim.ID {
+		t.Fatal("reused the old claim")
+	}
 }

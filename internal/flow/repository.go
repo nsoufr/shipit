@@ -20,12 +20,16 @@ import (
 
 const maxFile = 1 << 20
 
+// ErrObservationUnavailable means the repository could not be inspected.
+var ErrObservationUnavailable = errors.New("repository flow observation unavailable")
+
 // Manifest identifies exactly the bytes reviewed by the user. It carries
 // digests and declarations only. It never stores skill or script contents.
 type Manifest struct {
 	Definition Definition        `json:"definition"`
 	File       string            `json:"file_digest"`
 	Files      map[string]string `json:"files"`
+	SkillTrees map[string]string `json:"skill_trees,omitempty"`
 	Digest     string            `json:"digest"`
 }
 
@@ -42,7 +46,11 @@ func ValidDigest(value string) bool {
 func (m Manifest) digest() string {
 	// Paths are already canonical and JSON's deterministic mode sorts
 	// the map. Include the raw definition digest to detect formatting edits.
-	data, _ := json.Marshal([]any{m.File, m.Files}, json.Deterministic(true))
+	parts := []any{m.File, m.Files}
+	if len(m.SkillTrees) != 0 {
+		parts = append(parts, m.SkillTrees)
+	}
+	data, _ := json.Marshal(parts, json.Deterministic(true))
 	return hash(data)
 }
 
@@ -59,6 +67,21 @@ func (m Manifest) Valid() bool {
 			files[file] = true
 		}
 	}
+	if len(m.SkillTrees) != 0 {
+		dirs := make(map[string]bool)
+		for _, phase := range m.Definition.Phases {
+			for _, file := range phase.Skills {
+				dir := path.Dir(strings.TrimPrefix(file, "./"))
+				if !ValidDigest(m.SkillTrees[dir]) {
+					return false
+				}
+				dirs[dir] = true
+			}
+		}
+		if len(m.SkillTrees) != len(dirs) {
+			return false
+		}
+	}
 	return len(m.Files) == len(files)
 }
 
@@ -73,7 +96,12 @@ func (m Manifest) ChangedPhases(current *Manifest) []string {
 	for i, phase := range m.Definition.Phases {
 		edited := !reflect.DeepEqual(phase, current.Definition.Phases[i])
 		definitionChanged = definitionChanged || edited
-		if edited || slices.ContainsFunc(phase.files(), func(file string) bool { return m.Files[file] != current.Files[file] }) {
+		treeChanged := false
+		for _, file := range phase.Skills {
+			dir := path.Dir(strings.TrimPrefix(file, "./"))
+			treeChanged = treeChanged || m.SkillTrees[dir] != current.SkillTrees[dir]
+		}
+		if edited || treeChanged || slices.ContainsFunc(phase.files(), func(file string) bool { return m.Files[file] != current.Files[file] }) {
 			changed = append(changed, phase.Name)
 		}
 	}
@@ -89,7 +117,7 @@ func (m Manifest) ChangedPhases(current *Manifest) []string {
 func ReadRepository(directory string) (*Manifest, error) {
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return nil, fmt.Errorf("cannot open the repository worktree")
+		return nil, fmt.Errorf("%w: cannot open the repository worktree", ErrObservationUnavailable)
 	}
 	defer root.Close()
 	data, err := readFile(root, RepositoryFile, maxFile)
@@ -99,13 +127,23 @@ func ReadRepository(directory string) (*Manifest, error) {
 		}
 	}
 	if err != nil {
+		if transientRead(err) {
+			return nil, fmt.Errorf("%w: cannot read %s", ErrObservationUnavailable, RepositoryFile)
+		}
 		return nil, fmt.Errorf("cannot read %s", RepositoryFile)
 	}
 	result := &Manifest{File: hash(data), Files: make(map[string]string)}
 	if err := decode(data, &result.Definition); err != nil {
 		return nil, err
 	}
-	problem := result.readReferences(root, 8*maxFile-len(data))
+	remaining := 8*maxFile - len(data)
+	problem := result.readReferences(root, remaining)
+	if !errors.Is(problem, ErrObservationUnavailable) {
+		treeProblem := result.readSkillTrees(root, remaining)
+		if problem == nil || errors.Is(treeProblem, ErrObservationUnavailable) {
+			problem = treeProblem
+		}
+	}
 	if problem == nil {
 		result.Digest = result.digest()
 	}
@@ -132,6 +170,9 @@ func (result *Manifest) readReferences(root *os.Root, remaining int) error {
 			}
 			content, err := readFile(root, file, min(maxFile, remaining))
 			if err != nil {
+				if transientRead(err) {
+					return fmt.Errorf("%w: cannot read a file in phase %s", ErrObservationUnavailable, p.Name)
+				}
 				if problem == nil {
 					problem = fmt.Errorf("phase %s has an unreadable, missing or oversized referenced file", p.Name)
 				}
@@ -143,6 +184,58 @@ func (result *Manifest) readReferences(root *os.Root, remaining int) error {
 		}
 	}
 	return problem
+}
+
+func transientRead(err error) bool {
+	return !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrInvalid) && !errors.Is(err, syscall.ELOOP) &&
+		!strings.Contains(err.Error(), "escapes from parent")
+}
+
+func (result *Manifest) readSkillTrees(root *os.Root, remaining int) error {
+	result.SkillTrees = make(map[string]string)
+	for _, phase := range result.Definition.Phases {
+		for _, file := range phase.Skills {
+			dir := path.Dir(strings.TrimPrefix(file, "./"))
+			if _, found := result.SkillTrees[dir]; found {
+				continue
+			}
+			files := make(map[string]string)
+			err := fs.WalkDir(root.FS(), dir, func(name string, entry fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if name == RepositoryFile || path.Base(name) == ".git" {
+					if entry.IsDir() {
+						return fs.SkipDir
+					}
+					return nil
+				}
+				if entry.IsDir() {
+					return nil
+				}
+				if entry.Type()&fs.ModeSymlink != 0 || len(files) == 1024 || !validFile(name) {
+					return fs.ErrInvalid
+				}
+				content, err := readFile(root, name, min(maxFile, remaining))
+				if err != nil {
+					return err
+				}
+				remaining -= len(content)
+				files[name] = hash(content)
+				return nil
+			})
+			if err != nil {
+				result.SkillTrees[dir] = ""
+				if transientRead(err) {
+					return fmt.Errorf("%w: cannot read a skill directory in phase %s", ErrObservationUnavailable, phase.Name)
+				}
+				return fmt.Errorf("phase %s has an unreadable or oversized skill directory", phase.Name)
+			}
+			data, _ := json.Marshal(files, json.Deterministic(true))
+			result.SkillTrees[dir] = hash(data)
+		}
+	}
+	return nil
 }
 
 func decode(data []byte, definition *Definition) error {
@@ -168,12 +261,22 @@ func readFile(root *os.Root, file string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	defer handle.Close()
+	return readOpenedFile(handle, limit)
+}
+
+func readOpenedFile(handle *os.File, limit int) ([]byte, error) {
 	info, err := handle.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
 		return nil, fs.ErrInvalid
 	}
 	data, err := io.ReadAll(io.LimitReader(handle, int64(limit)+1))
-	if err != nil || len(data) > limit {
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
 		return nil, fs.ErrInvalid
 	}
 	return data, nil
