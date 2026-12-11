@@ -91,7 +91,7 @@ func TestPhaseScriptLogBound(t *testing.T) {
 
 func TestPhaseScriptPreparationFailsClosed(t *testing.T) {
 	fault := errors.New("synthetic script storage fault")
-	for _, name := range []string{"data-directory", "open-root", "lock", "owned", "snapshot", "snapshot-write", "binary", "pipe", "log", "canceled", "start"} {
+	for _, name := range []string{"data-directory", "open-root", "lock", "owned", "snapshot", "snapshot-write", "binary", "pipe", "receipt-pipe", "log", "canceled", "start"} {
 		t.Run(name, func(t *testing.T) {
 			data := t.TempDir()
 			root := filepath.Join(data, "phase-scripts")
@@ -122,6 +122,15 @@ func TestPhaseScriptPreparationFailsClosed(t *testing.T) {
 				host.executable = func() (string, error) { return "", fault }
 			case "pipe":
 				host.pipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
+			case "receipt-pipe":
+				calls := 0
+				host.pipe = func() (*os.File, *os.File, error) {
+					calls++
+					if calls == 2 {
+						return nil, nil, fault
+					}
+					return os.Pipe()
+				}
 			case "canceled":
 				cancel()
 			case "start":
@@ -152,19 +161,23 @@ func TestPhaseScriptHelperStopsOwnedGroup(t *testing.T) {
 		t.Fatalf("stop did not terminate the owned group: %v", err)
 	}
 	stops := 0
+	var result bytes.Buffer
 	stop := func(int) { stops++ }
-	if code := superviseScript(filepath.Join(t.TempDir(), "missing"), strings.NewReader(""), 1, stop); code != 1 || stops != 0 {
+	if code := superviseScript(filepath.Join(t.TempDir(), "missing"), nil, strings.NewReader(""), &result, 1, stop); code != 1 || stops != 0 {
 		t.Fatalf("failed exec reported active process: %d, stops %d", code, stops)
 	}
 	reader, writer, err := os.Pipe()
 	resourceOK(t, err)
 	defer reader.Close()
 	defer writer.Close()
-	if code := superviseScript("/bin/true", reader, 1, stop); code != 1 || stops != 1 {
+	if code := superviseScript("/bin/true", nil, reader, &result, 1, stop); code != 1 || stops != 1 || result.String() != "\x01" {
 		t.Fatalf("unexpected exit did not trigger group cleanup: %d, stops %d", code, stops)
 	}
-	if code := superviseScript("/bin/true", strings.NewReader(""), 1, stop); code != 1 || stops != 2 {
+	if code := superviseScript("/bin/sleep", []string{"1"}, strings.NewReader(""), &result, 1, stop); code != 1 || stops != 2 {
 		t.Fatalf("closed daemon pipe did not trigger cleanup: %d, stops %d", code, stops)
+	}
+	if code := superviseScript("/bin/false", nil, reader, &result, 1, stop); code != 1 || stops != 3 || result.String() != "\x01" {
+		t.Fatalf("nonzero exit published success: %d, stops %d, result %q", code, stops, result.String())
 	}
 }
 
