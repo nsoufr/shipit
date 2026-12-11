@@ -3,8 +3,9 @@
 Each flow phase names its skills and their relative `SKILL.md` paths. An
 accepted repository flow reads those files from its checkout. A named user
 flow reads them relative to the directory containing `config.json`. The
-default flow uses Shipit's embedded investigation, shaping, build, QA and
-post-deploy verification skills. Each authored file needs a matching
+default flow uses Shipit's embedded investigation, shaping, build, QA, shipping
+and post-deploy verification skills. They report outcomes and move cards
+through the CLI. Each authored file needs a matching
 frontmatter `name`, a description and a Markdown body. A skill used in more
 than one phase can share a name when its authored bytes are identical.
 

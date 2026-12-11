@@ -1,5 +1,9 @@
 # Monitoring after delivery
 
+> Historical reference for records written by releases through Task 56.
+> For current setup and actions, see [project flows](flows.md) and the
+> [six-phase example](../examples/six-phase/README.md).
+
 Shipit creates monitoring windows only from a validated task delivery receipt. Each schedule pins the task, pull request and head generation, delivery attempt, deployment ID and revision, and monitoring plan version. A deployment shared by several pull requests still has one receipt and schedule per delivered implementation. An aggregate parent uses its children's monitoring. The task's workflow phase and delivery record keep their existing meanings.
 
 Use `shipit tad list --task-id ID --repo REPO` to inspect the available sources, current plan version, schedule and setup gaps. Add `--json` before `tad` for structured output. Supply `--schedule-id ID` to inspect a retained schedule. Every window shows its original due time, current intent time, state, revision and latest decision version. The list is read-only.

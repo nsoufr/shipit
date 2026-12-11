@@ -8,6 +8,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -108,7 +109,7 @@ func newTaskRecord(owner project.ID, draft NewTask, record Task, kind string, at
 	record.Priority, record.Labels = withDefaultPriority(draft.Priority), slices.Clone(draft.Labels)
 	record.Revision, record.CreatedAt, record.UpdatedAt = 1, at, at
 	event := AuditEvent{Kind: kind, ProjectID: owner, TaskID: id, Revision: record.Revision, At: at,
-		Phase: record.Phase, Status: record.Status, PR: record.PR}
+		Phase: record.Phase, Status: record.Status, PR: record.PR, PRURL: record.PRURL}
 	return record, event
 }
 
@@ -155,7 +156,7 @@ func readStoredTask(db recordGetter, owner project.ID, id TaskID, decode func(st
 }
 
 func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64, draft TaskDraft) (Task, error) {
-	if expectedRevision == 0 || !validTaskDraft(draft) {
+	if expectedRevision == 0 || !validTaskDraft(draft) || draft.PRURL != nil && !validPRURL(*draft.PRURL) {
 		return Task{}, ErrInvalid
 	}
 	record, previous, err := l.readTask(owner, id)
@@ -166,6 +167,10 @@ func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64,
 		return Task{}, ErrConflict
 	}
 	record, event := l.editTaskContent(record, draft, "task.updated")
+	if draft.PRURL != nil {
+		event.PreviousPRURL, event.PRURL = record.PRURL, *draft.PRURL
+		record.PRURL = *draft.PRURL
+	}
 	return commit(l.db, taskNamespace(owner), string(id), previous, record, event)
 }
 
@@ -227,6 +232,18 @@ func (p Project) Valid() bool {
 		validMetadata(p.Revision, p.CreatedAt, p.UpdatedAt)
 }
 
+func validPRURL(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if len(raw) > 2048 || !validPRIdentifier(raw) || strings.Contains(raw, "\\") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+		u.Path != "" && u.Path != "/" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+}
+
 // Valid reports whether a materialized task satisfies the local tracking schema.
 func (t Task) Valid() bool {
 	return t.ProjectID.Valid() && t.ID.Valid() && utf8.ValidString(t.OriginalReport) &&
@@ -235,7 +252,7 @@ func (t Task) Valid() bool {
 	}) &&
 		validMetadata(t.Revision, t.CreatedAt, t.UpdatedAt) &&
 		(t.Revision != 1 || t.Description == t.OriginalReport && t.UpdatedAt.Equal(t.CreatedAt)) &&
-		t.validWorkflow() && t.validSplitOrigin()
+		validPRURL(t.PRURL) && t.validWorkflow() && t.validSplitOrigin()
 }
 
 type projectRecord struct {

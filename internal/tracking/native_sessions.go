@@ -122,7 +122,7 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 		status.Last = last
 		return eachNativeAttempt(view, owner, id, func(row HarnessExecution) (bool, error) {
 			run := row.RunID
-			_, _, err := selectableNativeTarget(view, owner, id, run)
+			_, _, err := nativeTarget(view, owner, id, run)
 			if skippableNativeTarget(err) {
 				return false, nil
 			}
@@ -200,34 +200,22 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 		return nativeSelection{}, err
 	}
 	if active.claim.ID != "" {
-		run, _, err := readRun(records, owner, runIDForClaim(active.claim.ID))
-		if err != nil && !errors.Is(err, ErrNotFound) {
+		activeRun, _, err := readRunForBinding(records, owner, active.claim.ID)
+		if err != nil {
 			return nativeSelection{}, err
 		}
-		if run.TAD || active.claim.TAD {
+		if activeRun.State == RunLaunchIntended || active.claim.TAD {
 			return nativeSelection{}, ErrNativeBusy
 		}
 	}
-	baseline, err := readLatestQABaseline(records, owner, task)
-	if err != nil || baseline.RunID != "" && baseline.Outcome == "" {
-		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
-	}
-	qaReview, err := readLatestQAStage(records, owner, task, true)
-	if err != nil || qaReview.RunID != "" && qaReview.Outcome == "" {
-		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
-	}
-	pending, err := pendingSpecializedQA(records, owner, task)
-	if err != nil || pending {
-		return nativeSelection{}, errors.Join(ErrNativeBusy, err)
-	}
 	selected := nativeSelection{last: last}
 	if run != "" {
-		selected.target, selected.bundle, err = selectableNativeTarget(records, owner, task, run)
+		selected.target, selected.bundle, err = nativeTarget(records, owner, task, run)
 		return selected, err
 	}
 	unavailable := ErrNativeMissing
 	err = eachNativeAttempt(records.view, owner, task, func(row HarnessExecution) (bool, error) {
-		candidate, workspace, err := selectableNativeTarget(records, owner, task, row.RunID)
+		candidate, workspace, err := nativeTarget(records, owner, task, row.RunID)
 		if skippableNativeTarget(err) {
 			if !errors.Is(err, ErrNativeMissing) {
 				unavailable = err
@@ -281,31 +269,7 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 	}
 }
 
-// CheckFreshQASession rejects a continuation already reported by another run of this task.
-func (l *Local) CheckFreshQASession(run Run, continuation string) error {
-	session := harness.NativeSessionID(continuation)
-	if session == "" {
-		return ErrNativeInvalid
-	}
-	return l.db.ReadRecords(func(view store.RecordView) error {
-		return eachNativeAttempt(view, run.ProjectID, run.TaskID, func(row HarnessExecution) (bool, error) {
-			if row.RunID == run.ID {
-				return false, nil
-			}
-			if row.Adapter == run.HarnessAdapter && row.Completion != nil && row.Completion.Result != nil &&
-				harness.NativeSessionID(row.Completion.Result.Continuation.SessionID) == session {
-				return false, ErrNativeBusy
-			}
-			return false, nil
-		})
-	})
-}
-
-func selectableNativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
-	return nativeTarget(db, owner, task, id, true)
-}
-
-func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID, requirePublication bool) (NativeTarget, RunResources, error) {
+func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
 	run, binding, err := readRun(db, owner, id)
 	switch {
 	case errors.Is(err, ErrNotFound), err == nil && (run.TaskID != task || run.HarnessAdapter == "" || run.TAD):
@@ -331,26 +295,6 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID, requ
 	}
 	if bundle.State != ResourcesReady {
 		return NativeTarget{}, RunResources{}, ErrNativeWorkspace
-	}
-	if requirePublication && run.Investigation {
-		investigation, err := readInvestigation(db, owner, id)
-		if err != nil || investigation.Outcome != InvestigationHandoff {
-			return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
-		}
-		if err := validateInvestigationHandoff(db, run, binding.task, investigation, row); err != nil {
-			return NativeTarget{}, RunResources{}, err
-		}
-	} else if requirePublication && run.Build {
-		build, err := readBuild(db, owner, id)
-		if err != nil || build.Outcome == "" {
-			return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
-		}
-	}
-	if requirePublication && run.qaStage() {
-		baseline, err := readRunQAStage(db, run)
-		if err != nil || baseline.Outcome == "" {
-			return NativeTarget{}, RunResources{}, errors.Join(ErrNativeMissing, err)
-		}
 	}
 	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, nil
 }
@@ -481,7 +425,7 @@ func readNativeLease(db recordGetter, key string) (*NativeSession, error) {
 	if err != nil || s == nil || !s.Held() || s.key() != key || s.AttemptID != attempt {
 		return nil, store.ErrCorrupt
 	}
-	target, _, err := selectableNativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
+	target, _, err := nativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
 	if err != nil || target != s.NativeTarget {
 		return nil, store.ErrCorrupt
 	}

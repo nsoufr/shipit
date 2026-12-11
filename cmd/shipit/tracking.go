@@ -34,11 +34,11 @@ var trackingUsage = map[trackingAction]string{
 	projectGet:    scopeHelp,
 	projectUpdate: scopeHelp + " --revision N [--name NAME] [--description TEXT]",
 	projectList:   "[--limit N] [--cursor CURSOR]",
-	taskCreate:    scopeHelp + " --title TITLE [--original-report TEXT] [--priority N] [--label LABEL ...]",
+	taskCreate:    scopeHelp + " --title TITLE [--original-report TEXT] [--phase NAME] [--pr-url HTTPS_URL] [--priority N] [--label LABEL ...]",
 	taskGet:       scopeHelp + " --task-id ID",
-	taskUpdate:    scopeHelp + " --task-id ID --revision N [--title TITLE] [--description TEXT] [--priority N] [--label LABEL ... | --clear-labels]",
+	taskUpdate:    scopeHelp + " --task-id ID --revision N [--title TITLE] [--description TEXT] [--pr-url HTTPS_URL] [--priority N] [--label LABEL ... | --clear-labels]",
 	taskList:      scopeHelp + " [--limit N] [--cursor CURSOR]",
-	taskSplit:     scopeHelp + " --task-id PARENT --revision N --child-id ID --title TITLE --scope TEXT --actor LABEL " + planHelp,
+	taskSplit:     scopeHelp + " --task-id PARENT --revision N --child-id ID --title TITLE --scope TEXT --actor LABEL " + "[--plan-artifact-id ID --plan-version N]",
 }
 
 type trackingOptions struct {
@@ -49,6 +49,8 @@ type trackingOptions struct {
 	title            string
 	description      string
 	report           string
+	phase            string
+	prURL            string
 	priority         string
 	labels           []string
 	clearLabels      bool
@@ -68,6 +70,8 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 			return todoistCommand(ctx, global, append([]string{"status"}, args[1:]...))
 		case "todoist":
 			return todoistCommand(ctx, global, args[1:])
+		case "probe-history":
+			return probeHistoryCommand(ctx, global, args[1:])
 		case "launch":
 			return launchCommand(ctx, global, args[1:])
 		}
@@ -77,12 +81,12 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 			"Run shipit " + group + " <action> --help for arguments.\n"
 		if group == "task" {
 			help += "Run shipit task comment --help or shipit task artifact --help for evidence commands.\n" +
-				"Run shipit task relationship, workflow, decision, or split with --help for those commands.\n" +
+				"Run shipit task relationship, decision, or split with --help for those commands.\n" +
 				"Run shipit task move --help or shipit task report --help for free moves and skill reports.\n"
 		} else {
 			help += "Run shipit project execution --help for execution control.\n" +
-				"Run shipit project probe --help for deployment-probe setup.\n" +
 				"Run shipit project launch --help for how the overview starts harness sessions.\n" +
+				"Run shipit project probe-history --help to read archived deployment probes.\n" +
 				"Run shipit project settings to inspect tracking, or project todoist --help to configure synchronization.\n"
 		}
 		return helpText(help), nil
@@ -132,6 +136,7 @@ func (opts *trackingOptions) flags(action trackingAction) flags {
 		f.text("name", &opts.name)
 	case taskCreate, taskUpdate:
 		f.text("title", &opts.title)
+		f.text("pr-url", &opts.prURL)
 		f.text("priority", &opts.priority)
 		f.Func("label", "", func(value string) error {
 			opts.labels = append(opts.labels, value)
@@ -153,6 +158,7 @@ func (opts *trackingOptions) flags(action trackingAction) flags {
 	switch action {
 	case taskCreate:
 		f.text("original-report", &opts.report)
+		f.text("phase", &opts.phase)
 	case taskUpdate:
 		f.boolean("clear-labels", &opts.clearLabels)
 	case taskSplit:
@@ -172,7 +178,7 @@ func (opts *trackingOptions) flags(action trackingAction) flags {
 func (opts *trackingOptions) validate(action trackingAction, f flags) (tracking.Priority, uint64, error) {
 	if !opts.validScopeOptions(f) || f.seen["clear-labels"] && len(opts.labels) != 0 ||
 		action == projectCreate && !f.seen["name"] || action == taskCreate && !f.seen["title"] ||
-		(action == taskGet || action == taskUpdate) && opts.taskID == "" {
+		(action == taskGet || action == taskUpdate) && opts.taskID == "" || f.emptyValue("phase", opts.phase) {
 		return 0, 0, argumentError
 	}
 	var revision uint64
@@ -190,17 +196,19 @@ func (opts *trackingOptions) validate(action trackingAction, f flags) (tracking.
 			return 0, 0, argumentError
 		}
 	case taskUpdate:
-		if !f.seen["title"] && !f.seen["description"] && !f.seen["priority"] && len(opts.labels) == 0 && !opts.clearLabels {
+		if !f.seen["title"] && !f.seen["description"] && !f.seen["priority"] && !f.seen["pr-url"] && len(opts.labels) == 0 && !opts.clearLabels {
 			return 0, 0, argumentError
 		}
 	case taskSplit:
-		version, err := positiveNumber(opts.splitPlanVersion)
-		if err != nil {
-			return 0, 0, err
+		if f.seen["plan-artifact-id"] || f.seen["plan-version"] {
+			version, err := positiveNumber(opts.splitPlanVersion)
+			if err != nil || opts.splitPlanID == "" {
+				return 0, 0, argumentError
+			}
+			opts.split.SharedPlan = tracking.PlanVersion{ArtifactID: tracking.ArtifactID(opts.splitPlanID), Version: version}
 		}
 		opts.split.ChildID = tracking.TaskID(opts.childID)
 		opts.split.ParentID, opts.split.ParentRevision = tracking.TaskID(opts.taskID), revision
-		opts.split.SharedPlan = tracking.PlanVersion{ArtifactID: tracking.ArtifactID(opts.splitPlanID), Version: version}
 		if !opts.split.Valid() {
 			return 0, 0, argumentError
 		}
@@ -286,10 +294,10 @@ func (opts trackingOptions) call(ctx context.Context, client daemon.Client, acti
 	case taskCreate:
 		return client.CreateTask(ctx, owner, tracking.NewTask{
 			Title: opts.title, OriginalReport: opts.report, Priority: priority, Labels: opts.labels,
+			Phase: tracking.Phase(opts.phase), PRURL: opts.prURL,
 		})
 	case taskSplit:
-		receipt, err := client.SplitTask(ctx, owner, opts.split)
-		return receipt, heldClaimProblem(ctx, client, owner, opts.split.ParentID, err)
+		return client.SplitTask(ctx, owner, opts.split)
 	case taskGet:
 		return client.GetTask(ctx, owner, id)
 	case taskUpdate:
@@ -312,6 +320,9 @@ func (opts trackingOptions) call(ctx context.Context, client daemon.Client, acti
 			Description: patchText(f.seen["description"], opts.description, current.Description),
 			Priority:    priority,
 			Labels:      labels,
+		}
+		if f.seen["pr-url"] {
+			draft.PRURL = &opts.prURL
 		}
 		return client.UpdateTask(ctx, owner, id, revision, draft)
 	default: // taskList is the only remaining registered action.

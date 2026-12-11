@@ -96,7 +96,7 @@ in a separate terminal with the same directory overrides, then run
 `shipit init --no-service`. The daemon verifies its own directory
 settings before configuring or registering the project.
 
-By default init attempts the personal skill install for both Codex and
+By default init attempts the project skill install for both Codex and
 Claude. Use repeated `--skill-target codex` or `--skill-target claude`
 options to narrow the request. Each harness accepts an absolute trusted
 executable override and a pair of absolute skill and legacy directory
@@ -110,10 +110,6 @@ replace (after a backup) or keep each one; `--replace-conflicts` or
 `--keep-conflicts` answers them all; otherwise they are left unchanged and
 reported, and init is `partial`. See [Personal skills](skills.md).
 
-A successful init records a deployment-probe investigation offer in the
-project inbox. Repeating init preserves the existing offer and its
-read or resolution state. The offer schedules no investigation.
-
 With `--json`, init emits a versioned receipt containing the project
 ID, registration, Git source, effective configuration and execution state, daemon
 and skill results, and next steps as each becomes known. Success is
@@ -123,7 +119,7 @@ example, `partial` may include a working local project and unavailable
 or conflicting skills. An interrupted write may report `uncertain`.
 Rerun with the same directories and options to reconcile a partial or
 uncertain onboarding. Configuration publication may survive if
-registration or offer recording is interrupted.
+registration is interrupted.
 
 ## User service
 
@@ -420,187 +416,56 @@ An accepted write acknowledges the requested action and IDs. After an
 uncertain reply, read the graph and verify the requested link before
 resubmitting a change. A later edit can change the relationship again.
 Get returns the current parent, children, prerequisites and dependents from
-one graph read. Use its `graph_revision` to review the parent, children and
-prerequisites for release. Changes to those relationships advance a
+one graph read. Use its `graph_revision` to identify the reviewed parent, children and
+prerequisites. Changes to those relationships advance a
 task-local generation even if a later edit restores the same IDs. No-op
 edits and changes to incoming dependents leave the review revision alone.
 The task revision remains independent of graph edits.
 Completion cycles across parent links and dependencies return `cycle`
 with exit code 4.
 
-## Split a shared plan
+## Split a task
 
-Use `task split` to create one implementation child while its parent is in
-Shaping and waiting for the user. Supply project scope and these arguments.
+Use `task split` to create and link a child in one transaction. Supply project
+scope and these arguments.
 
 ```text
 --task-id PARENT --revision N --child-id ID --title TITLE --scope TEXT
---actor LABEL --plan-artifact-id ID --plan-version N
+--actor LABEL [--plan-artifact-id ID --plan-version N]
 ```
 
-Choose a fresh 32-character lowercase hexadecimal `--child-id` and retain
-it with the request. The plan must be the current artifact version owned by
-the parent. Shipit creates the child and attaches it in one transaction.
-The child starts in Shaping and waits for the user. Its original report is
-the supplied scope. Its `split` record preserves the original parent,
-reviewed revision, actor and exact shared plan. Further edits to the parent
-artifact leave that version available as context.
+Choose a fresh 32-character lowercase hexadecimal `--child-id` and retain it
+with the request. The child starts queued in the parent's recorded phase. Its
+original report is the supplied scope. The `split` record preserves the
+original parent, revision, actor, and any supplied plan reference.
 
 Read the result's `task` and `parent_id` for the child and its current parent.
 After an uncertain write, read that child ID or repeat the exact request.
 Replay returns the existing child and current parent, including subsequent
 task edits or a changed relationship. Reusing the ID with a different
-request returns `conflict`. A race with another graph edit can also return
-`conflict`. Read the current parent, graph and artifact before retrying.
+request returns `conflict`. A competing graph edit can also return
+`conflict`. Read the current parent and graph before retrying.
 
-Create a separate plan artifact under each child with its implementation,
-acceptance criteria and validation. Add any prerequisite links with `task
-relationship` before reviewing that child. Each child requires its own
-explicit release. The parent remains available for shared planning and
-aggregation.
+## Card placement and historical decisions
 
-## Task workflow
+Use `shipit task move` for manual placement and `shipit task report` for
+skill outcomes. Both take the current card revision and an audit actor.
+See [reports and moves](flows.md#move-a-card-or-report-a-skill-result).
 
-| Command | Arguments beyond project scope |
-| --- | --- |
-| `task workflow create-external-review` | `--title TITLE --pr-id ID --pr-head HEAD`, optional `--original-report TEXT`, `--priority N`, and repeated `--label LABEL` |
-| `task workflow observe-pr` | `--task-id ID --revision N --pr-id ID --pr-head HEAD` |
-| `task workflow step` | `--task-id ID --revision N --step STEP`, with exact plan and PR subjects when applicable |
-
-Use `--plan-artifact-id ID --plan-version N` for a task with a selected
-plan. Use `--pr-id ID --pr-head HEAD` for a linked PR. Each pair must be
-supplied together. For `build_ready`, supply the draft PR and head produced
-by the build. For `build_failed`, supply the linked PR and its head if the
-task has a link, or supply a newly known link and head from the build.
-An unchanged PR head observation keeps the same task revision. A changed
-head advances the revision and invalidates any outstanding Build authority.
-These commands record local PR identifiers supplied by the caller.
-Provider verification and URL intake are future operations.
-
-Supported steps are `shaping_queued`, `shaping_started`, `shaping_waiting`,
-`build_started`, `build_failed`, `build_ready`, `qa_started`,
-`qa_findings`, `qa_incomplete`, and `qa_passed`. The
-[workflow matrix](workflow.md) specifies the eligible state and result.
-A forbidden state returns `transition` with exit code 4. A changed reviewed
-revision or subject returns `conflict` with exit code 6. Outcome reporting
-records the supplied step. The caller verifies the evidence for it.
-
-## Human decisions
-
-| Command | Additional arguments beyond project scope and `--task-id ID` |
-| --- | --- |
-| `task decision release` | `--revision N --actor LABEL --plan-artifact-id ID --plan-version N`, with the reviewed source and graph for a bound project and a linked PR subject when applicable |
-| `task decision repair` | `--revision N --actor LABEL`, with the current plan and any linked PR subject |
-| `task decision retry-qa` | `--revision N --actor LABEL`, with the linked PR subject and the current plan for an internal task |
-| `task decision return-to-shaping` | `--revision N --actor LABEL`, with the selected plan and any linked PR subject |
-| `task decision stop` | `--revision N --actor LABEL`, with any selected plan and linked PR subject |
-| `task decision complete` | `--revision N --actor LABEL --note TEXT`, with optional repeated `--commit SHA` (at most 8) and any selected plan and linked PR subject |
-| `task decision release-claim` | `--revision N --actor LABEL --run-id RUN --note TEXT`, with optional `--resolve-inbox` and `--confirm-live` |
-| `task decision get` | `--version N` |
-| `task decision list` | Optional `--limit N` and `--cursor CURSOR` |
-
-A user runs a decision command after inspecting the task and reviewing
-the exact artifact version and PR head involved. `task artifact export`
-retrieves the verified content of a specific plan version. Release selects
-the artifact's current version. Return to shaping and stop withdraw
-authority from the selected version even if its artifact has since been
-appended. Supply that selected version. The CLI submits the supplied
-revision and subjects once. A project with a canonical repository binding
-requires `--source-commit OID` and `--graph-revision REVISION` for each new
-release. Supply the full reviewed Git commit ID and the `graph_revision`
-from `task relationship get`. Shipit verifies the commit in the bound
-source. A relevant graph edit after release holds Build admission until
-the user returns the task to shaping and releases the updated subjects.
-Dependency delivery remains a separate execution gate. Repair reuses the
-same release source and graph.
-
-A decision result contains the committed `task` and immutable `decision`
-from the same transaction. History lists from oldest to newest using
-task-scoped continuation cursors. Get retrieves one decision by sequence
-version. When a release reply is uncertain, use that history to match the
-reviewed revision, actor, plan, source, graph and linked PR before retrying.
-Reusing a consumed task revision returns `conflict`.
-
-Returning a task in shaping with a failed investigation names the recovery
-precondition that blocks another attempt. Both use exit code 6 and leave
-the task, its decisions and the run unchanged. While an interrupted
-investigation holds its claim, `release`, `repair`, `retry-qa` and
-`task split` are refused with `investigation_unconfirmed` too. The human
-message names the run, the current revision and the `release-claim`
-command. Stop remains available.
-
-| JSON error code | Meaning |
-| --- | --- |
-| `investigation_unconfirmed` | The run named by the task's `investigation_failure` was interrupted without confirmed process termination. Its capacity claim and owned workspace stay held. Inspect its `interrupted_run` inbox entry and harness output artifacts, then record `release-claim`. |
-| `investigation_mismatch` | That run's record is not a published failure, a retry was already recorded for it, or its failure revision does not match the task and decision history. Read the task and decision list. |
-
-### Allowed decisions
-
-The daemon checks each decision against the canonical task before it checks
-subjects, and the overview offers the same set. A stopped task is not a dead
-end: it can return to shaping or be marked complete.
-
-| Task state | Allowed decisions |
-| --- | --- |
-| Shaping, waiting for user | release, stop, complete |
-| Shaping, failed investigation | return-to-shaping, stop, complete |
-| Backlog queued or waiting, or Shaping queued | stop, complete |
-| Backlog or Shaping, running | stop |
-| Build or QA, failed | repair, return-to-shaping, stop, complete; retry-qa in QA |
-| Build or QA, queued or waiting | return-to-shaping, stop, complete |
-| Build or QA, running | return-to-shaping, stop |
-| Ship, waiting or queued | return-to-shaping, stop, complete |
-| Stopped (blocked) | return-to-shaping, complete |
-| Completed outside Shipit (Ship, complete) | return-to-shaping |
-
-Running tasks and tasks whose investigation claim is held accept only the
-decisions shown. External PR reviews never accept repair or
-return-to-shaping, so a stopped or completed external review allows only
-complete or nothing. Return to shaping from a stopped or completed task
-clears the stop, withdraws the selected plan, keeps every artifact and
-decision and leaves the task waiting for the user in Shaping. Its decision
-records `reopened`.
-
-### Completing work done outside Shipit
-
-`task decision complete` records that the task's work was done outside
-Shipit, for example by direct commits on the main branch. It needs a note
-of up to 4096 bytes and accepts up to eight `--commit` references of 7 to 64
-hexadecimal digits. Shipit lowercases and validates them syntactically only;
-it never verifies them in a repository. The task moves to Ship with status
-`complete` and keeps its plan and PR subjects. Shipit records no delivery,
-deployment, monitoring or PR evidence for it. The decision is refused while
-a run holds the task's execution claim, when the task already has a
-confirmed delivery, and for a parent with a child that is neither delivered
-nor completed outside Shipit. Record `return-to-shaping` to reopen it.
-
-### Decision refusals
-
-Each refusal has its own code. The human message names the task's current
-revision, plan or PR, or the decisions its state allows. `conflict` remains
-only for genuine races, such as a subject that changed while the command
-ran.
-
-| JSON error code | Exit | Meaning |
-| --- | --- | --- |
-| `decision_revision` | 6 | The task is at another revision. Read it again. |
-| `decision_stopped` | 4 | The task is stopped. The message lists return-to-shaping and complete. |
-| `decision_state` | 4 | The phase and status do not allow the decision. The message lists those that are allowed. |
-| `decision_plan` | 6 | The plan subject is not the task's selected plan. The message names it, or says to omit it. |
-| `decision_plan_stale` | 6 | The plan version is not the artifact's current version. |
-| `decision_pr` | 6 | The PR subject is not the task's linked PR. The message names it, or says to omit it. |
-| `decision_claim_held` | 6 | A run holds the execution claim. Wait, record stop, or use release-claim for an interrupted investigation. |
-| `decision_delivered` | 4 | The task already has a confirmed delivery. |
-| `decision_children` | 4 | A child is neither delivered nor completed outside Shipit. |
-| `claim_not_held` | 4 | release-claim: no eligible interrupted run holds the claim. |
-| `claim_release_recorded` | 6 | release-claim: a release with other input was already recorded for the run. |
+Use `shipit task decision get --task-id ID --version N` or
+`shipit task decision list --task-id ID` to read earlier decisions. Use
+`shipit tad list --task-id ID` and `shipit tad history --task-id ID
+--schedule-id SCHEDULE --window N` for earlier monitoring evidence.
+Use `shipit project probe-history [RUN_ID]` to read an archived deployment
+probe. Run it from the registered repository or pass `--repo DIR` or
+`--project-id ID`. Omit the run ID to see the current archive head.
 
 ### Releasing an interrupted run's claim
 
 `task decision release-claim` records the operator's attestation that the
-process of an interrupted investigation or autopilot run has stopped.
-`--run-id` names the investigation in `investigation_failure` or the skill
-run in the autopilot inbox notice. The required `--note` records what the operator checked (up to 2048 bytes). The run's
+process of an interrupted card run has stopped. Use the exact `--run-id`
+from the interrupted-run inbox entry. The required `--note` records what
+the operator checked (up to 2048 bytes). The run's
 `interrupted_run` inbox entry must already be resolved, or `--resolve-inbox`
 resolves it as acknowledged with the same actor and note in the same
 transaction.
@@ -617,10 +482,9 @@ block the attestation.
 
 One transaction releases the claim, resolves the inbox entry when requested,
 and writes an immutable record with the actor, note, time, process check,
-live-process confirmation and inbox entry. An investigation returns from
-`shaping`/`failed` to `shaping`/`waiting_for_user` at the next revision and
-clears `investigation_failure`. An autopilot card keeps its phase and status.
-Move a failed autopilot card to queued when it is ready to retry.
+live-process confirmation and inbox entry. The card keeps its phase and
+status and advances its revision. Move a failed card to queued when it is
+ready to retry.
 
 The command preserves the workspace and the human decision version.
 Repeating the same `--revision`, actor and note returns the recorded release
@@ -628,7 +492,7 @@ without checking again. Any other input for a released run returns `conflict`.
 
 | JSON error code | Meaning |
 | --- | --- |
-| `claim_run_mismatch` | `--run-id` is not the task's `investigation_failure`. |
+| `claim_run_mismatch` | The supplied run differs from the task's interrupted claim. |
 | `claim_inbox_unresolved` | The run's `interrupted_run` entry is unresolved and `--resolve-inbox` was not given. |
 | `claim_process_live` | Processes are running in the run's owned workspace and `--confirm-live` was not given. Nothing was written. |
 
@@ -653,84 +517,15 @@ The native UI uses the controlling terminal. `--json` returns a structured
 status or exit receipt on stdout. If an opening loses its reply, check status
 before trying again. [Native execution and ownership](harness-execution.md#native-continuation)
 
-## Review an outside GitHub pull request
+## Review an outside pull request
 
-Run `shipit pr-review https://github.com/OWNER/REPO/pull/NUMBER`. Use
-`--repo DIR` or `--project-id ID` before the URL to select a registered
-project explicitly. Without those options, Shipit uses the current Git
-worktree's project. Outside a worktree, exactly one registered project
-must match the URL and have a trusted `build_scm` binding. Intake
-deduplicates by stable PR within the selected registered project. The daemon
-verifies that binding and the exact open PR subject with its configured
-credential. Intake does not enable project execution.
-
-The JSON receipt identifies the task, its workflow state, its original
-intake snapshot if available, and the current provider observation. A
-subject mismatch leaves the task and its QA evidence intact. For an
-existing task, intake keeps its origin, report, plan and decisions. New
-intake tasks are queued directly for QA.
-
-Source snapshots preserve the PR description and author identity when
-available. Intake records up to four distinct same-repository issue
-references from explicit closing directives such as `Fixes #12`,
-`Closes owner/repo#12` or `Resolves https://github.com/OWNER/REPO/issues/12`.
-This discovery covers the bounded PR description and does not enumerate all
-provider relationships, comments, or discussion. Stored text is limited to
-256 UTF-8 bytes per title, 2048 for the PR description and 768 per issue
-description. Missing, inaccessible, withheld and truncated evidence stays
-visible in the receipt. A PR and its issue reads have independent provider
-timing. Requirements and possible TAD instructions in that text are
-source evidence for QA.
-
-If intake recorded updated context for a failed external QA attempt at
-the same head, use `task decision retry-qa` with the current task revision,
-PR identity and head, and `--pr-source ID` from the new observation. This
-pins that source to the new decision and keeps the original report and prior
-snapshots. A later intake alone never selects a replacement for an active
-attempt.
-
-A same-head context update after a local PASS keeps the task in Ship
-and retains the earlier verdict. Shipit holds any publication from that
-verdict which has yet to dispatch. Already-dispatched operations keep
-their receipts and continue read-only reconciliation. This RetryQA
-option applies to the existing QA recovery workflow and does not reopen
-a task in Ship.
-
-## Deployment probe setup
-
-Configure the `deployment-probe` role with `shipit init --role deployment-probe=codex`
-or in the global or project configuration. Use the harness and model selected
-by that route. The registered repository's canonical HEAD is pinned when each
-attempt begins. Explicit setup also works while backlog processing is paused.
+Create a generic card with the PR's HTTPS URL and the phase you choose.
 
 ```sh
-shipit project probe investigate --repo /work/example
-shipit project probe show --repo /work/example RUN
-shipit project probe accept --repo /work/example RUN TOKEN
-shipit project probe cancel --repo /work/example RUN
+shipit task create --title "Review change" --phase qa --pr-url https://github.com/OWNER/REPO/pull/123
+shipit task update --task-id ID --revision N --pr-url https://github.com/OWNER/REPO/pull/456
 ```
 
-The investigation displays a run ID immediately. Use `show` to read its state,
-source references, shell script, and validation evidence. The token accompanies
-a reviewable candidate and binds its displayed bytes and evidence to the current
-acceptance generation. A new investigation makes the older unaccepted token stale.
-Inspect an earlier run by its ID. `show` without an ID displays the latest
-investigation and identifies the currently accepted version, if any.
-
-An active request returns the existing run. An interrupted run may hold capacity
-when the daemon lacks positive process-stop evidence. Cancellation is a request.
-Use `show` to check the outcome. After a known stop, running `investigate` again
-is an explicit retry. The job shares project and global execution capacity.
-Initialization offers setup in the inbox. Reading or resolving the notification
-has no effect on proposal acceptance.
-
-Validation uses `/bin/sh -n` with a bounded script supplied on stdin and a fixed
-environment. The candidate is inert data in the user-scoped store. Syntax
-success leaves script behavior and production delivery unverified. The proposed
-runtime contract gives a probe one JSON object with repository identity, pull
-request identity and expected full merged revision. Its output is a single JSON
-object with `state` (`pending`, `deployed`, `failed` or `unknown`),
-`deployment_id`, `deployed_revision`, `deployed_at` when the actual time is
-available, and `evidence`. A deployed claim requires positive evidence of the
-exact revision and stable deployment identity. Probe execution for deployment
-observation belongs to a later stage.
+The URL is card metadata. Skills and watchers can use it to read provider
+evidence. The [example flow](../examples/six-phase/README.md) shows how to
+review and track a GitHub pull request and its deployment.

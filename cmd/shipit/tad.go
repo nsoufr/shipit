@@ -2,51 +2,29 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/tracking"
-	"golang.org/x/sys/unix"
 )
 
 const tadTaskHelp = scopeHelp + " --task-id ID"
 const tadWindowHelp = tadTaskHelp + " --schedule-id ID --window N"
-const tadDecisionHelp = tadWindowHelp + " --revision N --actor LABEL"
 
 var tadUsage = map[string]string{
-	"list":       tadTaskHelp + " [--schedule-id ID]",
-	"plan":       tadTaskHelp + " --revision TASK_REVISION --plan-version N --actor LABEL [--instructions TEXT] [--environment NAME] [--capability NAME] [--checks-file PATH] [--offsets SECONDS,...] [--release-artifact ID --release-version N --release-decision N] [--pr-source ID] [--qa-run ID --qa-report ID --qa-report-version N]",
-	"history":    tadWindowHelp + pageHelp,
-	"run":        tadDecisionHelp,
-	"skip":       tadDecisionHelp,
-	"reschedule": tadDecisionHelp + " --at RFC3339",
+	"list":    tadTaskHelp + " [--schedule-id ID]",
+	"history": tadWindowHelp + pageHelp,
 }
 
 type tadOptions struct {
 	trackingOptions
-	schedule    string
-	checksFile  string
-	window      int
-	revisionNum uint64
-	planVersion uint64
-	plan        tracking.TADPlanInput
-	decision    tracking.TADDecisionInput
-}
-
-func tadUint(f flags, name string, value *uint64) {
-	f.Func(name, "", f.once(name, func(raw string) error {
-		var err error
-		*value, err = strconv.ParseUint(raw, 10, 64)
-		return err
-	}))
+	schedule string
+	window   int
 }
 
 func (o *tadOptions) flags(action string) flags {
@@ -54,61 +32,17 @@ func (o *tadOptions) flags(action string) flags {
 	f.text("repo", &o.repo)
 	f.text("project-id", &o.projectID)
 	f.text("task-id", &o.taskID)
-	if action == "plan" {
-		tadUint(f, "revision", &o.revisionNum)
-		tadUint(f, "plan-version", &o.planVersion)
-		f.text("actor", &o.plan.Actor)
-		f.text("instructions", &o.plan.Instructions)
-		f.text("environment", &o.plan.Environment)
-		f.text("capability", &o.plan.Capability)
-		f.text("checks-file", &o.checksFile)
-		f.text("release-artifact", (*string)(&o.plan.Source.ReleasePlan.ArtifactID))
-		tadUint(f, "release-version", &o.plan.Source.ReleasePlan.Version)
-		tadUint(f, "release-decision", &o.plan.Source.ReleaseDecision)
-		f.text("pr-source", &o.plan.Source.PRSource)
-		f.text("qa-run", (*string)(&o.plan.Source.QARun))
-		f.text("qa-report", (*string)(&o.plan.Source.QAReport.ID))
-		tadUint(f, "qa-report-version", &o.plan.Source.QAReport.Version)
-		f.Func("offsets", "", f.once("offsets", o.offsets))
-		return f
-	}
 	f.text("schedule-id", &o.schedule)
-	if action == "list" {
-		return f
-	}
-	f.Func("window", "", f.once("window", func(raw string) error {
-		var err error
-		o.window, err = strconv.Atoi(raw)
-		return err
-	}))
 	if action == "history" {
-		f.text("cursor", &o.page.Cursor)
-		f.text("limit", &o.limit)
-		return f
-	}
-	tadUint(f, "revision", &o.decision.Revision)
-	f.text("actor", &o.decision.Actor)
-	if action == "reschedule" {
-		f.Func("at", "", f.once("at", func(raw string) error {
-			encoded, _ := json.Marshal(raw)
-			var at time.Time
-			err := tracking.UnmarshalTADTime(encoded, &at)
-			o.decision.At = at.UTC()
+		f.Func("window", "", f.once("window", func(raw string) error {
+			var err error
+			o.window, err = strconv.Atoi(raw)
 			return err
 		}))
+		f.text("cursor", &o.page.Cursor)
+		f.text("limit", &o.limit)
 	}
 	return f
-}
-
-func (o *tadOptions) offsets(value string) error {
-	for _, part := range strings.Split(value, ",") {
-		n, err := strconv.ParseInt(part, 10, 64)
-		if err != nil {
-			return argumentError
-		}
-		o.plan.Offsets = append(o.plan.Offsets, n)
-	}
-	return nil
 }
 
 func (o *tadOptions) validate(f flags, action string) error {
@@ -116,31 +50,15 @@ func (o *tadOptions) validate(f flags, action string) error {
 		f.emptyValue("schedule-id", o.schedule) || o.schedule != "" && !tracking.ValidTADScheduleID(o.schedule) {
 		return argumentError
 	}
-	switch action {
-	case "plan":
-		if o.revisionNum == 0 || !f.seen["plan-version"] || !o.plan.Valid() || f.emptyValue("checks-file", o.checksFile) {
-			return argumentError
-		}
-	case "list":
-		return nil
-	default:
-		if !tracking.ValidTADWindow(o.schedule, o.window) {
-			return argumentError
-		}
-		if action == "history" {
-			return o.readPageLimit(f)
-		}
-		o.decision.Action = tracking.TADAction(action)
-		if !o.decision.Valid() {
-			return argumentError
-		}
+	if action == "history" && (o.schedule == "" || o.window < 1) {
+		return argumentError
 	}
-	return nil
+	return o.readPageLimit(f)
 }
 
 func tadCommand(ctx context.Context, global globalOptions, args []string) (any, error) {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		return helpText("Usage: shipit [global options] tad <list|plan|history|run|skip|reschedule>\n"), nil
+		return helpText("Usage: shipit [global options] tad <list|history>\n"), nil
 	}
 	action := args[0]
 	usage, ok := tadUsage[action]
@@ -169,42 +87,10 @@ func tadCommand(ctx context.Context, global globalOptions, args []string) (any, 
 	}
 	client := daemon.Client{RuntimeDir: settings.RuntimeDir}
 	task := tracking.TaskID(opts.taskID)
-	switch action {
-	case "list":
+	if action == "list" {
 		return client.InspectTAD(ctx, owner, task, opts.schedule)
-	case "plan":
-		if opts.checksFile != "" {
-			opts.plan.Checks, err = readTADChecks(opts.checksFile)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return client.PublishTADPlan(ctx, owner, task, opts.revisionNum, opts.planVersion, opts.plan)
-	case "history":
-		return client.ListTADDecisions(ctx, owner, task, opts.schedule, opts.window, opts.page)
-	default:
-		return client.DecideTAD(ctx, owner, task, opts.schedule, opts.window, opts.decision)
 	}
-}
-
-func readTADChecks(path string) ([]tracking.TADCheck, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, argumentError
-	}
-	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, argumentError
-	}
-	data, err := io.ReadAll(io.LimitReader(file, tracking.MaxTADChecksFile+1))
-	if err == nil {
-		if checks, err := tracking.DecodeTADChecks(data); err == nil {
-			return checks, nil
-		}
-	}
-	return nil, argumentError
+	return client.ListTADDecisions(ctx, owner, task, opts.schedule, opts.window, opts.page)
 }
 
 func formatTADSource(s tracking.TADSource) string {

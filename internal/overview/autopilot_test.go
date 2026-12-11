@@ -50,3 +50,23 @@ func TestAutopilotBoardHandlesStaleRevisionAndEmptyPhase(t *testing.T) {
 		t.Fatal("stale toggle changed the snapshot or did not surface the conflict")
 	}
 }
+
+func TestOverviewTogglesSelectedCardsPhase(t *testing.T) {
+	m := desktopBoard(t, boardSnapshot())
+	m.selection.phase = 0
+	m.cardPhase = "qa"
+	m.saved.flow.Autopilots = map[string]tracking.AutopilotState{"qa": {Revision: 4}}
+	m.reader = autopilotReader{Reader: m.reader, toggle: func(_ context.Context, id project.ID, phase string, revision uint64) (tracking.AutopilotState, error) {
+		equal(t, id, owner)
+		equal(t, phase, "qa")
+		equal(t, revision, uint64(4))
+		return tracking.AutopilotState{Enabled: true, Revision: 5}, nil
+	}}
+
+	cmd := m.boardKey("shift+a")
+	if cmd == nil {
+		t.Fatal("selected card's declared phase did not offer a toggle")
+	}
+	m.Update(cmd())
+	equal(t, m.saved.flow.Autopilots["qa"], tracking.AutopilotState{Enabled: true, Revision: 5})
+}

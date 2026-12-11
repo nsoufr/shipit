@@ -1,0 +1,15 @@
+{
+  "phases": [
+    {"name":"backlog","skills":{"shipit-investigate":"shipit-investigate/SKILL.md"},"autopilot":{"skill":"shipit-investigate","harness":"codex","default":"off"}},
+    {"name":"shaping","skills":{"shipit-shape":"shipit-shape/SKILL.md"}},
+    {"name":"build","skills":{"shipit-delegate":"shipit-delegate/SKILL.md"},"autopilot":{"skill":"shipit-delegate","harness":"codex","default":"off"}},
+    {"name":"qa","skills":{"shipit-qa":"shipit-qa/SKILL.md"},"autopilot":{"skill":"shipit-qa","harness":"codex","default":"off"}},
+    {"name":"ship","skills":{"shipit-ship":"shipit-ship/SKILL.md"},"worktree":"main","watchers":[
+      {"script":"observe-github","args":["delivery","production"],"interval":"5m","statuses":["waiting_for_user","running"]}
+    ]},
+    {"name":"tad","skills":{"shipit-tad":"shipit-tad/SKILL.md"},"watchers":[
+      {"script":"observe-github","args":["verify","production","production/smoke"],"interval":"5m","statuses":["queued"]}
+    ]}
+  ],
+  "done":"ship"
+}

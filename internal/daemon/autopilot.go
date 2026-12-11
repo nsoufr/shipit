@@ -20,6 +20,8 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
+const autopilotTimeout = 30 * time.Minute
+
 type autopilotWorker struct {
 	cfg    Config
 	runner *Runner
@@ -254,12 +256,12 @@ func (w autopilotWorker) invocation(ctx context.Context, provider string, p conf
 		if access == "" {
 			access = harness.CodexWorkspaceWrite
 		}
-		return adapter.Invocation(harness.CodexRequest{Model: p.Model, Access: access, Options: options, SkillPrompt: true, Prompt: prompt, Timeout: buildTimeout})
+		return adapter.Invocation(harness.CodexRequest{Model: p.Model, Access: access, Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilotTimeout})
 	}
 	adapter, err := harness.DiscoverClaude(ctx, w.cfg.nativeClaudePath)
 	if err != nil {
 		return harness.Invocation{}, err
 	}
 	return adapter.Invocation(harness.ClaudeRequest{Model: p.Model, Permission: harness.ClaudePermission(p.Permission),
-		Options: options, SkillPrompt: true, Prompt: prompt, Timeout: buildTimeout})
+		Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilotTimeout})
 }

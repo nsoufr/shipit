@@ -1,0 +1,8 @@
+#!/bin/sh
+# Invoke interactively only after explicit approval of this URL and head.
+set -eu
+test "$#" -eq 2
+case "$1$2" in *[![:graph:]]*) exit 2 ;; esac
+printf '%s\n' "$1" | grep -Eq '^https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+/pull/[1-9][0-9]*$'
+printf '%s\n' "$2" | grep -Eq '^[0-9a-f]{40}$'
+exec gh pr merge "$1" --squash --match-head-commit "$2"

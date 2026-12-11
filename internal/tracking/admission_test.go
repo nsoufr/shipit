@@ -99,9 +99,9 @@ func TestExecutionAdmissionPriorityInstantAndIDAcrossPages(t *testing.T) {
 func TestExecutionAdmissionNoSelectionAndErrorsReadNoClock(t *testing.T) {
 	for _, name := range []string{"invalid owner", "invalid settings", "missing project", "implicit pause", "paused", "empty",
 		"waiting", "project corruption", "control corruption", "task corruption", "bad task key", "graph corruption",
-		"unselected decision corruption", "off-project active-index corruption", "adapter error", "invalid proof", "closed"} {
+		"unselected split corruption", "off-project active-index corruption", "adapter error", "invalid proof", "closed"} {
 		t.Run(name, func(t *testing.T) {
-			local, db, artifacts, owner, task := workflowFixture(t)
+			local, db, _, owner, task := workflowFixture(t)
 			cfg := reservationSettings(t, "")
 			var want error
 			var proof DependencyProofReader
@@ -138,12 +138,11 @@ func TestExecutionAdmissionNoSelectionAndErrorsReadNoClock(t *testing.T) {
 			case "graph corruption":
 				replaceEligibilityRow(t, db, relationshipNamespace, string(owner), []byte("{}"))
 				want = store.ErrCorrupt
-			case "unselected decision corruption":
+			case "unselected split corruption":
 				_, err := local.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: task.Title, Priority: P1})
 				require(t, err)
-				other := shape(t, local, createTask(t, local, owner))
-				_, release := decide(t, local, other, Release, planArtifact(t, artifacts, other))
-				replaceEligibilityRow(t, db, decisionNamespace(owner, other.ID), versionKey(release.Version), nil)
+				other := createTask(t, local, owner)
+				replaceEligibilityRow(t, db, splitNamespace(owner), string(other.ID), []byte("{}"))
 				want = store.ErrCorrupt
 			case "off-project active-index corruption":
 				replaceEligibilityRow(t, db, reservationActiveNamespace,
@@ -272,66 +271,6 @@ func TestExecutionAdmissionChecksClaimsOnWaitingTasksAcrossPages(t *testing.T) {
 	before := inboxEvents(t, db)
 	expectNoAdmission(t, readOnly, owner, nil, store.ErrCorrupt)
 	assertReservationFixtureUnchanged(t, db, head, before)
-}
-
-func TestExecutionAdmissionWorkflowPositions(t *testing.T) {
-	for _, name := range []string{"Build", "unauthorized Build", "aggregate Build", "internal QA", "superseded internal QA", "external QA", "failed external QA"} {
-		t.Run(name, func(t *testing.T) {
-			local, db, artifacts, owner, task := workflowFixture(t)
-			enableEligibilityProject(t, local, owner)
-			var err error
-			pr := PRRevision{Identity: "repo#1", Revision: "a"}
-			if strings.Contains(name, "external") {
-				shape(t, local, task)
-				task, err = local.CreateExternalReview(owner, NewTask{Title: "External review", Priority: P1}, pr)
-				require(t, err)
-				if name == "failed external QA" {
-					task = advance(t, local, task, StartQA, pr)
-					task = advance(t, local, task, ReportQAFindings, pr)
-				}
-			} else {
-				task, err = local.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: task.Title, Priority: P1})
-				require(t, err)
-				task = shape(t, local, task)
-				plan := planArtifact(t, artifacts, task)
-				task, _ = decide(t, local, task, Release, plan)
-				switch name {
-				case "unauthorized Build":
-					task = advance(t, local, task, StartBuild, task.PR)
-					task = advance(t, local, task, ReportBuildFailure, pr)
-					task, _ = decide(t, local, task, Repair, plan)
-					pr.Revision = "b"
-					task, err = local.UpdatePRRevision(owner, task.ID, task.Revision, pr)
-					require(t, err)
-				case "internal QA", "superseded internal QA":
-					task = advance(t, local, task, StartBuild, task.PR)
-					task = advance(t, local, task, ReportBuildReady, pr)
-					if name == "superseded internal QA" {
-						_, err = artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "New plan"}, strings.NewReader("Plan v2"))
-						require(t, err)
-					}
-				}
-			}
-			child := createTask(t, local, owner)
-			if name == "aggregate Build" {
-				require(t, local.AttachTask(owner, child.ID, task.ID))
-			}
-			ledger := local.Reservations(reservationSettings(t, ""))
-			switch name {
-			case "Build", "internal QA", "external QA":
-				claim := expectAdmission(t, ledger, task, nil)
-				current, err := local.GetTask(owner, task.ID)
-				require(t, err)
-				assertEqual(t, current, task)
-				events := reservationEvents(t, db)
-				assertEqual(t, events[len(events)-1], stampedReservation{Kind: "reserved", Reservation: claim})
-			default:
-				expectAdmission(t, ledger, child, nil)
-				_, err := ledger.ActiveForTask(owner, task.ID)
-				assertError(t, err, ErrNotFound)
-			}
-		})
-	}
 }
 
 const syntheticRevocationNamespace = "synthetic.revocations"
@@ -529,7 +468,7 @@ func TestExecutionAdmissionFencesSelectedEvidence(t *testing.T) {
 					require(t, err)
 				case "PR head":
 					pr.Revision = "b"
-					_, err := local.UpdatePRRevision(owner, task.ID, task.Revision, pr)
+					_, err := seedPRRevision(t, local, task, pr)
 					require(t, err)
 				case "proof":
 					replaceEligibilityRow(t, db, syntheticProofNamespace, proofKey, []byte("unknown-fixture"))
@@ -540,6 +479,14 @@ func TestExecutionAdmissionFencesSelectedEvidence(t *testing.T) {
 				return fixtureTime
 			}
 			ledger := NewLocal(db, clock).Reservations(reservationSettings(t, ""))
+			if changed == "decision" || changed == "plan version" || changed == "plan head" {
+				claim, selected, err := ledger.SelectAndReserve(owner, proofUnlessRevoked)
+				require(t, err)
+				assertEqual(t, selected, true)
+				assertEqual(t, claim.TaskID, task.ID)
+				assertEqual(t, clockReads, 1)
+				return
+			}
 			expectNoAdmission(t, ledger, owner, proofUnlessRevoked, ErrConflict)
 			assertEqual(t, clockReads, 1)
 			assertEqual(t, inboxEvents(t, db), afterMutation)

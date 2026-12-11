@@ -168,12 +168,11 @@ func TestExecutionRunPageCombinesReservationEvidence(t *testing.T) {
 	}
 }
 
-func TestExecutionRunRejectsImpossibleKnownDecisionInterval(t *testing.T) {
-	for _, phase := range []Phase{PhaseBacklog, PhaseBuild} {
+func TestExecutionRunRejectsAlteredArchivedPlan(t *testing.T) {
+	for _, phase := range []Phase{PhaseBuild} {
 		t.Run(string(phase), func(t *testing.T) {
 			local, db, artifacts, owner, task := workflowFixture(t)
 			enableEligibilityProject(t, local, owner)
-			forged := PhaseShaping
 			if phase == PhaseBuild {
 				task = shape(t, local, task)
 				plan := planArtifact(t, artifacts, task)
@@ -183,7 +182,6 @@ func TestExecutionRunRejectsImpossibleKnownDecisionInterval(t *testing.T) {
 				task, _ = decide(t, local, task, Repair, plan)
 				// An alternative history at the same revision could already be in QA.
 				task = editEligibilityTask(t, local, task)
-				forged = PhaseQA
 			}
 			task = editEligibilityTask(t, local, task)
 			claim := takeReservation(t, local.Reservations(reservationSettings(t, "")), task)
@@ -199,7 +197,7 @@ func TestExecutionRunRejectsImpossibleKnownDecisionInterval(t *testing.T) {
 			readOnly := runReadOnly(t, db)
 			assertEqual(t, bindFixtureRun(t, readOnly, claim), run)
 
-			run.Phase, run.BuildDecisionVersion = forged, 0
+			run.Plan.Version++
 			raw, err := json.Marshal(runRecord{Kind: run.State, Run: run})
 			require(t, err)
 			replaceEligibilityRow(t, db, fixtureRunAudit+"."+string(owner), string(run.ID), raw)
@@ -230,7 +228,7 @@ func TestExecutionRunReadsLegitimateLaterWorkflow(t *testing.T) {
 	task = advance(t, local, task, StartBuild, task.PR)
 	task = advance(t, local, task, ReportBuildReady, PRRevision{Identity: "repo#10", Revision: "head-1"})
 	task = advance(t, local, task, StartQA, task.PR)
-	task, err = local.UpdatePRRevision(owner, task.ID, task.Revision, PRRevision{Identity: task.PR.Identity, Revision: "head-2"})
+	task, err = seedPRRevision(t, local, task, PRRevision{Identity: task.PR.Identity, Revision: "head-2"})
 	require(t, err)
 	assertEqual(t, task.DecisionVersion, buildRun.DecisionVersion)
 	assertEqual(t, task.Status, StatusQueued)

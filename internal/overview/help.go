@@ -47,7 +47,7 @@ var (
 	// are decisions and native sessions, not dispatch.
 	dispatchKeys = []string{"s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
 		"h", "Switch between Claude and Codex"}
-	workflowActions = "Workflow actions: decisions and native sessions"
+	workflowActions = "Card moves, inbox actions and native sessions"
 	// sessionKeys act on the task's running harness sessions; without one,
 	// r reloads.
 	sessionKeys = []string{"r", "Return to the running session, or reload without one", "x", "End a running session",

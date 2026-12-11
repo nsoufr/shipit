@@ -74,8 +74,8 @@ func TestMetricsLaggingQueryCancellationDoesNotAdvanceCheckpoint(t *testing.T) {
 }
 
 func TestMetricsTADScheduleRejectsContradictoryCancellation(t *testing.T) {
-	f := newTADFixture(t)
-	schedule, _ := readyTADFixture(t, f)
+	f := openLegacyHistory(t)
+	schedule := *f.Monitoring.Schedule
 	job := &schedule.Jobs[len(schedule.Jobs)-1]
 	job.Revision++
 	job.State = TADSuperseded

@@ -1228,8 +1228,7 @@ func TestTodoistExportPreservesIndependentNativeAndFlatPlacement(t *testing.T) {
 				link.Managed = true
 			}
 			if scenario == "list error" || scenario == "invalid phase mapping" {
-				task, err = b.local.TransitionTask(row.Project, task.ID, task.Revision, tracking.QueueShaping, tracking.PRRevision{})
-				checkBackend(t, err)
+				task = moveFixtureCard(t, b, task, tracking.PhaseShaping, tracking.StatusQueued).Task
 			} else if scenario == "invalid tracked priority" {
 				task.Priority = 10
 			} else if scenario == "flat status and parent" {

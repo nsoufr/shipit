@@ -18,14 +18,12 @@ project can select one with `projects.<project ID>.flow`. The built-in
 `default` selection and repository precedence are documented in
 [project flows](flows.md).
 
-A missing configuration uses the local tracking backend, 20 executing tasks per project, and no global execution limit. A broken symbolic link in the configuration path causes a read error. A configuration file is a regular file up to 1 MiB and must declare `"version": 1`. A `global_concurrency` of zero means unlimited. Project concurrency values must be positive integers.
+A missing configuration uses the local tracking backend and the built-in flow. A broken symbolic link in the configuration path causes a read error. A configuration file is a regular file up to 1 MiB and must declare `"version": 1`. Set managed run concurrency in each phase’s autopilot declaration. Legacy project and global concurrency fields remain valid in existing configuration.
 
 ```json
 {
   "version": 1,
   "backend": "local",
-  "project_concurrency": 20,
-  "global_concurrency": 0,
   "roles": {
     "investigate": {"harness": "codex", "model": "example-model"},
     "build": {"harness": "codex", "model": "example-model"},
@@ -34,7 +32,6 @@ A missing configuration uses the local tracking backend, 20 executing tasks per 
   "projects": {
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef": {
       "backend": "todoist",
-      "concurrency": 6,
       "roles": {
         "build": {"harness": "claude-code"}
       }
@@ -43,7 +40,7 @@ A missing configuration uses the local tracking backend, 20 executing tasks per 
 }
 ```
 
-A project can override its tracking backend (`local` or `todoist`), its concurrency, and any role. Each role override specifies the full route. An omitted or empty model uses the chosen harness's default. Omitted project roles inherit the global route for that role. JSON keys are case-sensitive. Unknown or duplicate keys and `null` values are rejected.
+A project can override its tracking backend (`local` or `todoist`), flow selection, and any role. Each role override specifies the full route. An omitted or empty model uses the chosen harness's default. Omitted project roles inherit the global route for that role. JSON keys are case-sensitive. Unknown or duplicate keys and `null` values are rejected.
 
 ## Quota warning
 
@@ -85,9 +82,11 @@ Each field resolves on its own: the phase override, else the harness's project d
 
 `shipit project launch get|set|unset` reads and changes these settings for a registered project without the daemon, with the same locked, staged publication as onboarding; see the [command-line documentation](cli.md#launch-settings). A configuration with invalid launch settings is rejected as a whole, like any other invalid field. The overview reads the configuration when it opens.
 
-## Investigation
+## Phase execution
 
-Automatic preliminary investigation for enabled local projects uses the `investigate` route. An omitted model selects the configured harness's native default. The daemon checks the provider's batch and native resume interfaces using its own `PATH`. Executable overrides on `shipit init` apply to that command's project skill synchronization. [Project execution and investigation](project-execution.md#preliminary-investigation).
+The effective flow declares each autopilot's skill, harness and concurrency.
+Configured launch settings apply when the daemon starts that skill. See
+[project flows](flows.md#run-a-phase-on-autopilot).
 
 ## Project keys
 

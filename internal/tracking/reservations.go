@@ -106,7 +106,6 @@ type reservationAdmission struct {
 	controlTime time.Time
 	task        Task
 	conditions  []store.Condition
-	specialized QASpecializedKind
 	autopilot   autopilotClaim
 }
 
@@ -127,20 +126,11 @@ func readReservationAdmission(view store.RecordView, control ExecutionControl, t
 	if usage.task != "" || head.Generation == math.MaxUint64 {
 		return reservationAdmission{}, ErrConflict
 	}
-	checked := eligibilityRecords{view: view, conditions: conditions}
-	probes, probeSlots, deliveryTask, err := probeCapacity(&checked, task.ProjectID)
-	if err != nil {
-		return reservationAdmission{}, err
-	}
-	if task.ID == deliveryTask {
-		return reservationAdmission{}, ErrConflict
-	}
-	if usage.project+probeSlots >= limits.project ||
-		(limits.global > 0 && (probes >= limits.global || head.Active >= limits.global-probes)) {
+	if usage.project >= limits.project || limits.global > 0 && head.Active >= limits.global {
 		return reservationAdmission{}, ErrReservationCapacity
 	}
 	return reservationAdmission{
-		head: head, priorHead: priorHead, task: task, controlTime: control.UpdatedAt, conditions: checked.conditions,
+		head: head, priorHead: priorHead, task: task, controlTime: control.UpdatedAt, conditions: conditions,
 	}, nil
 }
 
@@ -155,9 +145,7 @@ func (r *Reservations) publishAdmission(admission reservationAdmission) (Reserva
 	head.UpdatedAt = at
 	claim := Reservation{
 		ID: ClaimID(newID()), ProjectID: task.ProjectID, TaskID: task.ID, TaskRevision: task.Revision, Revision: 1, ReservedAt: at,
-		QACorrectness: task.Phase == PhaseQA && task.Status == StatusRunning && admission.specialized == "",
-		QASpecialized: admission.specialized,
-		Autopilot:     admission.autopilot,
+		Autopilot: admission.autopilot,
 	}
 	return r.publish(head, admission.priorHead, claim, nil, admission.conditions)
 }

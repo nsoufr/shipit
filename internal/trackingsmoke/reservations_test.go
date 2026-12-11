@@ -32,14 +32,19 @@ func TestExecutionReservationSmoke(t *testing.T) {
 	check(t, err)
 	subject, err := local.CreateTask(owner, tracking.NewTask{Title: "Reserve one task slot"})
 	check(t, err)
-	_, err = ledger.Reserve(owner, subject.ID, subject.Revision)
-	if !errors.Is(err, tracking.ErrConflict) {
-		t.Fatalf("default pause must block admission, got %v", err)
+	view := establishAutopilot(t, local, owner, 1)
+	claim, selected, err := local.SelectAutopilot(view, "backlog")
+	check(t, err)
+	if claim.ID != "" || selected.ID != "" {
+		t.Fatalf("default pause must block admission, got %+v and %+v", claim, selected)
 	}
 	_, err = local.EnableProjectExecution(owner, 0, "operator")
 	check(t, err)
-	claim, err := ledger.Reserve(owner, subject.ID, subject.Revision)
+	claim, selected, err = local.SelectAutopilot(view, "backlog")
 	check(t, err)
+	if selected.ID != subject.ID {
+		t.Fatalf("reserved the wrong card: %+v", selected)
+	}
 	if claim.ID == "" || claim.TaskRevision != subject.Revision || claim.ReservedAt != clock() {
 		t.Fatalf("reservation metadata is incomplete: %+v", claim)
 	}
@@ -72,7 +77,7 @@ func TestExecutionReservationSmoke(t *testing.T) {
 	}
 	events, err := db.Events(0, 20)
 	check(t, err)
-	if len(events) != 6 || events[3].Namespace != "execution.reservations" || events[5].Namespace != events[3].Namespace {
+	if len(events) != 7 || events[4].Namespace != "execution.reservations" || events[6].Namespace != events[4].Namespace {
 		t.Fatalf("unexpected control or reservation history: %+v", events)
 	}
 	t.Log("reopened active and released reservations with bbolt, preserved audit and task state, and released capacity while paused")

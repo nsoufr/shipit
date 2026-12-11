@@ -1,12 +1,14 @@
 package trackingsmoke
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -20,7 +22,6 @@ func TestTaskWorkflowSmoke(t *testing.T) {
 	check(t, err)
 	t.Cleanup(func() { check(t, db.Close()) })
 	local := tracking.NewLocal(db, clock)
-	var workflow tracking.WorkflowBackend = local
 	owner := project.ID(strings.Repeat("a", 64))
 	_, err = local.CreateProject(owner, tracking.ProjectDraft{Name: "Synthetic repository"})
 	check(t, err)
@@ -29,45 +30,44 @@ func TestTaskWorkflowSmoke(t *testing.T) {
 	if task.Phase != tracking.PhaseBacklog || task.Status != tracking.StatusQueued {
 		t.Fatalf("new task has unexpected workflow: %+v", task)
 	}
-	for _, step := range []tracking.WorkflowStep{tracking.QueueShaping, tracking.StartShaping, tracking.AwaitShapingDecision} {
-		task, err = workflow.TransitionTask(owner, task.ID, task.Revision, step, tracking.PRRevision{})
-		check(t, err)
-	}
-	artifacts, err := tracking.OpenArtifacts(local, dir)
+
+	// Simulate a database upgraded after an operator stopped the card.
+	decision := tracking.HumanDecision{ProjectID: owner, TaskID: task.ID, Version: 1, ReviewedRevision: task.Revision,
+		Action: tracking.Stop, Actor: "previous operator", RecordedAt: clock()}
+	task.Revision, task.DecisionVersion, task.Status, task.Stopped = 2, 1, tracking.StatusBlocked, true
+	taskRow, err := json.Marshal(task)
 	check(t, err)
-	plan, err := artifacts.CreateArtifact(owner, task.ID, tracking.ArtifactDraft{Title: "Reviewed plan"}, strings.NewReader("Plan revisions are immutable"))
+	decisionRow, err := json.Marshal(decision)
 	check(t, err)
-	task, released, err := workflow.RecordHumanDecision(owner, task.ID, task.Revision, tracking.DecisionInput{
-		Action: tracking.Release, Actor: "fixture-reviewer", Plan: tracking.PlanVersion{ArtifactID: plan.ID, Version: plan.Version},
-	})
-	check(t, err)
-	if task.Phase != tracking.PhaseBuild || task.Status != tracking.StatusQueued || released.Version != 1 {
-		t.Fatalf("release did not authorize Build: task %+v, decision %+v", task, released)
-	}
-	_, err = artifacts.AppendArtifact(owner, task.ID, plan.ID, tracking.ArtifactDraft{Title: "Superseding plan"}, strings.NewReader("Revised plan"))
-	check(t, err)
+	check(t, db.Write([]store.Change{
+		{Namespace: "tracking.tasks." + string(owner), Key: string(task.ID), Value: taskRow},
+		{Namespace: "tracking.decisions." + string(owner) + "." + string(task.ID), Key: "0000000000000001", Value: decisionRow},
+	}, []store.NewEvent{{Namespace: "fixture"}}))
 	check(t, db.Close())
 
 	db, err = store.Open(path)
 	check(t, err)
 	local = tracking.NewLocal(db, clock)
-	workflow = local
-	_, err = workflow.TransitionTask(owner, task.ID, task.Revision, tracking.StartBuild, tracking.PRRevision{})
+	view := tracking.FlowView{ProjectID: owner, Definition: flow.Default()}
+	change := tracking.CardUpdate{Actor: "operator", Phase: tracking.PhaseQA, Status: tracking.StatusQueued}
+	_, err = local.UpdateCard(view, task.ID, task.Revision-1, change, false)
 	if !errors.Is(err, tracking.ErrConflict) {
-		t.Fatalf("superseded release should reject Build after reopen, got %v", err)
+		t.Fatalf("stale card revision should conflict after reopen, got %v", err)
 	}
-	page, err := workflow.ListTaskDecisions(owner, task.ID, tracking.PageRequest{})
+	moved, err := local.UpdateCard(view, task.ID, task.Revision, change, false)
+	check(t, err)
+	if moved.Task.Phase != change.Phase || moved.Task.Status != change.Status || moved.Task.Stopped ||
+		moved.Audit.PreviousPhase != tracking.PhaseBacklog || moved.Audit.PreviousStatus != tracking.StatusBlocked ||
+		moved.Audit.Actor != change.Actor {
+		t.Fatalf("move did not audit and apply the requested position: %+v", moved)
+	}
+	page, err := local.ListTaskDecisions(owner, task.ID, tracking.PageRequest{})
 	check(t, err)
 	reopened, err := local.GetTask(owner, task.ID)
 	check(t, err)
-	if len(page.Items) != 1 || page.Items[0] != released || reopened.OriginalReport != "Synthetic observations" {
+	if len(page.Items) != 1 || page.Items[0] != decision || reopened.OriginalReport != "Synthetic observations" ||
+		reopened.Revision != moved.Task.Revision || reopened.DecisionVersion != task.DecisionVersion {
 		t.Fatalf("history or original report changed: task %+v, page %+v", reopened, page)
 	}
-	pr := tracking.PRRevision{Identity: "repo#100", Revision: "fixture-head"}
-	outside, err := workflow.CreateExternalReview(owner, tracking.NewTask{Title: "External pull request"}, pr)
-	check(t, err)
-	if outside.Phase != tracking.PhaseQA || outside.Status != tracking.StatusQueued || outside.Plan != (tracking.PlanVersion{}) {
-		t.Fatalf("external review did not start in QA with no plan: %+v", outside)
-	}
-	t.Log("reopened the workflow and immutable human decision, rejected a stale plan, and admitted an external PR directly to QA")
+	t.Log("moved a stopped legacy card after reopen and preserved its immutable decision and original report")
 }

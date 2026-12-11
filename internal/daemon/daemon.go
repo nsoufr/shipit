@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"sync"
@@ -37,7 +36,6 @@ type Config struct {
 	nativeCodexPath  string
 	nativeClaudePath string
 	nativePTY        func() (*os.File, *os.File, error)
-	BuildTransport   BuildTransport
 }
 
 // Run owns the store until ctx is canceled or the listener fails. Cancellation
@@ -118,57 +116,20 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			resources.todoistAuth.workers.Wait()
 		}
 	}()
-	tad := tadWorker{local: resources.local, configFile: cfg.ConfigFile, startup: time.Now().UTC()}
-	var worker investigator
-	var buildWorker builder
-	var baselineWorker qaBaselineWorker
+	var runner *Runner
 	if cfg.ConfigFile != "" {
-		runner, err := NewRunner(resources)
+		var err error
+		runner, err = NewRunner(resources)
 		if err != nil {
-			return fmt.Errorf("prepare daemon investigation: %w", err)
+			return fmt.Errorf("prepare flow runner: %w", err)
 		}
-		worker = investigator{cfg: cfg, runner: runner, proofs: tracking.ReadDeliveryProof}
-		if err := worker.reconcile(ctx); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("reconcile daemon investigation: %w", err)
-		}
-		buildWorker = builder{cfg: cfg, runner: runner, db: db, proofs: tracking.ReadDeliveryProof}
-		if err := buildWorker.reconcile(ctx); err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("reconcile daemon Build: %w", err)
-		}
-		tad.builder = buildWorker
-		baselineWorker = qaBaselineWorker{builder: buildWorker}
-		if err := baselineWorker.reconcile(ctx); err != nil && ctx.Err() == nil {
-			return fmt.Errorf("reconcile daemon QA baseline: %w", err)
-		}
+		resources.phaseRuns = &phaseRuns{autopilotWorker{cfg, runner}, ctx, &requests}
 	}
 	resources.todoistAuth = newTodoistAuth(ctx, cfg, os.Getenv("SHIPIT_TODOIST_OAUTH_FIXTURE"))
 
 	resources.todoist = todoist.NewBackend(db, resources.local, resources.todoistAuth.trackingClient, time.Now, func(owner project.ID) (tracking.FlowView, error) {
 		return configuredFlow(cfg.ConfigFile, owner)
 	})
-	probes := &probeWorker{cfg: cfg, resources: resources, ctx: ctx, requests: &requests, active: make(map[tracking.RunID]context.CancelFunc)}
-	if err := resources.local.RecoverProbes(ctx, probes.cleanup); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("reconcile deployment probes: %w", err)
-	}
-	if err := resources.local.RecoverDelivery(ctx); err != nil && ctx.Err() == nil {
-		return fmt.Errorf("reconcile deployment observation: %w", err)
-	}
-	if err := tad.recover(ctx); err != nil && ctx.Err() == nil {
-		return fmt.Errorf("reconcile TAD execution: %w", err)
-	}
-	if err := tad.sweep(ctx); err != nil && ctx.Err() == nil {
-		log.Print("shipit: startup TAD recovery is pending")
-	}
-	requests.Go(func() { tad.loop(ctx) })
 	if cfg.OnReady != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -180,17 +141,11 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	requests.Go(func() { loopTodoist(ctx, resources.todoist) })
 	requests.Go(func() { loopFlows(ctx, resources.local, 15*time.Second) })
 	requests.Go(func() { loopDailyReports(ctx, resources.local, 15*time.Second, cfg.ConfigFile) })
-	if worker.runner != nil {
-		requests.Go(func() { worker.loop(ctx) })
-		autopilot := autopilotWorker{cfg, worker.runner}
-		resources.phaseRuns = &phaseRuns{autopilot, ctx, &requests}
+	if runner != nil {
+		autopilot := resources.phaseRuns.worker
 		requests.Go(func() { autopilot.loop(ctx) })
 		requests.Go(func() { autopilot.loopScripts(ctx, localScriptHost) })
 		requests.Go(func() { autopilot.loopWatchers(ctx, localScriptHost) })
-		requests.Go(func() { buildWorker.loop(ctx) })
-		requests.Go(func() { baselineWorker.loop(ctx) })
-		delivery := deliveryWorker{cfg: cfg, local: resources.local}
-		requests.Go(func() { delivery.loop(ctx) })
 	}
 	slots := make(chan struct{}, maxClients)
 	nativeSlots := make(chan struct{}, maxNativeClients)
@@ -209,7 +164,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		}
 		requests.Go(func() {
 			defer func() { <-slots }()
-			handle(ctx, conn, resources, cfg, nativeSlots, probes)
+			handle(ctx, conn, resources, cfg, nativeSlots)
 		})
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/contribyard/shipit/internal/flow"
-	"github.com/contribyard/shipit/internal/scm"
 	"github.com/contribyard/shipit/internal/store"
 )
 
@@ -93,7 +92,7 @@ func TestCardMovePreservesDecisionsAndAllowsTADPlacement(t *testing.T) {
 	owner := createProject(t, local, projectID(1)).ID
 	view := FlowView{ProjectID: owner, Definition: flow.Default()}
 	task := createTask(t, local, owner)
-	stopped, decision, err := local.RecordHumanDecision(owner, task.ID, task.Revision, DecisionInput{Action: Stop, Actor: "operator"})
+	stopped, decision, err := seedDecision(t, local, task, Stop, PlanVersion{}, "operator")
 	require(t, err)
 	free, err := local.UpdateCard(view, task.ID, stopped.Revision,
 		CardUpdate{Phase: PhaseTAD, Status: StatusComplete, Actor: "operator", Summary: "Skip ahead"}, false)
@@ -107,7 +106,7 @@ func TestCardMovePreservesDecisionsAndAllowsTADPlacement(t *testing.T) {
 	board, err := local.Overview(t.Context(), q)
 	require(t, err)
 	assertEqual(t, board.Matches(q), true)
-	assertEqual(t, board.FlowTADCount, 1)
+	assertEqual(t, board.PhaseCounts[PhaseTAD], 1)
 	assertEqual(t, len(board.Cards), 1)
 	assertEqual(t, board.Cards[0].Status, StatusComplete)
 }
@@ -173,51 +172,8 @@ func TestCardUpdateChecksFlowAndAtomicWrite(t *testing.T) {
 	assertError(t, err, store.ErrCorrupt)
 }
 
-func TestCardMoveFencesLegacyPRObservation(t *testing.T) {
-	local, _ := backendFixture(t)
-	owner := createProject(t, local, projectID(1)).ID
-	source := PRSource{Subject: intakeSubject(7), Context: scm.PullContext{Title: "Original requirements"}}
-	intake, err := local.IntakeExternalReview(t.Context(), owner, source)
-	require(t, err)
-	view := FlowView{ProjectID: owner, Definition: flow.Default()}
-	moved, err := local.UpdateCard(view, intake.Task.ID, intake.Task.Revision,
-		CardUpdate{Phase: PhaseShip, Status: StatusBlocked, Actor: "operator"}, false)
-	require(t, err)
-	source.Subject.Head.SHA = strings.Repeat("b", 40)
-	next := pendingPull(source.Subject)
-	require(t, local.RecordPRObservation(t.Context(), moved.Task, PRObservation{}, next, &source))
-	observed, err := local.GetPRObservation(owner, moved.Task.ID)
-	require(t, err)
-	assertEqual(t, observed.Head, next.Head)
-	current, err := local.GetTask(owner, moved.Task.ID)
-	require(t, err)
-	assertEqual(t, current, moved.Task)
-	_, err = local.UpdatePRRevision(owner, current.ID, current.Revision, PRRevision{Identity: current.PR.Identity, Revision: next.Head})
-	assertError(t, err, ErrTransition)
-}
-
-func TestCardMoveFencesLegacyQAFinalization(t *testing.T) {
-	f := newQALedger(t)
-	owner := f.task.ProjectID
-	_, run := f.bind(t)
-	view := FlowView{ProjectID: owner, Definition: flow.Default()}
-	first, err := f.local.UpdateCard(view, f.task.ID, f.task.Revision,
-		CardUpdate{Phase: PhaseShip, Status: StatusBlocked, Actor: "operator"}, false)
-	require(t, err)
-	back, err := f.local.UpdateCard(view, f.task.ID, first.Task.Revision,
-		CardUpdate{Phase: PhaseQA, Status: StatusQueued, Actor: "operator"}, false)
-	require(t, err)
-	require(t, f.local.FinishQABaseline(owner, run.ID, QABaselineResult{Outcome: QABaselineIncomplete, Message: "Setup failed"}))
-	row, err := f.local.LatestQABaseline(owner, f.task.ID)
-	require(t, err)
-	assertEqual(t, row.Outcome, QABaselineSuperseded)
-	current, err := f.local.GetTask(owner, f.task.ID)
-	require(t, err)
-	assertEqual(t, current, back.Task)
-}
-
 func TestCardMoveKeepsInterruptedClaimReleasable(t *testing.T) {
-	f := interruptedInvestigation(t, true)
+	f := interruptedAutopilot(t, true)
 	view := FlowView{ProjectID: f.task.ProjectID, Definition: flow.Default()}
 	free, err := f.local.UpdateCard(view, f.task.ID, f.task.Revision,
 		CardUpdate{Phase: PhaseQA, Status: StatusBlocked, Actor: "operator"}, false)
@@ -232,4 +188,44 @@ func TestCardMoveKeepsInterruptedClaimReleasable(t *testing.T) {
 	assertEqual(t, task.Phase, free.Task.Phase)
 	assertEqual(t, task.Status, free.Task.Status)
 	assertEqual(t, task.Revision, free.Task.Revision+1)
+}
+
+func TestCardUpdateRejectsMissingIdentityAndCorruptLegacySubjects(t *testing.T) {
+	local, db, _, owner, task := workflowFixture(t)
+	view := FlowView{ProjectID: owner, Definition: flow.Default()}
+	move := CardUpdate{Actor: "fixture", Phase: PhaseQA, Status: StatusComplete}
+	for _, subject := range []struct {
+		id       TaskID
+		revision uint64
+		want     error
+	}{{task.ID, 0, ErrInvalid}, {taskID(42), task.Revision, ErrNotFound}} {
+		before := inboxEvents(t, db)
+		got, err := local.UpdateCard(view, subject.id, subject.revision, move, false)
+		assertError(t, err, subject.want)
+		assertEqual(t, got, CardReceipt{})
+		assertEqual(t, inboxEvents(t, db), before)
+	}
+	for _, defect := range []struct {
+		name string
+		edit func(*Task)
+	}{
+		{"impossible legacy split", func(t *Task) {
+			t.Split = SplitOrigin{ParentID: taskID(99), ParentRevision: 1, Title: t.Title, Actor: "fixture"}
+		}},
+		{"dangling legacy investigation retry", func(t *Task) {
+			t.LastInvestigationRetry = RunID("run_" + strings.Repeat("a", 32))
+		}},
+	} {
+		t.Run(defect.name, func(t *testing.T) {
+			damaged := task
+			defect.edit(&damaged)
+			replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, damaged))
+			before := inboxEvents(t, db)
+			_, err := local.GetTask(owner, task.ID)
+			assertError(t, err, store.ErrCorrupt)
+			_, err = local.UpdateCard(view, task.ID, task.Revision, move, false)
+			assertError(t, err, store.ErrCorrupt)
+			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
 }

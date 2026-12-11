@@ -55,7 +55,8 @@ func Default() Definition {
 		{Name: "shaping", Skills: map[string]string{"shipit-shape": "shipit-shape/SKILL.md"}},
 		{Name: "build", Skills: map[string]string{"shipit-delegate": "shipit-delegate/SKILL.md"}},
 		{Name: "qa", Skills: map[string]string{"shipit-qa": "shipit-qa/SKILL.md"}},
-		{Name: "ship"}, {Name: "tad", Skills: map[string]string{"shipit-tad": "shipit-tad/SKILL.md"}},
+		{Name: "ship", Skills: map[string]string{"shipit-ship": "shipit-ship/SKILL.md"}},
+		{Name: "tad", Skills: map[string]string{"shipit-tad": "shipit-tad/SKILL.md"}},
 	}, Done: "ship"}
 }
 

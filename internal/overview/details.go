@@ -29,10 +29,8 @@ type interactions interface {
 	NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error)
 	ListInboxEntries(context.Context, project.ID, tracking.InboxFilter, tracking.PageRequest) (tracking.Page[tracking.InboxEntry], error)
 	GetInboxEntry(context.Context, project.ID, tracking.InboxID) (tracking.InboxEntry, error)
-	RecordHumanDecision(context.Context, project.ID, tracking.TaskID, uint64, tracking.DecisionInput) (daemon.DecisionReceipt, error)
 	AcknowledgeInboxEntry(context.Context, project.ID, tracking.InboxID, uint64, string) (tracking.InboxEntry, error)
 	ResolveInboxEntry(context.Context, project.ID, tracking.InboxID, uint64, tracking.InboxResolutionInput) (tracking.InboxEntry, error)
-	DecideTAD(context.Context, project.ID, tracking.TaskID, string, int, tracking.TADDecisionInput) (tracking.TADDecision, error)
 }
 
 type panel int

@@ -1,12 +1,9 @@
 package tracking
 
 import (
-	json "encoding/json/v2"
 	"slices"
 	"time"
 )
-
-const MaxDeliveryOutput = 16 << 10
 
 type DeliveryState string
 
@@ -33,15 +30,6 @@ type DeliveryResult struct {
 	Evidence       []string                `json:"evidence,omitempty"`
 	Targets        []DeliveryTarget        `json:"targets,omitempty"`
 	GapResolutions []DeliveryGapResolution `json:"gap_resolutions,omitempty"`
-}
-
-func DecodeDeliveryResult(raw []byte) (DeliveryResult, error) {
-	var result DeliveryResult
-	if len(raw) > MaxDeliveryOutput || json.Unmarshal(raw, &result, json.RejectUnknownMembers(true)) != nil || !result.valid() {
-		return DeliveryResult{}, ErrInvalid
-	}
-	result.ActualAt = result.ActualAt.UTC()
-	return result, nil
 }
 
 func (r DeliveryResult) valid() bool {

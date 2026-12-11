@@ -10,18 +10,18 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
-// SplitOrigin preserves the human shaping context and immutable request for
-// an independently releasable child, even if its live relationships change.
+// SplitOrigin preserves the source and immutable request for a child card.
+// Historical splits can name an exact parent plan.
 type SplitOrigin struct {
 	ParentID       TaskID      `json:"parent_id"`
 	ParentRevision uint64      `json:"parent_revision"`
-	SharedPlan     PlanVersion `json:"shared_plan"`
+	SharedPlan     PlanVersion `json:"shared_plan,omitzero"`
 	Title          string      `json:"title"`
 	Actor          string      `json:"actor"`
 }
 
 func (s SplitOrigin) Valid() bool {
-	return s.ParentID.Valid() && s.ParentRevision != 0 && s.SharedPlan != (PlanVersion{}) && s.SharedPlan.Valid() &&
+	return s.ParentID.Valid() && s.ParentRevision != 0 && s.SharedPlan.Valid() &&
 		validText(s.Title, "") && validText(s.Actor, "")
 }
 
@@ -69,14 +69,14 @@ func validateSplitPublication(db recordGetter, owner project.ID, id TaskID, task
 	return nil
 }
 
-// SplitTask creates one human-shaped child and its parent link atomically.
-// Only an explicit human decision on the child's own plan can release it.
+// SplitTask creates a queued card and its parent link atomically.
 func (l *Local) SplitTask(owner project.ID, input SplitInput) (SplitReceipt, error) {
 	if !owner.Valid() || !input.Valid() {
 		return SplitReceipt{}, ErrInvalid
 	}
 	var receipt SplitReceipt
 	var graph taskGraph
+	var childPhase Phase
 	var conditions []store.Condition
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		child, _, err := readTask(view, owner, input.ChildID)
@@ -102,25 +102,13 @@ func (l *Local) SplitTask(owner project.ID, input SplitInput) (SplitReceipt, err
 		if parent.Revision != input.ParentRevision {
 			return ErrConflict
 		}
-		if parent.ExternalReview || parent.Stopped || parent.Phase != PhaseShaping || parent.Status != StatusWaitingForUser {
-			return cmp.Or(heldInvestigationClaim(view, parent), ErrTransition)
+		childPhase = parent.Phase
+		conditions = []store.Condition{
+			{Namespace: taskNamespace(owner), Key: string(parent.ID), Expected: rawParent},
+			{Namespace: taskNamespace(owner), Key: string(input.ChildID)},
+			{Namespace: splitNamespace(owner), Key: string(input.ChildID)},
+			{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph},
 		}
-		observed := eligibilityRecords{view: view}
-		head, _, err := readArtifactHead(&observed, owner, parent.ID, input.SharedPlan.ArtifactID)
-		if err != nil {
-			return err
-		}
-		if head != input.SharedPlan.Version {
-			return ErrConflict
-		}
-		if _, _, err := readArtifactVersion(&observed, owner, parent.ID, input.SharedPlan.ArtifactID, head); err != nil {
-			return err
-		}
-		conditions = append(observed.conditions,
-			store.Condition{Namespace: taskNamespace(owner), Key: string(parent.ID), Expected: rawParent},
-			store.Condition{Namespace: taskNamespace(owner), Key: string(input.ChildID)},
-			store.Condition{Namespace: splitNamespace(owner), Key: string(input.ChildID)},
-			store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph})
 		return nil
 	})
 	if err != nil || receipt.Task.ID != "" {
@@ -129,7 +117,7 @@ func (l *Local) SplitTask(owner project.ID, input SplitInput) (SplitReceipt, err
 	at := l.now().UTC()
 	child := Task{
 		ID: input.ChildID, ProjectID: owner, Title: input.Title, Description: input.Scope, OriginalReport: input.Scope,
-		Priority: P4, Phase: PhaseShaping, Status: StatusWaitingForUser, Split: input.SplitOrigin,
+		Priority: P4, Phase: childPhase, Status: StatusQueued, FlowCard: true, Split: input.SplitOrigin,
 		Revision: 1, CreatedAt: at, UpdatedAt: at,
 	}
 	graph.Parents[child.ID] = input.ParentID

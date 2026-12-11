@@ -419,3 +419,36 @@ func TestTrackingStorageFailuresAndCorruptRows(t *testing.T) {
 	_, err = local.ListProjects(PageRequest{})
 	assertError(t, err, store.ErrClosed)
 }
+
+func TestTaskListRejectsMissingSplitPublication(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(1)
+	createProject(t, local, owner)
+	parent := createTask(t, local, owner)
+	input := SplitInput{
+		ChildID:     taskID(42),
+		Scope:       "Synthetic split report",
+		SplitOrigin: SplitOrigin{ParentID: parent.ID, ParentRevision: parent.Revision, Title: "Child", Actor: "fixture"},
+	}
+	receipt, err := local.SplitTask(owner, input)
+	require(t, err)
+	namespace := splitNamespace(owner)
+	raw, err := db.Get(namespace, string(receipt.Task.ID))
+	require(t, err)
+	replaceEligibilityRow(t, db, namespace, string(receipt.Task.ID), nil)
+	before := inboxEvents(t, db)
+	_, err = local.ListTasks(owner, PageRequest{})
+	assertError(t, err, store.ErrCorrupt)
+	assertEqual(t, inboxEvents(t, db), before)
+	replaceEligibilityRow(t, db, namespace, string(receipt.Task.ID), raw)
+	listed, err := local.ListTasks(owner, PageRequest{})
+	require(t, err)
+	assertEqual(t, len(listed.Items), 2)
+	for _, item := range listed.Items {
+		if item.ID == receipt.Task.ID {
+			assertEqual(t, item, receipt.Task)
+			return
+		}
+	}
+	t.Fatal("task list omitted the restored split")
+}

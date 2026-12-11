@@ -156,7 +156,7 @@ func appendLiveProcess(found []tracking.LiveProcess, pid int, command string) []
 }
 
 // ReleaseInterruptedClaim records an operator's release of the capacity claim
-// held by the task's interrupted investigation. When the daemon finds live
+// held by the task's interrupted run. When the daemon finds live
 // processes in the run's workspace and input.ConfirmLive is false, it records
 // nothing and returns the observation with tracking.ErrClaimProcessLive.
 func (c Client) ReleaseInterruptedClaim(ctx context.Context, owner project.ID, task tracking.TaskID, revision uint64,

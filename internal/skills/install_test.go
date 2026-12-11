@@ -56,7 +56,7 @@ func TestInstallerSmoke(t *testing.T) {
 	opts := skillOptions(t)
 	manifest, err := Manifest()
 	requireOK(t, err)
-	wantNames := []string{"shipit-delegate", "shipit-investigate", "shipit-qa", "shipit-shape", "shipit-tad"}
+	wantNames := []string{"shipit-delegate", "shipit-investigate", "shipit-qa", "shipit-shape", "shipit-ship", "shipit-tad"}
 	var names []string
 	for _, entry := range manifest.Skills {
 		names = append(names, entry.Name)

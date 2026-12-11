@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -17,7 +19,7 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-func TestOnboardingRegistrationCASAndOfferCollision(t *testing.T) {
+func TestOnboardingRegistrationCASPreservesHistoricalOffer(t *testing.T) {
 	cfg := layout(t)
 	if err := os.Mkdir(cfg.DataDir, 0700); err != nil {
 		t.Fatal(err)
@@ -72,14 +74,15 @@ func TestOnboardingRegistrationCASAndOfferCollision(t *testing.T) {
 	if first.Registration == second.Registration || !first.valid(id) || !second.valid(id) ||
 		*first.Project != *second.Project || first.Project.Revision != 1 ||
 		first.Repository == nil || second.Repository == nil || *first.Repository != *second.Repository ||
-		first.Repository.CommonDir != identity.CommonDir || first.OfferID != second.OfferID || first.OfferID != tracking.DeploymentProbeOfferID(id) {
+		first.Repository.CommonDir != identity.CommonDir || first.OfferID != "" || second.OfferID != "" {
 		t.Fatalf("contended onboarding = %+v, %+v", first, second)
 	}
-	offer, err := local.GetInboxEntry(id, first.OfferID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	offer.Message = "Some other offer"
+	// Preserve a pre-flow notification at the original deterministic identity.
+	offerDigest := sha256.Sum256([]byte("shipit.init/deployment-probe:" + id))
+	offerID := tracking.InboxID(hex.EncodeToString(offerDigest[:16]))
+	offer := tracking.InboxEntry{ID: offerID, ProjectID: id, Revision: 1, CreatedAt: at, UpdatedAt: at,
+		InboxDraft: tracking.InboxDraft{Kind: tracking.InboxNotification, Message: "Some other offer",
+			Provenance: tracking.Provenance{Source: tracking.SourceUnknown, Author: "Shipit", Reference: "shipit.init/deployment-probe"}}}
 	body, err := json.Marshal(offer)
 	if err != nil {
 		t.Fatal(err)
@@ -87,9 +90,12 @@ func TestOnboardingRegistrationCASAndOfferCollision(t *testing.T) {
 	// A foreign record at the deterministic inbox identity must remain intact.
 	onboardingStoreWrite(t, db, "inbox.entries."+string(id), string(offer.ID), body)
 	draft := tracking.ProjectDraft{Name: "keep existing name"}
-	if got := registerOnboarding(local, identity, draft, input); !got.valid(id) || got.Failure != OnboardingOffer ||
+	if got := registerOnboarding(local, identity, draft, input); !got.valid(id) || got.Failure != "" ||
 		got.Registration != "existing" || got.Execution == nil || got.OfferID != "" {
-		t.Fatalf("offer collision masked partial registration: %+v", got)
+		t.Fatalf("historical offer interfered with registration: %+v", got)
+	}
+	if current, err := local.GetInboxEntry(id, offerID); err != nil || current.Message != offer.Message || current.Revision != offer.Revision {
+		t.Fatalf("rerunning onboarding changed the historical offer: %+v %v", current, err)
 	}
 	onboardingStoreWrite(t, db, "project.execution", string(id), []byte(`{}`))
 	if got := registerOnboarding(local, identity, draft, input); !got.valid(id) || got.Failure != OnboardingRegistration ||

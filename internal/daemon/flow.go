@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -47,7 +48,11 @@ func dispatchFlow(ctx context.Context, local *tracking.Local, file string, req r
 }
 
 func configuredFlow(file string, owner project.ID) (tracking.FlowView, error) {
-	cfg, err := tadSettings(file)
+	var cfg config.Config
+	var err error
+	if file != "" {
+		cfg, err = config.Load(file)
+	}
 	name, definition := cfg.Flow(owner)
 	source := "default"
 	if name != "default" {

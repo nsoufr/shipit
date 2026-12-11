@@ -1,11 +1,14 @@
 package tracking
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
@@ -354,4 +357,70 @@ func TestReviewedNativeLaunchFencesTaskAndPriorAttempt(t *testing.T) {
 	}
 	_, err = local.FinishNativeSession(next, NativeExited, &code)
 	require(t, err)
+}
+
+func TestNativeContinuationUsesArchivedHarnessReceipt(t *testing.T) {
+	local, db := backendFixture(t)
+	spec := resourceFixtureSpec()
+	digest := sha256.Sum256([]byte(spec.CommonDir))
+	owner := project.ID(hex.EncodeToString(digest[:]))
+	enableReservations(t, local, owner)
+	task := createTask(t, local, owner)
+	ledger := local.Reservations(reservationSettings(t, ""))
+	target := finishNativeBatchFixture(t, local, takeReservation(t, ledger, task))
+	run, err := local.GetRun(owner, target.RunID)
+	require(t, err)
+
+	// The old worker could stop after the exact harness receipt and before
+	// writing its inferred handoff. Preserve that durable snapshot.
+	run.Investigation = true
+	legacy := Investigation{ProjectID: owner, RunID: run.ID,
+		InvestigationSpec: InvestigationSpec{
+			CommonDir: spec.CommonDir, Commit: spec.Commit,
+			Route: config.Route{Harness: config.Codex},
+		}}
+	runRaw, err := json.Marshal(runRecord{Kind: run.State, Run: run})
+	require(t, err)
+	legacyRaw, err := json.Marshal(legacy)
+	require(t, err)
+	require(t, db.Write([]store.Change{
+		{Namespace: runNamespace(owner), Key: string(run.ID), Value: runRaw},
+		{Namespace: investigationNamespace, Key: string(run.ID), Value: legacyRaw},
+	}, []store.NewEvent{{Namespace: "fixture"}}))
+
+	resumed, resources, err := local.FindNativeTarget(owner, task.ID, run.ID)
+	require(t, err)
+	assertEqual(t, resumed, target)
+	assertEqual(t, resources.RunID, run.ID)
+	session, err := local.RecordNativeLaunch(resumed, run.ID)
+	require(t, err)
+	assertError(t, local.CheckRunResourceRemoval(owner, run.ID), ErrNativeBusy)
+	_, err = local.FinishNativeSession(session, NativeStartFailed, nil)
+	require(t, err)
+	removed, err := local.AdvanceRunResources(owner, run.ID, resources.Revision, ResourcesRemoving, resources.Worktree)
+	require(t, err)
+	_, err = local.AdvanceRunResources(owner, run.ID, removed.Revision, ResourcesReleased, removed.Worktree)
+	require(t, err)
+	stored, err := local.GetRunResources(owner, run.ID)
+	require(t, err)
+	assertEqual(t, stored.State, ResourcesReleased)
+	_, _, err = local.FindNativeTarget(owner, task.ID, run.ID)
+	assertError(t, err, ErrNativeWorkspace)
+	got, err := db.Get(investigationNamespace, string(run.ID))
+	require(t, err)
+	assertEqual(t, got, legacyRaw)
+}
+
+func TestNativeSelectionFencesActiveRunDespiteOlderContinuation(t *testing.T) {
+	local, db, ledger, task, claim := runFixture(t)
+	target := finishNativeBatchFixture(t, local, claim)
+	another := bindFixtureRun(t, local, takeReservation(t, ledger, task))
+	_, granted, err := local.RecordLaunchIntent(task.ProjectID, another.ID, another.Revision, nil)
+	require(t, err)
+	assertEqual(t, granted, true)
+	_, _, err = local.FindNativeTarget(task.ProjectID, task.ID, target.RunID)
+	assertError(t, err, ErrNativeBusy)
+	overwriteHistory(t, db, runBindingNamespace(task.ProjectID), string(another.ClaimID), []byte("broken"))
+	_, _, err = local.FindNativeTarget(task.ProjectID, task.ID, target.RunID)
+	assertError(t, err, store.ErrCorrupt)
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -14,15 +15,16 @@ import (
 func dispatchBoard(t *testing.T, f *interactionFixture, tab int, roles map[string]Harness) *Model {
 	t.Helper()
 	m := New(t.Context(), f, owner, false)
-	m.SetRoles(func(id project.ID) map[string]Harness {
+	m.SetManualHarness(func(id project.ID, phase tracking.Phase) Harness {
 		if id != owner {
-			t.Fatalf("roles read for %s", id)
+			t.Fatalf("preference requested for %s", id)
 		}
-		return roles
+		role := map[tracking.Phase]string{tracking.PhaseBacklog: "investigate", tracking.PhaseBuild: "build", tracking.PhaseQA: "qa"}[phase]
+		return roles[role]
 	})
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	m.selection.phase = tab
-	m.save(loaded{location: m.selection, board: tracking.OverviewSnapshot{
+	m.save(loaded{location: m.selection, flow: tracking.FlowView{ProjectID: owner, Definition: flow.Default()}, board: tracking.OverviewSnapshot{
 		OverviewRequest: tracking.OverviewRequest{ProjectID: owner}, Name: "Fixture project", At: boardAt,
 		Cards: []tracking.OverviewCard{{TaskID: f.value.ID, Revision: f.value.Revision, Title: f.value.Title, Status: f.value.Status}},
 	}})
@@ -57,22 +59,11 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 	m = dispatchBoard(t, f, 2, nil)
 	_, plain = screen(t, m)
 	equal(t, plain[22], "Run        s  shipit-shape in Claude   c custom prompt   h switch to Codex")
-	// Build and QA skills act only in a running daemon run.
-	for tab, skill := range map[int]string{3: "shipit-delegate", 4: "shipit-qa"} {
-		m = dispatchBoard(t, f, tab, map[string]Harness{"build": Claude})
-		_, plain = screen(t, m)
-		equal(t, plain[22], "Run       c custom prompt   h switch to Codex")
-		f.value.Status = tracking.StatusRunning
-		m = dispatchBoard(t, f, tab, map[string]Harness{"build": Claude})
-		_, plain = screen(t, m)
-		contains(t, plain[22], " s  "+skill+" in Claude")
-		f.value.Status = tracking.StatusWaitingForUser
-	}
-	// Ship and TAD have no phase skill; the custom prompt stays available.
-	for _, tab := range []int{5, 6} {
+	// Every phase's configured skill can be dispatched at the card's current status.
+	for tab, skill := range map[int]string{3: "shipit-delegate", 4: "shipit-qa", 5: "shipit-ship", 6: "shipit-tad"} {
 		m = dispatchBoard(t, f, tab, nil)
 		_, plain = screen(t, m)
-		equal(t, plain[22], "Run       c custom prompt   h switch to Codex")
+		contains(t, plain[22], " s  "+skill+" in Claude")
 		equal(t, plain[23], boardKeys("open task"))
 	}
 	// Without a selected card there is no Run row.
@@ -103,9 +94,6 @@ func TestPhaseSkillDispatchUsesTheCanonicalTask(t *testing.T) {
 		t.Run(string(c.phase), func(t *testing.T) {
 			f := newInteractionFixture(t)
 			f.value.Phase, f.value.Title = c.phase, "Fix \x1b[31mlogin\nflow"
-			if c.phase == tracking.PhaseBuild || c.phase == tracking.PhaseQA {
-				f.value.Status = tracking.StatusRunning
-			}
 			// The board shows the Overview tab; the canonical phase decides.
 			m := dispatchBoard(t, f, 0, c.roles)
 			m.choose(boardCard{OverviewCard: tracking.OverviewCard{TaskID: f.value.ID}, phase: tracking.PhaseShip})
@@ -142,10 +130,12 @@ func TestPhaseSkillDispatchUsesTheCanonicalTask(t *testing.T) {
 	}
 }
 
-func TestPhaseSkillNeedsAnEligibleCanonicalTask(t *testing.T) {
+func TestPhaseSkillNeedsADeclaredSkillAndCanonicalTask(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.value.Phase = tracking.PhaseShip
 	m := New(t.Context(), f, owner, false)
+	m.saved.flow = tracking.FlowView{ProjectID: owner, Definition: flow.Default()}
+	m.saved.flow.Definition.Phases[4].Skills = nil
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
 	// The dispatch panel offers only c and h, with a short note.
 	rows := detailScreen(m)
@@ -172,19 +162,6 @@ func TestPhaseSkillNeedsAnEligibleCanonicalTask(t *testing.T) {
 	key(m, 's', 0)
 	contains(t, visible(m), "unknown has no phase skill.")
 	f.value.Phase = tracking.PhaseShip
-
-	f.value.Phase, f.value.ExternalReview = tracking.PhaseQA, true
-	apply(m, key(m, 'r', 0))
-	if strings.Contains(visible(m), "[s]") || strings.Contains(visible(m), "s run skill") {
-		t.Fatal("an external review offered a phase skill")
-	}
-	key(m, 's', 0)
-	contains(t, visible(m), "External reviews have no phase skill")
-
-	f.value.ExternalReview, f.value.Stopped = false, true
-	apply(m, key(m, 'r', 0))
-	key(m, 's', 0)
-	contains(t, visible(m), "Stopped tasks have no phase skill")
 
 	// A board key on a task that fails to load opens nothing.
 	f.value.Stopped, f.err = false, tracking.ErrNotFound
@@ -284,4 +261,20 @@ func TestDispatchHelpListsThePrimaryActions(t *testing.T) {
 	key(m, '?', 0)
 	contains(t, visible(m), "Keys · Launch")
 	contains(t, visible(m), "Open the harness with this request")
+}
+
+func TestManualHarnessPreferenceYieldsToPhaseAndExplicitSwitch(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := dispatchBoard(t, f, 1, map[string]Harness{"investigate": Codex})
+	definition := &m.saved.flow.Definition.Phases[0]
+	definition.Autopilot = &flow.Autopilot{Skill: "shipit-investigate", Harness: "claude-code"}
+	o, ok := m.boardOffer()
+	if !ok || o.harness != Claude {
+		t.Fatalf("declared Claude route did not override saved Codex preference: %+v", o)
+	}
+	key(m, 'h', 0)
+	o, ok = m.boardOffer()
+	if !ok || o.harness != Codex {
+		t.Fatalf("explicit switch did not override the declared harness: %+v", o)
+	}
 }

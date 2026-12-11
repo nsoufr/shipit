@@ -174,6 +174,21 @@ func TestWorkspacePreservesDirtyAndAmbiguousPaths(t *testing.T) {
 		}
 		resourceOK(t, os.WriteFile(payload, []byte("committed payload\n"), 0600))
 	}
+
+	// A staged edit and the private checkout metadata survive cleanup.
+	resourceOK(t, os.WriteFile(payload, dirty, 0600))
+	fixtureGit(t, owned.Worktree, "add", "payload")
+	staged := fixtureGit(t, owned.Worktree, "diff", "--cached", "--", "payload")
+	_, err = f.resources.Release(ctx, f.owner, run.ID)
+	resourceError(t, err, ErrWorkspaceDirty)
+	if got := fixtureGit(t, owned.Worktree, "diff", "--cached", "--", "payload"); got != staged || got == "" {
+		t.Fatalf("workspace cleanup changed staged data: %q", got)
+	}
+	if got := fixtureGit(t, owned.Worktree, "rev-parse", "HEAD"); got != f.commit {
+		t.Fatalf("workspace cleanup rewrote private HEAD: %s", got)
+	}
+	fixtureGit(t, owned.Worktree, "restore", "--staged", "--worktree", "--", "payload")
+
 	exclude := filepath.Join(f.repo, ".git", "info", "exclude")
 	previous, err := os.ReadFile(exclude)
 	resourceOK(t, err)

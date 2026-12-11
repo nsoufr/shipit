@@ -508,8 +508,8 @@ func (d *detailState) taskRows(boardName string) []detailRow {
 	t := d.data.task
 	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", t.ID, t.Revision)),
 		fieldRow("Phase", phaseName(t.Phase)), fieldRow("Status", statusName(t.Status))}
-	if d.releasable() {
-		rows = append(rows, fieldRow("Next", "release a reviewed plan: Artifacts › ⏎ › a"))
+	if t.PRURL != "" {
+		rows = append(rows, fieldRow("Pull request", t.PRURL))
 	}
 	projectID := shortText(string(t.ProjectID))
 	if boardName != "" {
@@ -517,7 +517,7 @@ func (d *detailState) taskRows(boardName string) []detailRow {
 	}
 	rows = append(rows, fieldRow("Project", projectID))
 	if t.ExternalReview {
-		rows = append(rows, textRow("External PR review · QA decisions with PR source or recovery use shipit task retry-qa"))
+		rows = append(rows, textRow("Historical external PR review"))
 	}
 	if t.Stopped {
 		rows = append(rows, textRow(paint("Task stopped", sgrRed)))
@@ -677,7 +677,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 	inner := outer - 4
 	title := ansi.Truncate(item.label, outer-6, "…")
 	styles := []sgr{sgrBold}
-	if item.decision.Action == tracking.Stop || item.decision.Action == tracking.ReturnToShaping || item.end.ID != "" {
+	if item.end.ID != "" {
 		styles = append(styles, sgrRed)
 	}
 	lines := []string{"┌─ " + paint(title, styles...) + " " + strings.Repeat("─", outer-5-ansi.StringWidth(title)) + "┐"}

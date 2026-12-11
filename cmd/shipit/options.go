@@ -19,7 +19,7 @@ Run shipit with no command to open the overview, the control center for your
 AI development work.
 
 Commands
-  init         Register a repository and install personal harness skills
+  init         Register a repository and install project flow skills
   skills       Sync the project's flow skills into Codex and Claude
   daemon       Run the local daemon in the foreground
   health       Check daemon readiness
@@ -28,14 +28,12 @@ Commands
   project      Manage local projects and execution control
   todoist      Authorize Todoist account access
   task         Manage local tasks, evidence and workflow
-  pr-review    Verify and intake an open GitHub pull for QA
-  merge        Request a normal GitHub pull merge
   inbox        Create, view, read or resolve local inbox entries
   session      Open or inspect a native task session
   help         Show this help
-  metrics      Read persisted project flow and delivery metrics
+  metrics      Read project flow metrics
   report       View daily reports and configure inbox delivery
-  tad          Inspect monitoring and decide missed windows
+  tad          Read historical monitoring evidence
   version      Print the Shipit version
 
 Global options (before the command)

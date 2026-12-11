@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +91,11 @@ func TestPhaseWatcherDiscovery(t *testing.T) {
 		t.Fatal("a flow that became invalid during discovery left watchers active")
 	}
 	write(filepath.Join(dir, "watch"), "#!/bin/sh\nexit 0\n")
-	write(cfg, fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","watchers":[{"script":"watch","interval":"5m"},{"script":"missing","interval":"1m"},{"script":"watch","interval":"1m","statuses":["complete"]}]},{"name":"done"}],"done":"done"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner))
+	write(cfg, `{"version":1}`)
+	if got := w.desiredWatchers(ctx); len(got) != 0 {
+		t.Fatalf("a project with no declared watchers selected work: %v", got)
+	}
+	write(cfg, fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","watchers":[{"script":"watch","interval":"5m"},{"script":"missing","interval":"1m"},{"script":"watch","interval":"1m","statuses":["complete"]},{"script":"watch","interval":"5m","timeout":"17s"}]},{"name":"done"}],"done":"done"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner))
 	if got := w.desiredWatchers(ctx); len(got) != 0 {
 		t.Fatalf("unregistered checkout left watchers active: %v", got)
 	}
@@ -108,11 +113,12 @@ func TestPhaseWatcherDiscovery(t *testing.T) {
 		_, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: fmt.Sprintf("Fixture %d", i)})
 		resourceOK(t, err)
 	}
-	if got := w.desiredWatchers(ctx); len(got) != tracking.DefaultPageSize+1 {
+	if got := w.desiredWatchers(ctx); len(got) != 2*(tracking.DefaultPageSize+1) {
 		t.Fatalf("watcher did not select every eligible card across pages: %d", len(got))
 	} else {
 		for key, spec := range got {
-			if key.number != 1 || spec.timeout != 30*time.Second || spec.interval != 5*time.Minute || spec.script.dir != f.repo {
+			wantTimeout := map[int]time.Duration{1: 30 * time.Second, 4: 17 * time.Second}
+			if spec.timeout != wantTimeout[key.number] || spec.interval != 5*time.Minute || spec.script.dir != f.repo {
 				t.Fatalf("unexpected watcher spec: %+v", spec)
 			}
 		}
@@ -184,6 +190,17 @@ func TestPhaseWatcherDeduplicatesFailuresAcrossRestart(t *testing.T) {
 	run(t.Context())
 	if got := read(); len(got) != 1 || got[0].ID != resolved.ID {
 		t.Fatalf("watcher failure created a notice for a missing card: %+v", got)
+	}
+
+	key.task, key.number = task.ID, 2
+	spec.timeout = 0
+	run(t.Context())
+	items = read()
+	if len(items) != 2 || !slices.ContainsFunc(items, func(entry tracking.InboxEntry) bool {
+		return entry.TaskID == task.ID && strings.Contains(entry.Message, "timed out") &&
+			entry.Provenance.Reference == filepath.Join(key.logDirectory(), "latest.log")
+	}) {
+		t.Fatalf("expired watcher did not record a timeout for its card: %+v", items)
 	}
 }
 

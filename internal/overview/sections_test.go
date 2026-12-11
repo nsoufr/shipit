@@ -289,3 +289,16 @@ func TestFoldKeysDoNotConflict(t *testing.T) {
 		t.Fatal("fold keys acted on the Comments panel")
 	}
 }
+
+func TestSummaryKeepsAggregateDeliveryAndGenericSplitProvenance(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.value.Split = tracking.SplitOrigin{ParentID: "original-parent"}
+	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, Aggregate: true}
+	m := tallSummary(t, f)
+	text := visible(m)
+	contains(t, text, "Split from  original-parent")
+	contains(t, text, "Aggregate delivery · deployed")
+	if strings.Contains(text, "shared plan") {
+		t.Fatalf("generic split displayed nonexistent plan provenance: %s", text)
+	}
+}

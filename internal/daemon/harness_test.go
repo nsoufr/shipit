@@ -167,7 +167,10 @@ func TestHarnessFixtureProcess(t *testing.T) {
 	case "wait":
 		fmt.Fprint(os.Stdout, args[1])
 		fmt.Fprint(os.Stderr, args[2])
-		resourceOK(t, os.WriteFile(args[3], []byte(strconv.Itoa(os.Getpid())), 0600))
+		marker := args[3]
+		staged := marker + ".tmp"
+		resourceOK(t, os.WriteFile(staged, []byte(strconv.Itoa(os.Getpid())), 0600))
+		resourceOK(t, os.Rename(staged, marker))
 		time.Sleep(30 * time.Second)
 	default:
 		os.Exit(12)

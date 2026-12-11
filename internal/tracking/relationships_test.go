@@ -3,6 +3,7 @@ package tracking
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -426,4 +427,46 @@ func TestRelationshipReadRejectsCorruptReferencedTask(t *testing.T) {
 		[]store.NewEvent{{Namespace: "fixture"}}))
 	_, err := local.GetTaskRelationships(owner, parent)
 	assertError(t, err, store.ErrCorrupt)
+}
+
+func TestRelationshipReviewTracksMembershipAndFencesGeneration(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(1)
+	createProject(t, local, owner)
+	parent := createTask(t, local, owner).ID
+	child := createTask(t, local, owner).ID
+	prerequisite := createTask(t, local, owner).ID
+
+	before, generation, err := local.GetReviewedTaskRelationships(owner, parent)
+	require(t, err)
+	assertEqual(t, generation, uint64(0))
+	beforeRevision := before.ReviewRevision(owner, parent, generation)
+	require(t, local.AttachTask(owner, child, parent))
+	require(t, local.AddDependency(owner, parent, prerequisite))
+	current, generation, err := local.GetReviewedTaskRelationships(owner, parent)
+	require(t, err)
+	assertEqual(t, current.ChildIDs, []TaskID{child})
+	assertEqual(t, current.DependencyIDs, []TaskID{prerequisite})
+	assertEqual(t, generation, uint64(2))
+	if current.ReviewRevision(owner, parent, generation) == beforeRevision {
+		t.Fatal("membership changes left the review revision reusable")
+	}
+
+	graph, _, err := local.readTaskGraph(owner)
+	require(t, err)
+	for _, test := range []struct {
+		generation uint64
+		want       error
+	}{{0, store.ErrCorrupt}, {math.MaxUint64, ErrConflict}} {
+		graph.Generations[parent] = test.generation
+		raw, err := json.Marshal(graph)
+		require(t, err)
+		replaceEligibilityRow(t, db, relationshipNamespace, string(owner), raw)
+		before := inboxEvents(t, db)
+		assertError(t, local.RemoveDependency(owner, parent, prerequisite), test.want)
+		assertEqual(t, inboxEvents(t, db), before)
+		persisted, err := db.Get(relationshipNamespace, string(owner))
+		require(t, err)
+		assertEqual(t, persisted, raw)
+	}
 }

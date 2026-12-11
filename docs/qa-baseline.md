@@ -1,5 +1,9 @@
 # Repository QA baseline
 
+> Historical reference for records written by releases through Task 56.
+> For current setup and actions, see [project flows](flows.md) and the
+> [six-phase example](../examples/six-phase/README.md).
+
 Set an exact `roles.qa` route in the Shipit configuration or project override.
 The project must be enabled and have a registered local repository plus its
 trusted GitHub upstream in `build_scm`. QA uses the repository and daemon

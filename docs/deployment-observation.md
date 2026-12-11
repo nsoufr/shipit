@@ -1,5 +1,10 @@
 # Deployment observation
 
+> Historical reference for records written by releases through Task 56.
+> Use `shipit project probe-history [RUN_ID]` to inspect an archived probe.
+> For current setup and actions, see [project flows](flows.md) and the
+> [six-phase example](../examples/six-phase/README.md).
+
 An enabled local project with an accepted deployment probe can observe tracked pull requests after authenticated SCM confirms the actual merge revision. Review and accept the script with `shipit project probe`. The script runs with the daemon user's permissions and can reach local files and network services. Review the exact bytes and the commands they invoke before accepting.
 
 The daemon writes the accepted bytes in a private scratch directory and runs them with `/bin/sh` from that directory. It passes through `HOME`, `PATH`, `LANG`, `LC_ALL` and explicitly scoped `SHIPIT_DELIVERY_*` variables from the daemon environment. Read-only provider access can use those scoped variables or the provider's usual user configuration. The daemon omits the build SCM token environment variable. It retains validated structured evidence and error categories. Keep credentials out of all probe output.

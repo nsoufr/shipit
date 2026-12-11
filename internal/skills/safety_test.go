@@ -232,6 +232,8 @@ func TestInstallDoesNotRecognizeArbitraryReceiptOrUnsafeFile(t *testing.T) {
 			_, err = f.WriteString("local edit")
 			requireOK(t, err)
 			requireOK(t, f.Close())
+		case "shipit-ship":
+			writeFile(t, path, []byte("personal ship skill"), 0600)
 		case "shipit-tad":
 			// Empty destination left by an interrupted reservation is
 			// ambiguous. A reinstall must leave it empty.

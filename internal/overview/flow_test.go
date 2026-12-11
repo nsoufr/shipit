@@ -2,6 +2,7 @@ package overview
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,11 +13,12 @@ import (
 
 type flowFixtureReader struct {
 	fakeReader
-	view tracking.FlowView
+	view    tracking.FlowView
+	flowErr error
 }
 
 func (r *flowFixtureReader) Flow(context.Context, project.ID, string) (tracking.FlowView, error) {
-	return r.view, nil
+	return r.view, r.flowErr
 }
 
 func TestCustomFlowDrawsOrderedTabsAndRetainsHistoricalCards(t *testing.T) {
@@ -56,4 +58,23 @@ func TestCustomFlowDrawsOrderedTabsAndRetainsHistoricalCards(t *testing.T) {
 	apply(m, key(m, 'r', 0))
 	equal(t, m.selection.phase, 0)
 	contains(t, plainView(m), "Historical card")
+}
+
+func TestDefaultFlowBoardUsesCanonicalOverview(t *testing.T) {
+	r := &flowFixtureReader{view: tracking.FlowView{ProjectID: owner, Source: "default", Definition: flow.Default()}}
+	r.board = func(_ context.Context, request tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
+		if request.ProjectID != owner || request.Phase != "overview" {
+			t.Fatalf("default flow should query canonical overview: %+v", request)
+		}
+		return tracking.OverviewSnapshot{OverviewRequest: request, Name: "Default fixture", At: boardAt,
+			Cards: []tracking.OverviewCard{{TaskID: "retained", Phase: "archived-phase", Status: tracking.StatusComplete, Title: "Historical custom card"}}}, nil
+	}
+	m := New(t.Context(), r, owner, false)
+	apply(m, m.load())
+	contains(t, visible(m), "Historical custom card")
+	contains(t, visible(m), "Backlog")
+	r.flowErr = errors.New("flow unavailable")
+	apply(m, m.load())
+	equal(t, m.loadErr, r.flowErr)
+	contains(t, visible(m), "Historical custom card")
 }

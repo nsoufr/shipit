@@ -16,13 +16,13 @@ import (
 )
 
 func TestFlowDefaultReadsLegacyBoltHistory(t *testing.T) {
-	f := newTADFixture(t)
-	owner, id := f.task.ProjectID, f.task.ID
+	f := openLegacyHistory(t)
+	owner, id := f.Task.ProjectID, f.Task.ID
 	before, err := f.local.GetTask(owner, id)
 	require(t, err)
 	decisions, err := f.local.ListTaskDecisions(owner, id, PageRequest{})
 	require(t, err)
-	monitoring, err := f.inspect()
+	monitoring, err := f.local.InspectTAD(owner, id, "")
 	require(t, err)
 	events, err := f.db.Events(0, 1000)
 	require(t, err)
@@ -30,7 +30,7 @@ func TestFlowDefaultReadsLegacyBoltHistory(t *testing.T) {
 	require(t, f.db.Backup(path))
 
 	migrated := openFixture(t, path)
-	local := NewLocal(migrated, func() time.Time { return *f.now })
+	local := NewLocal(migrated, func() time.Time { return f.Task.UpdatedAt })
 	name, definition := (config.Config{}).Flow(owner)
 	view, err := local.CurrentFlow(FlowView{ProjectID: owner, Name: name, Source: "default", Definition: definition})
 	require(t, err)
@@ -76,19 +76,11 @@ func TestFlowCustomPlacementsAndLegacyEligibility(t *testing.T) {
 	loaded, err := local.GetTask(owner, card.ID)
 	require(t, err)
 	assertEqual(t, loaded, card)
-	if !loaded.FlowCard || len(AllowedDecisions(loaded)) != 0 {
-		t.Fatalf("generic card has legacy authority: %+v", loaded)
-	}
-	enableEligibilityProject(t, local, owner)
-	eligibility, err := local.Eligibility(nil).InspectTask(owner, card.ID)
-	require(t, err)
-	assertEqual(t, eligibility.Reason, EligibilityUnsupportedPhase)
+	assertEqual(t, loaded.FlowCard, true)
 	alt := view
 	alt.Definition = flow.Definition{Phases: []flow.Phase{{Name: "backlog"}}, Done: "backlog"}
-	backlog, err := local.CreateFlowTask(alt, NewTask{Title: "Same phase name, new workflow"})
+	_, err = local.CreateFlowTask(alt, NewTask{Title: "Same phase name, new workflow"})
 	require(t, err)
-	_, err = local.TransitionTask(owner, backlog.ID, backlog.Revision, QueueShaping, PRRevision{})
-	assertError(t, err, ErrTransition)
 
 	q := OverviewRequest{ProjectID: owner, Phase: "overview"}
 	all, err := local.OverviewWithFlow(t.Context(), q, def)

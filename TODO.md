@@ -63,7 +63,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 54 | implemented | Per-phase watchers |
 | 55 | implemented | Generic per-phase metrics and daily reports |
 | 56 | implemented | Todoist sections follow the flow |
-| 57 | pending | Example flow; legacy orchestration leaves the core |
+| 57 | implemented | Example flow; legacy orchestration leaves the core |
 | 58 | pending | Real runtime cutover to the default flow |
 
 ## Task 01
@@ -1344,6 +1344,36 @@ Map the flow's phases to Todoist sections, creating missing ones and never delet
 ## Task 57 — Example flow; legacy orchestration leaves the core
 
 Ship the six-phase example flow with the bundled skills rewritten for reports and moves, and example watchers and scripts for PR observation, merge, deployment observation and post-deploy verification. Remove from the core the fixed transition table and human-decision gates, the investigation/build/QA/TAD orchestration and evidence validation, the deployment probe, TAD scheduling, `shipit merge` and `shipit pr-review` (a card with a linked PR replaces it), keeping their persisted history readable. Update README and docs.
+
+### Evidence
+
+- Suggested commit subject `Move the six-phase workflow onto flow skills`. Receipts and raw output are under `artifacts/validation/57/codex/`, abbreviated `$V`. These first receipts describe the WIP snapshot before source retirement and exact coverage.
+- Red `make smoke-foundation test-cli CLI_TEST_RUN='^TestExampleFlowReplacesFixedCommandsCLI$' VALIDATION_DIR="$V/red"` exited 2. Foundation smoke passed and the new regression failed when the retired `merge` command still returned help successfully.
+- `make lint VALIDATION_DIR="$V/latest"`, `make security VALIDATION_DIR="$V/latest"`, and `make smoke-foundation VALIDATION_DIR="$V/latest"` each exited 0. Gosec recorded zero findings.
+- `make test-cli CLI_TEST_RUN='^Test(ExampleFlow|CardCommandsCLI|FlowCLI|PhaseWatcherCLI|ProjectSkills|RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills)' VALIDATION_DIR="$V/latest"` exited 0. The isolated CLI fixtures cover free moves, retirement of fixed commands, linked PR cards, preserved historical decisions, onboarding, and generic watchers.
+- `make test-cli-race CLI_TEST_RUN='^Test(ExampleFlow|CardCommandsCLI|FlowCLI|PhaseWatcherCLI|ProjectSkills|RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills)' VALIDATION_DIR="$V/latest"` exited 0. `make test-cli CLI_TEST_RUN='^Test(SkillsSyncCLI|TADCLI|TADCLIArgumentRejection)$' VALIDATION_DIR="$V/latest"` also exited 0.
+- `make -f Makefile -f "$V/checks.mk" task57-fast-packages VALIDATION_DIR="$V/final"` exited 0 for the flow, skills, and overview packages under race.
+- `sh examples/six-phase/test-fixture.sh` exited 0 with synthetic providers. The fixture checks exact merge head forwarding, the difference between merge and deployment, wrong revisions, deployment failures, and fresh post-deploy evidence.
+- The initial package race run exited 2 after a diagnostic SIGQUIT in the isolated container. Its stack identified an inherited worker test waiting inside the generic daemon listener under an obsolete assumption that startup calls Build reconciliation. The corresponding tests now call legacy worker reconciliation directly or verify that generic startup leaves historical records alone.
+- `make -f Makefile -f "$V/checks.mk" task57-packages-focused VALIDATION_DIR="$V/latest"` and `make -f Makefile -f "$V/checks.mk" task57-recovery-regressions VALIDATION_DIR="$V/latest"` both exited 0. The focused recovery run checks the updated startup and cancellation fixtures.
+- The broad package race retry `make -f Makefile -f "$V/checks.mk" task57-packages VALIDATION_DIR="$V/final"` exited 2. Its stack identified a separate legacy TAD fixture waiting for the retired scheduler. Tracking passed under race in that run. The final flow, skills and overview suite passed in the dedicated run above.
+- The initial `make coverage VALIDATION_DIR="$V/coverage"` exited 2 in legacy fixtures and did not reach the exact gate. The interrupted package-only profile counted 15,251 covered and 8,888 uncovered of 24,139 statements. It contains no real CLI counters and predates the final TUI cleanup.
+- The WIP snapshot ended before production source retirement, the remaining fixture migration, and exact coverage. Its retained receipts above describe that snapshot.
+
+### Continuation evidence
+
+Receipts are under `artifacts/validation/57/codex/continue/`, abbreviated `$C`. The continuation starts from WIP commit `e95ba4068921e3adc1c9ee33a92b3e765daf7c73` and leaves the changes in the working tree.
+
+- `make smoke-foundation smoke-workflow smoke-admission smoke-eligibility smoke-reservations` exited 0 (`$C/smokes-first.log`). The fixtures verify a free move of a stopped legacy card with immutable decision history, priority admission and per-phase capacity, dependencies at the done phase, and durable claims with real bbolt.
+- The separate Todoist package race run exited 0 (`$C/todoist-fixtures.log`). The fixtures migrate legacy placement setup to generic card moves and confirm a completed local card projects its section and label without closing the provider item or creating delivery evidence.
+- Foundation, generic run intent, startup recovery, historical monitoring, flow and overview interaction smokes exited 0 (`$C/retirement-smokes.log`). The synthetic GitHub script fixture and SCM observation and publication smokes also exited 0 (`$C/example-script-final.log` and `$C/scm.log`).
+- The first combined `make coverage` exited 2 (`$C/integrated-first.log`) because a daemon fixture expected the obsolete error for a run belonging to another claim. The complete instrumented CLI suite passed. The corrected focused daemon race run exited 0 (`$C/daemon/check-5.log`). A diagnostic merge of the first profiles measured 19,322 covered and 490 uncovered of 19,812 statements, including 2,213 of 2,213 CLI, 2,274 of 2,274 overview, and 1,346 real CLI entry executions. This was an intermediate baseline (`$C/integrated-first/diagnostic-count.txt`).
+- The isolated tracking regressions for malformed eligibility records, relationship review generation, missing split publications, and an archived running QA claim passed under race (`$C/reader-faults-verified.log`).
+- Earlier workflow decisions, deployments, and monitoring remain available as history. `project probe-history` reads archived probes, and `task decision release-claim` keeps the card's recorded position while reconciling process ownership. A split creates a queued child in the parent's phase and accepts an optional historical plan reference.
+- The next `make coverage` exited 2 in the existing occupied-process-group fixture after it read an empty PID marker (`$C/final/coverage.log`). The fixture now renames a complete marker into place. Its recovery assertions and wait deadline are unchanged. The dedicated foundation and three normal and three race executions exited 0 (`$C/daemon/harness-marker.log`).
+- On the verified working-tree snapshot, `make lint`, `make security`, `make smoke-foundation`, `make coverage`, and `make test-race-packages` each exited 0. Gosec scanned all 218 production sources and reported zero findings with six existing annotations. The merged profile and independent audit count **19,569 covered, 0 uncovered, 19,569 total statements**, including **2,213 of 2,213 CLI statements** and **1,339 real CLI entry executions**. The coverage gate, profiles and package counts are in `$C/verified/coverage/` and `$C/verified/count-coverage.log`.
+- The focused `make test-cli` and `make test-cli-race` commands each exited 0. Both ran 38 top-level tests. See `$C/verified/cli.command`, `$C/verified/cli-race.command`, and their corresponding logs and exit receipts. The before and after source hashes match, and `git diff --check` exited 0.
+- Task-level checks are complete for the uncommitted working tree. The coordinator owns the full integration gate. Task 58 covers the real runtime cutover.
 
 ## Task 58 — Real runtime cutover to the default flow
 

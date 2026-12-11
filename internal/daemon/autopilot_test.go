@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,28 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
+
+const autopilotCodexProbe = nativeCodexProbe + `
+case "$*" in
+"exec --help")
+    /bin/cat <<'HELP'
+Usage: codex exec [OPTIONS] [PROMPT]
+  [PROMPT] Prompt or read from stdin.
+      --json  JSONL
+      --model <MODEL>
+      --color <COLOR>
+          [possible values: always, never, auto]
+      --sandbox <MODE>
+          [possible values: read-only, workspace-write, danger-full-access]
+HELP
+    exit ;;
+esac
+`
+
+func autopilotCodexOutput(report string) string {
+	text, _ := json.Marshal(report)
+	return codexFixtureStart + `{"type":"item.completed","item":{"id":"result","type":"agent_message","text":` + string(text) + "}}\n" + codexFixtureComplete
+}
 
 func TestAutopilotSyntheticRuns(t *testing.T) {
 	f := newResourceFixture(t)
@@ -43,7 +66,7 @@ func TestAutopilotSyntheticRuns(t *testing.T) {
 	prompt, checkout, release := filepath.Join(root, "prompt"), filepath.Join(root, "checkout"), filepath.Join(root, "release")
 	dirty := filepath.Join(root, "edit-workspace")
 	q := codexShellLiteral
-	synthetic := nativeFixturePath(t, investigationCodexProbe+`
+	synthetic := nativeFixturePath(t, autopilotCodexProbe+`
 set -eu
 test "$1" = exec
 test "$4" = --sandbox=read-only
@@ -62,7 +85,7 @@ pwd -P > `+q(checkout)+`.tmp
 mv `+q(checkout)+`.tmp `+q(checkout)+`
 while [ ! -e `+q(release)+` ]; do sleep 0.02; done
 if [ -e `+q(dirty)+` ]; then printf 'fixture edits\n' >> payload; fi
-printf '%s' `+q(investigationCodexOutput("fixture"))+"\n")
+printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 	w := autopilotWorker{Config{ConfigFile: configFile, nativeCodexPath: synthetic}, runner}
 	view, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
 	resourceOK(t, err)
@@ -202,19 +225,11 @@ func TestAutopilotLaunchTrustAndUnknownRestart(t *testing.T) {
 	resourceOK(t, err)
 	legacy, err := f.local.CreateTask(f.owner, tracking.NewTask{Title: "Legacy task in a declared phase"})
 	resourceOK(t, err)
-	_, selected, err := f.local.Reservations(f.settings).SelectInvestigation(f.owner, nil, nil)
-	resourceOK(t, err)
-	if selected {
-		t.Fatal("legacy investigation still competed with declared autopilot")
-	}
 	claim, task, err := f.local.SelectAutopilot(view, "backlog")
 	resourceOK(t, err)
 	if task.ID != legacy.ID {
 		t.Fatalf("autopilot did not consider the migrated card: %+v", task)
 	}
-	_, err = f.local.BindInvestigation(claim, tracking.InvestigationSpec{Route: config.Route{Harness: config.Codex},
-		CommonDir: tree.CommonDir, Commit: f.commit})
-	resourceError(t, err, tracking.ErrConflict)
 	run, err := f.local.BindRun(f.owner, claim.ID, claim.Revision)
 	resourceOK(t, err)
 	bundle, err := f.resources.acquireSource(t.Context(), tree.Identity, run.ID, f.commit, nil)
@@ -397,7 +412,7 @@ func TestAutopilotPreparedSourceChangesBeforeLaunch(t *testing.T) {
 if [ "$1" = --version ]; then
     printf '%s' `+codexShellLiteral(next)+` > `+codexShellLiteral(changedFile)+`
 fi
-`+investigationCodexProbe+`
+`+autopilotCodexProbe+`
 printf 'unexpected launch' > `+codexShellLiteral(started)+"\n")
 			runner, err := NewRunner(f.resources)
 			resourceOK(t, err)
@@ -465,6 +480,25 @@ func TestAutopilotScannerSurfacesCorruptState(t *testing.T) {
 	remove("project.flow.acceptance", string(f.owner))
 	corrupt("tracking.projects", string(f.owner))
 	resourceError(t, w.scan(t.Context(), &attempts), store.ErrCorrupt)
+
+	// Run the supervisor against the same damaged store. Stop after the
+	// first diagnostic so the test does not depend on the real tick cadence.
+	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	originalLog := log.Writer()
+	defer log.SetOutput(originalLog)
+	var logged bool
+	log.SetOutput(bodyWriterFunc(func(line []byte) (int, error) {
+		if strings.Contains(string(line), "autopilot could not reconcile local scheduling state") {
+			logged = true
+			stop()
+		}
+		return len(line), nil
+	}))
+	w.loop(ctx)
+	if !logged {
+		t.Fatal("autopilot supervisor did not report the corrupt scheduling state")
+	}
 }
 
 func TestAutopilotBorrowedMainRejectsChangedIdentityAndRevision(t *testing.T) {

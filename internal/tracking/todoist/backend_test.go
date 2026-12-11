@@ -18,10 +18,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
+
+func moveFixtureCard(t *testing.T, b *Backend, task tracking.Task, phase tracking.Phase, status tracking.Status) tracking.CardReceipt {
+	t.Helper()
+	view := tracking.FlowView{ProjectID: task.ProjectID, Definition: flow.Default()}
+	moved, err := b.local.UpdateCard(view, task.ID, task.Revision, tracking.CardUpdate{
+		Actor: "fixture", Phase: phase, Status: status,
+	}, false)
+	checkBackend(t, err)
+	return moved
+}
 
 func backendFixture(t *testing.T) (*Backend, connection, []byte) {
 	t.Helper()
@@ -323,8 +334,7 @@ func TestTodoistBackendOutboundBatchesAndProjectionGaps(t *testing.T) {
 				draft.Labels = []string{"independent-label"}
 			}
 			if scenario == "placement" || scenario == "native parent" || scenario == "physical parent" {
-				task, err = b.local.TransitionTask(row.Project, task.ID, task.Revision, tracking.QueueShaping, tracking.PRRevision{})
-				checkBackend(t, err)
+				task = moveFixtureCard(t, b, task, tracking.PhaseShaping, tracking.StatusQueued).Task
 			} else {
 				task, err = b.local.UpdateTask(row.Project, task.ID, task.Revision, draft)
 				checkBackend(t, err)

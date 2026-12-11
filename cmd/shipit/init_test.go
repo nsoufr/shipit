@@ -126,7 +126,7 @@ func TestRepositoryOnboardingCLISmoke(t *testing.T) {
 			t.Fatalf("default installer decisions: %+v", result.Skills)
 		}
 		for _, target := range result.Skills {
-			if target.Status != skills.Complete || target.BundleVersion < 1 || len(target.Skills) != 5 {
+			if target.Status != skills.Complete || target.BundleVersion < 1 || len(target.Skills) != 6 {
 				t.Fatalf("target did not install all skills: %+v", target)
 			}
 			for _, skill := range target.Skills {
@@ -436,22 +436,18 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 
 	projectRecord := successJSON[tracking.Project](t, f, "project", "get", "--repo", repo)
 	inbox := successJSON[tracking.Page[tracking.InboxEntry]](t, f, "inbox", "list", "--repo", repo)
-	if len(inbox.Items) != 1 || inbox.Items[0].Kind != tracking.InboxNotification {
-		t.Fatalf("lost reply did not retain the offer: %+v", inbox)
+	if len(inbox.Items) != 0 {
+		t.Fatalf("onboarding created an unexpected inbox entry: %+v", inbox)
 	}
-	offerID := string(inbox.Items[0].ID)
-	resolved := successJSON[tracking.InboxEntry](t, f, "inbox", "resolve", "--repo", repo, "--entry-id",
-		offerID, "--revision", "1", "--actor", "Operator", "--disposition", "dismissed")
 	args = append([]string{"init", "--no-service", "--repo", repo}, skillArgs...)
 	first := successJSON[initResult](t, f, args...)
 	if first.Status != "complete" || first.Project == nil || *first.Project != projectRecord || first.Registration != "existing" ||
-		first.ConfigStatus != "unchanged" || first.OfferID != resolved.ID || len(first.NextSteps) != 2 ||
-		first.NextSteps[1].Code != "configure_routing" {
+		first.ConfigStatus != "unchanged" || first.OfferID != "" || len(first.NextSteps) != 0 {
 		t.Fatalf("reconciliation result = %+v", first)
 	}
 	afterOffer := successJSON[tracking.Page[tracking.InboxEntry]](t, f, "inbox", "list", "--repo", repo)
-	if len(afterOffer.Items) != 1 || !reflect.DeepEqual(afterOffer.Items[0], resolved) {
-		t.Fatalf("replay duplicated or reopened the offer: %+v", afterOffer)
+	if len(afterOffer.Items) != 0 {
+		t.Fatalf("replay created an unexpected inbox entry: %+v", afterOffer)
 	}
 
 	edit := filepath.Join(repo, ".agents", "skills", "shipit-qa", "SKILL.md")
@@ -661,7 +657,7 @@ func TestOnboardingLateFailuresPreserveKnownState(t *testing.T) {
 	jsonError(t, got, 1, "onboarding_repository_path")
 	found := partialInitReceipt(t, got)
 	if found.Status != "partial" || found.Project == nil || found.Project.ID != owner.ID || found.Registration != "created" ||
-		found.ConfigStatus != "published" || !found.OfferID.Valid() || len(found.Skills) != 0 {
+		found.ConfigStatus != "published" || found.OfferID != "" || len(found.Skills) != 0 {
 		t.Fatalf("late unsafe installer path hid successful registration: %+v", found)
 	}
 	wait()

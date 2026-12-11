@@ -109,6 +109,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 	var run Run
 	var claim Reservation
 	var stored RecoveryReceipt
+	var existingInterruption bool
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		observed.view = view
 		if err := expectRecoveryHead(&observed, head); err != nil {
@@ -124,20 +125,16 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		if binding.active.ID != id || claim.activeSubject() != task {
 			return store.ErrCorrupt
 		}
-		if run.TAD || run.TaskID != "" && run.Skill != "" && run.State == RunLaunchIntended {
+		if run.TaskID != "" && run.Skill != "" && run.State == RunLaunchIntended {
 			return nil
 		}
-		// A bound run pins historical subjects. Fence the current task's
-		// decision and plan as part of the same recovery observation.
-		if claim.Autopilot.Phase == "" {
-			if _, _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
-				return inboxReferenceError(err)
+		if task := binding.task; task.DecisionVersion != 0 {
+			// Check the archived decision reference without using its action
+			// or subjects to choose the recovery disposition.
+			decision, err := readDecision(&observed, task, task.DecisionVersion)
+			if err != nil || !decision.matchesRecordedTime(task, claim) {
+				return errors.Join(store.ErrCorrupt, err)
 			}
-		}
-		if preserveManagedRecovery(run) {
-			// The managed stage retains its exact process and evidence.
-			// Only its dedicated recovery path may report this interruption.
-			return nil
 		}
 		stored, _, err = read(&observed, recoveryNamespace, string(id), decodeRecoveryReceipt)
 		if !errors.Is(err, ErrNotFound) {
@@ -146,16 +143,19 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 			}
 			return validateRecoveryReceipt(&observed, stored, claim, run)
 		}
-		_, _, err = read(&observed, inboxNamespace(owner), string(id), decodeInboxEntry)
+		entry, _, err := read(&observed, inboxNamespace(owner), string(id), decodeInboxEntry)
 		if !errors.Is(err, ErrNotFound) {
-			return store.ErrCorrupt
+			if err != nil || run.State != RunLaunchIntended || entry.Provenance.Author == recoveryActor || !isRunInterruption(entry, run) {
+				return errors.Join(store.ErrCorrupt, err)
+			}
+			existingInterruption = true
 		}
 		return nil
 	})
 	if err == nil && run.TaskID != "" && run.Skill != "" && run.State == RunLaunchIntended {
 		return head, l.FinishAutopilotCard(run, true)
 	}
-	if err != nil || stored.ClaimID != "" || preserveManagedRecovery(run) {
+	if err != nil || stored.ClaimID != "" || existingInterruption {
 		return head, err
 	}
 
@@ -284,14 +284,17 @@ func validateRecoveryReceipt(db recordGetter, receipt RecoveryReceipt, claim Res
 		return store.ErrCorrupt
 	}
 	entry, _, err := read(db, inboxNamespace(receipt.ProjectID), string(receipt.InboxID), decodeInboxEntry)
-	if err != nil || entry.Kind != InboxInterruptedRun || entry.TaskID != receipt.TaskID ||
-		entry.Provenance.Reference != string(receipt.RunID) || entry.ActionHint == "" ||
+	if err != nil || !isRunInterruption(entry, run) ||
 		!entry.CreatedAt.Equal(receipt.ObservedAt) || len(entry.Artifacts) != 0 {
 		return store.ErrCorrupt
 	}
 	return nil
 }
 
-func preserveManagedRecovery(run Run) bool {
-	return run.TAD || run.qaRunningStage() || (run.Build || run.QABaseline) && run.State == RunLaunchIntended
+// isRunInterruption recognizes an existing exact notice, including notices
+// created by a retired worker before startup recovery handled its claim.
+func isRunInterruption(entry InboxEntry, run Run) bool {
+	return entry.Kind == InboxInterruptedRun && entry.ProjectID == run.ProjectID &&
+		entry.TaskID == run.TaskID && entry.ID == InboxID(run.ClaimID) &&
+		entry.Provenance.Reference == string(run.ID) && entry.ActionHint != ""
 }

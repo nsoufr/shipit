@@ -119,23 +119,6 @@ func checkFlowDigest(db recordGetter, owner project.ID, digest, trustedPhase str
 	return nil
 }
 
-func effectiveLegacyFlow(db recordGetter, cfg flow.Definition, owner project.ID) (flow.Definition, error) {
-	record, _, err := read(db, flowNamespace, string(owner), decodeFlowAcceptance)
-	switch {
-	case err == nil:
-		cfg = record.Manifest.Definition
-	case !errors.Is(err, ErrNotFound):
-		return flow.Definition{}, err
-	}
-	return cfg, nil
-}
-
-func legacyPhaseReplaced(db recordGetter, cfg flow.Definition, owner project.ID, phase Phase) (bool, error) {
-	definition, err := effectiveLegacyFlow(db, cfg, owner)
-	_, replaced := (FlowView{Definition: definition}).autopilotPhase(string(phase))
-	return replaced, err
-}
-
 type autopilotClaim struct {
 	Phase    Phase  `json:"phase"`
 	Skill    string `json:"skill"`
@@ -232,10 +215,6 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 		if err != nil {
 			return err
 		}
-		_, _, delivering, err := probeCapacity(&observed, owner)
-		if err != nil {
-			return err
-		}
 		namespace := taskNamespace(owner)
 		for after := ""; ; {
 			// The namespace is derived from a verified project ID and the
@@ -246,7 +225,10 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 				if err != nil {
 					return err
 				}
-				if requested != nil && task.ID != *requested || task.ID == delivering || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
+				if err := validateSplitPublication(&observed, owner, task.ID, task); err != nil {
+					return err
+				}
+				if requested != nil && task.ID != *requested || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
 					admission.task.ID != "" && !precedesForAdmission(task, admission.task) {
 					continue
 				}

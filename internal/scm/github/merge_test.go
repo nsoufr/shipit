@@ -34,6 +34,7 @@ func TestMergeProviderReadinessAndNormalRequest(t *testing.T) {
 		{"active-rule pagination", "paginated", []string{"passed", "passed", "passed", "passed"}},
 		{"branch path escapes slash", "slash-branch", []string{"passed", "passed", "passed", "passed"}},
 		{"credential echoed in test merge", "secret-test-merge", nil},
+		{"credential echoed in base branch", "secret-base-branch", nil},
 		{"invalid active rules link", "bad-link", []string{"passed", "unknown"}},
 		{"invalid empty continuing page", "empty-page", []string{"passed", "unknown"}},
 		{"exhausted active rules pages", "many-pages", []string{"passed", "unknown"}},
@@ -57,8 +58,11 @@ func TestMergeProviderReadinessAndNormalRequest(t *testing.T) {
 			mode := test.mode
 			var pullReads, writes atomic.Int32
 			branch := "main"
-			if mode == "slash-branch" {
+			switch mode {
+			case "slash-branch":
 				branch = "release/main"
+			case "secret-base-branch":
+				branch = "release/fixture-token"
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -223,6 +227,12 @@ func TestMergeProviderReadinessAndNormalRequest(t *testing.T) {
 			}
 			seen, source, gates, send, err := p.PrepareMerge(t.Context(), pull, true)
 			switch mode {
+			case "secret-base-branch":
+				requirePublicationError(t, err, scm.Incoherent)
+				if seen.ID != 0 || source != nil || len(gates) != 0 || send != nil || writes.Load() != 0 || pullReads.Load() != 1 {
+					t.Fatal("credential-shaped branch was exposed or evaluated for a merge")
+				}
+				return
 			case "bad-pull", "bad-closed", "head-race", "last-unavailable", "secret-test-merge":
 				if err == nil || send != nil {
 					t.Fatalf("invalid pull permitted dispatch: %v", err)

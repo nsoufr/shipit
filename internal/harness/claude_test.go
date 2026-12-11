@@ -666,3 +666,27 @@ func TestClaudePartialToolDenialsPreserveGlobalFailureGates(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeReadOnlyInvocationAppliesDiscoveredToolRestrictions(t *testing.T) {
+	const readOnlyOptions = "  --restricted                 Restrict settings and tools\n" +
+		"  --strict-mcp-config          Ignore ambient MCP configuration\n" +
+		"  --tools <tools>              Restrict available tools\n"
+	adapter, err := DiscoverClaude(t.Context(), claudeProbeFixture(t, "2.1.337 (Claude Code)", claudeFixtureHelp+readOnlyOptions))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ClaudeRequest{Prompt: "Read the owned worktree.", Timeout: time.Second, ReadOnly: true}
+	invocation, err := adapter.Invocation(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--print", "--verbose", "--input-format=text", "--output-format=stream-json",
+		"--permission-mode=dontAsk", "--permission-prompts=none", "--restricted", "--strict-mcp-config", "--tools=Read,Glob,Grep"}
+	if !slices.Equal(invocation.Args, want) || invocation.Stdin != req.Prompt {
+		t.Fatalf("read-only invocation = %+v", invocation.Args)
+	}
+	req.Permission = ClaudeAcceptEdits
+	if _, err := adapter.Invocation(req); !errors.Is(err, ErrClaudeInvocation) {
+		t.Fatalf("read-only request accepted an editing permission: %v", err)
+	}
+}

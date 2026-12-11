@@ -1,5 +1,9 @@
 # SCM observation
 
+> Historical reference for records written by releases through Task 56.
+> For current setup and actions, see [project flows](flows.md) and the
+> [six-phase example](../examples/six-phase/README.md).
+
 `scm.Observer.Observe(ctx, pullRequest)` reads one pull request. The caller supplies the repository owner/name, PR number, and a stable repository ID when already known. The GitHub adapter returns canonical repository IDs, normalized owner/name, and separate exact head and base revisions. Each revision carries its branch name and repository. A deleted fork can leave the head repository unknown while the PR repository still exposes evidence for the exact head SHA.
 
 ## GitHub API and scope

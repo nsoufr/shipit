@@ -231,11 +231,11 @@ digest or completion mismatches, `artifact_too_large` for bodies above
 the size ceiling, and `artifact_content` when the referenced private
 file cannot be stored or verified.
 
-## Task relationships and workflow
+## Task relationships, card positions, and historical decisions
 
-These additional methods use the same version 1 metadata envelope, bounds,
-and transport errors. All methods take `project_id`. Every method except
-external review creation also takes `task_id`.
+These methods use the version 1 metadata envelope and take `project_id`.
+Task-scoped methods also take `task_id`. A split identifies its parent with
+`parent_id`.
 
 | Method | Additional parameters | Result |
 | --- | --- | --- |
@@ -245,59 +245,31 @@ external review creation also takes `task_id`.
 | `relationship.add_dependency` | `prerequisite_id` | Relationship acknowledgement |
 | `relationship.remove_dependency` | `prerequisite_id` | Relationship acknowledgement |
 | `relationship.get` | | Relationship snapshot |
-| `workflow.create_external_review` | `title`, `pr`. Optional `original_report`, `priority`, and `labels` | Task |
-| `workflow.step` | `revision`, `step`, and applicable `plan` and `pr` | Task |
-| `workflow.observe_pr` | `revision`, `pr` | Task |
-| `decision.record` | `revision`, `action`, `actor`, and applicable `plan` and `pr` | Decision receipt |
-| `decision.get` | `version` | Decision |
-| `decision.list` | Optional `limit` and `cursor` | Decision page |
+| `task.split` | `parent_id`, `parent_revision`, `child_id`, `title`, `scope`, `actor`, optional `shared_plan` | Child and current parent |
+| `task.move` | `revision`, `actor`, `phase`, `status`, optional `summary` | Card and audit receipt |
+| `task.report` | `revision`, `actor`, `status`, `summary`, optional `phase`, `destination_status`, and `run_id` | Card and audit receipt |
+| `decision.get` | `version` | Historical decision |
+| `decision.list` | Optional `limit` and `cursor` | Historical decision page |
+| `project.probe.show` | Optional `id` | Archived deployment probe |
+| `tad.inspect` | Optional `schedule_id` | Historical monitoring evidence |
+| `tad.history` | `schedule_id`, `window`, optional `limit` and `cursor` | Historical window decision page |
 
-An acknowledgement echoes the project, task, action (the wire method name)
-and applicable relationship IDs. It acknowledges success for both graph
-changes and requests whose desired state already holds. A snapshot contains
-the project and task, an optional `parent_id`, and the sorted arrays
-`child_ids`, `dependency_ids`, and `dependent_ids`. Missing links yield
-empty arrays.
+A relationship acknowledgement echoes the project, task, method and
+applicable IDs. It also succeeds when the requested relationship already
+holds. A relationship snapshot includes the optional `parent_id` and the
+sorted arrays `child_ids`, `dependency_ids` and `dependent_ids`. A
+graph cycle returns `cycle`.
 
-A `plan` object carries `artifact_id` and positive `version`. A `pr`
-object carries `identity` and `revision` (the PR head). Omit a subject
-only when absent. Both fields of a supplied subject are required. The
-workflow uses the supplied task revision and applicable subjects. The
-server applies the [local workflow rules](workflow.md) and the client
-checks the task scope, expected revision and requested outcome. The returned
-origin, decision count and active Build authorization must allow the source
-state for that exact step or observation. Successful steps and decisions
-advance the task revision by one. An unchanged PR
-head observation returns the expected revision. A changed head returns the
-next revision. External review creation returns revision 1 with the
-unverified PR in QA/queued.
+Moves and reports commit timing, the actor label, run identity when
+supplied, and previous and new positions atomically with the card.
+The daemon checks the requested destination against the effective flow.
+Filesystem ownership and socket permissions establish the same-user
+boundary. An actor is an audit label.
 
-A decision receipt has `task` and `decision` fields. A decision includes
-the `project_id`, `task_id`, positive sequence `version`,
-`reviewed_revision`, `action`, `actor`, any `plan` and `pr`
-subjects, and `recorded_at`. Supported actions are `release`,
-`repair`, `retry_qa`, `return_to_shaping`, and `stop`.
-The client checks the receipt against the exact request and validates that
-its two records agree. Each decision must leave enough task revisions for
-its action, subjects and sequence version to be possible from creation. A
-receipt must also fit its task's origin and reported workflow state. Ordinary
-task edits can account for extra revisions. History pages return ascending
-consecutive versions. For adjacent rows on the page, the client requires a legal
-workflow path between decisions within the available task revisions. The
-client also rejects releases below any previously seen version of the
-same artifact on the page. It treats continuation cursors as opaque and
-checks each page independently. Limits follow the other tracking lists.
-
-| Additional code | Go error | Meaning |
-| --- | --- | --- |
-| `cycle` | `tracking.ErrCycle` | The graph would contain a completion cycle. |
-| `transition` | `tracking.ErrTransition` | The current workflow state forbids the operation. |
-
-Filesystem ownership and permissions establish the same-user boundary.
-`RecordHumanDecision` is for explicit human invocation through a trusted
-caller. An actor value is an audit label. The socket makes no separate
-human identity check. Reported workflow outcomes and PR observations
-carry no authority to create a human decision.
+Historical decisions retain their version, reviewed task revision,
+actor, plan, PR and record time. Pages return consecutive versions in
+ascending order. The client checks record scope, version order, and reviewed
+revision order.
 
 ## Inbox API
 
