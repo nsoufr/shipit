@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -38,7 +39,15 @@ var phaseNames = map[tracking.Phase]string{
 }
 
 // PhaseSectionName supplies the display name used to provision a phase.
-func PhaseSectionName(phase tracking.Phase) string { return phaseNames[phase] }
+func PhaseSectionName(phase tracking.Phase) string {
+	if name := phaseNames[phase]; name != "" {
+		return name
+	}
+	if !flow.ValidName(string(phase)) || phase == "overview" {
+		return ""
+	}
+	return string(phase)
+}
 
 const statusNamespace = "shipit-status-"
 

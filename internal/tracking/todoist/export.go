@@ -111,6 +111,9 @@ func (b *Backend) exportTask(ctx context.Context, client *Client, row connection
 	if err != nil || blocked {
 		return false, err
 	}
+	if !row.hasPhase(task.Phase) {
+		return false, nil
+	}
 	draft := localDraft(task)
 	projection := Position{Phase: task.Phase, Status: task.Status}
 	desired := placementState{Project: row.RemoteProject, Section: row.Sections[task.Phase], Status: task.Status}

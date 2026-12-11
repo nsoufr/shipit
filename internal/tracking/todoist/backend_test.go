@@ -45,7 +45,7 @@ func backendFixtureAt(t *testing.T, path string) (*Backend, connection, []byte) 
 	if _, err := local.CreateProject(id, tracking.ProjectDraft{Name: "Fixture"}); err != nil {
 		t.Fatal(err)
 	}
-	backend := NewBackend(db, local, nil, clock)
+	backend := NewBackend(db, local, nil, clock, nil)
 	setup := Setup{RemoteProject: "remote-project", Sections: map[tracking.Phase]ResourceID{
 		tracking.PhaseBacklog: "backlog", tracking.PhaseShaping: "shaping", tracking.PhaseBuild: "build",
 		tracking.PhaseQA: "qa", tracking.PhaseShip: "ship", tracking.PhaseTAD: "tad",
@@ -485,7 +485,7 @@ func TestTodoistBackendSetupVisibilityAndSweepFences(t *testing.T) {
 	if err := b.Unbind(row.Project, newUUID()); !errors.Is(err, tracking.ErrConflict) {
 		t.Fatalf("stale unbind: %v", err)
 	}
-	for _, setup := range []Setup{{Sections: row.Sections}, {RemoteProject: row.RemoteProject, Sections: map[tracking.Phase]ResourceID{}},
+	for _, setup := range []Setup{{Sections: row.Sections}, {RemoteProject: row.RemoteProject, Sections: map[tracking.Phase]ResourceID{"Unknown Phase": "unknown"}},
 		{RemoteProject: row.RemoteProject, Sections: row.Sections, Origin: "https://example.invalid"}} {
 		if err := b.Bind(row.Project, setup); !errors.Is(err, tracking.ErrInvalid) {
 			t.Fatalf("invalid setup: %v", err)

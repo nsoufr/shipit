@@ -23,14 +23,14 @@ func (b *Backend) MapCreation(owner project.ID, generation, operationID string, 
 	if err != nil {
 		return err
 	}
-	if !row.Ready || row.Generation != generation || row.Mapping != nil {
+	if row.Generation != generation || row.Mapping != nil {
 		return tracking.ErrConflict
 	}
 	op, _, err := readRow[operation](b.db, row.journalNamespace(), operationID)
 	if err != nil {
 		return err
 	}
-	if !row.recoverableCreation(op) {
+	if !row.recoverableCreation(op) || !row.Ready && op.Section == "" {
 		return tracking.ErrConflict
 	}
 	row.Mapping = &recoveryRequest{Operation: operationID, Remote: remote}
@@ -54,6 +54,22 @@ func (b *Backend) mapCreation(ctx context.Context, c *Client, row connection, he
 	}
 	if !row.recoverableCreation(op) {
 		return b.mappingFailed(row, head)
+	}
+	if op.Section != "" {
+		section, err := c.GetSection(ctx, request.Remote)
+		if err != nil {
+			return err
+		}
+		if section.ProjectID != row.RemoteProject || section.Archived || section.Deleted ||
+			section.Name != PhaseSectionName(op.Section) || !row.bindSection(op.Section, request.Remote) {
+			return b.mappingFailed(row, head)
+		}
+		op.State, op.Mapped = "observed", request.Remote
+		row.Invalid = true
+		write := tracking.TodoistReplicaChange{Changes: []store.Change{
+			{Namespace: row.sectionAttempts(), Key: string(op.Section), Delete: true},
+		}}
+		return b.commitRecovery(row, head, op, raw, write)
 	}
 	if op.Comment == "" {
 		task, err := c.GetTask(ctx, request.Remote)

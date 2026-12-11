@@ -46,10 +46,10 @@ func (b *Backend) reconcile(ctx context.Context, client *Client, row connection,
 	switch {
 	case row.Mapping != nil:
 		return b.mapCreation(ctx, client, row, raw)
-	case row.Invalid:
-		return b.recheckBinding(ctx, client, row, raw)
 	case row.Active != "":
 		return b.dispatchOperation(ctx, client, row, raw)
+	case row.Invalid:
+		return b.recheckBinding(ctx, client, row, raw)
 	case row.Pending != "":
 		return b.applyPending(row, raw)
 	case row.Reading || row.ScanCursor == "":
@@ -75,6 +75,7 @@ func (b *Backend) stageChanges(row connection, raw []byte, change delta) error {
 	var pendingRows []changeRow
 	items := make(map[ResourceID]resourceIdentity)
 	itemData := make(map[ResourceID]jsontext.Value)
+	boundSections := sectionIDs(row)
 	for kind, records := range map[string][]jsontext.Value{"project": change.Projects, "section": change.Sections} {
 		seen := make(map[ResourceID]bool)
 		for _, record := range records {
@@ -83,7 +84,7 @@ func (b *Backend) stageChanges(row connection, raw []byte, change delta) error {
 				return ErrProtocol
 			}
 			seen[id.ID] = true
-			if kind == "project" && id.ID == row.RemoteProject || kind == "section" && slices.Contains(sectionIDs(row), id.ID) {
+			if kind == "project" && id.ID == row.RemoteProject || kind == "section" && slices.Contains(boundSections, id.ID) {
 				pendingRows = append(pendingRows, changeRow{kind, record})
 			}
 		}
@@ -202,8 +203,10 @@ func (b *Backend) stageChanges(row connection, raw []byte, change delta) error {
 
 func sectionIDs(row connection) []ResourceID {
 	ids := make([]ResourceID, 0, len(row.Sections))
-	for _, id := range row.Sections {
-		ids = append(ids, id)
+	for phase, id := range row.Sections {
+		if row.hasPhase(phase) {
+			ids = append(ids, id)
+		}
 	}
 	return ids
 }
@@ -428,7 +431,7 @@ func (b *Backend) importContent(row connection, task tracking.Task, draft tracki
 			draft.Labels = append(draft.Labels, label)
 		}
 	}
-	updated, material, err := b.local.PrepareTodoistTask(row.Project, task.ID, task.Revision, draft, "")
+	updated, material, err := b.local.PrepareTodoistTask(row.Project, task.ID, task.Revision, draft, "", tracking.Task{})
 	write.Changes = append(write.Changes, material.Changes...)
 	write.Events = append(write.Events, material.Events...)
 	return updated, write, err
@@ -462,11 +465,13 @@ func (b *Backend) intakeTask(row connection, remote Task, draft tracking.TaskDra
 			}
 		}
 	}
-	task, write, err := b.local.PrepareTodoistTask(row.Project, "", 0, draft, parent)
+	first := row.firstPhase()
+	task, write, err := b.local.PrepareTodoistTask(row.Project, "", 0, draft, parent,
+		tracking.Task{Phase: first, Status: tracking.StatusQueued, FlowCard: row.FlowCard})
 	if err != nil {
 		return write, err
 	}
-	if section != "" && section != row.Sections[tracking.PhaseBacklog] {
+	if section != "" && section != row.Sections[first] {
 		// Record the eligibility gate in the same transaction as the task.
 		// The first export presents the issue once the task and graph exist.
 		write.Changes = append(write.Changes, placementHold(row, task.ID))

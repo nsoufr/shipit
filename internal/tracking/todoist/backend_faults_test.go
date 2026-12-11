@@ -788,7 +788,7 @@ func TestTodoistReplicaRejectsInvalidCurrentSources(t *testing.T) {
 		{owner, local.ID, "", 7, draft, tracking.ErrConflict},
 		{owner, "", missingTask, 0, draft, tracking.ErrNotFound},
 	} {
-		if _, _, err := b.local.PrepareTodoistTask(test.owner, test.task, test.rev, test.draft, test.parent); !errors.Is(err, test.want) {
+		if _, _, err := b.local.PrepareTodoistTask(test.owner, test.task, test.rev, test.draft, test.parent, tracking.Task{Phase: tracking.PhaseBacklog, Status: tracking.StatusQueued}); !errors.Is(err, test.want) {
 			t.Fatalf("invalid materialization accepted: %+v %v", test, err)
 		}
 	}
@@ -812,12 +812,12 @@ func TestTodoistReplicaRejectsInvalidCurrentSources(t *testing.T) {
 	if _, _, _, err := b.local.TodoistTaskSource(owner, local.ID); !errors.Is(err, store.ErrCorrupt) {
 		t.Fatal(err)
 	}
-	if _, _, err := b.local.PrepareTodoistTask(owner, "", 0, draft, local.ID); !errors.Is(err, store.ErrCorrupt) {
+	if _, _, err := b.local.PrepareTodoistTask(owner, "", 0, draft, local.ID, tracking.Task{Phase: tracking.PhaseBacklog, Status: tracking.StatusQueued}); !errors.Is(err, store.ErrCorrupt) {
 		t.Fatal(err)
 	}
 	highest := []byte(fmt.Sprintf(`{"project_id":%q,"parents":{},"dependencies":{},"review_generations":{%q:18446744073709551615}}`, owner, local.ID))
 	saveFault(t, b, "tracking.relationships", string(owner), highest)
-	if _, _, err := b.local.PrepareTodoistTask(owner, "", 0, draft, local.ID); !errors.Is(err, tracking.ErrConflict) {
+	if _, _, err := b.local.PrepareTodoistTask(owner, "", 0, draft, local.ID, tracking.Task{Phase: tracking.PhaseBacklog, Status: tracking.StatusQueued}); !errors.Is(err, tracking.ErrConflict) {
 		t.Fatal(err)
 	}
 }

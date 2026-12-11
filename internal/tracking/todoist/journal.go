@@ -34,6 +34,7 @@ type operation struct {
 	Origin        string
 	Task          tracking.TaskID
 	Comment       tracking.CommentID
+	Section       tracking.Phase `json:",omitempty"`
 	Revision      uint64
 	Source        string
 	Baseline      tracking.TaskDraft
@@ -97,6 +98,9 @@ func (b *Backend) plan(row connection, raw []byte, op operation, checks []store.
 		if cmd.creates == commentKind {
 			item.Kind = commentCreateKind
 		}
+		if cmd.creates == sectionKind {
+			item.Kind = sectionCreateKind
+		}
 		op.Entries = append(op.Entries, item)
 	}
 	write := tracking.TodoistReplicaChange{Conditions: append(checks, connectionCheck(row.Project, raw),
@@ -125,6 +129,8 @@ func (item journalCommand) command() (Command, error) {
 		cmd.creates = taskKind
 	case commentCreateKind:
 		cmd.creates = commentKind
+	case sectionCreateKind:
+		cmd.creates = sectionKind
 	case "item_update", "item_move":
 	default:
 		return Command{}, store.ErrCorrupt
@@ -167,6 +173,19 @@ func (b *Backend) dispatchOperation(ctx context.Context, c *Client, row connecti
 	if len(commands) == 0 {
 		return b.fenceOperation(row, raw, op, before, true, "")
 	}
+	if op.Section != "" && (op.FirstAttempt.IsZero() || op.State == failed) {
+		sections, err := c.ListSections(ctx, row.RemoteProject)
+		if err != nil {
+			return err
+		}
+		existing, err := matchingSection(sections, op.Section)
+		if err != nil {
+			return err
+		}
+		if existing != "" {
+			return b.fenceOperation(row, raw, op, before, false, "")
+		}
+	}
 	if op.Comment != "" {
 		owner, err := b.currentNoteOwner(ctx, c, row, op.Task)
 		if err != nil {
@@ -200,7 +219,9 @@ func (b *Backend) dispatchOperation(ctx context.Context, c *Client, row connecti
 	write := tracking.TodoistReplicaChange{Conditions: append(checks, connectionCheck(row.Project, raw),
 		store.Condition{Namespace: row.journalNamespace(), Key: op.ID, Expected: before})}
 	journal := write.Put(row.journalNamespace(), op.ID, op)
-	if op.Entries[0].Kind != "" {
+	if op.Section != "" {
+		write.Put(row.sectionAttempts(), string(op.Section), op.ID)
+	} else if op.Entries[0].Kind != "" {
 		write.Put(row.unresolvedNamespace(), op.ID, op.Generation)
 	}
 	if err := b.commit(row, "operation-attempted", write); err != nil {
@@ -222,12 +243,15 @@ func graphSource(graph tracking.TaskRelationships) string {
 }
 
 func (b *Backend) operationSource(row connection, op operation) ([]store.Condition, bool, error) {
-
+	if op.Section != "" {
+		return nil, row.hasPhase(op.Section) && row.Sections[op.Section] == "", nil
+	}
 	task, graph, checks, err := b.local.TodoistTaskSource(row.Project, op.Task)
 	if err != nil {
 		return nil, false, err
 	}
-	return checks, task.Revision == op.Revision && graphSource(graph) == op.Source, nil
+	return checks, task.Revision == op.Revision && graphSource(graph) == op.Source &&
+		(op.Comment != "" || row.hasPhase(task.Phase)), nil
 }
 
 func (b *Backend) fenceOperation(row connection, raw []byte, op operation, before []byte, current bool, remoteOwner ResourceID) error {
@@ -304,7 +328,7 @@ func (b *Backend) persistOperation(row connection, op operation, before []byte, 
 	}
 	op.State = opState
 	var write tracking.TodoistReplicaChange
-	if mapping != "" {
+	if mapping != "" && op.Section == "" {
 		binding, err := b.creationReceipt(row, op, mapping, &write)
 		if err != nil {
 			return err
@@ -318,10 +342,9 @@ func (b *Backend) persistOperation(row connection, op operation, before []byte, 
 			return err
 		}
 	}
-	if op.Entries[0].Kind != "" && op.State != uncertain {
+	if op.Section == "" && op.Entries[0].Kind != "" && op.State != uncertain {
 		write.Changes = append(write.Changes, store.Change{Namespace: row.unresolvedNamespace(), Key: op.ID, Delete: true})
 	}
-	write.Put(row.journalNamespace(), op.ID, op)
 	attempt := write.Put(row.journalNamespace()+".attempt", fmt.Sprintf("%s.%016x", op.ID, op.Attempts), received)
 	write.Conditions = append(write.Conditions, store.Condition{Namespace: row.journalNamespace(), Key: op.ID, Expected: before},
 		store.Condition{Namespace: attempt.Namespace, Key: attempt.Key})
@@ -332,7 +355,15 @@ func (b *Backend) persistOperation(row connection, op operation, before []byte, 
 	if err != nil {
 		return err
 	}
-	if current.sameOrigin(op) && current.Active == op.ID {
+	currentOperation := current.sameOrigin(op) && current.Active == op.ID
+	if op.Section != "" && op.State == confirmed {
+		if currentOperation && current.bindSection(op.Section, mapping) {
+			current.Invalid = true
+		} else {
+			op.State = uncertain
+		}
+	}
+	if currentOperation {
 		current.State, current.Retry = op.State, false
 		current.NextAt, current.Problem = time.Time{}, ""
 		if op.State == confirmed {
@@ -358,6 +389,12 @@ func (b *Backend) persistOperation(row connection, op operation, before []byte, 
 		write.Put(connectionRecords, string(row.Project), current)
 		write.Conditions = append(write.Conditions, connectionCheck(row.Project, currentRaw))
 	}
+	if op.Section != "" && op.State != uncertain {
+		write.Changes = append(write.Changes, store.Change{Namespace: row.sectionAttempts(), Key: string(op.Section), Delete: true})
+	}
+	write.Put(row.journalNamespace(), op.ID, op)
+	// A receipt is history even if the accepted flow changed in-flight.
+	row.flowCheck = store.Condition{}
 	return b.commit(row, "operation-receipts", write)
 }
 
@@ -398,6 +435,7 @@ type OperationStatus struct {
 	Generation   string             `json:"generation"`
 	Task         tracking.TaskID    `json:"task_id,omitempty"`
 	Comment      tracking.CommentID `json:"comment_id,omitempty"`
+	Phase        tracking.Phase     `json:"section_phase,omitempty"`
 	Revision     uint64             `json:"source_revision"`
 	Attempts     uint64             `json:"attempts"`
 	FirstAttempt time.Time          `json:"first_attempt,omitzero"`
@@ -431,7 +469,7 @@ func (b *Backend) Operations(owner project.ID, cursor string) (OperationPage, er
 			return OperationPage{}, store.ErrCorrupt
 		}
 		status := OperationStatus{ID: op.ID, State: op.State, Generation: op.Generation, Task: op.Task,
-			Comment: op.Comment, Revision: op.Revision, Attempts: op.Attempts, FirstAttempt: op.FirstAttempt, Mapped: op.Mapped}
+			Comment: op.Comment, Phase: op.Section, Revision: op.Revision, Attempts: op.Attempts, FirstAttempt: op.FirstAttempt, Mapped: op.Mapped}
 		for _, command := range op.Entries {
 			receipt := command.Receipt
 			receipt.UUID, receipt.TempID = command.UUID, command.Temp

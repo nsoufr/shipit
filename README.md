@@ -144,9 +144,9 @@ shipit todoist status
 ```
 
 Then follow [Todoist project binding](docs/todoist-tracking.md#activate-a-project)
-to verify one remote project and its six section IDs. Login establishes
-authorization. Binding establishes the configured project mapping after
-verification. Migrating an existing board requires its own reviewed
+to verify a remote project and use its sections for the effective flow. Shipit
+creates missing phase sections and preserves existing sections. Login
+establishes authorization, and binding verifies the project mapping. Migrating an existing board requires its own reviewed
 reconciliation of IDs, comments, links, hierarchy, and historical evidence.
 Keep the project paused during that work. Enable execution explicitly with
 the current revision only after routing, deployment-probe verification,
