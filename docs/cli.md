@@ -23,6 +23,11 @@ returns `phase_capacity`. See
 [phase script supervision](flows.md#supervise-a-phase-script) for the script
 environment and shared phase limits.
 
+A phase watcher runs its own check for a card. It can use the same
+`task report` and `task move` commands as a skill. See
+[phase watchers](flows.md#watch-cards-in-a-phase) for arguments, logs and
+failure notices.
+
 ## Daemon and directories
 
 ```sh

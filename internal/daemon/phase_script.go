@@ -85,7 +85,8 @@ func (w autopilotWorker) loopScripts(ctx context.Context, host scriptHost) {
 			processes.Go(func() {
 				defer close(done)
 				defer cancel()
-				if err := w.runScript(child, spec.phaseScript, host); err != nil && child.Err() == nil {
+				_ = w.runScript(child, spec.phaseScript, host)
+				if child.Err() == nil {
 					log.Printf("shipit: phase script exited for project %s phase %s", key.project, key.phase)
 				}
 			})
@@ -193,19 +194,7 @@ func (w autopilotWorker) readScript(ctx context.Context, key phaseScriptKey, vie
 	if err != nil {
 		return desiredScript{}, err
 	}
-	source := filepath.Dir(w.cfg.ConfigFile)
-	var expected string
-	if view.Source == "repository" {
-		if view.Repository == nil {
-			return desiredScript{}, tracking.ErrConflict
-		}
-		source = view.RepositoryRoot
-		expected = view.Repository.Files[strings.TrimPrefix(phase.Autopilot.Script, "./")]
-		if !flow.ValidDigest(expected) {
-			return desiredScript{}, tracking.ErrConflict
-		}
-	}
-	content, err := flow.ReadScript(source, phase.Autopilot.Script, expected)
+	source, content, err := w.readPhaseExecutable(view, phase.Autopilot.Script)
 	if err != nil {
 		return desiredScript{}, err
 	}
@@ -214,6 +203,23 @@ func (w autopilotWorker) readScript(ctx context.Context, key phaseScriptKey, vie
 		scriptGeneration{digest: sha256.Sum256(content), revision: view.Autopilots[key.phase].Revision,
 			path: phase.Autopilot.Script, worktree: tree.Root, source: source},
 	}, nil
+}
+
+func (w autopilotWorker) readPhaseExecutable(view tracking.FlowView, path string) (string, []byte, error) {
+	source := filepath.Dir(w.cfg.ConfigFile)
+	var expected string
+	if view.Source == "repository" {
+		if view.Repository == nil {
+			return "", nil, tracking.ErrConflict
+		}
+		source = view.RepositoryRoot
+		expected = view.Repository.Files[strings.TrimPrefix(path, "./")]
+		if !flow.ValidDigest(expected) {
+			return "", nil, tracking.ErrConflict
+		}
+	}
+	content, err := flow.ReadScript(source, path, expected)
+	return source, content, err
 }
 
 type scriptHost struct {
@@ -228,8 +234,11 @@ var localScriptHost = scriptHost{os.OpenRoot, os.Executable, os.Pipe, writePhase
 // A private inherited lock keeps a successor daemon from opening the same
 // script's files or starting another copy while the old helper shuts down.
 func (w autopilotWorker) runScript(ctx context.Context, spec phaseScript, host scriptHost) error {
-	data := w.runner.resources.dataDir
-	dir := filepath.Join(data, "phase-scripts", string(spec.key.project), spec.key.phase)
+	dir := filepath.Join(w.runner.resources.dataDir, "phase-scripts", string(spec.key.project), spec.key.phase)
+	return w.runPhaseProcess(ctx, spec, host, dir, "", nil)
+}
+
+func (w autopilotWorker) runPhaseProcess(ctx context.Context, spec phaseScript, host scriptHost, dir string, task tracking.TaskID, args []string) error {
 	if err := ownedDirectory(dir, true, true); err != nil {
 		return err
 	}
@@ -267,17 +276,26 @@ func (w autopilotWorker) runScript(ctx context.Context, spec phaseScript, host s
 	}
 	defer reader.Close()
 	defer writer.Close()
+	result, receipt, err := host.pipe()
+	if err != nil {
+		return err
+	}
+	defer result.Close()
+	defer receipt.Close()
 	output, err := root.OpenFile("latest.log", os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
 	defer output.Close()
-	// #nosec G204 -- Re-exec the daemon binary with a fixed helper subcommand and one private snapshot path. No shell interpolation.
-	cmd := exec.Command(binary, PhaseScriptHelper, filepath.Join(dir, "script"))
+	// #nosec G204 -- Re-exec the daemon binary with a fixed helper, private snapshot and separate argument operands.
+	cmd := exec.Command(binary, append([]string{PhaseScriptHelper, filepath.Join(dir, "script")}, args...)...)
 	cmd.Dir = spec.dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.ExtraFiles = []*os.File{reader, lock}
-	cmd.Env = phaseScriptEnv(os.Environ(), w.cfg, data, binary, spec)
+	cmd.ExtraFiles = []*os.File{reader, lock, receipt}
+	cmd.Env = phaseScriptEnv(os.Environ(), w.cfg, w.runner.resources.dataDir, binary, spec)
+	if task != "" {
+		cmd.Env = append(cmd.Env, "SHIPIT_TASK_ID="+string(task))
+	}
 	bounded := &scriptLog{output, scriptLogLimit}
 	cmd.Stdout, cmd.Stderr = bounded, bounded
 	cmd.WaitDelay = harnessPipeWait
@@ -287,9 +305,17 @@ func (w autopilotWorker) runScript(ctx context.Context, spec phaseScript, host s
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	_ = receipt.Close()
 	stop := context.AfterFunc(ctx, func() { _ = writer.Close() })
 	defer stop()
-	return cmd.Wait()
+	waitErr := cmd.Wait()
+	var status [1]byte
+	// The helper kills its own process group even after a successful script.
+	// Only its private close-on-exec receipt proves a successful child exit.
+	if _, err := io.ReadFull(result, status[:]); err != nil {
+		return errors.Join(waitErr, err)
+	}
+	return nil
 }
 
 func writePhaseSnapshot(file *os.File, content []byte) error {
@@ -324,29 +350,31 @@ func (l *scriptLog) Write(p []byte) (int, error) {
 // RunPhaseScriptHelper is entered only by the real CLI subprocess. The
 // control pipe closes on either requested stop or daemon death. The helper
 // keeps the group ID live while signaling its own group, including children.
-func RunPhaseScriptHelper(path string) int {
+func RunPhaseScriptHelper(path string, args ...string) int {
 	control := os.NewFile(3, "phase-script-control")
 	defer control.Close()
 	unix.CloseOnExec(3)
 	unix.CloseOnExec(4)
+	receipt := os.NewFile(5, "phase-script-result")
+	defer receipt.Close()
+	unix.CloseOnExec(5)
 	group := unix.Getpid()
 	if !filepath.IsAbs(path) || unix.Getpgrp() != group {
 		return 2
 	}
-	return superviseScript(path, control, group, stopScriptGroup)
+	return superviseScript(path, args, control, receipt, group, stopScriptGroup)
 }
 
-func superviseScript(path string, control io.Reader, group int, stop func(int)) int {
-	// #nosec G204 -- The daemon supplies a private executable snapshot of the verified script as one path operand.
-	cmd := exec.Command(path)
+func superviseScript(path string, args []string, control io.Reader, result io.Writer, group int, stop func(int)) int {
+	// #nosec G204 -- Execute a private verified snapshot and pass each configured argument as a separate operand.
+	cmd := exec.Command(path, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if cmd.Start() != nil {
 		return 1
 	}
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
-		close(done)
+		done <- cmd.Wait()
 	}()
 	stopping := make(chan struct{})
 	go func() {
@@ -354,7 +382,10 @@ func superviseScript(path string, control io.Reader, group int, stop func(int)) 
 		close(stopping)
 	}()
 	select {
-	case <-done:
+	case err := <-done:
+		if err == nil {
+			_, _ = result.Write([]byte{1})
+		}
 	case <-stopping:
 	}
 	stop(group)

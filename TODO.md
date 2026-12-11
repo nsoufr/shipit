@@ -60,7 +60,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 51 | implemented | Flow skills and project-level skills sync; board skill picker |
 | 52 | implemented | Per-phase autopilot loop, concurrency and Shift+A |
 | 53 | implemented | Supervised phase scripts and script-initiated skill runs |
-| 54 | pending | Per-phase watchers |
+| 54 | implemented | Per-phase watchers |
 | 55 | pending | Generic per-phase metrics and daily reports |
 | 56 | pending | Todoist sections follow the flow |
 | 57 | pending | Example flow; legacy orchestration leaves the core |
@@ -1286,6 +1286,21 @@ Test-first: crash loops and backoff, stop on toggle, concurrency saturation, inp
 Run each declared watcher for every card in its phase (optionally filtered by status) at its interval with a timeout, substituting `$task_id`, `$phase` and `$project_id` into its argument vector. The script calls the CLI to report or move; Shipit logs output and never interprets it. Avoid overlapping runs of the same watcher for the same card; repeated failures create one inbox item.
 
 Test-first: intervals with a fake clock, timeouts, overlap prevention, cards entering and leaving the phase, failure deduplication.
+
+### Evidence
+
+- Suggested commit subject `Run per-phase card watchers with timeouts`. Raw logs, exit receipts, and coverage profiles are in `artifacts/validation/54/codex/`.
+- Red `make smoke-foundation test-cli CLI_TEST_RUN='^TestPhaseWatcherCLI$' VALIDATION_DIR=artifacts/validation/54/codex/red` exited 2. The foundation smoke passed and the watcher fixture timed out waiting for stdout and stderr.
+- `TASK54_FLAGS="-count=1 -v -run '^TestPhase(Script|Watcher)'" make -f Makefile -f artifacts/validation/54/codex/checks.mk task54-packages smoke-foundation test-cli CLI_TEST_RUN='^TestPhase(Watcher|Script|Run)' VALIDATION_DIR=artifacts/validation/54/codex/green` exited 2. The inbox assertion counted the onboarding notice as well as the watcher notice. The same command with `VALIDATION_DIR=artifacts/validation/54/codex/behavior` exited 0 after the test selected notices for the watched card.
+- `make -f Makefile -f artifacts/validation/54/codex/checks.mk task54-focused-coverage VALIDATION_DIR=artifacts/validation/54/codex/focused-profile` exited 0 and supplied the preliminary package profile. The exact gate uses the full merged profile.
+- `make lint VALIDATION_DIR=artifacts/validation/54/codex/final` and `make security VALIDATION_DIR=artifacts/validation/54/codex/final` each exited 0. Gosec found zero issues. The shared helper retains its two existing local G204 annotations for direct argument-vector execution.
+- Initial `make coverage VALIDATION_DIR=artifacts/validation/54/codex/final-coverage` exited 2 with 26,871 covered and one uncovered statement. The package and instrumented CLI suites passed. The missing statement skips a paused phase. The regression now checks that a repository edit suspends watcher scheduling and that restoring the script still requires acceptance.
+- `TASK54_FLAGS="-count=1 -race -v -run '^TestPhaseWatcher'" make -f Makefile -f artifacts/validation/54/codex/checks.mk task54-packages lint smoke-foundation VALIDATION_DIR=artifacts/validation/54/codex/coverage-retry` exited 0, including the trust-pause regression.
+- `TASK54_FLAGS='-race -count=1' make -f Makefile -f artifacts/validation/54/codex/checks.mk task54-packages VALIDATION_DIR=artifacts/validation/54/codex/final-package-race` exited 0 for daemon and tracking. This run started before the trust-pause regression, which passed the focused race command above.
+- `make test-cli-race CLI_TEST_RUN='^Test(Phase(Watcher|Script|Run)|FlowCLI|CardCommands|Autopilot)' VALIDATION_DIR=artifacts/validation/54/codex/final-cli-race` exited 0 with 11 top-level tests passed.
+- `make -f Makefile -f artifacts/validation/54/codex/checks.mk task54-format VALIDATION_DIR=artifacts/validation/54/codex/coverage-retry` exited 0 and formatted the final Go files.
+- Final `make coverage VALIDATION_DIR=artifacts/validation/54/codex/coverage-retry` exited 0. The package and instrumented CLI suites passed. The exact merged profile has **26,872 covered, 0 uncovered, 26,872 total statements across 254 production Go sources**. The independent count is in `coverage-retry/exact-statement-count.txt`.
+- Watchers use the verified main worktree. They run independently of autopilot while project execution is enabled. The default timeout is 30 seconds, scheduling starts afresh on restart, and each card and watcher declaration position retains its first failure notice. The coordinator owns the full `make validate` gate.
 
 ## Task 55 — Generic per-phase metrics and daily reports
 

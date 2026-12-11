@@ -183,6 +183,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		resources.phaseRuns = &phaseRuns{autopilot, ctx, &requests}
 		requests.Go(func() { autopilot.loop(ctx) })
 		requests.Go(func() { autopilot.loopScripts(ctx, localScriptHost) })
+		requests.Go(func() { autopilot.loopWatchers(ctx, localScriptHost) })
 		requests.Go(func() { buildWorker.loop(ctx) })
 		requests.Go(func() { baselineWorker.loop(ctx) })
 		delivery := deliveryWorker{cfg: cfg, local: resources.local}

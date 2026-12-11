@@ -46,7 +46,7 @@ Define reusable flows in Shipit's `config.json` and select one in the registered
 }
 ```
 
-Flow, phase, and skill names start with a lowercase ASCII letter and use at most 32 letters, digits, underscores, or hyphens. `default` names the built-in flow and `overview` is reserved for the board tab. A definition has one to 32 uniquely named phases. Each phase can name up to 16 skills and 16 watchers. A skill points to a `SKILL.md` file. The worktree mode defaults to `isolated` and can be set to `main`. An autopilot names a skill of its phase and the `codex` or `claude-code` harness. Concurrency defaults to one, initial state defaults to off, and `script` can name a supervised script. A watcher requires a script and a positive Go duration for its interval, and can also specify arguments, a positive timeout, and a status filter. Watcher execution is tracked in Task 54.
+Flow, phase, and skill names start with a lowercase ASCII letter and use at most 32 letters, digits, underscores, or hyphens. `default` names the built-in flow and `overview` is reserved for the board tab. A definition has one to 32 uniquely named phases. Each phase can name up to 16 skills and 16 watchers. A skill points to a `SKILL.md` file. The worktree mode defaults to `isolated` and can be set to `main`. An autopilot names a skill of its phase and the `codex` or `claude-code` harness. Concurrency defaults to one, initial state defaults to off, and `script` can name a supervised script.
 
 Paths use relative names and resolve within their source directory. For user flows this is the directory containing `config.json`. For repository flows it is the verified registered worktree. Each file is limited to 1 MiB and the complete review to 8 MiB. JSON field names are case sensitive. Unknown fields, duplicate JSON members, and explicit nulls are rejected.
 
@@ -169,3 +169,34 @@ is full, the caller decides whether and when to retry. On restart, Shipit
 releases a prepared claim that never crossed launch intent. A run whose
 process status is uncertain keeps its slot and appears in the inbox.
 Explicit claim release currently requires a card.
+
+## Watch cards in a phase
+
+With project execution enabled, each watcher runs for the cards in its phase
+that match its `statuses` filter. Omit the filter or leave it empty to include
+every status. Watchers run independently of the phase's autopilot. A card
+becomes due on the first scheduling pass after it qualifies. Later runs are
+spaced by the declared `interval`, measured from the previous start. The
+daemon checks about once per second. It waits for an active run to finish
+before starting the next and starts with a fresh schedule after a restart.
+
+Set `script` to a path relative to the flow source. Use a positive Go duration
+for `interval` and optionally for `timeout`, which defaults to `30s`. Shipit
+runs a private snapshot in the verified main worktree and substitutes
+`$task_id`, `$phase`, and `$project_id` inside each `args` element, preserving
+argument boundaries. It supplies the same environment as a supervised phase
+script plus `SHIPIT_TASK_ID`. To change the card, use `"$SHIPIT_BIN"` to call
+`task report` or `task move` with the card's current revision.
+
+Shipit keeps the first 64 KiB of combined stdout and stderr in
+`phase-watchers/PROJECT_ID/PHASE/WATCHER_NUMBER/TASK_ID/latest.log` in the
+private data directory. It replaces the log on each launch. Watcher numbers
+start at one and follow declaration order. Shipit uses the exit status to
+detect failures and treats stdout and stderr as logs. A failure or timeout
+records one inbox item for that watcher number and card in the phase. Further
+failures preserve the original notice and its resolution across restarts.
+
+Losing eligibility, changing the watcher, pausing execution, or losing phase
+trust stops the watcher and its process group. A timeout also stops the
+group. In a repository flow, the phase must be trusted before its watcher
+can launch.
