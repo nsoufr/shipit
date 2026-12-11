@@ -33,7 +33,7 @@ func (r *Reservations) SelectAndReserve(owner project.ID, proofs DependencyProof
 	if err != nil || admission.task.ID == "" {
 		return Reservation{}, false, err
 	}
-	claim, err := r.publishAdmission(admission)
+	claim, err := r.publishAdmission(&admission)
 	return claim, err == nil, err
 }
 

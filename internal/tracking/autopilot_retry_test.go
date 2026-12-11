@@ -3,19 +3,26 @@ package tracking
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/harness"
+	"github.com/contribyard/shipit/internal/project"
+
 	"github.com/contribyard/shipit/internal/store"
 )
 
 func TestAutopilotProcessRetries(t *testing.T) {
-	for _, scenario := range []string{"exhausted", "success", "skill failure", "skill failure with destination", "move", "disabled", "uncertain", "canceled"} {
+	for _, scenario := range []string{"exhausted", "maximum", "explicit", "content edit", "harness failure", "terminal harness failure", "timeout", "inbox retry", "inbox exhaustion", "inbox explicit move", "inbox explicit complete", "inbox label edit", "success", "skill failure", "skill failure with destination", "move", "disabled", "uncertain", "canceled"} {
 		t.Run(scenario, func(t *testing.T) {
 			_, db := backendFixture(t)
 			now := fixtureTime
@@ -24,19 +31,36 @@ func TestAutopilotProcessRetries(t *testing.T) {
 			enableReservations(t, local, owner)
 			var def flow.Definition
 			policy := ""
+			total := 6
+			switch scenario {
+			case "maximum":
+				policy, total = `,"retries":10,"backoff":"1h"`, 11
+			case "inbox exhaustion":
+				policy = `,"retries":1`
+				total = 2
+			}
 			if scenario == "disabled" {
 				policy = `,"retries":0`
 			}
 			if scenario == "success" {
 				policy = `,"retries":3,"backoff":"30s"`
 			}
-			err := json.Unmarshal([]byte(`{"done":"ship","phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"`+policy+`}},{"name":"ship"}]}`), &def)
+			err := json.Unmarshal([]byte(`{"done":"ship","phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on","script":"./fixture.sh"`+policy+`}},{"name":"ship"}]}`), &def)
 			require(t, err)
 			view, err := local.ObserveAutopilots(t.Context(), FlowView{ProjectID: owner, Source: "user", Definition: def}, "", 0)
 			require(t, err)
 			task, err := local.CreateFlowTask(view, NewTask{Title: "Retry candidate"})
 			require(t, err)
-			for attempt := 1; attempt <= 5; attempt++ {
+			// Simulate the last scheduled retry independently of the default
+			// budget so this test exercises the running-to-failed inbox fence.
+			start := 1
+			if scenario == "inbox exhaustion" {
+				task.Retry = AutopilotRetry{Attempt: 1, Limit: 1, NotBefore: now}
+				change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), task)
+				require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
+				start = 2
+			}
+			for attempt := start; attempt <= total; attempt++ {
 				claim, _, err := local.SelectAutopilot(view, "intake")
 				require(t, err)
 				assertEqual(t, claim.TaskID, task.ID)
@@ -48,26 +72,95 @@ func TestAutopilotProcessRetries(t *testing.T) {
 				switch scenario {
 				case "success":
 					exitCode, completion.Outcome = 0, HarnessMissingResult
+				case "harness failure", "terminal harness failure":
+					exitCode, completion.Outcome = 0, HarnessReportedFailure
+					completion.Result = &harness.Result{Status: harness.ResultFailure}
+					completion.Observations = []harness.EventKind{harness.EventResult}
 				case "uncertain":
 					completion.Outcome = HarnessUncertain
 				case "canceled":
 					completion.Outcome = HarnessCanceled
+				case "timeout":
+					completion.Outcome = HarnessTimedOut
 				}
-				report := scenario == "success" && attempt == 3 || strings.HasPrefix(scenario, "skill failure")
+				report := scenario == "terminal harness failure" || scenario == "success" && attempt == 3 || strings.HasPrefix(scenario, "skill failure")
 				if report {
 					status := StatusComplete
 					if strings.HasPrefix(scenario, "skill failure") {
 						status = StatusFailed
 					}
 					input := CardUpdate{Status: status, Actor: "fixture", Summary: "Terminal skill report", RunID: run.ID}
-					if scenario == "skill failure with destination" {
+					if scenario == "skill failure with destination" || scenario == "terminal harness failure" {
 						input.Phase, input.DestinationStatus = "intake", StatusRunning
 					}
 					_, err = local.UpdateCard(view, task.ID, claim.TaskRevision+1, input, true)
 					require(t, err)
 				}
+				if scenario == "content edit" && attempt == 2 {
+					current, err := local.GetTask(owner, task.ID)
+					require(t, err)
+					edited, err := local.UpdateTask(owner, task.ID, current.Revision, TaskDraft{Title: "Edited running card"})
+					require(t, err)
+					assertEqual(t, edited.Retry, current.Retry)
+				}
+				inboxRace := scenario == "inbox retry" || scenario == "inbox exhaustion" || strings.HasPrefix(scenario, "inbox explicit") || scenario == "inbox label edit"
+				var created chan error
+				var resume chan struct{}
+				if inboxRace {
+					reached := make(chan struct{})
+					resume = make(chan struct{})
+					defer func() {
+						if resume != nil {
+							close(resume)
+						}
+					}()
+					created = make(chan error, 1)
+					release := resume
+					// Use the store currently owning the card, including after recovery.
+					writer := NewLocal(local.db, func() time.Time {
+						close(reached)
+						<-release
+						return now
+					})
+					go func() {
+						_, err := writer.CreateInboxEntry(owner, InboxDraft{Kind: InboxIntegrationFailure, TaskID: task.ID,
+							Message: "Concurrent notice", Provenance: Provenance{Source: SourceUnknown, Author: "fixture"}})
+						created <- err
+					}()
+					<-reached
+				}
+				if strings.HasPrefix(scenario, "inbox explicit") {
+					status := StatusQueued
+					if scenario == "inbox explicit complete" {
+						status = StatusComplete
+					}
+					_, err := local.UpdateCard(view, task.ID, claim.TaskRevision+1, CardUpdate{Phase: "intake", Status: status, Actor: "operator"}, false)
+					require(t, err)
+				}
+				if scenario == "inbox label edit" {
+					_, err := local.UpdateTask(owner, task.ID, claim.TaskRevision+1, TaskDraft{Title: task.Title, Labels: []string{"reviewed"}})
+					require(t, err)
+				}
 				_, err = local.FinishHarnessExecution(launch, completion)
 				require(t, err)
+				if inboxRace {
+					resume <- struct{}{}
+					createErr := <-created
+					close(resume)
+					resume = nil
+					if strings.HasPrefix(scenario, "inbox explicit") || scenario == "inbox label edit" {
+						assertError(t, createErr, ErrConflict)
+						if scenario == "inbox label edit" {
+							scheduled, err := local.GetTask(owner, task.ID)
+							require(t, err)
+							assertEqual(t, scheduled.Status, StatusQueued)
+							assertEqual(t, scheduled.Retry.Attempt, 1)
+							assertEqual(t, scheduled.Labels, []string{"reviewed"})
+						}
+						return
+					}
+					require(t, createErr)
+				}
 				if scenario != "uncertain" {
 					removing, err := local.AdvanceRunResources(owner, run.ID, bundle.Revision, ResourcesRemoving, bundle.Worktree)
 					require(t, err)
@@ -83,32 +176,66 @@ func TestAutopilotProcessRetries(t *testing.T) {
 					switch scenario {
 					case "skill failure":
 						want = StatusFailed
-					case "skill failure with destination":
+					case "skill failure with destination", "terminal harness failure":
 						want = StatusRunning
 					}
 					assertEqual(t, current.Status, want)
 					assertEqual(t, len(entries.Items), 0)
 					return
 				}
-				if attempt == 5 || scenario == "disabled" || scenario == "uncertain" || scenario == "canceled" {
+				if attempt == total || scenario == "disabled" || scenario == "uncertain" || scenario == "canceled" {
 					assertEqual(t, current.Status, StatusFailed)
-					assertEqual(t, len(entries.Items), 1)
+					wantEntries := 1
+					if inboxRace {
+						wantEntries++
+					}
+					assertEqual(t, len(entries.Items), wantEntries)
 					assertEqual(t, current.Retry, AutopilotRetry{})
 					if scenario == "uncertain" {
 						active, err := local.Reservations(config.Config{}).ActiveForTask(owner, task.ID)
 						require(t, err)
 						assertEqual(t, active.ID, claim.ID)
 					}
-					if attempt == 5 && !strings.Contains(entries.Items[0].Message, "5 attempts") {
-						t.Fatalf("missing attempt count: %+v", entries.Items[0])
+					if attempt == total && !slices.ContainsFunc(entries.Items, func(entry InboxEntry) bool {
+						return strings.Contains(entry.Message, fmt.Sprintf("%d runs", total))
+					}) {
+						t.Fatalf("missing run count: %+v", entries.Items)
 					}
 					return
 				}
 				if current.Status != StatusQueued {
 					t.Fatalf("attempt %d left card %s, want queued", attempt, current.Status)
 				}
+				if inboxRace || scenario == "harness failure" || scenario == "timeout" {
+					return
+				}
 				assertEqual(t, len(entries.Items), 0)
 				assertEqual(t, current.Retry.Attempt, attempt)
+				if scenario == "content edit" && attempt == 2 {
+					assertEqual(t, current.Title, "Edited running card")
+					return
+				}
+				if scenario == "explicit" {
+					_, err := local.CreateFlowTask(view, NewTask{Title: "Unrelated queued card"})
+					require(t, err)
+					explicit, selected, err := local.ReserveScriptRun(view, "intake", task.ID)
+					require(t, err)
+					assertEqual(t, selected.Retry, AutopilotRetry{})
+					assertEqual(t, explicit.TaskRevision, selected.Revision)
+					persisted, err := local.GetTask(owner, task.ID)
+					require(t, err)
+					assertEqual(t, persisted.Retry, AutopilotRetry{})
+					run, bundle := readyHarnessRun(t, local, explicit)
+					_, launch, err := local.RecordHarnessLaunch(owner, run.ID, run.Revision, bundle.Revision, "codex", nil)
+					require(t, err)
+					_, err = local.FinishHarnessExecution(launch, completion)
+					require(t, err)
+					persisted, err = local.GetTask(owner, task.ID)
+					require(t, err)
+					assertEqual(t, persisted.Status, StatusFailed)
+					assertEqual(t, persisted.Retry, AutopilotRetry{})
+					return
+				}
 				if attempt == 1 {
 					path := filepath.Join(t.TempDir(), "retry.db")
 					require(t, db.Backup(path))
@@ -127,7 +254,11 @@ func TestAutopilotProcessRetries(t *testing.T) {
 				if scenario == "success" {
 					delay = 30 * time.Second
 				}
-				now = now.Add(delay<<uint(attempt-1) - time.Nanosecond)
+				if scenario == "maximum" {
+					delay = time.Hour
+				}
+				delay = min(delay<<uint(attempt-1), 24*time.Hour)
+				now = now.Add(delay - time.Nanosecond)
 				claim, _, err = local.SelectAutopilot(view, "intake")
 				require(t, err)
 				assertEqual(t, claim, Reservation{})
@@ -308,6 +439,9 @@ func TestAutopilotPrerequisiteWriteFences(t *testing.T) {
 	}
 	control, _, err := readProjectExecution(db, owner)
 	require(t, err)
+	corrupt(flowNamespace, string(owner))
+	assertError(t, local.ReconcileAutopilotPrerequisites(t.Context(), view), store.ErrCorrupt)
+	remove(flowNamespace, string(owner))
 	corrupt(executionNamespace, string(owner))
 	assertError(t, local.ReconcileAutopilotPrerequisites(t.Context(), view), store.ErrCorrupt)
 	restore, audit := deliveryWrite(executionNamespace, string(owner), control)
@@ -327,9 +461,10 @@ func TestAutopilotPrerequisiteWriteFences(t *testing.T) {
 	require(t, write(view, card))
 
 	corrupt(relationshipNamespace, string(owner))
-	assertError(t, local.ReconcileAutopilotPrerequisites(t.Context(), view), store.ErrCorrupt)
+	require(t, local.ReconcileAutopilotPrerequisites(t.Context(), view))
 	_, err = local.EnableProjectExecution(owner, state.Revision, "operator")
 	require(t, err)
+	assertError(t, local.ReconcileAutopilotPrerequisites(t.Context(), view), store.ErrCorrupt)
 	assertError(t, write(view, card), store.ErrCorrupt)
 	remove(relationshipNamespace, string(owner))
 	corrupt(dependencyPlacementNamespace, dependencyPlacementBackfilled)
@@ -365,4 +500,254 @@ func TestAutopilotPrerequisiteScanPaginates(t *testing.T) {
 	got, err := local.GetTask(owner, card.ID)
 	require(t, err)
 	assertEqual(t, got.Status, StatusBlocked)
+	found, err := local.HasDaemonPrerequisiteBlocks(owner)
+	require(t, err)
+	assertEqual(t, found, true)
+}
+
+func TestPrerequisiteCorrection(t *testing.T) {
+	for _, scenario := range []string{"status cycling", "content edit", "orphan", "paused orphan", "unaccepted", "accepted definition", "corrupt peer"} {
+		t.Run(scenario, func(t *testing.T) {
+			local, db := backendFixture(t)
+			owner := projectID(59)
+			enableReservations(t, local, owner)
+			view := FlowView{ProjectID: owner, Source: "user", Definition: flow.Definition{Done: "ship", Phases: []flow.Phase{
+				{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex"}},
+				{Name: "ship"},
+			}}}
+			card, err := local.CreateFlowTask(view, NewTask{Title: "Dependent"})
+			require(t, err)
+			prerequisite, err := local.CreateFlowTask(view, NewTask{Title: "Prerequisite", Phase: "ship"})
+			require(t, err)
+			require(t, local.AddDependency(owner, card.ID, prerequisite.ID))
+			reconcile := func() error { return local.ReconcileAutopilotPrerequisites(t.Context(), view) }
+			readOnly := func() {
+				t.Helper()
+				held, release := make(chan struct{}), make(chan struct{})
+				finished := make(chan error, 1)
+				go func() {
+					finished <- db.WriteFromView(func(store.RecordView) ([]store.Change, []store.NewEvent, error) {
+						close(held)
+						<-release
+						return nil, nil, nil
+					})
+				}()
+				<-held
+				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					done <- local.ReconcileAutopilotPrerequisites(ctx, view)
+				}()
+				var err error
+				select {
+				case err = <-done:
+				case <-ctx.Done():
+					err = ctx.Err()
+				}
+				close(release)
+				require(t, <-finished)
+				require(t, err)
+			}
+			read := func() Task {
+				task, err := local.GetTask(owner, card.ID)
+				require(t, err)
+				return task
+			}
+			if scenario == "unaccepted" {
+				view.Repository = &flow.Manifest{Definition: view.Definition}
+				readOnly()
+				assertEqual(t, read().Revision, card.Revision)
+				witness, err := db.Get(dependencyPlacementNamespace, dependencyPlacementBackfilled)
+				require(t, err)
+				assertEqual(t, len(witness), 0)
+				return
+			}
+			if scenario == "corrupt peer" {
+				require(t, db.Write([]store.Change{{Namespace: taskNamespace(owner), Key: strings.Repeat("0", 31) + "1", Value: []byte("corrupt")}}, []store.NewEvent{{Namespace: "fixture"}}))
+				if err := reconcile(); !errors.Is(err, store.ErrCorrupt) {
+					t.Fatalf("wanted corrupt peer diagnostic, got %v", err)
+				}
+				assertEqual(t, read().Status, StatusBlocked)
+				return
+			}
+			require(t, reconcile())
+			blocked := read()
+			switch scenario {
+			case "status cycling":
+				for _, status := range []Status{StatusRunning, StatusQueued, StatusFailed} {
+					moved, err := local.UpdateCard(view, prerequisite.ID, prerequisite.Revision, CardUpdate{Phase: "ship", Status: status, Actor: "fixture"}, false)
+					require(t, err)
+					prerequisite = moved.Task
+					require(t, reconcile())
+					assertEqual(t, read().Revision, blocked.Revision)
+					snapshot, err := local.OverviewWithFlow(t.Context(), OverviewRequest{ProjectID: owner, Phase: "intake"}, view.Definition)
+					require(t, err)
+					assertEqual(t, snapshot.Cards[0].PrerequisiteWait, fmt.Sprintf("%.8s · %s", prerequisite.ID, status))
+				}
+				_, err = local.UpdateCard(view, card.ID, blocked.Revision, CardUpdate{Phase: "ship", Status: StatusQueued, Actor: "fixture"}, false)
+				require(t, err)
+			case "content edit":
+				edited, err := local.UpdateTask(owner, card.ID, blocked.Revision, TaskDraft{Title: "Edited blocked card"})
+				require(t, err)
+				assertEqual(t, edited.PrerequisiteWait, blocked.PrerequisiteWait)
+				_, err = local.UpdateCard(view, prerequisite.ID, prerequisite.Revision, CardUpdate{Phase: "ship", Status: StatusComplete, Actor: "fixture"}, false)
+				require(t, err)
+				require(t, reconcile())
+				assertEqual(t, read().Status, StatusQueued)
+			case "orphan", "paused orphan":
+				view.Definition.Phases[0].Autopilot = nil
+				if scenario == "paused orphan" {
+					_, err := local.PauseProjectExecution(owner, 1, "fixture")
+					require(t, err)
+					readOnly()
+					view.ExecutionPaused = true
+					readOnly()
+					view.ExecutionPaused = false
+					assertEqual(t, read().Revision, blocked.Revision)
+					_, err = local.EnableProjectExecution(owner, 2, "fixture")
+					require(t, err)
+				}
+				require(t, reconcile())
+				assertEqual(t, read().Status, StatusQueued)
+				assertEqual(t, read().PrerequisiteWait, "")
+			case "accepted definition":
+				// Acceptance takes precedence over the user-supplied phase ordering and autopilot.
+				dir := t.TempDir()
+				require(t, os.Mkdir(filepath.Join(dir, "inspect"), 0700))
+				require(t, os.WriteFile(filepath.Join(dir, "inspect", "SKILL.md"), []byte("Fixture skill"), 0600))
+				require(t, os.WriteFile(filepath.Join(dir, flow.RepositoryFile), []byte(`{"done":"ship","phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex"}},{"name":"ship"}]}`), 0600))
+				accepted, err := flow.ReadRepository(dir)
+				require(t, err)
+				view.Repository = accepted
+				view, err = local.ReviewFlow(view, accepted, accepted.Digest)
+				require(t, err)
+				view.Definition = flow.Definition{Done: "intake", Phases: []flow.Phase{{Name: "intake"}, {Name: "ship"}}}
+				require(t, reconcile())
+				assertEqual(t, read().Revision, blocked.Revision)
+				view, err = local.CurrentFlow(view)
+				require(t, err)
+				require(t, os.WriteFile(filepath.Join(dir, flow.RepositoryFile), []byte(`{"done":"ship","phases":[{"name":"intake"},{"name":"ship"}]}`), 0600))
+				observed, err := flow.ReadRepository(dir)
+				require(t, err)
+				view.Repository = observed
+				view, err = local.ReviewFlow(view, observed, "")
+				require(t, err)
+				readOnly()
+				assertEqual(t, read().Revision, blocked.Revision)
+				// A missing observation pauses every accepted phase.
+				view, err = local.ReviewFlow(view, nil, "")
+				require(t, err)
+				readOnly()
+				view, err = local.ReviewFlow(view, observed, observed.Digest)
+				require(t, err)
+				require(t, reconcile())
+				assertEqual(t, read().Status, StatusQueued)
+			}
+		})
+	}
+}
+
+func TestPrerequisiteScanReturnsInvalidNamespace(t *testing.T) {
+	local, _ := backendFixture(t)
+	view := FlowView{ProjectID: project.ID(strings.Repeat("a", 32766)), Definition: flow.Default()}
+	assertError(t, local.ReconcileAutopilotPrerequisites(t.Context(), view), store.ErrInvalid)
+	_, err := local.HasDaemonPrerequisiteBlocks(view.ProjectID)
+	assertError(t, err, store.ErrInvalid)
+}
+
+func TestExplicitRunClaimCannotLoseRetryOnConflict(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(59)
+	enableReservations(t, local, owner)
+	view, err := local.ObserveAutopilots(t.Context(), FlowView{ProjectID: owner, Source: "user",
+		Definition: flow.Definition{Done: "intake", Phases: []flow.Phase{
+			{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{
+				Skill: "inspect", Harness: "codex", Default: "on", Script: "./fixture",
+			}},
+		}}}, "", 0)
+	require(t, err)
+	task, err := local.CreateFlowTask(view, NewTask{Title: "Pending retry"})
+	require(t, err)
+	task.Retry = AutopilotRetry{Attempt: 1, Limit: 5, NotBefore: fixtureTime.Add(time.Minute)}
+	write := func() {
+		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), task)
+		require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
+	}
+	write()
+	require(t, local.ensureDependencyPlacements())
+	reached, resume, result := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	defer close(resume)
+	racing := NewLocal(db, func() time.Time {
+		close(reached)
+		<-resume
+		return fixtureTime
+	})
+	go func() {
+		_, _, err := racing.ReserveScriptRun(view, "intake", task.ID)
+		result <- err
+	}()
+	<-reached
+	updated, err := local.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Concurrent edit"})
+	require(t, err)
+	resume <- struct{}{}
+	assertError(t, <-result, ErrConflict)
+	_, err = local.Reservations(config.Config{}).ActiveForTask(owner, task.ID)
+	assertError(t, err, ErrNotFound)
+	task, err = local.GetTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, task.Retry, updated.Retry)
+	assertEqual(t, task.Revision, updated.Revision)
+	task.Revision = ^uint64(0)
+	write()
+	_, _, err = local.ReserveScriptRun(view, "intake", task.ID)
+	assertError(t, err, ErrConflict)
+}
+
+func TestPrerequisiteProjectionAndWriteFaults(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(59)
+	enableReservations(t, local, owner)
+	view := FlowView{ProjectID: owner, Source: "user", Definition: flow.Definition{Done: "ship", Phases: []flow.Phase{
+		{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex"}},
+		{Name: "ship"},
+	}}}
+	card, err := local.CreateFlowTask(view, NewTask{Title: "Dependent"})
+	require(t, err)
+	parent, err := local.CreateFlowTask(view, NewTask{Title: "Prerequisite", Phase: "ship"})
+	require(t, err)
+	require(t, local.AddDependency(owner, card.ID, parent.ID))
+	write := func(namespace, key string, data []byte) {
+		t.Helper()
+		require(t, db.Write([]store.Change{{Namespace: namespace, Key: key, Value: data, Delete: data == nil}},
+			[]store.NewEvent{{Namespace: "fixture"}}))
+	}
+	// A damaged split publication cannot enqueue a mutation.
+	write(splitNamespace(owner), string(card.ID), []byte("bad"))
+	assertError(t, local.ReconcileAutopilotPrerequisites(t.Context(), view), store.ErrCorrupt)
+	write(splitNamespace(owner), string(card.ID), nil)
+	canceled, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	interrupted := NewLocal(db, func() time.Time {
+		cancel()
+		return fixtureTime
+	})
+	assertError(t, interrupted.ReconcileAutopilotPrerequisites(canceled, view), context.Canceled)
+	require(t, local.ReconcileAutopilotPrerequisites(t.Context(), view))
+	board := func() error {
+		_, err := local.OverviewWithFlow(t.Context(), OverviewRequest{ProjectID: owner, Phase: "intake"}, view.Definition)
+		return err
+	}
+	write(taskNamespace(owner), string(parent.ID), nil)
+	assertError(t, board(), ErrNotFound)
+	write(relationshipNamespace, string(owner), []byte("bad"))
+	assertError(t, board(), store.ErrCorrupt)
+	write(taskNamespace(owner), strings.Repeat("0", 32), []byte("bad"))
+	write(taskNamespace(owner), strings.Repeat("f", 32), []byte("bad"))
+	found, err := local.HasDaemonPrerequisiteBlocks(owner)
+	require(t, err)
+	assertEqual(t, found, true)
+	write(taskNamespace(owner), string(card.ID), nil)
+	_, err = local.HasDaemonPrerequisiteBlocks(owner)
+	assertError(t, err, store.ErrCorrupt)
 }

@@ -163,7 +163,7 @@ func checkFlowDigest(db recordGetter, owner project.ID, digest, trustedPhase str
 }
 
 type retryPolicy struct {
-	Attempts     int   `json:"attempts"`
+	Retries      int   `json:"attempts"`
 	BackoffNanos int64 `json:"backoff_nanos"`
 }
 
@@ -179,7 +179,7 @@ type autopilotClaim struct {
 }
 
 func (a autopilotClaim) valid() bool {
-	return (a.Retry == (retryPolicy{}) || a.Retry.Attempts >= 0 && a.Retry.Attempts <= 10 &&
+	return (a.Retry == (retryPolicy{}) || a.Retry.Retries >= 0 && a.Retry.Retries <= 10 &&
 		a.Retry.BackoffNanos >= int64(10*time.Second) && a.Retry.BackoffNanos <= int64(time.Hour)) &&
 		flow.ValidName(string(a.Done)) && flow.ValidName(string(a.Phase)) && flow.ValidName(a.Skill) &&
 		(a.Harness == "codex" || a.Harness == "claude-code") &&
@@ -259,8 +259,8 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 	// Explicit script invocations carry caller-supplied input. The queue
 	// worker retries its own admissions, which can be reconstructed from the card.
 	if requested == nil {
-		attempts, delay := phase.Autopilot.RetryPolicy()
-		a.Retry = retryPolicy{attempts, int64(delay)}
+		retries, delay := phase.Autopilot.RetryPolicy()
+		a.Retry = retryPolicy{retries, int64(delay)}
 	}
 	var admission reservationAdmission
 	err := l.db.ReadRecords(func(db store.RecordView) error {
@@ -302,32 +302,39 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 			admission.task = Task{ProjectID: owner, Phase: a.Phase, Status: StatusQueued}
 			return nil
 		}
-		graph, _, err := readTaskGraph(&observed, owner)
+		graph, _, err := readTaskGraphScoped(&observed, owner, false)
 		if err != nil {
 			return err
 		}
 		namespace := taskNamespace(owner)
+		var fault error
 		for after := ""; ; {
 			// The namespace is derived from a verified project ID and the
 			// cursor is either empty or a key from the preceding page.
 			rows, _ := db.Scan(namespace, after, MaxPageSize)
 			for _, row := range rows {
+				if requested != nil && row.Key != string(*requested) {
+					continue
+				}
 				task, err := decodeReservationTask(namespace, row.Key, row.Value)
 				if err != nil {
-					return err
+					fault = err
+					continue
 				}
-				if err := validateSplitPublication(&observed, owner, task.ID, task); err != nil {
-					return err
-				}
-				if task.Retry.Attempt > 0 && l.now().Before(task.Retry.NotBefore) || requested != nil && task.ID != *requested || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
+				if requested == nil && task.Retry.Attempt > 0 && l.now().Before(task.Retry.NotBefore) || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
 					admission.task.ID != "" && !precedesForAdmission(task, admission.task) {
 					continue
 				}
 				checked := eligibilityRecords{view: db, conditions: slices.Clone(observed.conditions)}
 				checked.conditions = append(checked.conditions, store.Condition{Namespace: namespace, Key: row.Key, Expected: row.Value})
+				if err := validateSplitPublication(&checked, owner, task.ID, task); err != nil {
+					fault = err
+					continue
+				}
 				ready, err := flowCardReady(&checked, task, graph, a, "")
 				if err != nil {
-					return err
+					fault = err
+					continue
 				}
 				if ready {
 					admission = reservationAdmission{head: head, priorHead: raw, controlTime: control.UpdatedAt,
@@ -335,6 +342,9 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 				}
 			}
 			if len(rows) < MaxPageSize {
+				if admission.task.ID == "" {
+					return fault
+				}
 				return nil
 			}
 			after = rows[len(rows)-1].Key
@@ -349,7 +359,7 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 		}
 		return Reservation{}, Task{}, nil
 	}
-	claim, err := (&Reservations{local: l}).publishAdmission(admission)
+	claim, err := (&Reservations{local: l}).publishAdmission(&admission)
 	return claim, admission.task, err
 }
 

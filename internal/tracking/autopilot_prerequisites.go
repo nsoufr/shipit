@@ -9,8 +9,43 @@ import (
 	"strings"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
+
+func prerequisiteRule(definition flow.Definition) autopilotClaim {
+	names := definition.Names()
+	done := slices.Index(names, definition.Done)
+	return autopilotClaim{Done: Phase(definition.Done), AfterDone: strings.Join(names[done+1:], "/")}
+}
+
+// HasDaemonPrerequisiteBlocks lets the worker skip resolving projects with
+// neither an autopilot declaration nor a daemon block left by an earlier flow.
+func (l *Local) HasDaemonPrerequisiteBlocks(owner project.ID) (bool, error) {
+	namespace := taskNamespace(owner)
+	var fault error
+	for after := ""; ; {
+		rows, err := l.db.Scan(namespace, after, MaxPageSize)
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			task, err := decodeTask(namespace, row.Key, row.Value)
+			if err != nil {
+				fault = err
+				continue
+			}
+			if task.PrerequisiteWait != "" {
+				return true, nil
+			}
+		}
+		if len(rows) < MaxPageSize {
+			return false, fault
+		}
+		after = rows[len(rows)-1].Key
+	}
+}
 
 // ReconcileAutopilotPrerequisites runs for trusted autopilot phases even if
 // their toggles are off. Unchanged cards use only the read transaction.
@@ -18,58 +53,92 @@ func (l *Local) ReconcileAutopilotPrerequisites(ctx context.Context, v FlowView)
 	if v.ExecutionPaused || v.ObservationUnavailable || v.Source == "user" && v.Problem != "" {
 		return nil
 	}
-	if err := l.ensureDependencyPlacements(); err != nil {
+	current, err := l.CurrentFlow(v)
+	if err != nil {
 		return err
 	}
+	// A superseded observation cannot authorize writes against a newly
+	// accepted definition. A first repository observation needs acceptance.
+	if current.AcceptedDigest != v.AcceptedDigest || current.Source == "repository" && current.AcceptedRepository == nil ||
+		v.Repository != nil && current.AcceptedRepository == nil {
+		return nil
+	}
+	v = current
+	if v.Source == "repository" && len(v.Paused) == len(v.Definition.Phases) {
+		return nil
+	}
 	namespace := taskNamespace(v.ProjectID)
-	names := v.Definition.Names()
-	done := slices.Index(names, v.Definition.Done)
-	rule := autopilotClaim{Done: Phase(v.Definition.Done), AfterDone: strings.Join(names[done+1:], "/")}
-	at := l.now().UTC()
-	cursor := ""
-	for ctx.Err() == nil {
-		var cards []Task
+	rule := prerequisiteRule(v.Definition)
+	var fault error
+	for cursor := ""; ; {
+		if ctx.Err() != nil {
+			return errors.Join(fault, ctx.Err())
+		}
+		var rows []store.Record
+		var enabled bool
 		err := l.db.ReadRecords(func(db store.RecordView) error {
-			graph, _, err := readTaskGraph(db, v.ProjectID)
+			var err error
+			rows, err = db.Scan(namespace, cursor, MaxPageSize)
 			if err != nil {
 				return err
 			}
-			rows, _ := db.Scan(namespace, cursor, MaxPageSize)
+			control, _, err := readProjectExecution(db, v.ProjectID)
+			enabled = control.State == ExecutionEnabled
+			return err
+		})
+		if err != nil || !enabled {
+			return errors.Join(fault, err)
+		}
+		if cursor == "" {
+			if err := l.ensureDependencyPlacements(); err != nil {
+				return err
+			}
+		}
+		at := l.now().UTC()
+		var cards []Task
+		err = l.db.ReadRecords(func(db store.RecordView) error {
+			graph, _, err := readTaskGraphScoped(db, v.ProjectID, false)
+			if err != nil {
+				return err
+			}
 			for _, row := range rows {
 				task, err := decodeTask(namespace, row.Key, row.Value)
 				if err != nil {
-					return err
-				}
-				if _, declared := v.autopilotPhase(string(task.Phase)); !declared || !v.PhaseTrusted(string(task.Phase)) {
+					fault = err
 					continue
 				}
-				mutation, err := prerequisitePosition(db, task, graph, rule, at)
+				if slices.Contains(v.Paused, string(task.Phase)) {
+					continue
+				}
+				_, declared := v.autopilotPhase(string(task.Phase))
+				mutation, err := prerequisitePosition(db, task, graph, rule, declared, at)
 				if err != nil {
-					return err
+					fault = err
+					continue
 				}
 				if mutation.Task.ID != "" {
+					if err := validateSplitPublication(db, v.ProjectID, task.ID, task); err != nil {
+						fault = err
+						continue
+					}
 					cards = append(cards, task)
 				}
-			}
-			cursor = ""
-			if len(rows) == MaxPageSize {
-				cursor = rows[len(rows)-1].Key
 			}
 			return nil
 		})
 		if err != nil {
-			return err
+			return errors.Join(fault, err)
 		}
 		for _, task := range cards {
 			if err := l.reconcilePrerequisiteCard(ctx, v, task, rule, at); err != nil && !errors.Is(err, ErrConflict) {
-				return err
+				fault = err
 			}
 		}
-		if cursor == "" {
-			return nil
+		if len(rows) < MaxPageSize {
+			return fault
 		}
+		cursor = rows[len(rows)-1].Key
 	}
-	return ctx.Err()
 }
 
 func (l *Local) reconcilePrerequisiteCard(ctx context.Context, v FlowView, seen Task, rule autopilotClaim, at time.Time) error {
@@ -85,11 +154,12 @@ func (l *Local) reconcilePrerequisiteCard(ctx context.Context, v FlowView, seen 
 		if err != nil {
 			return nil, nil, err
 		}
-		graph, _, err := readTaskGraph(db, v.ProjectID)
+		graph, _, err := readTaskGraphScoped(db, v.ProjectID, false)
 		if err != nil {
 			return nil, nil, err
 		}
-		mutation, err := prerequisitePosition(db, task, graph, rule, at)
+		_, declared := v.autopilotPhase(string(task.Phase))
+		mutation, err := prerequisitePosition(db, task, graph, rule, declared, at)
 		if err != nil || mutation.Task.ID == "" {
 			return nil, nil, err
 		}
@@ -107,33 +177,40 @@ func autopilotPrerequisite(db recordGetter, task Task, id TaskID, rule autopilot
 	return prerequisite, ready, err
 }
 
-func prerequisitePosition(db recordGetter, task Task, graph taskGraph, rule autopilotClaim, at time.Time) (CardReceipt, error) {
-	if task.Status != StatusQueued && (task.Status != StatusBlocked || task.PrerequisiteWait == "") {
+func prerequisitePosition(db recordGetter, task Task, graph taskGraph, rule autopilotClaim, declared bool, at time.Time) (CardReceipt, error) {
+	blocked := task.Status == StatusBlocked && task.PrerequisiteWait != ""
+	if task.Revision == math.MaxUint64 || !blocked && (!declared || task.Status != StatusQueued) {
 		return CardReceipt{}, nil
 	}
 	var waits []string
-	var marker string
-	for _, id := range graph.Dependencies[task.ID] {
-		prerequisite, ready, err := autopilotPrerequisite(db, task, id, rule)
-		if err != nil {
-			return CardReceipt{}, err
-		}
-		if ready {
-			continue
-		}
-		waits = append(waits, fmt.Sprintf("%s (%s/%s)", id, prerequisite.Phase, prerequisite.Status))
-		if marker == "" {
-			marker = fmt.Sprintf("%.8s · %s", id, prerequisite.Status)
+	if declared {
+		for _, id := range graph.Dependencies[task.ID] {
+			prerequisite, ready, err := autopilotPrerequisite(db, task, id, rule)
+			if err != nil {
+				return CardReceipt{}, err
+			}
+			if !ready {
+				if blocked {
+					return CardReceipt{}, nil
+				}
+				waits = append(waits, fmt.Sprintf("%s (%s/%s)", id, prerequisite.Phase, prerequisite.Status))
+			}
 		}
 	}
-	if marker == task.PrerequisiteWait || task.Revision == math.MaxUint64 {
+	if len(waits) != 0 {
+		mutation := cardPosition(task, task.Phase, StatusBlocked, "task.prerequisite_blocked", autopilotActor,
+			"Waiting for prerequisites: "+strings.Join(waits, ", "), "", at)
+		mutation.Task.PrerequisiteWait = "blocked"
+		return mutation, nil
+	}
+	if !blocked {
 		return CardReceipt{}, nil
 	}
-	status, kind, summary := StatusBlocked, "task.prerequisite_blocked", "Waiting for prerequisites: "+strings.Join(waits, ", ")
-	if marker == "" {
-		status, kind, summary = StatusQueued, "task.prerequisite_unblocked", "All prerequisites are satisfied."
+	summary := "All prerequisites are satisfied."
+	if !declared {
+		summary = "This phase no longer declares an autopilot."
 	}
-	mutation := cardPosition(task, task.Phase, status, kind, autopilotActor, summary, "", at)
-	mutation.Task.PrerequisiteWait = marker
+	mutation := cardPosition(task, task.Phase, StatusQueued, "task.prerequisite_unblocked", autopilotActor, summary, "", at)
+	mutation.Task.PrerequisiteWait = ""
 	return mutation, nil
 }

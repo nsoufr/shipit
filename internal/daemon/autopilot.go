@@ -66,10 +66,14 @@ func (w autopilotWorker) scan(ctx context.Context, attempts *sync.WaitGroup) err
 				return err
 			}
 			if !slices.ContainsFunc(view.Definition.Phases, func(p flow.Phase) bool { return p.Autopilot != nil }) {
-				continue
+				blocked, err := local.HasDaemonPrerequisiteBlocks(p.ID)
+				if err != nil || !blocked {
+					w.reportScanFault(p.ID, err)
+					continue
+				}
 			}
-			if err := w.schedule(ctx, settings, p.ID, attempts); err != nil && !errors.Is(err, tracking.ErrConflict) {
-				log.Printf("shipit: autopilot scheduling needs attention for project %s", p.ID)
+			if err := w.schedule(ctx, settings, p.ID, attempts); ctx.Err() == nil {
+				w.reportScanFault(p.ID, err)
 			}
 		}
 		if projects.NextCursor == "" {
@@ -86,9 +90,7 @@ func (w autopilotWorker) schedule(ctx context.Context, settings config.Config, o
 	if err != nil {
 		return err
 	}
-	if err := local.ReconcileAutopilotPrerequisites(ctx, view); err != nil {
-		return err
-	}
+	fault := local.ReconcileAutopilotPrerequisites(ctx, view)
 	for _, phase := range view.Definition.Phases {
 		if view.AutopilotLabel(tracking.Phase(phase.Name)) != "on" {
 			continue
@@ -100,14 +102,35 @@ func (w autopilotWorker) schedule(ctx context.Context, settings config.Config, o
 		case errors.Is(err, tracking.ErrReservationCapacity), errors.Is(err, tracking.ErrConflict):
 			continue
 		case err != nil:
-			return err
+			fault = errors.Join(fault, fmt.Errorf("phase %s: %w", phase.Name, err))
 		case claim.ID != "":
 			attempts.Go(func() {
 				logAutopilotFailure(claim.ID, w.execute(ctx, settings, view, phase, claim, task))
 			})
 		}
 	}
-	return ctx.Err()
+	return errors.Join(fault, ctx.Err())
+}
+
+func (w autopilotWorker) reportScanFault(owner project.ID, err error) {
+	if err == nil || errors.Is(err, tracking.ErrConflict) {
+		delete(w.runner.autopilotFaults, owner)
+		return
+	}
+	if w.runner.autopilotFaults[owner] {
+		return
+	}
+	w.runner.autopilotFaults[owner] = true
+	log.Printf("shipit: autopilot scheduling needs attention for project %s: %v", owner, err)
+	_, noticeErr := w.runner.resources.local.CreateInboxEntry(owner, tracking.InboxDraft{
+		Kind:       tracking.InboxIntegrationFailure,
+		Message:    "Autopilot could not reconcile part of the project's local scheduling state.",
+		ActionHint: "Review the daemon log for the scheduling error.",
+		Provenance: tracking.Provenance{Source: tracking.SourceUnknown, Author: "shipit-autopilot"},
+	})
+	if noticeErr != nil {
+		log.Printf("shipit: could not record autopilot scheduling notice for project %s", owner)
+	}
 }
 
 func logAutopilotFailure(id tracking.ClaimID, err error) {

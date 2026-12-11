@@ -35,16 +35,16 @@ type Autopilot struct {
 	Script      string  `json:"script,omitempty"`
 }
 
-// RetryPolicy returns the total attempt limit and the initial backoff.
+// RetryPolicy returns the automatic retry limit and the initial backoff.
 func (a Autopilot) RetryPolicy() (int, time.Duration) {
-	attempts, delay := 5, time.Minute
+	retries, delay := 5, time.Minute
 	if a.Retries != nil {
-		attempts = *a.Retries
+		retries = *a.Retries
 	}
 	if a.Backoff != nil {
 		delay, _ = time.ParseDuration(*a.Backoff)
 	}
-	return attempts, delay
+	return retries, delay
 }
 
 type Watcher struct {
@@ -115,8 +115,8 @@ func (p Phase) validate() error {
 		}
 	}
 	if a := p.Autopilot; a != nil {
-		attempts, delay := a.RetryPolicy()
-		if attempts < 0 || attempts > 10 {
+		retries, delay := a.RetryPolicy()
+		if retries < 0 || retries > 10 {
 			return fmt.Errorf("autopilot retries must be an integer from 0 to 10")
 		}
 		if delay < 10*time.Second || delay > time.Hour {

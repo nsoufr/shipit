@@ -3,7 +3,9 @@ package tracking
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -131,7 +133,7 @@ func (l *Local) overview(ctx context.Context, q OverviewRequest, names []string,
 	boardCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
 	err := l.db.ReadRecords(func(view store.RecordView) error {
-		if err := readOverview(boardCtx, view, &result); err != nil {
+		if err := readOverview(boardCtx, view, &result, definition); err != nil {
 			return err
 		}
 		result.PhaseCounts = overviewCountsForFlow(boardCtx, view, q.ProjectID, overviewCountLimit, names)
@@ -174,13 +176,18 @@ func (r *overviewReader) consume(raw []byte) error {
 	return r.Err()
 }
 
-func readOverview(ctx context.Context, view store.RecordView, result *OverviewSnapshot) error {
+func readOverview(ctx context.Context, view store.RecordView, result *OverviewSnapshot, definition flow.Definition) error {
 	db := &overviewReader{Context: ctx, RecordView: view, remaining: 16 << 20}
 	owner, _, err := readProject(db, result.ProjectID)
 	if err != nil {
 		return err
 	}
 	result.Name = overviewTitle(owner.Name)
+	rule := prerequisiteRule(definition)
+	dependencies := sync.OnceValues(func() (taskGraph, error) {
+		graph, _, err := readTaskGraphScoped(db, owner.ID, false)
+		return graph, err
+	})
 	namespace := taskNamespace(owner.ID)
 	after := string(result.After)
 	// Limit each copy from the record view and keep only compact cards. Use
@@ -210,6 +217,22 @@ func readOverview(ctx context.Context, view store.RecordView, result *OverviewSn
 			}
 			card := result.card(task)
 			if card.TaskID != "" {
+				if task.Status == StatusBlocked && task.PrerequisiteWait != "" {
+					graph, err := dependencies()
+					if err != nil {
+						return err
+					}
+					for _, id := range graph.Dependencies[task.ID] {
+						prerequisite, ready, err := autopilotPrerequisite(db, task, id, rule)
+						if err != nil {
+							return err
+						}
+						if !ready {
+							card.PrerequisiteWait = fmt.Sprintf("%.8s · %s", id, prerequisite.Status)
+							break
+						}
+					}
+				}
 				result.Cards = append(result.Cards, card)
 			}
 		}
@@ -223,7 +246,7 @@ func (s OverviewSnapshot) card(task Task) OverviewCard {
 	if s.Phase != "overview" && s.Phase != task.Phase {
 		return OverviewCard{}
 	}
-	card := OverviewCard{Retry: task.Retry, PrerequisiteWait: task.PrerequisiteWait, TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard}
+	card := OverviewCard{Retry: task.Retry, TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard}
 	if s.Phase == "overview" {
 		card.Phase = task.Phase
 	}

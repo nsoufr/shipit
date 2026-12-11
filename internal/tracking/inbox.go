@@ -357,11 +357,25 @@ func inboxTaskRunChanged(db store.RecordView, entry InboxEntry, condition store.
 	before, _ := decodeTask(condition.Namespace, condition.Key, condition.Expected)
 	current, _, err := readTask(db, entry.ProjectID, entry.TaskID)
 	if err != nil || current.Revision <= before.Revision ||
-		(current.Status != StatusRunning && current.Status != StatusFailed) ||
 		!slices.Equal(current.Labels, before.Labels) {
 		return false
 	}
 	expected := cardPosition(before, before.Phase, current.Status, "", "", "", "", current.UpdatedAt).Task
+	switch current.Status {
+	case StatusRunning:
+	case StatusFailed:
+		expected.Retry = AutopilotRetry{}
+	case StatusQueued:
+		// A scheduled retry advances the running card's series by one.
+		// An explicit move clears it, so an ordinary queued card stays fenced.
+		if before.Status != StatusRunning || current.Revision != before.Revision+1 ||
+			current.Retry.Attempt != before.Retry.Attempt+1 {
+			return false
+		}
+		expected.Retry = current.Retry
+	default:
+		return false
+	}
 	expected.Revision = current.Revision
 	// The workflow writer can encode an absent label list as an empty array.
 	expected.Labels = current.Labels

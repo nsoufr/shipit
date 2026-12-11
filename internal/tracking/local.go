@@ -202,8 +202,15 @@ func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64,
 	if record.Revision != expectedRevision || record.Revision == math.MaxUint64 {
 		return Task{}, ErrConflict
 	}
+	edits := record.RunContentEdits
+	if record.FlowCard && record.Status == StatusRunning {
+		if edits.Through != record.Revision {
+			edits.From = record.Revision
+		}
+		edits.Through = record.Revision + 1
+		record.RunContentEdits = edits
+	}
 	record, event := l.editTaskContent(record, draft, "task.updated")
-	record.Retry, record.PrerequisiteWait = AutopilotRetry{}, ""
 	if draft.PRURL != nil {
 		event.PreviousPRURL, event.PRURL = record.PRURL, *draft.PRURL
 		record.PRURL = *draft.PRURL

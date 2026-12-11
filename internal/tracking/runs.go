@@ -177,7 +177,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		if run.TAD || run.Investigation || run.Build || run.qaStage() {
 			return ErrConflict
 		}
-		graph, _, err := readTaskGraph(&observed, owner)
+		graph, _, err := readTaskGraphScoped(&observed, owner, run.Skill == "")
 		if err != nil {
 			return err
 		}
