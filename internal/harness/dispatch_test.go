@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fakeHarnesses(t *testing.T) string {
@@ -239,5 +240,17 @@ func TestClaudeSessionIDSupportNeedsACompatibleReleaseThatOffersIt(t *testing.T)
 	claude("exit 9\n")
 	if ClaudeSessionIDSupported(t.Context()) {
 		t.Fatal("failed version probe")
+	}
+}
+
+func TestAutopilotBatchRejectsRelativeExtraDirectory(t *testing.T) {
+	options := LaunchOptions{AddDirs: []string{"relative"}}
+	_, err := (Codex{path: "/fixture/codex"}).Invocation(CodexRequest{Options: options, SkillPrompt: true, Prompt: "test", Timeout: time.Second})
+	if !errors.Is(err, ErrNativeIncompatible) {
+		t.Fatalf("Codex accepted a relative batch directory: %v", err)
+	}
+	_, err = (Claude{path: "/fixture/claude"}).Invocation(ClaudeRequest{Options: options, SkillPrompt: true, Prompt: "test", Timeout: time.Second})
+	if !errors.Is(err, ErrNativeIncompatible) {
+		t.Fatalf("Claude accepted a relative batch directory: %v", err)
 	}
 }

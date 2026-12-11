@@ -13,6 +13,7 @@ Run `shipit` with no command in a foreground terminal. Shipit opens the register
 | c | Send a custom prompt for the selected task to the harness |
 | h | Switch the harness of the selected task's phase between Claude and Codex |
 | Ctrl-F | Search the cards of the current tab |
+| Shift+A | Toggle the phase tab’s autopilot, or the selected card’s phase on Overview |
 | i | Open the project inbox |
 | m | Expand or collapse the metrics, with the quota, throughput and token tables |
 | Page Up / Page Down | Browse the previous or next range of records |

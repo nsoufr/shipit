@@ -305,7 +305,7 @@ func TestPRObservationProjectReadFences(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 				wantError(t, w.observePulls(ctx), context.Canceled)
-				wantError(t, w.observeProjectPulls(ctx, f.owner, binding), context.Canceled)
+				wantError(t, w.observeProjectPulls(ctx, f.owner, binding, config.Config{}), context.Canceled)
 				return
 			case "missing credential":
 				t.Setenv(binding.TokenEnv, "")

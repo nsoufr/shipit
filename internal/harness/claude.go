@@ -159,6 +159,8 @@ const (
 
 // ClaudeRequest contains trusted runtime choices for one local attempt.
 type ClaudeRequest struct {
+	Options         LaunchOptions
+	SkillPrompt     bool
 	Model           string
 	Permission      ClaudePermission
 	Prompt          string
@@ -180,10 +182,10 @@ func (c Claude) Invocation(req ClaudeRequest) (Invocation, error) {
 	if permission == "" {
 		permission = ClaudeDontAsk
 	}
-	if permission != ClaudeDontAsk && permission != ClaudeAcceptEdits {
+	if permission != ClaudeDontAsk && permission != ClaudeAcceptEdits && permission != "manual" && permission != "auto" && permission != "plan" {
 		return Invocation{}, fmt.Errorf("%w: unsupported permission mode", ErrClaudeInvocation)
 	}
-	if !validPrompt(req.Prompt) {
+	if !validPrompt(req.Prompt, req.SkillPrompt) {
 		return Invocation{}, fmt.Errorf("%w: prompt must be nonempty UTF-8 text within the stdin limit", ErrClaudeInvocation)
 	}
 	if strings.EqualFold(claudeBaseModel(strings.TrimSpace(req.Model)), "opusplan") {
@@ -200,11 +202,16 @@ func (c Claude) Invocation(req ClaudeRequest) (Invocation, error) {
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model, `--settings={"fallbackModel":[],"switchModelsOnFlag":false}`)
 	}
+	options, err := req.Options.batchOptions("claude")
+	if err != nil {
+		return Invocation{}, err
+	}
+	args = append(args, options...)
 	decoder := claudeDecoder{requested: req.Model, version: c.Version, permission: permission, partialToolDenials: req.PartialToolDenials,
 		records: make(map[string]bool)}
 	invocation := Invocation{
 		Adapter: "claude", Executable: c.path, Args: args, Env: slices.Clone(c.env),
-		Stdin: req.Prompt, Timeout: req.Timeout, Decode: decoder.decode, Finalize: decoder.finalize, OversizedProgress: claudeOversizedProgress,
+		Stdin: req.Prompt, skillPrompt: req.SkillPrompt, Timeout: req.Timeout, Decode: decoder.decode, Finalize: decoder.finalize, OversizedProgress: claudeOversizedProgress,
 		SensitiveValues: slices.Clone(req.SensitiveValues),
 	}
 	if !invocation.Valid() {

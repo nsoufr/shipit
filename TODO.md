@@ -58,7 +58,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 49 | implemented | Flow definition, repository trust and default-flow migration |
 | 50 | implemented | Skill reports and free card moves through the CLI |
 | 51 | implemented | Flow skills and project-level skills sync; board skill picker |
-| 52 | pending | Per-phase autopilot loop, concurrency and Shift+A |
+| 52 | implemented | Per-phase autopilot loop, concurrency and Shift+A |
 | 53 | pending | Supervised phase scripts and script-initiated skill runs |
 | 54 | pending | Per-phase watchers |
 | 55 | pending | Generic per-phase metrics and daily reports |
@@ -1246,6 +1246,19 @@ Test-first: install, update, local edits and conflicts per harness, worktree cre
 A deterministic loop per phase with a declared autopilot takes queued cards by highest priority then oldest creation, respecting dependencies, and runs the declared skill in the declared harness with the project's launch settings, up to the phase's concurrency (default 1). Reuse the persisted claims, run identities, owned worktrees and recovery without duplicate launches. A run without a report or that crashes follows Task 50. `default` sets a new project's initial state; `Shift+A` toggles the open phase tab's autopilot, or the selected card's phase on the Overview tab; the state persists in the daemon and the board marks it. For phases with a declared autopilot, the autopilot replaces the legacy daemon orchestration.
 
 Test-first: ordering and dependencies, concurrency limits, toggling during runs, restart recovery, worktree modes, synthetic harnesses, fake clock and real bbolt.
+
+### Evidence
+
+- Proposed commit message `Run declared phase autopilots with durable claims`. The daemon persists phase settings and claims, runs the declared skill with the project’s launch profile, and publishes terminal execution, card status and inbox evidence together.
+- Raw command outputs, per-command exit codes and coverage profiles are in `artifacts/validation/52/codex/`. The red `make smoke-foundation test-cli CLI_TEST_RUN='^TestAutopilotBoardTogglePersistsCLI$' VALIDATION_DIR=artifacts/validation/52/codex/red` exited 2. The foundation smoke passed and the board fixture found no autopilot state in `flow show`.
+- The real CLI synthetic harness reported a move using the recorded run ID. The real-bbolt fixtures verified priority, dependency and capacity fences, repository trust, both worktree modes, preservation of edited owned checkouts, and no duplicate launch after restart.
+- The preliminary coverage command using `VALIDATION_DIR=artifacts/validation/52/codex/coverage-first` exited 2 on config validation, project record compatibility and a terminal redraw assertion. Those issues were corrected. The diagnostic run using `coverage-second` exited 2 at the exact statement gate and mixed package and CLI source snapshots. The final run uses one frozen Go source snapshot.
+- `make lint VALIDATION_DIR=artifacts/validation/52/codex/final`, `make security VALIDATION_DIR=artifacts/validation/52/codex/final` and `make smoke-foundation VALIDATION_DIR=artifacts/validation/52/codex/final` each exited 0. Gosec found zero issues.
+- `make coverage VALIDATION_DIR=artifacts/validation/52/codex/final-coverage` exited 0, including all package tests and instrumented CLI tests. The final merged profile contains **26,446 covered, 0 uncovered, 26,446 total statements across 249 production Go sources**. The independent count and inventory check are in `final-coverage/exact-statement-count.txt`.
+- `make test-cli CLI_TEST_RUN='^Test(Autopilot|FlowCLI|CardCommands|Overview|ClaimRelease|ExecutionControl)' VALIDATION_DIR=artifacts/validation/52/codex/final-cli` exited 0 with 23 top-level tests passed.
+- `make test-cli-race CLI_TEST_RUN='^Test(Autopilot|FlowCLI|CardCommands|Overview|ClaimRelease|ExecutionControl)' VALIDATION_DIR=artifacts/validation/52/codex/final-cli-race` exited 0 with 23 top-level tests passed.
+- `TASK52_FLAGS='-race -count=1' make -f Makefile -f artifacts/validation/52/codex/checks.mk task52-packages VALIDATION_DIR=artifacts/validation/52/codex/final-package-race` exited 0 for config, daemon, harness, overview and tracking.
+- `git add --intent-to-add -- cmd/shipit/autopilot_test.go` and the final `git add -A -- README.md TODO.md docs/cli.md docs/flows.md docs/overview.md cmd/shipit internal` each exited 128 because the session could not create this worktree’s Git `index.lock`. The implementation remains in the worktree, and branch HEAD is still `5eb72d550f2f9cf6151a13fd6935dbdeb3fd98ed`. The coordinator owns the full `make validate` gate.
 
 ## Task 53 — Supervised phase scripts and script-initiated skill runs
 

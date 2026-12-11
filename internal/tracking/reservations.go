@@ -22,6 +22,7 @@ func (id ClaimID) Valid() bool { return validID(string(id)) }
 // Reservation records a task slot and its immutable subject. A reservation
 // grants no workflow authority and carries no information about a process.
 type Reservation struct {
+	Autopilot     autopilotClaim    `json:"autopilot,omitzero"`
 	ID            ClaimID           `json:"id"`
 	ProjectID     project.ID        `json:"project_id"`
 	TaskID        TaskID            `json:"task_id"`
@@ -106,6 +107,7 @@ type reservationAdmission struct {
 	task        Task
 	conditions  []store.Condition
 	specialized QASpecializedKind
+	autopilot   autopilotClaim
 }
 
 func readReservationAdmission(view store.RecordView, control ExecutionControl, task Task, conditions []store.Condition, limits reservationLimits) (reservationAdmission, error) {
@@ -155,6 +157,7 @@ func (r *Reservations) publishAdmission(admission reservationAdmission) (Reserva
 		ID: ClaimID(newID()), ProjectID: task.ProjectID, TaskID: task.ID, TaskRevision: task.Revision, Revision: 1, ReservedAt: at,
 		QACorrectness: task.Phase == PhaseQA && task.Status == StatusRunning && admission.specialized == "",
 		QASpecialized: admission.specialized,
+		Autopilot:     admission.autopilot,
 	}
 	return r.publish(head, admission.priorHead, claim, nil, admission.conditions)
 }

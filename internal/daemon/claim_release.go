@@ -57,7 +57,11 @@ func releaseClaim(local *tracking.Local, p claimReleaseParams) (ClaimReleaseRece
 // launch. It looks for any process whose working directory is inside the
 // run's Shipit-owned directory and never signals a process.
 func inspectWorkspace(bundle tracking.RunResources) tracking.ProcessCheck {
-	check := tracking.ProcessCheck{Outcome: tracking.ProcessCheckClear, Directory: describeResources(bundle).Directory}
+	dir := describeResources(bundle).Directory
+	if bundle.Main != "" {
+		dir = bundle.Main
+	}
+	check := tracking.ProcessCheck{Outcome: tracking.ProcessCheckClear, Directory: dir}
 	processes, err := workspaceProcesses(check.Directory)
 	switch {
 	case err != nil:

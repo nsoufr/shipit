@@ -12,7 +12,9 @@ Use `shipit flow show` to inspect the effective definition and repository
 candidate, `shipit flow validate` to check the candidate and its files, and
 `shipit flow accept --digest SHA256` to record acceptance of that review.
 The commands support `--repo DIR`, `--project-id ID`, and the global `--json`
-flag. See [project flows](flows.md) for the schema and acceptance lifecycle.
+flag. For each declared autopilot, `show` displays whether it is on, off,
+or paused for flow trust. Toggle it with **Shift+A** on the board. See
+[project flows](flows.md) for the schema and acceptance lifecycle.
 
 ## Daemon and directories
 
@@ -578,40 +580,39 @@ ran.
 | `decision_claim_held` | 6 | A run holds the execution claim. Wait, record stop, or use release-claim for an interrupted investigation. |
 | `decision_delivered` | 4 | The task already has a confirmed delivery. |
 | `decision_children` | 4 | A child is neither delivered nor completed outside Shipit. |
-| `claim_not_held` | 4 | release-claim: no interrupted investigation holds the claim. |
+| `claim_not_held` | 4 | release-claim: no eligible interrupted run holds the claim. |
 | `claim_release_recorded` | 6 | release-claim: a release with other input was already recorded for the run. |
 
-### Releasing an interrupted investigation's claim
+### Releasing an interrupted run's claim
 
-`task decision release-claim` is the operator's attestation that the
-process of the interrupted investigation named by the task's
-`investigation_failure` no longer exists. `--run-id` must name that run and
-`--note` records what the operator checked (up to 2048 bytes). The run's
+`task decision release-claim` records the operator's attestation that the
+process of an interrupted investigation or autopilot run has stopped.
+`--run-id` names the investigation in `investigation_failure` or the skill
+run in the autopilot inbox notice. The required `--note` records what the operator checked (up to 2048 bytes). The run's
 `interrupted_run` inbox entry must already be resolved, or `--resolve-inbox`
 resolves it as acknowledged with the same actor and note in the same
 transaction.
 
 Before writing, the daemon checks for processes whose working directory is
-inside the run's Shipit-owned workspace directory, using `/proc` on Linux
-and `lsof` on macOS. The run recorded no process group or start time, so
-Shipit cannot match a PID to the original launch and never signals any
+inside the run's workspace, using `/proc` on Linux and `lsof` on macOS.
+For an autopilot run in main mode, the check covers the borrowed checkout.
+The run recorded no process group or start time, so Shipit cannot match a PID to the original launch and never signals any
 process. When processes are found, the command records nothing and returns
 `claim_process_live` listing each PID and command. Stop them and retry, or
 add `--confirm-live` to record the release anyway with the observed
 processes. A check that cannot run is recorded as `unavailable` and does not
 block the attestation.
 
-One transaction releases the claim, resolves the inbox entry when
-requested, moves the task from `shaping`/`failed` to
-`shaping`/`waiting_for_user` at the next revision, clears
-`investigation_failure` and writes an immutable record with the actor,
-note, time, process check, live-process confirmation and inbox entry. No
-human decision version is consumed. Human-led shaping then continues:
-split, dependencies, release, or return to shaping for a new
-investigation. The owned workspace is retained in place under Shipit data
-and is never deleted by this command. Repeating the same `--revision`,
-actor and note returns the recorded release without checking again. Any
-other input for a released run returns `conflict`.
+One transaction releases the claim, resolves the inbox entry when requested,
+and writes an immutable record with the actor, note, time, process check,
+live-process confirmation and inbox entry. An investigation returns from
+`shaping`/`failed` to `shaping`/`waiting_for_user` at the next revision and
+clears `investigation_failure`. An autopilot card keeps its phase and status.
+Move a failed autopilot card to queued when it is ready to retry.
+
+The command preserves the workspace and the human decision version.
+Repeating the same `--revision`, actor and note returns the recorded release
+without checking again. Any other input for a released run returns `conflict`.
 
 | JSON error code | Meaning |
 | --- | --- |
@@ -619,7 +620,7 @@ other input for a released run returns `conflict`.
 | `claim_inbox_unresolved` | The run's `interrupted_run` entry is unresolved and `--resolve-inbox` was not given. |
 | `claim_process_live` | Processes are running in the run's owned workspace and `--confirm-live` was not given. Nothing was written. |
 
-A task without an interrupted investigation returns `transition`. A stale
+A task without an eligible interrupted run returns a claim error. A stale
 revision returns `conflict`. All three specific codes use exit code 6.
 
 The local socket is restricted to the daemon's user. Any process running

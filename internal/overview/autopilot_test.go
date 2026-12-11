@@ -1,0 +1,52 @@
+package overview
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+type autopilotReader struct {
+	Reader
+	toggle func(context.Context, project.ID, string, uint64) (tracking.AutopilotState, error)
+}
+
+func (r autopilotReader) ToggleAutopilot(ctx context.Context, id project.ID, phase string, revision uint64) (tracking.AutopilotState, error) {
+	return r.toggle(ctx, id, phase, revision)
+}
+
+func TestAutopilotBoardHandlesStaleRevisionAndEmptyPhase(t *testing.T) {
+	m := desktopBoard(t, boardSnapshot())
+	if m.boardKey("A") != nil {
+		t.Fatal("legacy reader accepted a toggle")
+	}
+	m.reader = autopilotReader{Reader: m.reader, toggle: func(_ context.Context, id project.ID, phase string, revision uint64) (tracking.AutopilotState, error) {
+		equal(t, id, owner)
+		equal(t, phase, "ship")
+		equal(t, revision, uint64(2))
+		return tracking.AutopilotState{}, tracking.ErrConflict
+	}}
+	if m.boardKey("A") != nil {
+		t.Fatal("undeclared phase accepted a toggle")
+	}
+	m.saved.flow.Autopilots = map[string]tracking.AutopilotState{"ship": {Enabled: true, Revision: 2}}
+	m.saved.flow.Definition.Phases = nil
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	_, plain := screen(t, m)
+	if !strings.Contains(strings.Join(plain, "\n"), "autopilot paused") {
+		t.Fatal("trust pause was not marked on the outlined tab")
+	}
+	cmd := m.boardKey("A")
+	if cmd == nil || m.boardKey("A") != nil {
+		t.Fatal("board did not fence overlapping toggles")
+	}
+	m.Update(cmd())
+	_, plain = screen(t, m)
+	if !strings.Contains(strings.Join(plain, "\n"), "Autopilot toggle failed") || !m.saved.flow.Autopilots["ship"].Enabled {
+		t.Fatal("stale toggle changed the snapshot or did not surface the conflict")
+	}
+}

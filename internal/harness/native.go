@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -262,4 +263,16 @@ func ValidTerminal(term string) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
 			r == '-' || r == '_' || r == '+' || r == '.')
 	})
+}
+
+// batchOptions supplies settings shared by interactive and unattended work.
+// The batch adapters already provide the model and native sandbox options.
+func (o LaunchOptions) batchOptions(adapter string) ([]string, error) {
+	approval := o.Approval
+	o.Approval = ""
+	args, err := o.args(adapter)
+	if err == nil && approval != "" {
+		args = append(args, "-c", "approval_policy="+strconv.Quote(approval))
+	}
+	return args, err
 }

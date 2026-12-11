@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -85,6 +86,11 @@ func (r *Reservations) BeginTAD(owner project.ID, taskID TaskID, id string, wind
 		if err != nil {
 			return nil, nil, err
 		}
+		_, definition := r.settings.Flow(owner)
+		replaced, err := legacyPhaseReplaced(view, definition, owner, PhaseTAD)
+		if err != nil || replaced {
+			return nil, nil, errors.Join(ErrConflict, err)
+		}
 		control, _, err := readProjectExecution(view, owner)
 		if err != nil || control.State != ExecutionEnabled || task.Stopped {
 			return nil, nil, errors.Join(ErrConflict, err)
@@ -152,6 +158,10 @@ func (r *Reservations) BeginTAD(owner project.ID, taskID TaskID, id string, wind
 }
 
 func checkTADLaunch(db recordGetter, binding runClaimObservation, run Run, resources RunResources, launch *harnessLaunchSpec) (TADAttempt, error) {
+	replaced, err := legacyPhaseReplaced(db, flow.Definition{}, run.ProjectID, PhaseTAD)
+	if err != nil || replaced {
+		return TADAttempt{}, errors.Join(ErrConflict, err)
+	}
 	attempt, err := readTADAttempt(db, run.ProjectID, run.ID)
 	if err != nil {
 		return TADAttempt{}, err

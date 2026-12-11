@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/scm"
 	"github.com/contribyard/shipit/internal/store"
@@ -98,6 +99,15 @@ func readPRObservation(db recordGetter, owner project.ID, task TaskID) (PRObserv
 // predecessor still match. Revision, immutable requirements and audit commit
 // together; repeated polls cannot displace an already-pinned source.
 func (l *Local) RecordPRObservation(ctx context.Context, expected Task, prior, next PRObservation, source *PRSource) error {
+	return l.recordPRObservation(ctx, expected, prior, next, source, flow.Definition{})
+}
+
+func (r *Reservations) RecordPRObservation(ctx context.Context, expected Task, prior, next PRObservation, source *PRSource) error {
+	_, definition := r.settings.Flow(expected.ProjectID)
+	return r.local.recordPRObservation(ctx, expected, prior, next, source, definition)
+}
+
+func (l *Local) recordPRObservation(ctx context.Context, expected Task, prior, next PRObservation, source *PRSource, definition flow.Definition) error {
 	at := l.now().UTC()
 	next.ProjectID, next.TaskID, next.ObservedAt = expected.ProjectID, expected.ID, at
 	if next.State == PRMerged {
@@ -125,6 +135,10 @@ func (l *Local) RecordPRObservation(ctx context.Context, expected Task, prior, n
 		if task.Revision != expected.Revision || stored != prior || stored.PullID != 0 &&
 			(stored.Pull != next.Pull || next.PullID != 0 && stored.PullID != next.PullID) {
 			return nil, nil, ErrConflict
+		}
+		replaced, err := legacyPhaseReplaced(view, definition, task.ProjectID, task.Phase)
+		if err != nil || replaced {
+			return nil, nil, err
 		}
 		return l.applyPRObservation(view, task, stored, next, source)
 	})

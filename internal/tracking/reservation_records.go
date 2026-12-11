@@ -119,6 +119,7 @@ func decodeReservation(namespace, key string, data []byte) (Reservation, error) 
 	claim := raw.Reservation
 	if !claim.ID.Valid() || string(claim.ID) != key || !claim.ProjectID.Valid() ||
 		reservationNamespace(claim.ProjectID) != namespace || !claim.TaskID.Valid() || claim.TaskRevision == 0 ||
+		claim.Autopilot != (autopilotClaim{}) && (!claim.Autopilot.valid() || claim.TAD || claim.qaRunningStage()) ||
 		claim.TAD && claim.qaRunningStage() || claim.QASpecialized != "" && (!claim.QASpecialized.valid() || claim.QACorrectness) ||
 		!decodeExecutionTime(raw.ReservedAt, &claim.ReservedAt) {
 		return Reservation{}, store.ErrCorrupt
@@ -185,7 +186,7 @@ func readClaimTask(view recordGetter, head reservationHead, claim Reservation) (
 	}
 	// Later task revisions may change eligibility without invalidating the claim.
 	if task.Revision == claim.TaskRevision &&
-		(claim.ReservedAt.Before(task.UpdatedAt) || (!claim.TAD && !eligibilityStatus(task, claim.qaRunningStage())) || task.Stopped) {
+		(claim.ReservedAt.Before(task.UpdatedAt) || claim.Autopilot.Phase != "" && task.Phase != claim.Autopilot.Phase || (!claim.TAD && !eligibilityStatus(task, claim.qaRunningStage())) || task.Stopped) {
 		return Task{}, store.ErrCorrupt
 	}
 	return task, nil
@@ -258,11 +259,12 @@ func resolveActiveClaim(view recordGetter, head reservationHead, owner project.I
 
 type reservationUsage struct {
 	project uint64
+	phases  map[Phase]int
 	task    ClaimID
 }
 
 func readReservationUsage(view store.RecordView, head reservationHead, owner project.ID, task TaskID, firstEnabledAt time.Time) (reservationUsage, error) {
-	var usage reservationUsage
+	usage := reservationUsage{phases: make(map[Phase]int)}
 	seen := reservationObservation{active: head.Active}
 	after := ""
 	remaining := head.Active
@@ -286,6 +288,9 @@ func readReservationUsage(view store.RecordView, head reservationHead, owner pro
 					return reservationUsage{}, store.ErrCorrupt
 				}
 				usage.project++
+				if claim.Autopilot.Phase != "" {
+					usage.phases[claim.Autopilot.Phase]++
+				}
 				if rowTask == task {
 					usage.task = claim.ID
 				}

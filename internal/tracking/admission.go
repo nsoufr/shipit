@@ -61,7 +61,21 @@ func (r *Reservations) selectAndReserve(owner project.ID, proofs DependencyProof
 			if err != nil || control.State != ExecutionEnabled {
 				return err
 			}
-			winner, err := eligibility.selectTask(view, control, conditions, accepts, qa, correctness, specialized != nil, skipped)
+			filter := accepts
+			if accepts != nil {
+				_, cfg := r.settings.Flow(owner)
+				checked := eligibilityRecords{view: view, conditions: conditions}
+				definition, err := effectiveLegacyFlow(&checked, cfg, owner)
+				if err != nil {
+					return err
+				}
+				filter = func(phase Phase) bool {
+					_, replaced := (FlowView{Definition: definition}).autopilotPhase(string(phase))
+					return accepts(phase) && !replaced
+				}
+				conditions = checked.conditions
+			}
+			winner, err := eligibility.selectTask(view, control, conditions, filter, qa, correctness, specialized != nil, skipped)
 			if err != nil || !winner.Eligible() {
 				return err
 			}
