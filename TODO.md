@@ -1472,3 +1472,9 @@ Upgrade the live runtime after checking for running work, with a private snapsho
   - N6: unreadable repository files count as transient, with no user notice.
   - N7: real Claude/Codex permission and socket reachability remain untested.
   - N8: the correction recorded contract rules not yet confirmed by the user: done = first entry into the done phase, watcher interval of at least 10 s, autopilot/scripts/watchers require project execution enabled, `default` only at project creation, the credential guarantee, "terminal report".
+
+### Flow credential card reads (fix 4)
+
+- Base `074028e`. Carded agents and watchers can read artifact metadata and exact-version content, recorded decisions, and comments for their assigned project and task. Export supplies the plan bytes. The bundled instructions and Claude Code command permissions cover the same reads.
+- The daemon socket regression and the synthetic Codex run through the real CLI reproduced the assigned-card denials before the fix (both Make checks exited 2). Both now pass with exit 0. The checks cover script and cardless grants, other tasks and projects, and an artifact ID from another task. See `artifacts/validation/flow/fix4/focused-results.md` for commands and receipts.
+- `make lint`, `make security`, `make test-race-packages`, the focused CLI race check and one `make smoke-flow` run exited 0. Gosec reported zero findings. The first `make coverage` exited 2 because nested synthetic CLI calls lacked a coverage counter directory. With the fixture using the isolated counter directory, the retry exited 0 with **20,376 covered, 0 uncovered, 20,376 total statements**, including **2,318 of 2,318 CLI statements**. Receipts are under `artifacts/validation/flow/fix4/`. The coordinator owns full validation.

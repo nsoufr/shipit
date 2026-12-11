@@ -351,6 +351,12 @@ exit 9
 		!strings.Contains(args, "--add-dir="+f.data) {
 		t.Fatalf("wrong unattended Claude profile: %+v", invocation.Args)
 	}
+	for _, command := range []string{"task artifact get", "task artifact list", "task artifact versions", "task artifact export",
+		"task decision get", "task decision list", "task comment get", "task comment list"} {
+		if !strings.Contains(args, "--allowedTools=Bash(/fixture/shipit --json "+command+" *)") {
+			t.Errorf("Claude CLI permission missing for %s", command)
+		}
+	}
 	profile.AddDirs = nil
 	_, err = w.invocation(t.Context(), "codex", profile, "fixture", "/fixture/shipit")
 	resourceError(t, err, harness.ErrCodexUnavailable)

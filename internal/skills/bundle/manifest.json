@@ -1,9 +1,9 @@
 {
-  "version": 15,
+  "version": 16,
   "skills": [
     {
       "name": "shipit-delegate",
-      "sha256": "411d98beae87c53cae81c7149351220f7788a60d7f89320bbcafad1b95046dea"
+      "sha256": "eed81e0ea51a5d354a7a6c2b5273d9088cc65c93c7e77d67e8dd738a7d265dbd"
     },
     {
       "name": "shipit-investigate",
@@ -11,11 +11,11 @@
     },
     {
       "name": "shipit-qa",
-      "sha256": "eba7c3216e424aaeb29218bab0df45290bda221bd628a7845ce184794ec6f6fb"
+      "sha256": "e7bdbabe7c1e7491f2992855338f57725f010d245eda140ea06e26c8223e2c7a"
     },
     {
       "name": "shipit-shape",
-      "sha256": "e31212f949ca820d0bcb6678e483322fa0120d7b24112049d1ea8aa7f66dfe1b"
+      "sha256": "6778222bbe6ff55159d9114bcbe8d87f51852ad0bec922642076b8bf1a2b9c59"
     },
     {
       "name": "shipit-ship",
@@ -378,6 +378,35 @@
         {
           "name": "shipit-tad",
           "sha256": "8cf31a193714186f0b01c7b739a2c7a41bb29ebf840d78833b0aa850a3ad6e91"
+        }
+      ]
+    },
+    {
+      "version": 15,
+      "skills": [
+        {
+          "name": "shipit-delegate",
+          "sha256": "411d98beae87c53cae81c7149351220f7788a60d7f89320bbcafad1b95046dea"
+        },
+        {
+          "name": "shipit-investigate",
+          "sha256": "2ec265847eb4d995738eb4d19328a9aa2615f49b8934c1ce651601e957aa81f2"
+        },
+        {
+          "name": "shipit-qa",
+          "sha256": "eba7c3216e424aaeb29218bab0df45290bda221bd628a7845ce184794ec6f6fb"
+        },
+        {
+          "name": "shipit-shape",
+          "sha256": "e31212f949ca820d0bcb6678e483322fa0120d7b24112049d1ea8aa7f66dfe1b"
+        },
+        {
+          "name": "shipit-ship",
+          "sha256": "caa6a17d5a10f3d3642c26ec91c9f86646523d57f715daddb5eee9b3dc317b2e"
+        },
+        {
+          "name": "shipit-tad",
+          "sha256": "dfc2bf1102308492a9b37d9d2b12ab5ae5e40c29444aa5b3892005868757c369"
         }
       ]
     }
