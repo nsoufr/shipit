@@ -13,7 +13,7 @@ import (
 
 func TestOwnedWorktreeUsesOnlyEffectiveFlowSkills(t *testing.T) {
 	const skill = "---\nname: inspect\ndescription: Review the card.\n---\nReview the original report.\n"
-	for _, mode := range []string{"user", "accepted", "changed", "unaccepted", "invalid repository", "invalid configuration", "corrupt acceptance", "invalid skill", "tracked destination"} {
+	for _, mode := range []string{"user", "accepted", "uncommitted skill", "uncommitted companion", "changed", "unaccepted", "invalid repository", "invalid configuration", "corrupt acceptance", "invalid skill", "tracked destination"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newResourceFixture(t)
 			ctx := t.Context()
@@ -51,6 +51,18 @@ func TestOwnedWorktreeUsesOnlyEffectiveFlowSkills(t *testing.T) {
 					resourceOK(t, err)
 					_, err = f.local.EnsureProjectRepository(identity)
 					resourceOK(t, err)
+					view, err := resolveFlow(ctx, f.local, "", f.owner, "")
+					resourceOK(t, err)
+					_, err = resolveFlow(ctx, f.local, "", f.owner, view.Repository.Digest)
+					resourceOK(t, err)
+				}
+				if mode != "uncommitted skill" {
+					fixtureGit(t, f.repo, "add", "author")
+					fixtureGit(t, f.repo, "commit", "-m", "committed skill fixture")
+					f.commit = fixtureGit(t, f.repo, "rev-parse", "HEAD")
+				}
+				if mode == "uncommitted companion" {
+					resourceOK(t, os.WriteFile(filepath.Join(f.repo, "author", "reference.txt"), []byte("reviewed but uncommitted"), 0600))
 					view, err := resolveFlow(ctx, f.local, "", f.owner, "")
 					resourceOK(t, err)
 					_, err = resolveFlow(ctx, f.local, "", f.owner, view.Repository.Digest)

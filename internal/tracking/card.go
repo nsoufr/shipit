@@ -140,6 +140,7 @@ func (l *Local) commitCard(m cardMutation, conditions []store.Condition, changes
 	audit, _ := json.Marshal(m.Audit)
 	conditions = append(conditions, store.Condition{Namespace: namespace, Key: key, Expected: m.previous})
 	changes = append(changes, store.Change{Namespace: namespace, Key: key, Value: data})
+	changes = dependencyPlacementWrites(changes, m.Audit)
 	events = append(events, store.NewEvent{Namespace: auditNamespace, Data: audit})
 	if err := l.db.WriteIf(conditions, changes, events); err != nil {
 		return CardReceipt{}, cardWriteError(err)

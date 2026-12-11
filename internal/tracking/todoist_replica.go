@@ -81,6 +81,7 @@ func (w *TodoistReplicaChange) add(namespace, key string, before []byte, record 
 	w.Err = errors.Join(w.Err, recordErr, eventErr)
 	w.Conditions = append(w.Conditions, store.Condition{Namespace: namespace, Key: key, Expected: before})
 	w.Changes = append(w.Changes, store.Change{Namespace: namespace, Key: key, Value: raw})
+	w.Changes = dependencyPlacementWrites(w.Changes, event)
 	w.Events = append(w.Events, store.NewEvent{Namespace: auditNamespace, Data: data})
 }
 

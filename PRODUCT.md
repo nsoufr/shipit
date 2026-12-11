@@ -39,12 +39,13 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 
 - `shipit skills sync` installs the flow's skills at project level for every enabled harness: the project's main worktree and every Shipit-owned worktree when it is created. It no longer writes user-wide skills. It keeps the existing conflict, backup and consent safety, and never commits the installed files; an untracked installation is listed in the repository's local Git exclude file, never in `.gitignore`.
 - When a harness lacks the current version of a skill, dispatch still sends its full text inline and says so.
+- Each repository skill lives in a dedicated subdirectory that does not contain the flow file. Acceptance digests the main worktree. Isolated runs use the committed HEAD checkout and require the skill and its companion files there to match the acceptance. Commit reviewed skill edits before running them in isolation.
 
 ### Autopilot
 
 - A phase declares its autopilot in the project configuration, for example `{"autopilot": {"concurrency": 1, "skill": "delegate", "default": "on"}}`. Phases without a declared autopilot never run automatically. Concurrency defaults to 1 and is a per-phase limit.
-- With the autopilot on, a deterministic loop takes the phase's queued cards, highest priority then oldest creation, respecting dependencies (a prerequisite is satisfied at its first audited entry into the done phase), and runs the declared skill for each card in the declared harness and launch settings, up to the phase's concurrency. Claims and run identities persist and recover without duplicate launches.
-- `default` applies at project creation. A phase added later starts off. Migrated projects start with every autopilot off. `Shift+A` on the board turns the autopilot of the open phase tab, or of the selected card's phase on the Overview tab, on or off; the state persists in the daemon and the board marks each phase's autopilot state.
+- With the autopilot on, a deterministic loop takes the phase's queued cards, highest priority then oldest creation, respecting dependencies (a prerequisite is satisfied when its audit history first records the done phase with status complete or entry into a phase after done), and runs the declared skill for each card in the declared harness and launch settings, up to the phase's concurrency. Claims and run identities persist and recover without duplicate launches.
+- `default` initializes a phase's autopilot at project creation or on the project's first repository flow acceptance. Existing phase settings persist through acceptance. Later additions start off, and migrated projects initialize every autopilot off. `Shift+A` on the board turns the autopilot of the open phase tab, or of the selected card's phase on the Overview tab, on or off; the state persists in the daemon and the board marks each phase's autopilot state.
 
 ### Phase scripts
 
@@ -58,7 +59,7 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 ### Scripts and trust
 
 - Autopilot, scripts and watchers require enabled project execution. Execution paused in a project is visible on its board. A transient observation failure preserves the last successfully observed desired state.
-- Trust and control decisions belong to the user. Flow acceptance, project execution changes and CLI autopilot changes require interactive confirmation. Delegated processes receive a run-scoped credential permitting only their project, phase or card operations. A cardless run with uncertain process ownership can be released by run ID after a workspace process check.
+- Trust and control decisions belong to the user. Flow acceptance, project execution changes and CLI autopilot changes require interactive confirmation. Interactive confirmation guards against accidental control changes. The run-scoped credential confines a delegated process that uses it to its permitted project, phase or card operations. A process running as the daemon user can omit the credential to use the socket with full user authority and allocate a terminal to satisfy the CLI confirmation. The harness sandbox and skill permissions provide containment. A cardless run with uncertain process ownership can be released by run ID after a workspace process check.
 
 - Phase scripts and watchers run with the daemon user's permissions, with that user's environment plus Shipit-scoped `SHIPIT_*` variables. Shipit never passes its own credentials, such as the Todoist token, to them. Arguments are passed as an argument vector, never interpolated into a shell.
 

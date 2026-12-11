@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/contribyard/shipit/internal/flow"
@@ -92,8 +93,8 @@ func (l *Local) ObserveAutopilots(ctx context.Context, v FlowView, phase string,
 		clear(v.Autopilots)
 		var changes []store.Change
 		var events []store.NewEvent
-		defaults := p.AutopilotDefaults
-		if defaults {
+		defaults := p.AutopilotDefaults && record.Manifest.Digest == ""
+		if p.AutopilotDefaults {
 			p.AutopilotDefaults = false
 			change, _ := deliveryWrite(projectNamespace, string(v.ProjectID), p)
 			changes = append(changes, change)
@@ -152,18 +153,39 @@ func checkFlowDigest(db recordGetter, owner project.ID, digest, trustedPhase str
 }
 
 type autopilotClaim struct {
-	Phase    Phase  `json:"phase"`
-	Skill    string `json:"skill"`
-	Harness  string `json:"harness"`
-	Digest   string `json:"digest,omitempty"`
-	Done     Phase  `json:"done"`
-	Revision uint64 `json:"revision"`
+	Phase     Phase  `json:"phase"`
+	Skill     string `json:"skill"`
+	Harness   string `json:"harness"`
+	Digest    string `json:"digest,omitempty"`
+	Done      Phase  `json:"done"`
+	AfterDone string `json:"after_done,omitempty"`
+	Revision  uint64 `json:"revision"`
 }
 
 func (a autopilotClaim) valid() bool {
 	return flow.ValidName(string(a.Done)) && flow.ValidName(string(a.Phase)) && flow.ValidName(a.Skill) &&
 		(a.Harness == "codex" || a.Harness == "claude-code") &&
-		(a.Digest == "" || flow.ValidDigest(a.Digest)) && a.Revision > 0
+		(a.Digest == "" || flow.ValidDigest(a.Digest)) && a.Revision > 0 && a.validLaterPhases()
+}
+
+// An omitted list keeps old claims readable for recovery and limits any
+// prerequisite proof to completion in the recorded done phase.
+func (a autopilotClaim) validLaterPhases() bool {
+	if a.AfterDone == "" {
+		return true
+	}
+	names := strings.Split(a.AfterDone, "/")
+	if len(names) > 31 {
+		return false
+	}
+	seen := map[string]bool{string(a.Done): true}
+	for _, name := range names {
+		if !flow.ValidName(name) || name == "overview" || seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
 }
 
 func checkAutopilot(db recordGetter, owner project.ID, a autopilotClaim) error {
@@ -200,12 +222,22 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 	if !declared || v.AutopilotLabel(Phase(name)) != "on" || requested != nil && phase.Autopilot.Script == "" {
 		return Reservation{}, Task{}, ErrConflict
 	}
+	if err := l.ensureDependencyPlacements(); err != nil {
+		return Reservation{}, Task{}, err
+	}
 	limit := 1
 	if phase.Autopilot.Concurrency != nil {
 		limit = *phase.Autopilot.Concurrency
 	}
 	owner := v.ProjectID
-	a := autopilotClaim{Phase(phase.Name), phase.Autopilot.Skill, phase.Autopilot.Harness, v.AcceptedDigest, Phase(v.Definition.Done), v.Autopilots[phase.Name].Revision}
+	names := v.Definition.Names()
+	doneAt := slices.Index(names, v.Definition.Done)
+	if doneAt < 0 {
+		return Reservation{}, Task{}, ErrConflict
+	}
+	a := autopilotClaim{Phase: Phase(phase.Name), Skill: phase.Autopilot.Skill, Harness: phase.Autopilot.Harness,
+		Digest: v.AcceptedDigest, Done: Phase(v.Definition.Done), AfterDone: strings.Join(names[doneAt+1:], "/"),
+		Revision: v.Autopilots[phase.Name].Revision}
 	var admission reservationAdmission
 	err := l.db.ReadRecords(func(db store.RecordView) error {
 		control, conditions, err := readProjectExecution(db, owner)
@@ -269,7 +301,7 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 				}
 				checked := eligibilityRecords{view: db, conditions: slices.Clone(observed.conditions)}
 				checked.conditions = append(checked.conditions, store.Condition{Namespace: namespace, Key: row.Key, Expected: row.Value})
-				ready, err := flowCardReady(&checked, task, graph, a.Done, "")
+				ready, err := flowCardReady(&checked, task, graph, a, "")
 				if err != nil {
 					return err
 				}
@@ -297,7 +329,7 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 	return claim, admission.task, err
 }
 
-func flowCardReady(db *eligibilityRecords, task Task, graph taskGraph, done Phase, own ClaimID) (bool, error) {
+func flowCardReady(db *eligibilityRecords, task Task, graph taskGraph, a autopilotClaim, own ClaimID) (bool, error) {
 	active, activeErr := db.Get(reservationActiveNamespace, reservationActiveKey(task.ProjectID, task.ID))
 	hold, holdErr := db.Get(TodoistPlacementHoldNamespace, string(task.ID))
 	if err := errors.Join(activeErr, holdErr); err != nil || string(active) != string(own) || hold != nil {
@@ -312,39 +344,12 @@ func flowCardReady(db *eligibilityRecords, task Task, graph taskGraph, done Phas
 		if err != nil {
 			return false, err
 		}
-		reached, err := enteredDone(db.view, p, done)
+		reached, err := enteredDone(db, p, a)
 		if err != nil || !reached {
 			return false, err
 		}
 	}
 	return true, nil
-}
-
-// Only placement audit records establish an entry; current status and
-// later exits do not undo it. Use the canonical ledger, which can be ahead
-// of the derived metrics facts.
-func enteredDone(db store.RecordView, task Task, done Phase) (bool, error) {
-	for after := uint64(0); ; {
-		events := db.Events(after, MaxPageSize)
-		for _, event := range events {
-			if event.Namespace != auditNamespace {
-				continue
-			}
-			var audit AuditEvent
-			if json.Unmarshal(event.Data, &audit) != nil {
-				return false, store.ErrCorrupt
-			}
-			if audit.ProjectID == task.ProjectID && audit.TaskID == task.ID &&
-				audit.Phase == done && audit.PreviousPhase != done &&
-				(audit.PreviousPhase != "" || metricCreation(audit.Kind)) {
-				return true, nil
-			}
-		}
-		if len(events) < MaxPageSize {
-			return false, nil
-		}
-		after = events[len(events)-1].ID
-	}
 }
 
 func (a autopilotClaim) adapter() string {
@@ -366,7 +371,7 @@ func checkAutopilotLaunch(db *eligibilityRecords, binding runClaimObservation, g
 	if binding.claim.TaskID == "" {
 		return nil
 	}
-	ready, err := flowCardReady(db, task, graph, a.Done, binding.claim.ID)
+	ready, err := flowCardReady(db, task, graph, a, binding.claim.ID)
 	if !ready {
 		return errors.Join(ErrConflict, err)
 	}

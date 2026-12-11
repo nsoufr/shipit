@@ -125,6 +125,24 @@ func (s *Store) WriteFromView(prepare func(RecordView) ([]Change, []NewEvent, er
 // WriteFromViewContext can stop waiting for another Store writer. Cancellation
 // before the batch is applied aborts the transaction.
 func (s *Store) WriteFromViewContext(ctx context.Context, prepare func(RecordView) ([]Change, []NewEvent, error)) error {
+	return s.writeFromView(ctx, prepare, true)
+}
+
+// MaterializeIndex rebuilds derived records in one namespace from a coherent
+// store snapshot. The callback must not perform I/O or use the Store directly.
+// An index summarizes existing evidence, so it does not append domain events.
+func (s *Store) MaterializeIndex(namespace string, prepare func(RecordView) ([]Record, error)) error {
+	return s.writeFromView(context.Background(), func(view RecordView) ([]Change, []NewEvent, error) {
+		rows, err := prepare(view)
+		changes := make([]Change, 0, len(rows))
+		for _, row := range rows {
+			changes = append(changes, Change{Namespace: namespace, Key: row.Key, Value: row.Value})
+		}
+		return changes, nil, err
+	}, false)
+}
+
+func (s *Store) writeFromView(ctx context.Context, prepare func(RecordView) ([]Change, []NewEvent, error), requiresAudit bool) error {
 	var rejected error
 	err := s.write(ctx, func(tx *bolt.Tx) error {
 		records := tx.Bucket([]byte(recordBucket))
@@ -133,7 +151,7 @@ func (s *Store) WriteFromViewContext(ctx context.Context, prepare func(RecordVie
 			rejected = err
 			return err
 		}
-		if len(changes) != 0 && len(events) == 0 {
+		if requiresAudit && len(changes) != 0 && len(events) == 0 {
 			return ErrInvalid
 		}
 		if err := ctx.Err(); err != nil {

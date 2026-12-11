@@ -61,7 +61,8 @@ func (l *Local) reviewFlow(ctx context.Context, view FlowView, observed *flow.Ma
 	var refusal error
 	key := string(view.ProjectID)
 	prepare := func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
-		if _, _, err := readProject(db, view.ProjectID); err != nil {
+		p, _, err := readProjectRecord(db, view.ProjectID)
+		if err != nil {
 			return nil, nil, err
 		}
 		current, _, err := read(db, flowNamespace, key, decodeFlowAcceptance)
@@ -96,7 +97,7 @@ func (l *Local) reviewFlow(ctx context.Context, view FlowView, observed *flow.Ma
 		if next.Manifest.Digest == current.Manifest.Digest && slices.Equal(next.Paused, current.Paused) {
 			return nil, nil, nil
 		}
-		return l.flowAcceptanceWrites(db, view.ProjectID, current, &next)
+		return l.flowAcceptanceWrites(db, p, current, &next)
 	}
 	var changing bool
 	err := l.db.ReadRecords(func(db store.RecordView) error {
@@ -123,7 +124,8 @@ func decodeFlowAcceptance(_, _ string, raw []byte) (flowAcceptance, error) {
 	return record, nil
 }
 
-func (l *Local) flowAcceptanceWrites(db store.RecordView, owner project.ID, current flowAcceptance, next *flowAcceptance) ([]store.Change, []store.NewEvent, error) {
+func (l *Local) flowAcceptanceWrites(db store.RecordView, p projectRecord, current flowAcceptance, next *flowAcceptance) ([]store.Change, []store.NewEvent, error) {
+	owner := p.ID
 	at, key := l.now().UTC(), string(owner)
 	var changes []store.Change
 	var events []store.NewEvent
@@ -179,6 +181,25 @@ func (l *Local) flowAcceptanceWrites(db store.RecordView, owner project.ID, curr
 	}
 	changes = append(changes, store.Change{Namespace: flowNamespace, Key: key, Value: value})
 	events = append(events, store.NewEvent{Namespace: flowNamespace, Data: event})
+	if current.Manifest.Digest == "" {
+		for _, phase := range next.Manifest.Definition.Phases {
+			if phase.Autopilot == nil {
+				continue
+			}
+			state, err := readAutopilot(db, owner, phase.Name)
+			if err != nil {
+				return nil, nil, err
+			}
+			if state.Revision != 0 {
+				continue
+			}
+			change, event := deliveryWrite(autopilotNamespace, autopilotKey(owner, phase.Name), AutopilotState{
+				Enabled:  p.RepositoryAutopilotDefaults && phase.Autopilot.Default == "on",
+				Revision: 1,
+			})
+			changes, events = append(changes, change), append(events, event)
+		}
+	}
 	return changes, events, nil
 }
 

@@ -13,12 +13,15 @@ import (
 
 func put(t *testing.T, dir, name, data string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-const fixtureDefinition = `{"phases":[{"name":"triage","skills":{"inspect":"SKILL.md"},"worktree":"main","autopilot":{"skill":"inspect","harness":"codex","concurrency":2,"default":"on","script":"./source"}},{"name":"verify","watchers":[{"script":"./watch","args":["$task_id"],"interval":"5m","timeout":"1m","statuses":["queued","complete"]},{"script":"watch","interval":"10m"}]}],"done":"verify"}`
+const fixtureDefinition = `{"phases":[{"name":"triage","skills":{"inspect":"inspect/SKILL.md"},"worktree":"main","autopilot":{"skill":"inspect","harness":"codex","concurrency":2,"default":"on","script":"./source"}},{"name":"verify","watchers":[{"script":"./watch","args":["$task_id"],"interval":"5m","timeout":"1m","statuses":["queued","complete"]},{"script":"watch","interval":"10m"}]}],"done":"verify"}`
 
 func TestRepositoryManifest(t *testing.T) {
 	dir := t.TempDir()
@@ -34,7 +37,7 @@ func TestRepositoryManifest(t *testing.T) {
 		t.Fatal("absent flow appeared")
 	}
 	put(t, dir, RepositoryFile, fixtureDefinition)
-	for _, file := range []string{"SKILL.md", "source", "watch"} {
+	for _, file := range []string{"inspect/SKILL.md", "source", "watch"} {
 		put(t, dir, file, file)
 	}
 	original := read()
@@ -89,7 +92,7 @@ func TestInvalidRepositoryFlows(t *testing.T) {
 		"bad phase":                {`"name":"triage"`, `"name":"Triage"`},
 		"unknown done phase":       {`"done":"verify"`, `"done":"missing"`},
 		"bad worktree":             {`"worktree":"main"`, `"worktree":"random"`},
-		"bad skill":                {`"SKILL.md"`, `"script.sh"`},
+		"bad skill":                {`"inspect/SKILL.md"`, `"script.sh"`},
 		"undeclared skill":         {`"skill":"inspect"`, `"skill":"unknown"`},
 		"bad harness":              {`"harness":"codex"`, `"harness":"other"`},
 		"bad concurrency":          {`"concurrency":2`, `"concurrency":0`},
@@ -104,7 +107,7 @@ func TestInvalidRepositoryFlows(t *testing.T) {
 	for name, pair := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			for _, file := range []string{"SKILL.md", "source", "watch"} {
+			for _, file := range []string{"inspect/SKILL.md", "source", "watch"} {
 				put(t, dir, file, file)
 			}
 			put(t, dir, RepositoryFile, strings.Replace(valid, pair[0], pair[1], 1))
@@ -140,7 +143,7 @@ func TestRepositoryConfinement(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(t, dir, RepositoryFile, fixtureDefinition)
-	put(t, dir, "SKILL.md", "skill")
+	put(t, dir, "inspect/SKILL.md", "skill")
 	put(t, dir, "watch", "watch")
 	put(t, parent, "source", "outside")
 	path := filepath.Join(dir, "source")
@@ -173,7 +176,7 @@ func TestCorrectionRepositoryCompanion(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "inspect"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	put(t, dir, RepositoryFile, strings.Replace(fixtureDefinition, "SKILL.md", "inspect/SKILL.md", 1))
+	put(t, dir, RepositoryFile, fixtureDefinition)
 	put(t, dir, "inspect/SKILL.md", "instructions")
 	put(t, dir, "inspect/reference.txt", "first")
 	put(t, dir, "source", "source")
@@ -192,10 +195,40 @@ func TestCorrectionRepositoryCompanion(t *testing.T) {
 	}
 }
 
+func TestCorrectionRepositorySkillMustUseDedicatedDirectory(t *testing.T) {
+	for _, flowInSkillDirectory := range []bool{false, true} {
+		name := "checkout root"
+		if flowInSkillDirectory {
+			name = "directory containing flow file"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			skill, definition := "SKILL.md", RepositoryFile
+			if flowInSkillDirectory {
+				if err := os.Mkdir(filepath.Join(dir, "inspect"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				skill, definition = "inspect/SKILL.md", "inspect/flow.json"
+				if err := os.Symlink(definition, filepath.Join(dir, RepositoryFile)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if flowInSkillDirectory {
+				put(t, dir, skill, "Instructions")
+			}
+			put(t, dir, definition, `{"phases":[{"name":"triage","skills":{"inspect":"`+skill+`"}}],"done":"triage"}`)
+			_, err := ReadRepository(dir)
+			if err == nil || !strings.Contains(err.Error(), "dedicated skill directory") {
+				t.Fatalf("expected a dedicated skill directory error, got %v", err)
+			}
+		})
+	}
+}
+
 func TestCorrectionWatcherInterval(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, RepositoryFile, strings.Replace(fixtureDefinition, "5m", "9s", 1))
-	put(t, dir, "SKILL.md", "instructions")
+	put(t, dir, "inspect/SKILL.md", "instructions")
 	put(t, dir, "source", "source")
 	put(t, dir, "watch", "watch")
 	if _, err := ReadRepository(dir); err == nil {
@@ -219,6 +252,25 @@ func TestCorrectionRepositorySkillTreeBoundaries(t *testing.T) {
 	if err != nil || !good.Valid() || len(good.SkillTrees) != 1 {
 		t.Fatalf("unexpected skill tree: %v", err)
 	}
+	if err := good.CheckSkillTrees(dir, "skill/SKILL.md", "./skill/SKILL.md"); err != nil {
+		t.Fatalf("one accepted skill tree should satisfy both references: %v", err)
+	}
+	if err := good.CheckSkillTrees(filepath.Join(dir, "missing"), "skill/SKILL.md"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unavailable isolated checkout: %v", err)
+	}
+	if err := good.CheckSkillTrees(dir, "SKILL.md"); err == nil {
+		t.Fatal("isolated tree check hashed the checkout root")
+	}
+	put(t, dir, "skill/nested/.git", "additional Git metadata")
+	if err := good.CheckSkillTrees(dir, "skill/SKILL.md"); err != nil {
+		t.Fatalf("Git metadata changed the accepted digest: %v", err)
+	}
+	put(t, dir, "skill/nested/evidence", "changed companion")
+	if err := good.CheckSkillTrees(dir, "skill/SKILL.md"); err == nil {
+		t.Fatal("isolated tree check accepted a different companion")
+	}
+	put(t, dir, "skill/nested/evidence", "companion")
+
 	for _, trees := range []map[string]string{
 		{"other": good.SkillTrees["skill"]},
 		{"skill": good.SkillTrees["skill"], "other": good.SkillTrees["skill"]},
@@ -273,13 +325,13 @@ func TestCorrectionFailedSkillReadsReturnFilesystemErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	if _, err := readOpenedFile(file, maxFile); !errors.Is(err, unix.EBADF) {
+	if _, _, err := readOpenedFile(file, maxFile); !errors.Is(err, unix.EBADF) {
 		t.Fatalf("expected the read failure, got %v", err)
 	}
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readOpenedFile(file, maxFile); !errors.Is(err, os.ErrClosed) {
+	if _, _, err := readOpenedFile(file, maxFile); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("expected the stat failure, got %v", err)
 	}
 }

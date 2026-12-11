@@ -120,7 +120,7 @@ func ReadRepository(directory string) (*Manifest, error) {
 		return nil, fmt.Errorf("%w: cannot open the repository worktree", ErrObservationUnavailable)
 	}
 	defer root.Close()
-	data, err := readFile(root, RepositoryFile, maxFile)
+	data, flowInfo, err := readFile(root, RepositoryFile, maxFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		if _, linkErr := root.Lstat(RepositoryFile); errors.Is(linkErr, fs.ErrNotExist) {
 			return nil, nil
@@ -128,7 +128,7 @@ func ReadRepository(directory string) (*Manifest, error) {
 	}
 	if err != nil {
 		if transientRead(err) {
-			return nil, fmt.Errorf("%w: cannot read %s", ErrObservationUnavailable, RepositoryFile)
+			return nil, &FileReadError{Path: RepositoryFile}
 		}
 		return nil, fmt.Errorf("cannot read %s", RepositoryFile)
 	}
@@ -136,11 +136,18 @@ func ReadRepository(directory string) (*Manifest, error) {
 	if err := decode(data, &result.Definition); err != nil {
 		return nil, err
 	}
+	for _, phase := range result.Definition.Phases {
+		for _, file := range phase.Skills {
+			if skillDirectory(file) == "." {
+				return result, fmt.Errorf("phase %s: %w", phase.Name, errDedicatedSkillDirectory)
+			}
+		}
+	}
 	remaining := 8*maxFile - len(data)
 	problem := result.readReferences(root, remaining)
 	if !errors.Is(problem, ErrObservationUnavailable) {
-		treeProblem := result.readSkillTrees(root, remaining)
-		if problem == nil || errors.Is(treeProblem, ErrObservationUnavailable) {
+		treeProblem := result.readSkillTrees(root, remaining, flowInfo)
+		if problem == nil || errors.Is(treeProblem, ErrObservationUnavailable) || errors.Is(treeProblem, errDedicatedSkillDirectory) {
 			problem = treeProblem
 		}
 	}
@@ -168,10 +175,10 @@ func (result *Manifest) readReferences(root *os.Root, remaining int) error {
 			if _, found := result.Files[file]; found {
 				continue
 			}
-			content, err := readFile(root, file, min(maxFile, remaining))
+			content, _, err := readFile(root, file, min(maxFile, remaining))
 			if err != nil {
 				if transientRead(err) {
-					return fmt.Errorf("%w: cannot read a file in phase %s", ErrObservationUnavailable, p.Name)
+					return &FileReadError{Path: file}
 				}
 				if problem == nil {
 					problem = fmt.Errorf("phase %s has an unreadable, missing or oversized referenced file", p.Name)
@@ -191,49 +198,98 @@ func transientRead(err error) bool {
 		!strings.Contains(err.Error(), "escapes from parent")
 }
 
-func (result *Manifest) readSkillTrees(root *os.Root, remaining int) error {
+var errDedicatedSkillDirectory = errors.New("a dedicated skill directory is required for each repository skill; it must be a subdirectory and must not contain the flow file")
+
+func (result *Manifest) readSkillTrees(root *os.Root, remaining int, flowInfo fs.FileInfo) error {
 	result.SkillTrees = make(map[string]string)
 	for _, phase := range result.Definition.Phases {
 		for _, file := range phase.Skills {
-			dir := path.Dir(strings.TrimPrefix(file, "./"))
+			dir := skillDirectory(file)
 			if _, found := result.SkillTrees[dir]; found {
 				continue
 			}
-			files := make(map[string]string)
-			err := fs.WalkDir(root.FS(), dir, func(name string, entry fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if name == RepositoryFile || path.Base(name) == ".git" {
-					if entry.IsDir() {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				if entry.IsDir() {
-					return nil
-				}
-				if entry.Type()&fs.ModeSymlink != 0 || len(files) == 1024 || !validFile(name) {
-					return fs.ErrInvalid
-				}
-				content, err := readFile(root, name, min(maxFile, remaining))
-				if err != nil {
-					return err
-				}
-				remaining -= len(content)
-				files[name] = hash(content)
-				return nil
-			})
+			digest, failedPath, err := skillTreeDigest(root, dir, &remaining, flowInfo)
+			result.SkillTrees[dir] = digest
 			if err != nil {
-				result.SkillTrees[dir] = ""
+				if errors.Is(err, errDedicatedSkillDirectory) {
+					return fmt.Errorf("phase %s: %w", phase.Name, err)
+				}
 				if transientRead(err) {
-					return fmt.Errorf("%w: cannot read a skill directory in phase %s", ErrObservationUnavailable, phase.Name)
+					return &FileReadError{Path: failedPath}
 				}
 				return fmt.Errorf("phase %s has an unreadable or oversized skill directory", phase.Name)
 			}
-			data, _ := json.Marshal(files, json.Deterministic(true))
-			result.SkillTrees[dir] = hash(data)
 		}
+	}
+	return nil
+}
+
+func skillDirectory(file string) string {
+	return path.Dir(strings.TrimPrefix(file, "./"))
+}
+
+func skillTreeDigest(root *os.Root, dir string, remaining *int, flowInfo fs.FileInfo) (string, string, error) {
+	if dir == "." {
+		return "", dir, errDedicatedSkillDirectory
+	}
+	files := make(map[string]string)
+	var failedPath string
+	err := fs.WalkDir(root.FS(), dir, func(name string, entry fs.DirEntry, err error) error {
+		failedPath = name
+		if err != nil {
+			return err
+		}
+		if path.Base(name) == ".git" {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 || len(files) == 1024 || !validFile(name) {
+			return fs.ErrInvalid
+		}
+		content, info, err := readFile(root, name, min(maxFile, *remaining))
+		if err != nil {
+			return err
+		}
+		if os.SameFile(info, flowInfo) {
+			return errDedicatedSkillDirectory
+		}
+		*remaining -= len(content)
+		files[name] = hash(content)
+		return nil
+	})
+	if err != nil {
+		return "", failedPath, err
+	}
+	data, _ := json.Marshal(files, json.Deterministic(true))
+	return hash(data), "", nil
+}
+
+// CheckSkillTrees compares the requested skill directories in a checkout to
+// their accepted digests. The flow declaration and unrelated scripts are
+// resolved separately in the main worktree.
+func (m Manifest) CheckSkillTrees(directory string, files ...string) error {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	remaining := 8 * maxFile
+	checked := make(map[string]bool)
+	for _, file := range files {
+		dir := skillDirectory(file)
+		if checked[dir] {
+			continue
+		}
+		digest, _, err := skillTreeDigest(root, dir, &remaining, nil)
+		if err != nil || digest != m.SkillTrees[dir] {
+			return fmt.Errorf("skill directory %s in the isolated checkout does not match the accepted repository flow", dir)
+		}
+		checked[dir] = true
 	}
 	return nil
 }
@@ -255,31 +311,31 @@ func decode(data []byte, definition *Definition) error {
 	return definition.Validate()
 }
 
-func readFile(root *os.Root, file string, limit int) ([]byte, error) {
+func readFile(root *os.Root, file string, limit int) ([]byte, fs.FileInfo, error) {
 	handle, err := root.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer handle.Close()
 	return readOpenedFile(handle, limit)
 }
 
-func readOpenedFile(handle *os.File, limit int) ([]byte, error) {
+func readOpenedFile(handle *os.File, limit int) ([]byte, fs.FileInfo, error) {
 	info, err := handle.Stat()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fs.ErrInvalid
+		return nil, nil, fs.ErrInvalid
 	}
 	data, err := io.ReadAll(io.LimitReader(handle, int64(limit)+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(data) > limit {
-		return nil, fs.ErrInvalid
+		return nil, nil, fs.ErrInvalid
 	}
-	return data, nil
+	return data, info, nil
 }
 
 // ReadSkill confines skill reads to their declared source and binds repository
@@ -294,7 +350,7 @@ func ReadSkill(directory, file, expected string) ([]byte, error) {
 		return nil, fmt.Errorf("cannot open the flow skill source")
 	}
 	defer root.Close()
-	data, err := readFile(root, file, maxFile)
+	data, _, err := readFile(root, file, maxFile)
 	if err != nil || expected != "" && hash(data) != expected {
 		return nil, fmt.Errorf("flow skill is unreadable or changed since review")
 	}
@@ -313,7 +369,7 @@ func ReadScript(directory, file, expected string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	content, err := readFile(root, file, maxFile)
+	content, _, err := readFile(root, file, maxFile)
 	if err != nil || expected != "" && hash(content) != expected {
 		return nil, fs.ErrInvalid
 	}

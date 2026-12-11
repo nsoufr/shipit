@@ -243,8 +243,9 @@ func TestPhaseScriptRepositoryTrustCLI(t *testing.T) {
 		writeOnboardingFile(t, path, "#!/bin/sh\nprintf '%s\\n' "+generation+" >>"+quoteBuildFixtureArg(marker)+"\nexec sleep 120\n")
 	}
 	write("original")
-	writeOnboardingFile(t, filepath.Join(repo, "SKILL.md"), "---\nname: inspect\ndescription: Synthetic fixture\n---\nInspect input.\n")
-	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"), `{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","script":"phase-runner","default":"on"}}],"done":"intake"}`)
+	sessionOK(t, os.Mkdir(filepath.Join(repo, "inspect"), 0700))
+	writeOnboardingFile(t, filepath.Join(repo, "inspect", "SKILL.md"), "---\nname: inspect\ndescription: Synthetic fixture\n---\nInspect input.\n")
+	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"), `{"phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","script":"phase-runner","default":"on"}}],"done":"intake"}`)
 	view := successJSON[tracking.FlowView](t, f, "flow", "validate", "--project-id", owner)
 	if view.Repository == nil {
 		t.Fatal("repository candidate missing")

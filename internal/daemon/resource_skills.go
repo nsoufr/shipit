@@ -38,7 +38,16 @@ func (m *Resources) installWorkspaceSkills(ctx context.Context, w workspace) {
 		if manifest == nil || manifest.Digest != view.AcceptedDigest || len(view.Paused) != 0 {
 			return
 		}
-		p.Source = skills.Source{Directory: main.Root, Digests: manifest.Files}
+		var files []string
+		for _, phase := range p.Definition.Phases {
+			for _, file := range phase.Skills {
+				files = append(files, file)
+			}
+		}
+		if err := manifest.CheckSkillTrees(w.owned.Worktree, files...); err != nil {
+			return
+		}
+		p.Source = skills.Source{Directory: w.owned.Worktree, Digests: manifest.Files}
 	case manifest != nil:
 		return // the candidate still requires acceptance
 	case view.Source == "user":

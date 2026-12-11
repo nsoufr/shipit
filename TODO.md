@@ -1407,6 +1407,29 @@ Reviewed base `48a1510`. Evidence is retained in `artifacts/validation/flow/fix1
 - `make lint`, `make security`, `make test-race-packages`, `make coverage`, foundation smoke and focused normal and race CLI runs exited 0. Both focused CLI runs passed 43 top-level tests. The merged profile contains **19,977 covered, 0 uncovered, 19,977 total statements across 222 sources**, including 2,318 CLI statements. Gosec reported zero issues and six existing annotations. The synthetic example fixture and `git diff --check` exited 0. See `final-commands.txt`, the exact check logs and the independent count under the evidence root.
 - The coordinator owns the full `make validate` gate.
 
+### Correction round 2
+
+Base `f2b4678`. The changes are left in the working tree. Each ID has receipts under `artifacts/validation/flow/fix2/`. Exit codes are from host Make except for the N2 documentation assertions.
+
+| ID | Regression | Red | Green |
+| --- | --- | ---: | ---: |
+| N1 | `TestCorrectionDependencyAfterDone` | 2 | 0 |
+| SEC | `TestCorrectionPromptTreatsCardAndScriptAsData` and `TestFlowPromptNeutralizesForgedBoundaries` | 2 | 0 |
+| N4 | `TestCorrectionDependencyIgnoresUnrelatedHistoryAfterBackfill` | 2 | 0 |
+| N2 | `N2/contract.py` assertions against PRODUCT.md and docs/flows.md | 1 | 0 |
+| N3 | `TestRepositoryAutopilotDefaults` | 2 | 0 |
+| N5 | `TestCorrectionRepositorySkillMustUseDedicatedDirectory` and `TestCorrectionRepositoryAcceptanceRequiresMainWorktree` | 2, 2 | 0, 0 |
+| N6 | `TestCorrectionUnreadableFlowNoticeEpisode` | 2 | 0 |
+
+- N1 and N4 use audited placement witnesses indexed by card and phase. The current flow order determines delivery eligibility. Older histories backfill once, and live updates write witnesses atomically with their audit. The 20,000-event regression survives a restart and verifies that admission does not read unrelated history.
+- N3 preserves existing controls. Project rows without the new eligibility marker are treated as migrated. `TestRepositoryAutopilotDefaultsAfterFirstAcceptanceWithoutAutopilots` verifies that later additions start off even if the first accepted flow declares no autopilot.
+- N5 also adds `TestCorrectionIsolatedAutopilotUsesCommittedReviewedSkill` and uncommitted file and companion cases in `TestOwnedWorktreeUsesOnlyEffectiveFlowSkills`. The red Make log shows the expected assertion failures. Its wrapper exited 1 while recording the inner result. The combined green Make run exited 0. Isolated checkouts refuse a skill or companion tree that differs from the accepted digest.
+- N6 counts consecutive file-read failures per project, names the path from the third observation, and retains the receipt across restarts. Readable observations reset the episode. A worktree discovery failure supplies no evidence of recovery. The inbox notice remains available after recovery.
+- The first aggregate coverage attempt exited 2 when the migration added an event to the domain audit log and the old eligibility fixture expected a later phase to block admission. `N4/integrated.log` records the passing foundation, execution smokes, and focused store and tracking race tests after the derived index stopped appending events and the eligibility fixture used Ship waiting and complete. The first lint attempt exited 2 on formatting and its receipt is retained.
+- The corrected snapshot passed `make lint`, `make security`, `make coverage`, `make test-race-packages`, and `make smoke-foundation` with exit 0. See `verified/` for commands, logs, and exit codes. Gosec reported zero findings across 225 Go sources with six existing annotations. The merged profiles counted **20,150 covered, 0 uncovered, 20,150 total statements**, including **2,318 of 2,318 CLI statements** and **1,374 recorded entries into the real CLI's main function**.
+- Focused `make test-cli` and `make test-cli-race` each passed 45 tests and exited 0. `git diff --check` exited 0. The Go and build file hashes are recorded and verified in `verified/`.
+- N7 remains unverified against real Claude and Codex installations. Round 2 leaves the remaining N8 questions about watcher cadence, the project execution gate, and terminal reports open. The coordinator owns the full `make validate` gate.
+
 ## Task 58 — Real runtime cutover to the default flow
 
 Upgrade the live runtime after checking for running work, with a private snapshot and rollback path. Migrate the Kurumin project to the default flow with every autopilot off, preserve its 60 mapped tasks, history and the 30 placement holds, and verify the board and Todoist sections. Enabling any autopilot is the user's decision.
