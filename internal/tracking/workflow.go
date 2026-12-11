@@ -243,7 +243,7 @@ func (l *Local) UpdatePRRevision(owner project.ID, taskID TaskID, expectedRevisi
 	if err != nil {
 		return Task{}, err
 	}
-	if task.halted() || task.PR == (PRRevision{}) {
+	if task.FlowCard || task.halted() || task.PR == (PRRevision{}) {
 		return Task{}, ErrTransition
 	}
 	if pr.Identity != task.PR.Identity {
@@ -358,9 +358,10 @@ func validPRIdentifier(value string) bool {
 func (t Task) validWorkflow() bool {
 	if t.FlowCard {
 		return flow.ValidName(string(t.Phase)) && t.Phase != "overview" && flow.ValidStatus(string(t.Status)) &&
-			t.Plan == (PlanVersion{}) && t.PR == (PRRevision{}) && t.PRHeadRevision == 0 && !t.ExternalReview &&
-			!t.Stopped && t.DecisionVersion == 0 && t.BuildDecisionVersion == 0 && t.InvestigationFailure == "" &&
-			t.LastInvestigationRetry == "" && t.Split == (SplitOrigin{})
+			t.Plan.Valid() && t.PR.Valid() && t.DecisionVersion < t.Revision &&
+			t.PRHeadRevision <= t.Revision && t.PRHeadRevision != 1 &&
+			!t.Stopped && t.BuildDecisionVersion == 0 && t.InvestigationFailure == "" &&
+			(t.LastInvestigationRetry == "" || t.LastInvestigationRetry.Valid() && t.DecisionVersion != 0 && !t.ExternalReview)
 	}
 	if t.Split != (SplitOrigin{}) && (t.ExternalReview || t.Phase == PhaseBacklog ||
 		t.Revision == 1 && (t.Phase != PhaseShaping || t.Status != StatusWaitingForUser || t.PR != (PRRevision{}))) {

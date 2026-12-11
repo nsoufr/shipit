@@ -177,7 +177,7 @@ func (l *Local) applyPRObservation(view store.RecordView, task Task, prior, next
 	var events []store.NewEvent
 	changedHead := next.State != PRUnavailable && next.Head != task.PR.Revision
 	reopening := next.State == PRPending && prior.DeferredHeadRevision != 0 && prior.DeferredHeadRevision == task.PRHeadRevision
-	if (changedHead || reopening) && !task.halted() && (task.Phase == PhaseQA || task.Phase == PhaseShip) {
+	if (changedHead || reopening) && !task.FlowCard && !task.halted() && (task.Phase == PhaseQA || task.Phase == PhaseShip) {
 		if task.Revision == math.MaxUint64 || next.State == PRPending && task.ExternalReview && source == nil {
 			return nil, nil, ErrConflict
 		}

@@ -448,6 +448,10 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		m.metricsOpen = !m.metricsOpen
 	case "ctrl+f":
 		m.searching = true
+	case "g":
+		if _, ok := m.interactions.(cardMover); ok {
+			return m.boardDispatch(key)
+		}
 	case "s", "c", "h":
 		return m.boardDispatch(key)
 	case "tab", "shift+tab":

@@ -417,7 +417,7 @@ func (p investigationPublication) stillRunning() bool {
 	task, run := p.binding.task, p.run
 	// Starting again after a running attempt requires a new human decision.
 	// Edits during this exact launch can advance the revision independently.
-	return run.State == RunLaunchIntended && task.DecisionVersion == run.DecisionVersion &&
+	return !task.FlowCard && run.State == RunLaunchIntended && task.DecisionVersion == run.DecisionVersion &&
 		task.Phase == PhaseShaping && task.Status == StatusRunning
 }
 

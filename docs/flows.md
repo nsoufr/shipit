@@ -64,4 +64,42 @@ shipit flow accept --digest <repository-digest>
 
 After acceptance, the repository definition takes precedence. If a referenced file changes, Shipit persists a pause for the phases that reference it. An edited phase declaration pauses that phase. Changes to phase order, phase membership, the done phase or the raw definition without an identifiable phase change require a full review. An unavailable or malformed flow file also requires a full review. The daemon checks accepted repositories in the background and inspects the current files when a user runs a flow command. It retains the last accepted layout and creates one inbox notice per pause episode. Restoring the prior bytes still requires explicit acceptance to clear a recorded pause. Only `flow accept` grants acceptance, independently of reading or resolving the notice.
 
-The board adds tabs in flow order. In a custom flow, cards from earlier phase layouts remain visible in Overview with their recorded phase. Legacy history remains accessible from the task details and CLI. Task 49 stores declarations and trust decisions. Flow skill installation, free card moves, per-phase autopilot, supervised scripts, and watchers arrive in subsequent tasks.
+The board adds tabs in flow order. In a custom flow, cards from earlier phase layouts remain visible in Overview with their recorded phase. Legacy history remains accessible from the task details and CLI. Task 49 stores declarations and trust decisions. Flow skill installation, per-phase autopilot, supervised scripts, and watchers arrive in subsequent tasks.
+
+
+## Move a card or report a skill result
+
+Read the current card revision with `shipit --json task get --task-id ID`. Pass
+that revision when updating a card. These examples assume the checkout of the
+registered project. Use `--repo DIR` or `--project-id ID` to select it explicitly.
+
+```console
+shipit --json task move --task-id ID --revision 7 --actor operator --phase qa --status queued
+shipit --json task report --task-id ID --revision 8 --actor review-skill --status waiting_for_user --summary "Review needs confirmation"
+shipit --json task report --task-id ID --revision 9 --actor review-skill --status complete --summary "Review finished" --to-phase ship --to-status queued
+```
+
+A report requires a summary and status. Without `--to-phase`, it sets the status
+in the current phase. With a destination, Shipit applies it immediately and uses
+the report status when `--to-status` is omitted. Supply `--run-id` to associate
+the report with a run. A move requires an explicit phase and status and accepts
+an optional `--summary`. Use phase names as declared in the effective flow.
+
+The JSON receipt contains `task` and `audit`. The audit records the actor label,
+previous and new position, summary, a supplied run ID, and the revision and
+time of the write. A report also records its reported status. The daemon commits
+the audit and card together. A revision conflict requires rereading the card
+before retrying. On the board, press `g` with a card selected or choose **Move
+card** under `a` in the task summary, then review and confirm with `y`.
+
+An actual position change switches that card to flow-managed placement. Existing
+plan, PR, delivery, and monitoring evidence retains its original authority,
+and historical decisions and linked subjects stay readable. The default flow's
+legacy workflow and decisions continue for cards it still manages. A held
+investigation claim remains held after a move and can still be released using
+the original run ID. Releasing it preserves the card’s chosen position.
+
+The daemon's flow-run completion hook records a failed status and an inbox notice
+for an unreported exit or a crash, with no duplicate notice on replay. A newer
+card revision takes precedence over an exiting run. Phase skill dispatch and the
+autopilot will supply this hook with their run identities in later tasks.

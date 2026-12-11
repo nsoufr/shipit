@@ -388,7 +388,7 @@ func (l *Local) finishQABaseline(owner project.ID, id RunID, result QABaselineRe
 			return ErrInvalid
 		}
 		task := binding.task
-		owns := task.Phase == PhaseQA && row.matches(task) && !task.Stopped &&
+		owns := !task.FlowCard && task.Phase == PhaseQA && row.matches(task) && !task.Stopped &&
 			(task.Status == StatusRunning && run.State == RunLaunchIntended || run.State == RunPrepared && eligibilityStatus(task, run.qaRunningStage()))
 		if owns && run.qaRunningStage() {
 			current, _, err := readEligibilitySubjects(&observed, task, binding.claim)

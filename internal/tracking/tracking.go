@@ -92,9 +92,13 @@ type TaskDraft struct {
 	Labels      []string `json:"labels,omitzero"`
 }
 
-// AuditEvent identifies an accepted mutation without copying task or project text.
+// AuditEvent identifies an accepted mutation and its explicit audit context.
 type AuditEvent struct {
 	Kind             string         `json:"kind"`
+	Actor            string         `json:"actor,omitempty"`
+	RunID            RunID          `json:"run_id,omitempty"`
+	Summary          string         `json:"summary,omitempty"`
+	ReportedStatus   Status         `json:"reported_status,omitempty"`
 	ProjectID        project.ID     `json:"project_id"`
 	TaskID           TaskID         `json:"task_id,omitempty"`
 	CommentID        CommentID      `json:"comment_id,omitempty"`

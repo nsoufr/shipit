@@ -41,7 +41,9 @@ func AllowedDecisions(task Task) []DecisionAction {
 
 // CompletedOutside reports whether the user recorded that the task's work was
 // done outside Shipit's workflow. Only a Complete decision reaches Ship/complete.
-func (t Task) CompletedOutside() bool { return t.Phase == PhaseShip && t.Status == StatusComplete }
+func (t Task) CompletedOutside() bool {
+	return !t.FlowCard && t.Phase == PhaseShip && t.Status == StatusComplete
+}
 
 // halted reports whether the task takes no workflow steps until a decision
 // reopens it.

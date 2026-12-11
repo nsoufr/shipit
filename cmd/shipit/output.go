@@ -234,6 +234,8 @@ func humanResult(value any) string {
 		return formatProject(result)
 	case tracking.Task:
 		return formatTask(result)
+	case tracking.CardReceipt:
+		return formatTask(result.Task)
 	case metricsResult:
 		return formatMetricsResult(result)
 	case tracking.DailyReport:

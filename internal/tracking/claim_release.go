@@ -167,7 +167,8 @@ type claimReleasePlan struct {
 // automatic process check. The task moves from shaping/failed to
 // shaping/waiting_for_user, the claim is released, the interrupted_run inbox
 // entry is resolved when requested and the record is written, all in one
-// transaction. The owned workspace is retained in place. Repeating the same
+// transaction. A flow card keeps its explicit position. The owned workspace
+// is retained in place. Repeating the same
 // input returns the recorded release without inspecting again.
 func (l *Local) ReleaseInterruptedClaim(owner project.ID, taskID TaskID, expectedRevision uint64, input ClaimReleaseInput,
 	inspect func(RunResources) ProcessCheck) (Task, ClaimRelease, error) {
@@ -218,9 +219,9 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 		return p, err
 	case p.task.Revision != expectedRevision || p.task.Revision == math.MaxUint64:
 		return p, ErrDecisionRevision
-	case p.task.InvestigationFailure == "":
+	case !p.task.FlowCard && p.task.InvestigationFailure == "":
 		return p, ErrClaimNotHeld
-	case p.task.InvestigationFailure != input.RunID:
+	case !p.task.FlowCard && p.task.InvestigationFailure != input.RunID:
 		return p, ErrClaimRunMismatch
 	}
 	p.run, p.binding, err = readRun(db, owner, input.RunID)
@@ -228,7 +229,7 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 		return p, inboxReferenceError(err)
 	}
 	row, err := readInvestigation(db, owner, input.RunID)
-	if err != nil || row.Outcome != InvestigationInterrupted {
+	if err != nil || p.run.TaskID != taskID || row.Outcome != InvestigationInterrupted {
 		// A confirmed stop or a run that never launched released its claim.
 		return p, errors.Join(ErrClaimNotHeld, inboxReferenceError(err))
 	}
@@ -258,7 +259,12 @@ func (l *Local) commitClaimRelease(conditions []store.Condition, p claimReleaseP
 	events := []store.NewEvent{claimEvent}
 
 	event := workflowAudit(task, "workflow."+string(releaseInterruptedInvestigation))
-	task = workflowStepResult(task, releaseInterruptedInvestigation, workflowSteps[releaseInterruptedInvestigation].to, task.PR)
+	if task.FlowCard {
+		event.Kind = "workflow.interrupted_claim_released"
+		event.Actor, event.RunID, event.Summary = input.Actor, input.RunID, input.Note
+	} else {
+		task = workflowStepResult(task, releaseInterruptedInvestigation, workflowSteps[releaseInterruptedInvestigation].to, task.PR)
+	}
 	task.Revision++
 	task.UpdatedAt = at
 	event.Revision, event.At, event.Phase, event.Status, event.PR = task.Revision, at, task.Phase, task.Status, task.PR

@@ -149,6 +149,9 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 	case "pr-review":
 		return prReviewCommand(ctx, *opts, rest)
 	case "task":
+		if len(rest) != 0 && (rest[0] == "report" || rest[0] == "move") {
+			return cardCommand(ctx, *opts, rest[0], rest[1:])
+		}
 		if len(rest) != 0 && (rest[0] == "comment" || rest[0] == "artifact") {
 			return evidenceCommand(ctx, *opts, rest[0], rest[1:])
 		}

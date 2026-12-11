@@ -56,7 +56,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 44 | accepted | Packaging, native-platform validation and full workflow recovery |
 | 45 | accepted | One-time Kurumin Todoist cutover and reconciliation |
 | 49 | implemented | Flow definition, repository trust and default-flow migration |
-| 50 | pending | Skill reports and free card moves through the CLI |
+| 50 | implemented | Skill reports and free card moves through the CLI |
 | 51 | pending | Flow skills and project-level skills sync; board skill picker |
 | 52 | pending | Per-phase autopilot loop, concurrency and Shift+A |
 | 53 | pending | Supervised phase scripts and script-initiated skill runs |
@@ -1207,6 +1207,18 @@ Test-first: malformed and ambiguous flows, repository precedence, acceptance and
 Add `shipit task report` (status, summary, optional suggested destination phase and status, optional run identity) and `shipit task move` (any phase and status of the flow). Both are audited with actor, run, previous and new position and summary, and return structured JSON. A move is applied as requested; Shipit does not validate evidence or require a plan release, PR head or QA verdict for it. The board and `a` actions offer the same move. A run that ends without a report or crashes leaves the card failed in its phase with an inbox item. Existing human decisions stay available for the default flow until Task 57.
 
 Test-first: reports with and without destinations, unknown phases, stopped tasks, concurrent moves (revision conflicts), runs ending without a report, and audit content.
+
+### Evidence
+
+- Commit message `Add audited skill reports and free card moves`. Raw logs, exit receipts and profiles are in `artifacts/validation/50/codex/`.
+- Red `make smoke-foundation test-cli CLI_TEST_RUN='^TestCardCommandsCLI$' VALIDATION_DIR=artifacts/validation/50/codex/red` exited 2. The CLI fixture reached `task report` and received `invalid_arguments`. The corresponding green `make smoke-foundation test-cli CLI_TEST_RUN='^TestCardCommandsCLI' VALIDATION_DIR=artifacts/validation/50/codex/green` exited 0.
+- Red `make -f Makefile -f artifacts/validation/50/codex/checks.mk task50-packages TASK50_FLAGS="-run '^TestCardMove(Fences|Keeps)'" VALIDATION_DIR=artifacts/validation/50/codex/focused-fence-red` exited 2. PR observation and late QA publication could alter a free position, and claim release refused a moved card. `make -f Makefile -f artifacts/validation/50/codex/checks.mk task50-packages TASK50_FLAGS="-race -run '^Test(Card|DecisionMenuUsesCanonicalSubjects|DecisionPRSubjects|StoppedTaskSuggests|InterruptedClaimRelease|PRObservation)'" VALIDATION_DIR=artifacts/validation/50/codex/focused-fence-final` exited 0.
+- `make lint VALIDATION_DIR=artifacts/validation/50/codex/final`, `make security VALIDATION_DIR=artifacts/validation/50/codex/final`, and `make smoke-foundation VALIDATION_DIR=artifacts/validation/50/codex/final` each exited 0. Gosec reported zero issues.
+- `make coverage VALIDATION_DIR=artifacts/validation/50/codex/coverage-final` exited 0. The merged real-CLI and package profile contains **25,578 covered, 0 uncovered, 25,578 total statements across 243 production Go sources**.
+- `make -f Makefile -f artifacts/validation/50/codex/checks.mk task50-packages TASK50_FLAGS=-race VALIDATION_DIR=artifacts/validation/50/codex/final-packages` exited 2 after the existing synthetic Todoist OAuth callback test returned HTTP 400. The same command with `VALIDATION_DIR=artifacts/validation/50/codex/package-race-retry` exited 0, with the fixture unchanged.
+- `make test-cli CLI_TEST_RUN='^Test(CardCommandsCLI(Arguments|Board)?|FlowCLISmoke|TaskWorkflowCLISmoke|StoppedTaskDecisionsCLI|CoreCLISmoke|OverviewInteractionCLISmoke|OverviewLegacyReleaseKeepsCurrentGraph|OverviewCLISmoke)$' VALIDATION_DIR=artifacts/validation/50/codex/final-cli` and the same pattern with `make test-cli-race VALIDATION_DIR=artifacts/validation/50/codex/final-cli-race` each exited 0.
+- Earlier `make coverage VALIDATION_DIR=artifacts/validation/50/codex/coverage` exited 2 on an inherited deployment-probe timeout fixture and board assertions that still expected the old action menu. The timeout fixture passed on the next coverage run with its original deadline. First attempts and focused failures are retained.
+- Flow-run completion records failure and a single inbox notice for a missing report or crash. Production flow-skill launch and autopilot wiring belong to Tasks 51 and 52. The coordinator owns the full validation gate.
 
 ## Task 51 — Flow skills and project-level skills sync; board skill picker
 

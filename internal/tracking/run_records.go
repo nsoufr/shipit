@@ -185,9 +185,10 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 	}
 	// Equal decision versions bound a decision-free interval. The run pins
 	// the workflow subject, while ordinary edits can fill unused revisions.
+	// Free placement retains the pinned subject and permits a later position.
 	if subject.DecisionVersion == current.DecisionVersion &&
 		(subject.Plan != current.Plan || subject.Stopped != current.Stopped ||
-			!workflowReachesWithoutDecision(subject, current.PR, revisionGap, func(reached Task) bool {
+			!current.FlowCard && !workflowReachesWithoutDecision(subject, current.PR, revisionGap, func(reached Task) bool {
 				return reached.Phase == current.Phase && reached.Status == current.Status &&
 					reached.BuildDecisionVersion == current.BuildDecisionVersion
 			})) {
