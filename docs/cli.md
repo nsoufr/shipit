@@ -357,7 +357,7 @@ backend rules as task commands.
 | `task artifact get` | `--artifact-id ID --version N` |
 | `task artifact list` | Optional `--limit N` and `--cursor CURSOR` |
 | `task artifact versions` | `--artifact-id ID`, optional `--limit N` and `--cursor CURSOR` |
-| `task artifact export` | `--artifact-id ID --version N --output FILE` |
+| `task artifact export` | `--artifact-id ID --version N` and either `--output FILE` or `--stdout` |
 
 Use `--source human|harness|external|unknown`, `--author TEXT` and
 `--reference TEXT` to record provenance when available. The source defaults
@@ -373,13 +373,21 @@ The transfer limit is 1 GiB. An `uncertain_write` after upload completion
 requires reconciling the task's artifacts or version history before retrying.
 The command makes one attempt.
 
-Export retrieves one exact version. It creates a private staging file, verifies
-the received bytes, and publishes the destination without overwriting any
-existing directory entry. The destination directory must exist and support
+Export retrieves one exact version. With `--output FILE`, it creates a private
+staging file, verifies the received bytes, and publishes the destination
+without overwriting any existing directory entry. The destination directory
+must exist and support
 hard links and file and directory sync. Keep the directory in place during the
 export. The result includes the artifact metadata and the destination
 `path`. Use a valid UTF-8 destination path so the receipt identifies the
 published file exactly. Artifact bytes go only to the destination file.
+
+With `--stdout`, export streams raw bytes to stdout even when `--json` is set.
+The exit status is the success receipt. Shipit verifies the size, digest, and
+transfer completion before returning zero. A verification failure exits
+nonzero and reports an error on stderr, in JSON when requested. Discard any
+bytes already received on a failed export. Choose exactly one output mode.
+
 A lone `-` is rejected for input and output. Use an explicit path such
 as `./-` for a file with that name.
 

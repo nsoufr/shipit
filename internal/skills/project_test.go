@@ -238,9 +238,9 @@ func TestEmptyProjectFlowAndMissingMainCheckout(t *testing.T) {
 func TestCorrectionBundledSkillsEvidence(t *testing.T) {
 	standards := map[string][]string{
 		"shipit-investigate": {"competing explanations", "exact commands"},
-		"shipit-shape":       {"acceptance criteria", "source revision"},
-		"shipit-delegate":    {"exit codes", "starting revision"},
-		"shipit-qa":          {"required baseline", "expected and observed", "INCOMPLETE"},
+		"shipit-shape":       {"acceptance criteria", "source revision", "task artifact export --stdout"},
+		"shipit-delegate":    {"exit codes", "starting revision", "task artifact export --stdout"},
+		"shipit-qa":          {"required baseline", "expected and observed", "INCOMPLETE", "task artifact export --stdout"},
 		"shipit-ship":        {"exact head", "deployment"},
 		"shipit-tad":         {"actual stdout", "scheduled"},
 	}

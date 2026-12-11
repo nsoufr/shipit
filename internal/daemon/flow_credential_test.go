@@ -112,6 +112,18 @@ func TestFlowCredentialCardEvidenceOverSocket(t *testing.T) {
 	own, other, foreign := seed(f.owner, "Assigned"), seed(f.owner, "Other card"), seed(projectTwo, "Foreign card")
 	client := serveNativeFixture(t, f, Config{DataDir: f.data})
 	ctx := t.Context()
+	_, err = client.AddComment(ctx, f.owner, other.task.ID, tracking.CommentDraft{Body: "Second comment on other card"})
+	resourceOK(t, err)
+	first, err := client.ListComments(ctx, f.owner, other.task.ID, tracking.PageRequest{Limit: 1})
+	resourceOK(t, err)
+	if first.NextCursor == "" {
+		t.Fatal("other card fixture needs a continuation cursor")
+	}
+	next, err := client.ListComments(ctx, f.owner, other.task.ID, tracking.PageRequest{Cursor: first.NextCursor})
+	resourceOK(t, err)
+	if len(next.Items) != 1 || next.Items[0].ID == first.Items[0].ID {
+		t.Fatalf("cursor did not advance the other card's comment list: %+v", next)
+	}
 	page := tracking.PageRequest{}
 	checks := []struct {
 		name string
@@ -180,6 +192,21 @@ func TestFlowCredentialCardEvidenceOverSocket(t *testing.T) {
 			}
 			_, err := client.GetArtifactVersion(ctx, f.owner, own.task.ID, other.artifact.ID, 1)
 			resourceError(t, err, tracking.ErrNotFound)
+			comment, err := client.GetComment(ctx, f.owner, own.task.ID, other.comment.ID)
+			resourceError(t, err, tracking.ErrNotFound)
+			if comment.ID != "" {
+				t.Fatalf("cross-card comment returned data: %+v", comment)
+			}
+			versions, err := client.ListArtifactVersions(ctx, f.owner, own.task.ID, other.artifact.ID, page)
+			resourceError(t, err, tracking.ErrNotFound)
+			if len(versions.Items) != 0 || versions.NextCursor != "" {
+				t.Fatalf("cross-card artifact versions returned data: %+v", versions)
+			}
+			comments, err := client.ListComments(ctx, f.owner, own.task.ID, tracking.PageRequest{Cursor: first.NextCursor})
+			resourceError(t, err, tracking.ErrInvalid)
+			if len(comments.Items) != 0 || comments.NextCursor != "" {
+				t.Fatalf("cross-card cursor returned data: %+v", comments)
+			}
 			var out bytes.Buffer
 			_, err = client.ExportArtifact(ctx, f.owner, own.task.ID, other.artifact.ID, 1, &out)
 			resourceError(t, err, tracking.ErrNotFound)

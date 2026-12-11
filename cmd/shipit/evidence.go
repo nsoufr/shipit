@@ -40,7 +40,7 @@ var evidenceUsage = map[string]string{
 	artifactGet:      exactArtifactHelp,
 	artifactList:     evidenceScopeHelp + pageHelp,
 	artifactVersions: evidenceScopeHelp + artifactIDHelp + pageHelp,
-	artifactExport:   exactArtifactHelp + " --output FILE",
+	artifactExport:   exactArtifactHelp + " (--output FILE | --stdout)",
 }
 
 type evidenceOptions struct {
@@ -51,6 +51,7 @@ type evidenceOptions struct {
 	body       string
 	input      string
 	output     string
+	stdout     bool
 	source     string
 	provenance tracking.Provenance
 }
@@ -113,6 +114,7 @@ func (opts *evidenceOptions) evidenceFlags(action string) flags {
 		f.text("input", &opts.input)
 	case artifactExport:
 		f.text("output", &opts.output)
+		f.boolean("stdout", &opts.stdout)
 	}
 	switch action {
 	case artifactAppend, artifactGet, artifactVersions, artifactExport:
@@ -134,7 +136,8 @@ func (opts *evidenceOptions) validateEvidence(action string, f flags) (uint64, e
 		action == commentGet && opts.commentID == "" ||
 		action == commentAdd && !f.seen["body"] ||
 		f.Lookup("input") != nil && (!f.seen["title"] || opts.input == "" || opts.input == "-") ||
-		action == artifactExport && (opts.output == "" || opts.output == "-") {
+		action == artifactExport && (f.seen["stdout"] && f.seen["output"] ||
+			!opts.stdout && (opts.output == "" || opts.output == "-")) {
 		return 0, argumentError
 	}
 	opts.provenance.Source = tracking.ProvenanceSource(opts.source)
@@ -174,8 +177,19 @@ func (opts evidenceOptions) callEvidence(ctx context.Context, client daemon.Clie
 	case artifactVersions:
 		return client.ListArtifactVersions(ctx, owner, task, id, opts.page)
 	default: // artifactExport
-		return exportFile(ctx, opts.output, func(destination io.Writer) (tracking.ArtifactVersion, error) {
+		transfer := func(destination io.Writer) (tracking.ArtifactVersion, error) {
 			return client.ExportArtifact(ctx, owner, task, id, version, destination)
-		})
+		}
+		if opts.stdout {
+			return artifactStdout(func(stdout io.Writer) error {
+				_, err := transfer(stdout)
+				return err
+			}), nil
+		}
+		return exportFile(ctx, opts.output, transfer)
 	}
 }
+
+// artifactStdout writes only the artifact bytes. The exit status reports
+// whether the complete stream passed verification.
+type artifactStdout func(io.Writer) error

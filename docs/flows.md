@@ -237,8 +237,9 @@ project and task. Pass `--project-id` and `--task-id` to identify the card.
 
 - `task get` reads the card and its pinned plan and decision references.
 - `task artifact get`, `task artifact list` and `task artifact versions` read
-  artifact metadata. `task artifact export` retrieves the bytes of an exact
-  version into a local file without changing the card or its artifacts.
+  artifact metadata. `task artifact export --stdout` streams the bytes of an
+  exact version. Check the exit status before using the bytes. A failed export
+  reports an error on stderr and may have already emitted bytes.
 - `task decision get` and `task decision list` read recorded decisions.
 - `task comment get` and `task comment list` read card comments.
 
@@ -251,8 +252,11 @@ boundary can further restrict a process running under the daemon user.
 An unset Codex sandbox leaves its harness default in effect. For unattended
 Claude Code in modes that require preapproved shell calls, set
 `allow_shipit_cli` on the applicable Claude Code launch profile. This adds
-Bash permission for the scoped Shipit commands. Plan mode is refused. Claude
-Code's higher-priority deny rules still apply. See
+Bash permission for the scoped Shipit commands. For artifact export, use the
+literal executable path supplied in `SHIPIT_BIN` followed by
+`--json task artifact export --stdout`. The CLI refuses `--output` in that mode.
+Plan mode is refused. Claude Code's
+higher-priority deny rules still apply. See
 [Claude Code permissions](https://code.claude.com/docs/en/permissions).
 
 A temporarily unavailable observation preserves the last known script and

@@ -103,18 +103,34 @@ $(awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
 DATA
 test -n "$run"
 evidence=%s
-read -r own_artifact other_task other_artifact <"$evidence/subjects"
+read -r own_artifact other_task other_artifact own_comment other_comment <"$evidence/subjects"
 read_evidence() {
     name=$1
     shift
     code=0
-    "$SHIPIT_BIN" --json task "$@" --project-id "$project" >"$evidence/$name.out" 2>"$evidence/$name.err" || code=$?
+    # Keep race detection active without its one-second delay on each CLI exit.
+    GORACE="${GORACE:-} atexit_sleep_ms=0" "$SHIPIT_BIN" --json task "$@" --project-id "$project" >"$evidence/$name.out" 2>"$evidence/$name.err" || code=$?
     printf '%%s\n' "$code" >"$evidence/$name.code"
 }
 read_evidence own-artifact artifact get --task-id "$task" --artifact-id "$own_artifact" --version 1
 read_evidence own-decision decision get --task-id "$task" --version 1
+read_evidence own-artifact-list artifact list --task-id "$task"
+read_evidence own-versions artifact versions --task-id "$task" --artifact-id "$own_artifact"
+read_evidence own-export artifact export --stdout --task-id "$task" --artifact-id "$own_artifact" --version 1
+read_evidence own-comments comment list --task-id "$task"
+read_evidence own-comment comment get --task-id "$task" --comment-id "$own_comment"
+read_evidence own-decisions decision list --task-id "$task"
+read_evidence conflicting-export artifact export --stdout --output "$evidence/must-not-exist" --task-id "$task" --artifact-id "$own_artifact" --version 1
+read_evidence repeated-stdout artifact export --stdout --stdout=false --output "$evidence/must-not-exist" --task-id "$task" --artifact-id "$own_artifact" --version 1
+read_evidence false-stdout artifact export --stdout=false --output "$evidence/must-not-exist" --task-id "$task" --artifact-id "$own_artifact" --version 1
 read_evidence other-artifact artifact get --task-id "$other_task" --artifact-id "$other_artifact" --version 1
 read_evidence other-decision decision get --task-id "$other_task" --version 1
+read_evidence other-artifact-list artifact list --task-id "$other_task"
+read_evidence other-versions artifact versions --task-id "$other_task" --artifact-id "$other_artifact"
+read_evidence other-export artifact export --stdout --task-id "$other_task" --artifact-id "$other_artifact" --version 1
+read_evidence other-comments comment list --task-id "$other_task"
+read_evidence other-comment comment get --task-id "$other_task" --comment-id "$other_comment"
+read_evidence other-decisions decision list --task-id "$other_task"
 "$SHIPIT_BIN" --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status complete --to-phase done --summary "Synthetic skill completed." >%s
 printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":"Reported card progress."}}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}'
 `, quoteBuildFixtureArg(f.binary), quoteBuildFixtureArg(os.Getenv("SHIPIT_COVERAGE_DIR")),
@@ -140,14 +156,20 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 	other = successJSON[tracking.CardReceipt](t, f, "task", "move", "--project-id", string(registered.Owner),
 		"--task-id", string(other.ID), "--revision", fmt.Sprint(other.Revision), "--actor", "fixture", "--phase", "intake", "--status", "blocked").Task
 	plan := filepath.Join(evidenceDir, "fixture plan")
-	sessionOK(t, os.WriteFile(plan, []byte("Archived plan"), 0600))
+	const planBytes = "Archived plan\n\x00\xff"
+	sessionOK(t, os.WriteFile(plan, []byte(planBytes), 0600))
 	attachPlan := func(card tracking.Task) tracking.ArtifactVersion {
 		return successJSON[tracking.ArtifactVersion](t, f, "task", "artifact", "create", "--project-id", string(card.ProjectID),
 			"--task-id", string(card.ID), "--title", card.Title, "--input", plan)
 	}
 	artifact, otherArtifact := attachPlan(task), attachPlan(other)
+	addComment := func(card tracking.Task) tracking.Comment {
+		return successJSON[tracking.Comment](t, f, "task", "comment", "add", "--project-id", string(card.ProjectID),
+			"--task-id", string(card.ID), "--body", card.Title)
+	}
+	comment, otherComment := addComment(task), addComment(other)
 	sessionOK(t, os.WriteFile(filepath.Join(evidenceDir, "subjects"),
-		[]byte(fmt.Sprintf("%s %s %s\n", artifact.ID, other.ID, otherArtifact.ID)), 0600))
+		[]byte(fmt.Sprintf("%s %s %s %s %s\n", artifact.ID, other.ID, otherArtifact.ID, comment.ID, otherComment.ID)), 0600))
 
 	if got := stop(syscall.SIGTERM); got.code != 0 {
 		t.Fatalf("stop for historical fixture: %+v", got)
@@ -214,8 +236,41 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 			t.Fatalf("credential did not return assigned decision: %+v", got)
 		}
 	})
-	jsonError(t, readResult("other-artifact"), 4, "flow_credential_denied")
-	jsonError(t, readResult("other-decision"), 4, "flow_credential_denied")
+	for _, check := range []struct {
+		name string
+		got  any
+		want any
+	}{
+		{"own-artifact-list", new(tracking.Page[tracking.ArtifactVersion]), &tracking.Page[tracking.ArtifactVersion]{Items: []tracking.ArtifactVersion{artifact}}},
+		{"own-versions", new(tracking.Page[tracking.ArtifactVersion]), &tracking.Page[tracking.ArtifactVersion]{Items: []tracking.ArtifactVersion{artifact}}},
+		{"own-comments", new(tracking.Page[tracking.Comment]), &tracking.Page[tracking.Comment]{Items: []tracking.Comment{comment}}},
+		{"own-comment", new(tracking.Comment), &comment},
+		{"own-decisions", new(tracking.Page[tracking.HumanDecision]), &tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{decision}}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			got := readResult(check.name)
+			if got.code != 0 || got.errOut != "" || json.Unmarshal([]byte(got.out), check.got) != nil || !reflect.DeepEqual(check.got, check.want) {
+				t.Fatalf("wrong assigned evidence: %+v", got)
+			}
+		})
+	}
+	t.Run("own-export", func(t *testing.T) {
+		if got := readResult("own-export"); got.code != 0 || got.errOut != "" || got.out != planBytes {
+			t.Fatalf("stdout export = %#v, want exact artifact bytes", got)
+		}
+	})
+	for _, name := range []string{"conflicting-export", "repeated-stdout", "false-stdout"} {
+		t.Run(name, func(t *testing.T) {
+			jsonError(t, readResult(name), 2, "invalid_arguments")
+			assertNoExport(t, evidenceDir, filepath.Join(evidenceDir, "must-not-exist"))
+		})
+	}
+	for _, name := range []string{"other-artifact", "other-decision", "other-artifact-list", "other-versions",
+		"other-export", "other-comments", "other-comment", "other-decisions"} {
+		t.Run(name, func(t *testing.T) {
+			jsonError(t, readResult(name), 4, "flow_credential_denied")
+		})
+	}
 	now := time.Now().UTC()
 	metrics := successJSON[tracking.MetricsReport](t, f, "metrics", "--project-id", string(registered.Owner),
 		"--from", now.Add(-time.Hour).Format(time.RFC3339Nano), "--to", now.Format(time.RFC3339Nano))
