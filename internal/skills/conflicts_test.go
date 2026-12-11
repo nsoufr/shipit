@@ -44,7 +44,7 @@ func askOptions(t *testing.T, target Target, a *asker) Options {
 
 func installOne(t *testing.T, opts Options) TargetResult {
 	t.Helper()
-	results, err := Install(t.Context(), opts)
+	results, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	if len(results) != 1 {
 		t.Fatalf("results: %+v", results)

@@ -60,18 +60,13 @@ shipit project execution get
 
 The role options are examples. Select the harnesses and optional exact model
 aliases available to you. Init starts the user service when needed, registers
-the repository with execution paused, and attempts to install the bundled
-personal skills. Use `--skill-target codex` or `--skill-target claude` to
-select one installer. Review an init receipt marked partial before retrying
-with the same directories. On a terminal, init and `shipit skills sync` ask
-whether to replace or keep each edited, unmanaged or unrecognized skill and
-each legacy duplicate. Replacing backs up the whole existing entry first; a
-kept skill counts as synchronized and is not asked about again until it or
-the bundle changes. `--replace-conflicts` or `--keep-conflicts` answers all
-of them; without a terminal or a flag, conflicts stay in place and are
-reported. Run `shipit skills sync` to install or update the
-skills alone, without registering a repository. The overview sends a phase
-skill's full text when the harness does not have it installed. See
+the repository with execution paused, and installs the flow's skills in its
+main worktree. Use `--skill-target codex` or `--skill-target claude` to select
+one harness. Run `shipit skills sync` from the repository to update the
+project copies. The installer reports conflicts and backs up entries before
+replacing them with consent. The board offers the selected phase's skill or
+a picker when there are several. It sends the full skill text if the harness
+lacks the current project copy. See
 [skill installation and updates](docs/skills.md).
 
 Linux uses the logged-in user's systemd manager. On macOS run service
@@ -175,7 +170,7 @@ Use `shipit todoist disconnect` to clear local authorization.
    old definition and registration explicitly before installing a new one.
 5. Run `shipit service start`, then check service status, health, and the
    registered project. When you next run init, inspect the skill receipt.
-   Shipit backs up a recognized bundled skill before updating it, and
+   Shipit backs up an intact project skill before updating it, and
    replaces an edited or unrecognized skill only with your consent, after a
    backup.
 

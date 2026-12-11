@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 	"golang.org/x/sys/unix"
 )
@@ -393,12 +394,18 @@ func (w workspace) checkStatus(ctx context.Context) error {
 	}
 	// Git can hide a distinct untracked name when the repository folds case.
 	status, err := w.git.run(ctx, w.owned.Worktree, "-c", "core.ignoreCase=false", "status", "--porcelain=v1", "-z", "--no-renames",
-		"--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+		"--untracked-files=all", "--ignored=traditional", "--ignore-submodules=none")
 	if err != nil {
 		return err
 	}
-	if len(status) != 0 {
-		return ErrWorkspaceDirty
+	for entry := range strings.SplitSeq(strings.TrimSuffix(string(status), "\x00"), "\x00") {
+		if entry == "" {
+			continue
+		}
+		path, ignored := strings.CutPrefix(entry, "!! ")
+		if !ignored || !skills.OwnedInstallation(w.owned.Worktree, path) {
+			return ErrWorkspaceDirty
+		}
 	}
 	return nil
 }

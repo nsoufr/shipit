@@ -51,6 +51,7 @@ type OverviewCard struct {
 	Status    Status `json:"status"`
 	Summary   string `json:"summary,omitempty"`
 	Attention bool   `json:"attention,omitempty"`
+	FlowCard  bool   `json:"flow_card,omitempty"`
 	// Decisions are the decisions the canonical task's state allows, from
 	// the same check that records them. A delivered task has none.
 	Decisions []DecisionAction `json:"decisions,omitempty"`
@@ -278,7 +279,7 @@ func (s OverviewSnapshot) card(db recordGetter, graph taskGraph, task Task) (Ove
 	if s.Phase != "overview" && s.Phase != task.Phase {
 		return OverviewCard{}, nil
 	}
-	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
+	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard}
 	if s.Phase == "overview" {
 		card.Phase = task.Phase
 	}
@@ -394,7 +395,7 @@ type overviewPlacement struct {
 }
 
 func placeOverview(db recordGetter, graph taskGraph, task Task, monitoring bool) (overviewPlacement, error) {
-	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
+	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard}
 	placed := overviewPlacement{phase: task.Phase, card: card}
 	if task.FlowCard {
 		return placed, nil

@@ -57,7 +57,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 45 | accepted | One-time Kurumin Todoist cutover and reconciliation |
 | 49 | implemented | Flow definition, repository trust and default-flow migration |
 | 50 | implemented | Skill reports and free card moves through the CLI |
-| 51 | pending | Flow skills and project-level skills sync; board skill picker |
+| 51 | implemented | Flow skills and project-level skills sync; board skill picker |
 | 52 | pending | Per-phase autopilot loop, concurrency and Shift+A |
 | 53 | pending | Supervised phase scripts and script-initiated skill runs |
 | 54 | pending | Per-phase watchers |
@@ -1227,6 +1227,19 @@ Skills are `SKILL.md` files referenced by the flow. `shipit skills sync` install
 On the board, `s` runs the phase's only skill directly and opens a picker when the phase has several; the autopilot skill is listed first.
 
 Test-first: install, update, local edits and conflicts per harness, worktree creation, exclude-file handling, inline fallback, and the picker with one, several and no skills. Isolated temporary repositories only; never the user's real skill directories.
+
+
+### Evidence
+
+- Commit message `Install project flow skills and add the board picker`. Raw logs and per-command status receipts are in `artifacts/validation/51/codex/`.
+- Red `TASK51_FLAGS="-v -run '^TestOwnedWorktreeInstallsProjectSkills$'" make -k -f Makefile -f artifacts/validation/51/codex/checks.mk smoke-foundation task51-packages test-cli CLI_TEST_RUN='^TestProjectSkillsSyncFromLinkedWorktree$' VALIDATION_DIR=artifacts/validation/51/codex/red-tests` failed at the missing owned-worktree skill and also exposed a CLI fixture compile error. After correcting the fixture, red `make test-cli CLI_TEST_RUN='^TestProjectSkillsSyncFromLinkedWorktree$' VALIDATION_DIR=artifacts/validation/51/codex/red-cli` failed at the missing main-worktree skill. Both Make runs failed with exit 2, and the original zsh wrappers exited 1 while attempting to write their receipts. The logs retain the failing assertions.
+- Red `make test-cli CLI_TEST_RUN='^TestOverviewDefaultFlowCardOffersItsDeclaredTADSkill$' CLI_TEST_OVERLAY=artifacts/validation/51/codex/tad-overlay.json VALIDATION_DIR=artifacts/validation/51/codex/tad-red` exited 2. The card displayed in TAD without offering its declared skill. The green run without the overlay, using `VALIDATION_DIR=artifacts/validation/51/codex/tad-verified`, exited 0.
+- `make lint VALIDATION_DIR=artifacts/validation/51/codex/verified`, `make security VALIDATION_DIR=artifacts/validation/51/codex/verified`, and `make smoke-foundation VALIDATION_DIR=artifacts/validation/51/codex/verified` each exited 0. Gosec found zero issues.
+- `make coverage VALIDATION_DIR=artifacts/validation/51/codex/coverage-verified` exited 0. The merged package and real CLI profile has **25,937 covered, 0 uncovered, 25,937 total statements across 245 production Go sources**. The independent count is in `coverage-verified/exact-statement-count.txt`.
+- `make test-cli CLI_TEST_RUN='^Test(ProjectSkills|SkillsSync|InitPreservesRegistration|RepositoryOnboarding|Onboarding|FedoraPolicyOnboarding|DispatchWorktree|Overview|FlowCLI|CardCommands)' VALIDATION_DIR=artifacts/validation/51/codex/final` exited 0 with 38 top-level tests passed.
+- `TASK51_FLAGS='-race -count=1' make -f Makefile -f artifacts/validation/51/codex/checks.mk task51-packages VALIDATION_DIR=artifacts/validation/51/codex/verified-race` exited 0 for skills, flow, overview, daemon, project, tracking and sessionhost. `make test-cli-race CLI_TEST_RUN='^Test(ProjectSkills|SkillsSync|InitPreservesRegistration|RepositoryOnboarding|Onboarding|FedoraPolicyOnboarding|DispatchWorktree|Overview|FlowCLI|CardCommands)' VALIDATION_DIR=artifacts/validation/51/codex/verified-race` exited 0 with 38 top-level tests passed.
+- Earlier `make coverage VALIDATION_DIR=artifacts/validation/51/codex/coverage-first` and `make coverage VALIDATION_DIR=artifacts/validation/51/codex/coverage-candidate` exited 2. The original workspace faults prompted a Git fsmonitor fence and a fixture that appends its ignore rule without erasing the installer’s rules. The bare-repository fixture preserved onboarding through the first verified linked checkout when there is no main checkout. The tmux detach timeout repeated. The fixture now gives the synthetic terminal time for tmux client probes and sends the prefix and command separately. Its detach, reattach and exit assertions and deadlines are unchanged.
+- The coordinator owns the full `make validate` gate. Validation used temporary repositories, synthetic harnesses and isolated daemon data.
 
 ## Task 52 — Per-phase autopilot loop, concurrency and Shift+A
 

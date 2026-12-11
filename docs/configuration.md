@@ -87,7 +87,7 @@ Each field resolves on its own: the phase override, else the harness's project d
 
 ## Investigation
 
-Automatic preliminary investigation for enabled local projects uses the `investigate` route. An omitted model selects the configured harness's native default. The daemon checks the provider's batch and native resume interfaces using its own `PATH`. The executable and skill directory overrides on `shipit init` apply to that command's skill discovery and installation. [Project execution and investigation](project-execution.md#preliminary-investigation).
+Automatic preliminary investigation for enabled local projects uses the `investigate` route. An omitted model selects the configured harness's native default. The daemon checks the provider's batch and native resume interfaces using its own `PATH`. Executable overrides on `shipit init` apply to that command's project skill synchronization. [Project execution and investigation](project-execution.md#preliminary-investigation).
 
 ## Project keys
 

@@ -101,7 +101,7 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if err != nil {
 		return fmt.Errorf("activate daemon socket: %w", err)
 	}
-	resources := &Resources{local: local, dataDir: cfg.DataDir}
+	resources := &Resources{local: local, dataDir: cfg.DataDir, configFile: cfg.ConfigFile}
 	return serve(ctx, listener, resources, cfg, db)
 }
 

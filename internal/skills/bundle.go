@@ -80,6 +80,7 @@ type bundle struct {
 	manifest BundleManifest
 	files    map[string][]byte
 	versions map[int]map[string]string
+	project  bool
 }
 
 // Manifest inspects the embedded bundle without probing or writing to a harness.
@@ -198,12 +199,26 @@ func digest(data []byte) string {
 }
 
 func (b bundle) installedData(skill SkillDigest) []byte {
+	if b.project {
+		return fmt.Appendf(slices.Clone(b.files[skill.Name]), "%s%s%s", projectReceipt, skill.SHA256, receiptSuffix)
+	}
 	return fmt.Appendf(slices.Clone(b.files[skill.Name]), "%s%d %s%s",
 		receiptPrefix, b.manifest.Version, skill.SHA256, receiptSuffix)
 }
 
 // Only a receipt matching known bytes of this skill confers ownership.
 func (b bundle) installedVersion(name string, data []byte) int {
+	if b.project {
+		content, valid := projectSkillContent(name, data)
+		switch {
+		case !valid:
+			return 0
+		case bytes.Equal(content, b.files[name]):
+			return b.manifest.Version
+		default:
+			return -1 // intact older project copy
+		}
+	}
 	index := bytes.LastIndex(data, []byte(receiptPrefix))
 	if index < 0 {
 		return 0

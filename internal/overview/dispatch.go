@@ -3,6 +3,7 @@ package overview
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
+	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -47,10 +49,12 @@ const promptLimit = 4000
 // Dispatch is the explicit request, after review, to open a fresh harness
 // session for one task. Prompt is the complete initial prompt.
 type Dispatch struct {
-	ProjectID project.ID
-	TaskID    tracking.TaskID
-	Harness   Harness
-	Skill     string
+	ProjectID   project.ID
+	TaskID      tracking.TaskID
+	Harness     Harness
+	Skill       string
+	SkillDigest string
+	skillText   string
 	// Inline sends the bundled skill's full text because the harness does
 	// not have its current version installed.
 	Inline bool
@@ -158,6 +162,71 @@ func (m *Model) launchProfile(owner project.ID, h Harness, phase tracking.Phase)
 // text. Without the check every skill is assumed installed.
 func (m *Model) SetSkillInstalled(installed func(Harness, string) bool) { m.installed = installed }
 
+// ProjectSkillReader resolves the reviewed skill and whether the current
+// worktree has its exact installation for the selected harness.
+type ProjectSkillReader func(tracking.FlowView, tracking.Phase, Harness, string) (skills.Document, bool, error)
+
+func (m *Model) SetProjectSkill(reader ProjectSkillReader) { m.projectSkill = reader }
+
+func phaseChoices(view tracking.FlowView, phase tracking.Phase) []string {
+	if view.ProjectID == "" {
+		if skill := phaseSkills[dispatchPhase(phase)].skill; skill != "" {
+			return []string{skill}
+		}
+		return nil
+	}
+	for _, p := range view.Definition.Phases {
+		if p.Name != string(phase) {
+			continue
+		}
+		names := slices.Sorted(maps.Keys(p.Skills))
+		if p.Autopilot != nil {
+			index := slices.Index(names, p.Autopilot.Skill)
+			copy(names[1:index+1], names[:index])
+			names[0] = p.Autopilot.Skill
+		}
+		return names
+	}
+	return nil
+}
+
+func (d *detailState) skillGap() string {
+	t := d.data.task
+	if d.flow.ProjectID == "" {
+		return skillGap(t)
+	}
+	if d.legacySkills() && (t.Stopped || t.CompletedOutside() || t.ExternalReview) {
+		return skillGap(t)
+	}
+	if len(phaseChoices(d.flow, t.Phase)) == 0 {
+		name := safe(string(t.Phase))
+		if i := slices.Index(phases, t.Phase); i >= 0 {
+			name = phaseNames[i]
+		}
+		return name + " has no phase skill."
+	}
+	return ""
+}
+
+func (m *Model) phaseOffer(owner project.ID, view tracking.FlowView, phase tracking.Phase, names []string, legacy bool) offer {
+	h := m.harnessFor(owner, routePhase(phase, legacy))
+	switch len(names) {
+	case 0:
+		return m.offerFor(owner, h, "")
+	case 1:
+		o := m.offerFor(owner, h, names[0])
+		if m.projectSkill != nil && o.blocked == "" {
+			_, current, err := m.projectSkill(view, phase, h, names[0])
+			o.checked, o.inline = err == nil, err == nil && !current
+		}
+		return o
+	default:
+		o := m.offerFor(owner, h, "")
+		o.picker = true
+		return o
+	}
+}
+
 // inlineSkill reports whether a phase skill must be sent as its full text.
 func (m *Model) inlineSkill(h Harness, skill string) bool {
 	return skill != "" && m.installed != nil && !m.installed(h, skill)
@@ -184,6 +253,7 @@ func (h Harness) other() Harness {
 type offer struct {
 	harness Harness
 	skill   string
+	picker  bool
 	dir     string
 	note    string
 	blocked string
@@ -246,7 +316,9 @@ func (o offer) row() string {
 	if o.blocked != "" {
 		parts = append(parts, paint("✕ "+o.blocked, sgrYellow))
 	} else {
-		if o.inline {
+		if o.picker {
+			parts = append(parts, dispatchMark("s", true)+" Choose a phase skill")
+		} else if o.inline {
 			parts = append(parts, dispatchMark("s", true)+" Run "+o.skill+" (inline)")
 		} else if o.skill != "" {
 			parts = append(parts, dispatchMark("s", true)+" Run "+o.skill)
@@ -322,7 +394,9 @@ func (o offer) panel(width int) []string {
 	if o.conversations > 0 {
 		add(dispatchMark("v", true) + "  " + o.conversationCount() + paint(" · view and resume", sgrFaint))
 	}
-	if o.skill != "" {
+	if o.picker {
+		add(dispatchMark("s", enabled) + "  " + label("Choose a phase skill", enabled))
+	} else if o.skill != "" {
 		add(dispatchMark("s", enabled) + "  " + label("Run skill  ", enabled) + paint(o.skill, sgrBold) + label(o.mode(), enabled))
 		if o.inline && enabled {
 			prose(inlineNote(o.harness), sgrFaint)
@@ -342,23 +416,41 @@ func (o offer) panel(width int) []string {
 	return append(lines, border("╰"+strings.Repeat("─", outer-2)+"╯"))
 }
 
+func (m *Model) selectedDispatchCard() boardCard {
+	for _, card := range m.cards() {
+		if m.selected(card) {
+			return card
+		}
+	}
+	return boardCard{}
+}
+
+func usesLegacySkills(view tracking.FlowView, flowCard bool) bool {
+	return view.ProjectID == "" || view.Source == "default" && !flowCard
+}
+
+func routePhase(phase tracking.Phase, legacy bool) tracking.Phase {
+	if legacy {
+		return dispatchPhase(phase)
+	}
+	return phase
+}
+
 // boardOffer previews the selected card's dispatch by its displayed
 // phase. The review that follows uses the canonical task.
 func (m *Model) boardOffer() (offer, bool) {
 	if !m.hasData || m.card == "" {
 		return offer{}, false
 	}
-	phase := dispatchPhase(m.cardPhase)
-	var next nextStep
-	if i := slices.IndexFunc(m.cards(), m.selected); i >= 0 {
-		card := m.cards()[i]
-		next = suggest(m.cardPhase, card.Status, card.Decisions)
+	phase, view := m.cardPhase, m.saved.flow
+	card := m.selectedDispatchCard()
+	next := suggest(phase, card.Status, card.Decisions)
+	legacy := usesLegacySkills(view, card.FlowCard)
+	names := phaseChoices(view, phase)
+	if legacy && (next.blocked != "" || next.halted || phase == tracking.PhaseTAD) {
+		names = nil // legacy monitoring projections are not TAD cards
 	}
-	skill := phaseSkills[phase].skill
-	if next.blocked != "" || next.halted {
-		skill = ""
-	}
-	o := m.offerFor(m.selection.owner, m.harnessFor(m.selection.owner, phase), skill)
+	o := m.phaseOffer(m.selection.owner, view, phase, names, legacy)
 	o.next = next
 	return o, true
 }
@@ -368,7 +460,8 @@ func (m *Model) boardOffer() (offer, bool) {
 func (m *Model) boardDispatch(key string) tea.Cmd {
 	if key == "h" {
 		if m.card != "" {
-			m.toggleHarness(m.selection.owner, dispatchPhase(m.cardPhase))
+			legacy := usesLegacySkills(m.saved.flow, m.selectedDispatchCard().FlowCard)
+			m.toggleHarness(m.selection.owner, routePhase(m.cardPhase, legacy))
 		}
 		return nil
 	}
@@ -393,16 +486,16 @@ func (m *Model) detailActions(d *detailState) []string {
 		return nil
 	}
 	t := d.data.task
-	phase := dispatchPhase(t.Phase)
 	next := taskNext(t)
-	note, skill := skillGap(t), ""
-	if note == "" {
+	note := d.skillGap()
+	if note == "" && d.legacySkills() {
 		note = next.blocked
 	}
+	var names []string
 	if note == "" {
-		skill = phaseSkills[phase].skill
+		names = phaseChoices(d.flow, t.Phase)
 	}
-	o := m.offerFor(d.owner, m.harnessFor(d.owner, phase), skill)
+	o := m.phaseOffer(d.owner, d.flow, t.Phase, names, d.legacySkills())
 	o.profile = m.launchProfile(d.owner, o.harness, t.Phase)
 	o.note, o.sessions, o.now, o.background, o.conversations = note, m.sessionTarget(d), d.now(), m.sessionNote, d.conversationCount()
 	o.next = next
@@ -444,43 +537,69 @@ func skillGap(t tracking.Task) string {
 
 // dispatchKey handles s, c and h on a loaded task. s and c explain at once,
 // without a review, when there is no skill or this terminal cannot dispatch.
+func (d *detailState) legacySkills() bool {
+	return usesLegacySkills(d.flow, d.data.task.FlowCard)
+}
+
+func (d *detailState) routingPhase() tracking.Phase {
+	return routePhase(d.data.task.Phase, d.legacySkills())
+}
+
 func (m *Model) dispatchKey(d *detailState, key string) {
 	t := d.data.task
-	phase := dispatchPhase(t.Phase)
+	phase := d.routingPhase()
 	if key == "h" {
 		m.toggleHarness(d.owner, phase)
 		return
 	}
-	skill := ""
+	names := []string{""}
 	if key == "s" {
-		if gap := skillGap(t); gap != "" {
+		if gap := d.skillGap(); gap != "" {
 			d.output = gap + " Press c for a custom prompt."
 			return
 		}
-		if blocked := taskNext(t).blocked; blocked != "" {
+		if blocked := taskNext(t).blocked; d.legacySkills() && blocked != "" {
 			d.output = blocked + " Press c for a custom prompt."
 			return
 		}
-		skill = phaseSkills[phase].skill
+		names = phaseChoices(d.flow, t.Phase)
 	}
-	o := m.offerFor(d.owner, m.harnessFor(d.owner, phase), skill)
-	if o.blocked != "" {
-		d.output = o.blocked
+	h := m.harnessFor(d.owner, phase)
+	dir, blocked := m.dispatchTarget(d.owner, h)
+	if blocked != "" {
+		d.output = blocked
 		return
 	}
-	d.confirmation = m.dispatchReview(d, skill)
+	c := &confirmation{chosen: len(names) == 1, skillPicker: len(names) > 1, background: m.sessions != nil}
+	for _, skill := range names {
+		request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Dir: dir, Phase: t.Phase}
+		// Skill content is resolved when choosing it, not for every row of a picker.
+		if c.chosen && !m.prepareSkill(d, &request) {
+			return
+		}
+		c.items = append(c.items, m.dispatchIntent(t, request))
+		if skill == "" {
+			c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + h.Name() + " (Ctrl-J adds a line)"}}, promptLimit
+		}
+	}
+	d.confirmation = c
 }
 
-func (m *Model) dispatchReview(d *detailState, skill string) *confirmation {
-	t := d.data.task
-	h := m.harnessFor(d.owner, dispatchPhase(t.Phase))
-	dir, _ := m.dispatchTarget(d.owner, h)
-	request := Dispatch{ProjectID: d.owner, TaskID: t.ID, Harness: h, Skill: skill, Inline: m.inlineSkill(h, skill), Dir: dir, Phase: t.Phase}
-	c := &confirmation{chosen: true, items: []intent{m.dispatchIntent(t, request)}, background: m.sessions != nil}
-	if skill == "" {
-		c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + request.Harness.Name() + " (Ctrl-J adds a line)"}}, promptLimit
+func (m *Model) prepareSkill(d *detailState, request *Dispatch) bool {
+	if request.Skill == "" {
+		return true
 	}
-	return c
+	if m.projectSkill == nil {
+		request.Inline = m.inlineSkill(request.Harness, request.Skill)
+		return true
+	}
+	doc, current, err := m.projectSkill(d.flow, request.Phase, request.Harness, request.Skill)
+	if err != nil {
+		d.output = "Cannot load the current phase skill. " + safe(err.Error())
+		return false
+	}
+	request.Inline, request.SkillDigest, request.skillText = !current, doc.Digest(), doc.Text()
+	return true
 }
 
 func (m *Model) dispatchIntent(t tracking.Task, request Dispatch) intent {
@@ -515,10 +634,16 @@ func (m *Model) dispatchPrompt(request Dispatch, t tracking.Task, custom string)
 		}
 		return mark + request.Skill + " " + brief, nil
 	}
-	description, body, err := m.bundled(request.Skill)
+	body := request.skillText
+	var err error
+	if request.SkillDigest == "" {
+		var description string
+		description, body, err = m.bundled(request.Skill)
+		body = "Description: " + description + "\n\n" + body
+	}
 	prompt := "Shipit sent the " + request.Skill + " skill inline because it is not installed in " + request.Harness.Name() +
 		". Follow its instructions for the Shipit task named after them.\n\n" +
-		"<shipit-skill name=\"" + request.Skill + "\">\nDescription: " + description + "\n\n" + body + "\n</shipit-skill>\n\n" + brief
+		"<shipit-skill name=\"" + request.Skill + "\">\n" + body + "\n</shipit-skill>\n\n" + brief
 	if err != nil || len(prompt) > maxPrompt {
 		return "", errors.Join(errInline, err)
 	}
@@ -531,9 +656,13 @@ func (m *Model) launchKey(d *detailState, c *confirmation, key string) tea.Cmd {
 	item := c.items[c.index]
 	switch key {
 	case "h":
-		m.toggleHarness(d.owner, dispatchPhase(item.task.Phase))
-		item.dispatch.Harness = m.harnessFor(d.owner, dispatchPhase(item.task.Phase))
-		item.dispatch.Inline = m.inlineSkill(item.dispatch.Harness, item.dispatch.Skill)
+		phase := d.routingPhase()
+		m.toggleHarness(d.owner, phase)
+		item.dispatch.Harness = m.harnessFor(d.owner, phase)
+		if !m.prepareSkill(d, &item.dispatch) {
+			d.confirmation = nil
+			return nil
+		}
 		c.items[c.index] = m.dispatchIntent(item.task, item.dispatch)
 	case "enter", "y":
 		request := item.dispatch

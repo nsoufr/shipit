@@ -61,6 +61,7 @@ type Override struct {
 // Options selects targets and an absolute Shipit backup directory outside
 // all personal skill and command roots. Empty Targets attempts both harnesses.
 type Options struct {
+	Project   *ProjectInstall
 	BackupDir string
 	Targets   []Target
 	Overrides map[Target]Override
@@ -144,6 +145,9 @@ func ValidateOptions(opts Options) error {
 // discovery and write outcomes per target. A top-level error means the bundle
 // or options could not be validated and no targets were attempted.
 func Install(ctx context.Context, opts Options) ([]TargetResult, error) {
+	if opts.Project == nil {
+		return nil, fmt.Errorf("%w: an installation requires a project worktree", ErrOptions)
+	}
 	return installBundle(ctx, opts, embedded, defaults())
 }
 
@@ -159,6 +163,12 @@ func install(ctx context.Context, opts Options, b bundle, env environment) ([]Ta
 	targets, roots, err := resolveOptions(opts, env)
 	if err != nil {
 		return nil, err
+	}
+	if p := opts.Project; p != nil {
+		b, err = projectBundle(p.Source, p.Definition, b)
+		if err != nil {
+			return nil, err
+		}
 	}
 	results := make([]TargetResult, 0, len(targets))
 	for _, target := range targets {
@@ -188,8 +198,22 @@ func resolveOptions(opts Options, env environment) ([]Target, map[Target]Overrid
 
 	roots := make(map[Target]Override, len(supported))
 	active := []string{opts.BackupDir}
+	protected := opts.ProtectedDirs
+	if p := opts.Project; p != nil {
+		protected = append(slices.Clone(protected), p.Tree.Root, p.Tree.CommonDir)
+	}
 	for _, target := range supported {
-		root, err := resolveTarget(target, opts.Overrides[target], env)
+		override := opts.Overrides[target]
+		if p := opts.Project; p != nil {
+			root := projectRoots(p.Tree, target)
+			if override.SkillsDir != "" || override.LegacyDir != "" || override.Executable != "" && !validRoot(override.Executable) {
+				return nil, nil, fmt.Errorf("%w: project skill directories are fixed and executables must be absolute", ErrOptions)
+			}
+			root.Executable = override.Executable
+			roots[target] = root
+			continue
+		}
+		root, err := resolveTarget(target, override, env)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -199,8 +223,8 @@ func resolveOptions(opts Options, env environment) ([]Target, map[Target]Overrid
 			active = append(active, root.LegacyDir)
 		}
 	}
-	if len(opts.ProtectedDirs) != 0 {
-		if err := project.CheckWritePaths(opts.ProtectedDirs, active...); err != nil {
+	if len(protected) != 0 {
+		if err := project.CheckWritePaths(protected, active...); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -324,13 +348,18 @@ func atOrBelow(path, parent string) bool {
 
 func installTarget(ctx context.Context, target Target, roots Override, opts Options, b bundle) TargetResult {
 	result := TargetResult{Target: target, SkillsDir: roots.SkillsDir, LegacyDir: roots.LegacyDir, BundleVersion: b.manifest.Version}
-	version, err := policies[target].probe(ctx, roots.Executable)
-	if err != nil {
-		result.Status, result.Error = Unavailable, err.Error()
-		return result
+	if opts.Project == nil || !opts.Project.Automatic {
+		version, err := policies[target].probe(ctx, roots.Executable)
+		if err != nil {
+			result.Status, result.Error = Unavailable, err.Error()
+			return result
+		}
+		result.Version = version
 	}
-	result.Version = version
-	result.Skills, err = installPersonal(ctx, target, roots, opts, b)
+	var err error
+	if len(b.manifest.Skills) != 0 {
+		result.Skills, err = installPersonal(ctx, target, roots, opts, b)
+	}
 	if err != nil {
 		result.Status, result.Error = Incomplete, err.Error()
 		return result
@@ -351,7 +380,7 @@ func installPersonal(ctx context.Context, target Target, roots Override, opts Op
 	}
 	defer root.Close()
 	if err := unix.Flock(int(root.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return nil, fmt.Errorf("lock personal skills directory %q: %w", roots.SkillsDir, err)
+		return nil, fmt.Errorf("lock skills directory %q: %w", roots.SkillsDir, err)
 	}
 
 	// Inspect both roots while holding the writer lock. Legacy locations remain
@@ -389,7 +418,7 @@ func installSkill(ctx context.Context, root *os.File, backups string, b bundle, 
 	switch version := b.installedVersion(skill.Name, current); {
 	case version == 0:
 		result.Reason = ReasonUnmanaged
-		if bytes.Contains(current, []byte(receiptPrefix)) {
+		if bytes.Contains(current, []byte(receiptPrefix)) || bytes.Contains(current, []byte(projectReceipt)) {
 			result.Reason = ReasonEdited
 		}
 		return result.finish(Conflict, errors.New("existing skill is unmanaged, edited, or from an unrecognized bundle version"))

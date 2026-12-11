@@ -27,7 +27,7 @@ func TestInstallerAcceptsLaterClaudeReleases(t *testing.T) {
 		opts.Targets = []Target{Claude}
 		probe := strings.Replace(claudeProbe, "2.1.337 (Claude Code)", tc.banner, 1)
 		writeFile(t, opts.Overrides[Claude].Executable, []byte(probe), 0700)
-		results, err := Install(t.Context(), opts)
+		results, err := installTestBundle(t.Context(), opts)
 		requireOK(t, err)
 		got := results[0]
 		if got.Status != tc.status || got.Version != tc.version {
@@ -50,7 +50,7 @@ func TestInstallerAcceptsLaterClaudeReleases(t *testing.T) {
 // edited, older, unmanaged or unsafe skills are sent inline instead.
 func TestPersonalSkillCurrent(t *testing.T) {
 	opts := skillOptions(t)
-	results, err := Install(t.Context(), opts)
+	results, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	if results[0].Status != Complete || results[1].Status != Complete {
 		t.Fatalf("install: %+v", results)

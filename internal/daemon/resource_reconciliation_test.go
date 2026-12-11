@@ -174,7 +174,10 @@ func TestWorkspacePreservesDirtyAndAmbiguousPaths(t *testing.T) {
 		}
 		resourceOK(t, os.WriteFile(payload, []byte("committed payload\n"), 0600))
 	}
-	resourceOK(t, os.WriteFile(filepath.Join(f.repo, ".git", "info", "exclude"), []byte("ignored.txt\n"), 0600))
+	exclude := filepath.Join(f.repo, ".git", "info", "exclude")
+	previous, err := os.ReadFile(exclude)
+	resourceOK(t, err)
+	resourceOK(t, os.WriteFile(exclude, append(previous, []byte("ignored.txt\n")...), 0600))
 	ignored := filepath.Join(owned.Worktree, "ignored.txt")
 	resourceOK(t, os.WriteFile(ignored, dirty, 0600))
 	_, err = f.resources.Release(ctx, f.owner, run.ID)

@@ -77,7 +77,6 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	}
 	scope := []string{"--project-id", string(owner.ID)}
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
-	successJSON[skillsSyncResult](t, f, syncSkillArgs(t, f)...)
 	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": conversationHarness, "codex": conversationHarness})
 	link := filepath.Join(bin, "tmux")
 	sessionOK(t, os.Symlink(tmux, link))
