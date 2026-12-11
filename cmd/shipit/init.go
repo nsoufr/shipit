@@ -55,9 +55,8 @@ type initDaemon struct {
 }
 
 type initNextStep struct {
-	Code    string           `json:"code"`
-	Message string           `json:"message"`
-	InboxID tracking.InboxID `json:"inbox_id,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 type initResult struct {
@@ -179,7 +178,7 @@ func (opts initOptions) execute(ctx context.Context, global globalOptions, host 
 	if err != nil {
 		if errors.Is(err, daemon.ErrUncertainWrite) || errors.Is(err, service.ErrUncertain) {
 			result.Status = "uncertain"
-			result.NextSteps = append(result.NextSteps, initNextStep{Code: "retry_onboarding", Message: "Rerun init with the same options to reconcile the project, configuration and offer."})
+			result.NextSteps = append(result.NextSteps, initNextStep{Code: "retry_onboarding", Message: "Rerun init with the same options to reconcile the project and configuration."})
 		} else if result.Daemon.Install != nil && result.Daemon.Install.UnitFile == "published" {
 			result.Status = "partial"
 		}
@@ -196,12 +195,6 @@ func (opts initOptions) execute(ctx context.Context, global globalOptions, host 
 		return result, initDaemonProblems[receipt.Failure]
 	}
 
-	result.NextSteps = append(result.NextSteps, initNextStep{
-		Code: "deployment_probe_investigation", Message: "Review the project inbox offer. Configure roles.deployment-probe, then run shipit project probe investigate to start setup.", InboxID: receipt.OfferID,
-	})
-	if len(receipt.Config.Roles) == 0 {
-		result.NextSteps = append(result.NextSteps, initNextStep{Code: "configure_routing", Message: "Set the project's role routes before starting work."})
-	}
 	if err := skills.ValidateOptions(opts.skills); err != nil {
 		result.Status = "partial"
 		return result, initSkillOptionsProblem(err)
@@ -291,7 +284,6 @@ var initDaemonProblems = map[daemon.OnboardingFailure]problem{
 	daemon.OnboardingConfigUnsure: {"configuration_write_uncertain", "The configuration may have been published. Rerun init to reconcile the current file.", 7},
 	daemon.OnboardingRegistration: {"onboarding_registration", "The configuration is available. Rerun init to reconcile local registration and execution state.", 1},
 	daemon.OnboardingBinding:      {"onboarding_repository_binding", "The project is registered. Verify the saved Git source before retrying its repository binding.", 1},
-	daemon.OnboardingOffer:        {"onboarding_offer", "The project is registered. Rerun init to reconcile the deployment-probe offer.", 1},
 }
 
 func writeInitProblem(w io.Writer, p problem, structured bool, result initResult) error {
@@ -337,9 +329,6 @@ func formatInit(result initResult) string {
 	formatSkillTargets(&out, result.Skills)
 	for _, next := range result.NextSteps {
 		fmt.Fprint(&out, next.Message)
-		if next.InboxID != "" {
-			fmt.Fprintf(&out, " Inbox entry %s.", next.InboxID)
-		}
 		fmt.Fprintln(&out)
 	}
 	return out.String()

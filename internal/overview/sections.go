@@ -78,7 +78,11 @@ func (d *detailState) relationships() summarySection {
 		}
 	}
 	if t.Split.ParentID != "" {
-		relations.rows = append(relations.rows, fieldRow("Split from", fmt.Sprintf("%s · shared plan %s/%d", t.Split.ParentID, t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)))
+		origin := string(t.Split.ParentID)
+		if t.Split.SharedPlan != (tracking.PlanVersion{}) {
+			origin += fmt.Sprintf(" · shared plan %s/%d", t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)
+		}
+		relations.rows = append(relations.rows, fieldRow("Split from", origin))
 	}
 	return relations
 }

@@ -3,9 +3,7 @@ package tracking
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -138,7 +136,7 @@ func TestAutopilotFailsClosedOnDamagedSchedulingRecords(t *testing.T) {
 			case "relationships":
 				patch = store.Change{Namespace: relationshipNamespace, Key: string(owner), Value: []byte("broken")}
 			case "delivery":
-				patch = store.Change{Namespace: deliveryActive, Key: string(owner), Value: []byte("broken")}
+				patch = store.Change{Namespace: "deployment.active", Key: string(owner), Value: []byte("broken")}
 			case "task":
 				patch = store.Change{Namespace: taskNamespace(owner), Key: string(task.ID), Value: []byte("broken")}
 			case "native":
@@ -156,6 +154,11 @@ func TestAutopilotFailsClosedOnDamagedSchedulingRecords(t *testing.T) {
 				assertError(t, err, store.ErrCorrupt)
 			}
 			claim, _, err := local.SelectAutopilot(view, phase.Name)
+			if name == "delivery" {
+				require(t, err)
+				assertEqual(t, claim.TaskID, task.ID)
+				return
+			}
 			if err == nil || claim.ID != "" {
 				t.Fatalf("corrupt %s admitted a run: %+v (%v)", name, claim, err)
 			}
@@ -228,74 +231,6 @@ func TestAutopilotRejectsExhaustedClaimGeneration(t *testing.T) {
 	claim, _, err := local.SelectAutopilot(view, phase.Name)
 	assertError(t, err, ErrConflict)
 	assertEqual(t, claim, Reservation{})
-}
-
-func TestAutopilotDeclarationFencesLegacyOrchestration(t *testing.T) {
-	f := newTADFixture(t)
-	owner, task := f.task.ProjectID, f.task
-	root := t.TempDir()
-	require(t, os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("fixture skill"), 0600))
-	require(t, os.WriteFile(filepath.Join(root, flow.RepositoryFile), []byte(`{
-		"phases":[
-			{"name":"backlog","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex"}},
-			{"name":"qa","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex"}},
-			{"name":"ship","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex"}},
-			{"name":"tad","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex"}}],
-		"done":"ship"}`), 0600))
-	manifest, err := flow.ReadRepository(root)
-	require(t, err)
-	_, err = f.local.ReviewFlow(FlowView{ProjectID: owner, Repository: manifest}, manifest, manifest.Digest)
-	require(t, err)
-	control, err := f.local.GetProjectExecution(owner)
-	require(t, err)
-	if control.State != ExecutionEnabled {
-		control, err = f.local.EnableProjectExecution(owner, control.Revision, "fixture")
-		require(t, err)
-	}
-	ledger := f.local.Reservations(reservationSettings(t, ""))
-	view, err := f.inspect()
-	require(t, err)
-	pull := view.Schedule.Subject.Pull
-	delivery, err := ledger.BeginDelivery(owner, task.ID, pull)
-	require(t, err)
-	assertEqual(t, delivery.Attempt.ID, RunID(""))
-	ready, err := f.local.DeliveryAuthorized(DeliveryAttempt{Subject: DeliverySubject{Owner: owner, Task: task.ID}, Control: control.Revision})
-	require(t, err)
-	assertEqual(t, ready, false)
-	_, err = ledger.BeginTAD(owner, task.ID, view.Schedule.ID, 1, config.Route{Harness: config.Codex})
-	assertError(t, err, ErrConflict)
-	_, err = checkTADLaunch(f.db, runClaimObservation{}, Run{ProjectID: owner}, RunResources{}, nil)
-	assertError(t, err, ErrConflict)
-
-	current, err := f.local.GetTask(owner, task.ID)
-	require(t, err)
-	prior, err := f.local.GetPRObservation(owner, task.ID)
-	require(t, err)
-	next := PRObservation{Pull: pull, State: PRUnavailable}
-	require(t, ledger.RecordPRObservation(t.Context(), current, prior, next, nil))
-	after, err := f.local.GetPRObservation(owner, task.ID)
-	require(t, err)
-	assertEqual(t, after, prior)
-
-	// A legacy claim prepared before repository acceptance is still
-	// readable but cannot acquire a new launch grant in the declared phase.
-	backlog := createTask(t, f.local, owner)
-	claim, err := ledger.Reserve(owner, backlog.ID, backlog.Revision)
-	require(t, err)
-	repository, err := f.local.GetProjectRepository(owner)
-	require(t, err)
-	legacy, err := f.local.BindInvestigation(claim, InvestigationSpec{Route: config.Route{Harness: config.Codex},
-		CommonDir: repository.CommonDir, Commit: strings.Repeat("a", 40)})
-	require(t, err)
-	_, _, err = f.local.RecordLaunchIntent(owner, legacy.ID, legacy.Revision, nil)
-	assertError(t, err, ErrConflict)
-
-	require(t, f.db.Write([]store.Change{{Namespace: flowNamespace, Key: string(owner), Value: []byte("corrupt")}},
-		[]store.NewEvent{{Namespace: "fixture"}}))
-	_, _, err = ledger.SelectInvestigation(owner, nil, nil)
-	assertError(t, err, store.ErrCorrupt)
-	_, err = f.local.UpdateProject("invalid", 1, ProjectDraft{Name: "Not written"})
-	assertError(t, err, ErrInvalid)
 }
 
 func TestAutopilotRunRejectsDriftedBindings(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -69,10 +68,6 @@ func (run Run) qaStage() bool { return run.QABaseline || run.qaRunningStage() }
 // A concurrent publication conflict must be handled by the caller. Binding
 // allocates no capacity and grants no launch authority.
 func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run, error) {
-	return l.bindRun(owner, id, claimRevision, nil, nil, nil)
-}
-
-func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, investigation *InvestigationSpec, build *BuildSpec, qa *QABaselineSpec) (Run, error) {
 	if !owner.Valid() || !id.Valid() || claimRevision == 0 {
 		return Run{}, ErrInvalid
 	}
@@ -83,8 +78,6 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 	var run Run
 	var binding runClaimObservation
 	var observed eligibilityRecords
-	var purposeChanges []store.Change
-	var purposeEvent store.NewEvent
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		observed.view = view
 		var err error
@@ -93,53 +86,21 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 			return err
 		}
 		if run.ID != "" {
-			if run.TAD || run.Investigation != (investigation != nil) || run.Build != (build != nil) || run.qaStage() != (qa != nil) {
+			if run.TAD || run.Investigation || run.Build || run.qaStage() {
 				return ErrConflict
-			}
-			if investigation != nil {
-				row, err := readInvestigation(&observed, owner, run.ID)
-				if err != nil || row.InvestigationSpec != *investigation {
-					return errors.Join(ErrConflict, err)
-				}
-			}
-			if qa != nil {
-				row, err := readRunQAStage(&observed, run)
-				if err != nil || row.QABaselineSpec != *qa {
-					return errors.Join(ErrConflict, err)
-				}
-			}
-			if build != nil {
-				row, err := readBuild(&observed, owner, run.ID)
-				if err != nil || row.BuildSpec != *build {
-					return errors.Join(ErrConflict, err)
-				}
 			}
 			return nil
 		}
-		var specialized QASpecializedKind
-		if qa != nil {
-			specialized = qa.Specialized.Kind
-		}
-		if binding.claim.QASpecialized != specialized || binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision ||
-			binding.claim.QACorrectness != (qa != nil && qa.correctness()) {
+
+		if binding.claim.QASpecialized != "" || binding.claim.QACorrectness ||
+			binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision {
 			return ErrConflict
 		}
 		if a := binding.claim.Autopilot; a.Phase != "" {
-			if investigation != nil || build != nil || qa != nil || binding.task.Phase != a.Phase {
-				return ErrConflict
-			}
+			// The claim reader already verifies the phase at its exact task revision.
 			return checkAutopilot(&observed, owner, a)
 		}
-		_, _, err = readEligibilitySubjects(&observed, binding.task, binding.claim)
-		if err == nil && build != nil {
-			selected := Run{ID: runID, ProjectID: owner, TaskID: binding.task.ID}
-			purposeChanges, purposeEvent, err = bindBuild(&observed, selected, binding.task, *build)
-		}
-		if err == nil && qa != nil {
-			selected := Run{ID: runID, ProjectID: owner, TaskID: binding.task.ID}
-			purposeChanges, purposeEvent, err = bindQABaseline(&observed, selected, binding.task, *qa)
-		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return Run{}, err
@@ -158,28 +119,10 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 		TaskID: task.ID, TaskRevision: task.Revision, Phase: task.Phase, Plan: task.Plan, PR: task.PR,
 		DecisionVersion: task.DecisionVersion, BuildDecisionVersion: task.BuildDecisionVersion,
 		Revision: 1, State: RunPrepared, CreatedAt: at,
-		Investigation:          investigation != nil,
-		Build:                  build != nil,
-		QABaseline:             qa != nil && !qa.runningStage(),
-		QACorrectness:          binding.claim.QACorrectness,
-		QASpecialized:          binding.claim.QASpecialized,
 		LastInvestigationRetry: task.LastInvestigationRetry,
 	}
 	index := store.Change{Namespace: runBindingNamespace(owner), Key: string(id), Value: []byte(run.ID)}
-	changes := []store.Change{index}
-	var events []store.NewEvent
-	if investigation != nil {
-		if !investigationPhase(run.Phase) {
-			return Run{}, ErrConflict
-		}
-		conditions, change, event := investigationBinding(run, *investigation)
-		observed.conditions = append(observed.conditions, conditions...)
-		changes, events = append(changes, change), append(events, event)
-	}
-	if build != nil || qa != nil {
-		changes, events = append(changes, purposeChanges...), append(events, purposeEvent)
-	}
-	return l.publishRun(run, observed.conditions, changes, nil, events...)
+	return l.publishRun(run, observed.conditions, []store.Change{index}, nil)
 }
 
 // RecordLaunchIntent grants launch once to the trusted runtime following a
@@ -197,10 +140,6 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	}
 	var run Run
 	var task Task
-	var investigation Investigation
-	var build Build
-	var qa QABaseline
-	var tad TADAttempt
 	var controlTime time.Time
 	var observed eligibilityRecords
 	err := l.db.ReadRecords(func(view store.RecordView) error {
@@ -235,10 +174,8 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		if binding.claim.Revision != 1 || binding.task.Revision != run.TaskRevision {
 			return ErrConflict
 		}
-		if run.TAD {
-			controlTime = binding.control.UpdatedAt
-			tad, err = checkTADLaunch(&observed, binding, run, resources, launch)
-			return err
+		if run.TAD || run.Investigation || run.Build || run.qaStage() {
+			return ErrConflict
 		}
 		graph, _, err := readTaskGraph(&observed, owner)
 		if err != nil {
@@ -248,52 +185,12 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 			task, controlTime = binding.task, binding.control.UpdatedAt
 			return checkAutopilotLaunch(&observed, binding, graph, launch)
 		}
-		if run.Investigation || run.Build || run.qaStage() {
-			replaced, err := legacyPhaseReplaced(&observed, flow.Definition{}, owner, binding.task.Phase)
-			if err != nil || replaced {
-				return errors.Join(ErrConflict, err)
-			}
-		}
 		snapshot, _, err := l.Eligibility(proofs).inspectObserved(&observed, binding.control, graph, binding.task, binding.claim, run.qaRunningStage())
 		if err != nil {
 			return err
 		}
 		if !snapshot.Eligible() {
 			return ErrConflict
-		}
-		if run.Investigation {
-			investigation, err = readInvestigation(&observed, owner, id)
-			if err != nil || resources.CommonDir != investigation.CommonDir || resources.Commit != investigation.Commit {
-				return errors.Join(ErrConflict, err)
-			}
-		}
-		if run.Build {
-			build, err = readBuild(&observed, owner, id)
-			if err != nil || resources.CommonDir != build.Repository.CommonDir || resources.Commit != build.Source {
-				return errors.Join(ErrConflict, err)
-			}
-		}
-		if run.qaStage() {
-			qa, err = readRunQAStage(&observed, run)
-			if err != nil || resources.CommonDir != qa.Repository.CommonDir || resources.Commit != qa.Subject.Head.SHA {
-				return errors.Join(ErrConflict, err)
-			}
-			if err := checkPRObservation(&observed, binding.task, qa.Subject); err != nil {
-				return err
-			}
-			held, err := readNativeSession(&observed, owner, binding.task.ID)
-			if err != nil || held != nil && held.Held() {
-				return errors.Join(ErrConflict, err)
-			}
-			if run.qaRunningStage() {
-				latest, err := readLatestQARow(&observed, owner, run.TaskID, qa.namespace())
-				if err != nil || latest.RunID != run.ID {
-					return errors.Join(ErrConflict, err)
-				}
-				if err := checkRunningQADependencies(&observed, binding.task, qa); err != nil {
-					return err
-				}
-			}
 		}
 		task = binding.task
 		controlTime = binding.control.UpdatedAt
@@ -314,42 +211,13 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	if launch != nil {
 		run.HarnessAdapter = launch.adapter
 	}
-	changes, events, err := l.investigationLaunch(investigation, run, task, launch)
-	if err != nil {
-		return Run{}, false, err
-	}
+	var changes []store.Change
+	var events []store.NewEvent
 	if run.Skill != "" && run.TaskID != "" {
 		m := l.cardMutation(task, nil, task.Phase, StatusRunning, "task.run_started", "shipit", run.Skill, run.ID)
 		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), m.Task)
 		audit, _ := json.Marshal(m.Audit)
 		changes, events = append(changes, change), append(events, store.NewEvent{Namespace: auditNamespace, Data: audit})
-	}
-	if run.Build {
-		if launch == nil || build.adapter() != launch.adapter || build.Outcome != "" {
-			return Run{}, false, ErrConflict
-		}
-		change, event, err := l.buildTaskWrite(task, []WorkflowStep{StartBuild}, task.PR)
-		if err != nil {
-			return Run{}, false, err
-		}
-		changes, events = append(changes, change), append(events, event...)
-	}
-	if run.qaStage() {
-		if launch == nil || qa.adapter() != launch.adapter || qa.Outcome != "" {
-			return Run{}, false, ErrConflict
-		}
-		if run.QABaseline {
-			change, event, err := l.buildTaskWrite(task, []WorkflowStep{StartQA}, task.PR)
-			if err != nil {
-				return Run{}, false, err
-			}
-			changes, events = append(changes, change), append(events, event...)
-		}
-	}
-	if run.TAD {
-		tad.LaunchAt = at
-		change, event := deliveryWrite(tadAttempts(owner), string(run.ID), tad)
-		changes, events = append(changes, change), append(events, event)
 	}
 	result, err := l.publishRun(run, observed.conditions, changes, launch, events...)
 	return result, err == nil, err

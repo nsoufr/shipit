@@ -1,25 +1,12 @@
 package tracking
 
 import (
-	json "encoding/json/v2"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/contribyard/shipit/internal/config"
 )
-
-const TADShellCapability = "native-shell"
-const MaxTADChecksFile = 16 << 10
-
-func DecodeTADChecks(raw []byte) ([]TADCheck, error) {
-	var checks []TADCheck
-	if len(raw) > MaxTADChecksFile || json.Unmarshal(raw, &checks, json.RejectUnknownMembers(true)) != nil ||
-		checks == nil || !validTADChecks(checks) {
-		return nil, ErrInvalid
-	}
-	return checks, nil
-}
 
 type TADCheck struct {
 	ID       string `json:"id"`
@@ -145,9 +132,4 @@ func (a TADAttempt) validOutcome() bool {
 func validTADRoute(route config.Route) bool {
 	return (route.Harness == config.Codex || route.Harness == config.ClaudeCode) &&
 		(route.Model == "" || tadLine(route.Model, 256))
-}
-
-func (r TADReading) Valid() bool {
-	return ValidProbeText(r.Deployment) && validBuildOID(r.Revision) && tadLine(r.Environment, 256) &&
-		tadLine(r.Service, 128) && tadLine(r.Value, 128)
 }

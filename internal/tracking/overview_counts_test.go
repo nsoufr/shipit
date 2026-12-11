@@ -6,12 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
+
 	"github.com/contribyard/shipit/internal/store"
 )
 
 func allPhaseCounts(backlog, shaping, build, qa, ship, tad int) map[Phase]int {
-	return map[Phase]int{PhaseBacklog: backlog, PhaseShaping: shaping, PhaseBuild: build, PhaseQA: qa, PhaseShip: ship, PhaseTAD: tad}
+	return map[Phase]int{"overview": backlog + shaping + build + qa + ship + tad, PhaseBacklog: backlog, PhaseShaping: shaping, PhaseBuild: build, PhaseQA: qa, PhaseShip: ship, PhaseTAD: tad}
 }
 
 func TestOverviewPhaseCountsCoverEveryPage(t *testing.T) {
@@ -66,36 +68,32 @@ func TestOverviewPhaseCountsUnavailableLeaveBoardUsable(t *testing.T) {
 
 	damageDeliveryFixture(t, db, taskNamespace(owner), string(after), nil)
 	require(t, db.ReadRecords(func(view store.RecordView) error {
-		assertEqual(t, overviewCounts(t.Context(), view, owner, 2), allPhaseCounts(1, 0, 0, 0, 0, 0))
+		assertEqual(t, overviewCountsForFlow(t.Context(), view, owner, 2, flow.Default().Names()), allPhaseCounts(1, 0, 0, 0, 0, 0))
 		// Projects above the scan bound have no published count.
-		assertEqual(t, overviewCounts(t.Context(), view, owner, 0), map[Phase]int(nil))
+		assertEqual(t, overviewCountsForFlow(t.Context(), view, owner, 0, flow.Default().Names()), map[Phase]int(nil))
 		canceled, cancel := context.WithCancel(t.Context())
 		cancel()
-		assertEqual(t, overviewCounts(canceled, view, owner, 2), map[Phase]int(nil))
+		assertEqual(t, overviewCountsForFlow(canceled, view, owner, 2, flow.Default().Names()), map[Phase]int(nil))
 		return nil
 	}))
-	damageDeliveryFixture(t, db, relationshipNamespace, string(owner), []byte("{}"))
-	require(t, db.ReadRecords(func(view store.RecordView) error {
-		assertEqual(t, overviewCounts(t.Context(), view, owner, 2), map[Phase]int(nil))
-		return nil
-	}))
+
 }
 
 func TestOverviewSnapshotRejectsMalformedPhaseCounts(t *testing.T) {
 	q := OverviewRequest{ProjectID: projectID(1), Phase: PhaseShip}
 	valid := OverviewSnapshot{OverviewRequest: q, Name: "Fixture", At: fixtureTime,
 		Cards:       []OverviewCard{{TaskID: taskID(1), Title: "Card", Revision: 1, Status: StatusComplete}},
-		PhaseCounts: allPhaseCounts(1, 0, 0, 0, 2, 1)}
+		PhaseCounts: allPhaseCounts(1, 0, 0, 0, 2, 1), FlowPhases: flow.Default().Names()}
 	assertEqual(t, valid.Matches(q), true)
 	for name, counts := range map[string]map[Phase]int{
-		"missing phase":               {PhaseBacklog: 0, PhaseShaping: 0, PhaseBuild: 0, PhaseQA: 0, PhaseShip: 2},
-		"unknown phase":               {PhaseBacklog: 0, PhaseShaping: 0, PhaseBuild: 0, PhaseQA: 0, PhaseShip: 2, "bogus": 1},
-		"extra phase":                 {PhaseBacklog: 0, PhaseShaping: 0, PhaseBuild: 0, PhaseQA: 0, PhaseShip: 2, PhaseTAD: 0, "bogus": 1},
-		"negative":                    allPhaseCounts(-1, 0, 0, 0, 2, 0),
-		"above bound":                 allPhaseCounts(0, 0, 0, 0, overviewCountLimit+1, 0),
-		"tasks above bound":           allPhaseCounts(overviewCountLimit, 0, 0, 0, 1, 0),
-		"monitoring without delivery": allPhaseCounts(0, 0, 0, 0, 1, 2),
-		"fewer than page":             allPhaseCounts(0, 0, 0, 0, 0, 0),
+		"missing phase":             {PhaseBacklog: 0, PhaseShaping: 0, PhaseBuild: 0, PhaseQA: 0, PhaseShip: 2},
+		"unknown phase":             {PhaseBacklog: 0, PhaseShaping: 0, PhaseBuild: 0, PhaseQA: 0, PhaseShip: 2, "bogus": 1},
+		"extra phase":               {PhaseBacklog: 0, PhaseShaping: 0, PhaseBuild: 0, PhaseQA: 0, PhaseShip: 2, PhaseTAD: 0, "bogus": 1},
+		"negative":                  allPhaseCounts(-1, 0, 0, 0, 2, 0),
+		"above bound":               allPhaseCounts(0, 0, 0, 0, overviewCountLimit+1, 0),
+		"tasks above bound":         allPhaseCounts(overviewCountLimit, 0, 0, 0, 1, 0),
+		"phase count exceeds total": {"overview": 1, PhaseBacklog: 0, PhaseShaping: 0, PhaseBuild: 0, PhaseQA: 0, PhaseShip: 1, PhaseTAD: 2},
+		"fewer than page":           allPhaseCounts(0, 0, 0, 0, 0, 0),
 	} {
 		s := valid
 		s.PhaseCounts = counts
@@ -105,26 +103,11 @@ func TestOverviewSnapshotRejectsMalformedPhaseCounts(t *testing.T) {
 	}
 }
 
-func TestOverviewPhaseCountsFailClosedOnUnreadableEvidence(t *testing.T) {
-	f := newTADFixture(t)
-	owner, id := f.task.ProjectID, f.task.ID
-	count := func(owner project.ID) map[Phase]int {
-		t.Helper()
-		var counts map[Phase]int
-		require(t, f.db.ReadRecords(func(view store.RecordView) error {
-			counts = overviewCounts(t.Context(), view, owner, overviewCountLimit)
-			return nil
-		}))
-		return counts
-	}
-	assertEqual(t, count(owner), allPhaseCounts(0, 0, 0, 0, 1, 1))
-	// Damaged delivery evidence of any task withholds every count.
-	key := buildIndexKey(owner, id)
-	raw, err := f.db.Get(deliveryLatest, key)
-	require(t, err)
-	damageDeliveryFixture(t, f.db, deliveryLatest, key, []byte("{}"))
-	assertEqual(t, count(owner), map[Phase]int(nil))
-	damageDeliveryFixture(t, f.db, deliveryLatest, key, raw)
-	// A task namespace beyond the store key bound cannot be scanned.
-	assertEqual(t, count(project.ID(strings.Repeat("x", 32760))), map[Phase]int(nil))
+func TestOverviewCountRejectsUnreadableNamespace(t *testing.T) {
+	_, db := backendFixture(t)
+	require(t, db.ReadRecords(func(view store.RecordView) error {
+		owner := project.ID(strings.Repeat("x", 40000))
+		assertEqual(t, overviewCountsForFlow(t.Context(), view, owner, 1, flow.Default().Names()), map[Phase]int(nil))
+		return nil
+	}))
 }

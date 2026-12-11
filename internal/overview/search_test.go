@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -96,6 +97,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	m := New(t.Context(), r, owner, false)
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	apply(m, m.load())
+	m.saved.flow = tracking.FlowView{ProjectID: owner, Definition: flow.Default()}
 
 	// The board opens on the Overview tab, which reads the same page of
 	// every phase.

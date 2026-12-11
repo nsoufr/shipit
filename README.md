@@ -1,7 +1,7 @@
 # Shipit
 
 Shipit is a user-scoped CLI, terminal board, and background service for
-reviewing and delivering changes in Git repositories. Its default tracking
+orchestrating user-defined development flows in Git repositories. Its default tracking
 backend is local. The daemon owns the bbolt database, and the CLI talks to
 it over a private Unix socket.
 
@@ -118,9 +118,7 @@ Use the IDs and revisions from the CLI or `--json` output when editing a task
 or recording an inbox action. `inbox get` reads an entry without acknowledging
 or resolving it. In the board, use Tab for phases, arrow keys for selection,
 Enter for details, `i` for the inbox, and `q` to exit. The Native details view
-can open an eligible harness session after confirmation. The overview
-distinguishes confirmed delivery in Ship from the separate TAD monitoring
-lifecycle. See [overview keys](docs/overview.md), [CLI commands](docs/cli.md),
+can open an eligible harness session after confirmation. The overview uses each card’s recorded phase and status. Task details keep earlier delivery and monitoring evidence readable. See [overview keys](docs/overview.md), [CLI commands](docs/cli.md),
 and [daily reports and optional inbox delivery](docs/daily-reports.md).
 
 Projects can choose a named flow in Shipit's configuration or use an accepted
@@ -131,7 +129,11 @@ for command arguments and receipts. Press **Shift+A** to toggle a declared
 autopilot on a phase tab or for the selected card’s phase on Overview. A phase
 can also supervise a script that gathers input and calls `shipit flow run`.
 Declare phase watchers to run periodic checks for eligible cards. Watchers can
-report or move a card through the CLI.
+report or move a card through the CLI. The [six-phase GitHub example](examples/six-phase/README.md) includes merge, deployment and post-deploy checks. Create a card with
+`--phase qa --pr-url URL` to review an outside PR. Earlier workflow decisions
+are available through `shipit task decision list` and earlier monitoring
+records through `shipit tad list`. Use `shipit project probe-history` to
+inspect archived deployment probes.
 
 ## Optional Todoist tracking
 
@@ -149,8 +151,7 @@ creates missing phase sections and preserves existing sections. Login
 establishes authorization, and binding verifies the project mapping. Migrating an existing board requires its own reviewed
 reconciliation of IDs, comments, links, hierarchy, and historical evidence.
 Keep the project paused during that work. Enable execution explicitly with
-the current revision only after routing, deployment-probe verification,
-and any migration are complete. See [execution control](docs/project-execution.md).
+the current revision after reviewing the effective flow and completing any migration. See [execution control](docs/project-execution.md).
 Use `shipit todoist disconnect` to clear local authorization.
 
 ## Update and roll back
@@ -195,9 +196,10 @@ use its reported backup and check for edits made since that update.
 ## Validate
 
 Run `make validate` on the host for the Docker-based development gate.
+Use `make test-race-packages` to run the package race suite on its own.
 Run `make release-test` for the artifact contract. With a verified release
 for the current commit, run `make release-journey` to exercise the packaged
 Linux executable with isolated daemons, real bbolt stores, synthetic harness
-and SCM fixtures, terminal handoff/restoration, and workflow recovery.
+fixtures, terminal handoff and restoration, and interrupted-claim recovery.
 The journey requires exactly one checksum for each of the five subjects in
 `SHA256SUMS` and verifies all five before staging the executable.

@@ -458,6 +458,10 @@ func TestBoardMetricsExpandAndStates(t *testing.T) {
 	equal(t, plain[8], heading("◆ Waiting for user 1"))
 	equal(t, plain[9], selectedRow(listed("  ", "Wait one", "task-w1")))
 
+	m.selection.phase = 0
+	contains(t, strings.Join(m.metricRows(), "\n"), "ship · 60.000s")
+	m.selection.phase = 5
+
 	// Stale metrics stay labelled in both forms.
 	m.loadErr = daemon.ErrUnavailable
 	styled, plain = screen(t, m)
@@ -606,7 +610,7 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 		title string
 		keys  []string
 	}{
-		{detailLocation{panel: summary}, "Keys · Summary", []string{"Workflow actions: decisions and native sessions", "Run the phase skill in the harness", "Next or previous section",
+		{detailLocation{panel: summary}, "Keys · Summary", []string{"Card moves, inbox actions and native sessions", "Run the phase skill in the harness", "Next or previous section",
 			"Select a section header", "Scroll a line", "Scroll a page", "Collapse or expand the selected section",
 			"Expand or collapse every section"}},
 		{detailLocation{panel: native}, "Keys · Native", []string{"Select a record, or scroll without records", "Scroll a line"}},
@@ -617,7 +621,7 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 		{detailLocation{panel: inboxEntry}, "Keys · Inbox entry", []string{"Open the entry's task", "Preview the selected evidence",
 			"Select evidence, or scroll without evidence", "Scroll a line", "Scroll a page"}},
 		{detailLocation{panel: versions}, "Keys · Artifact versions", []string{"Preview the selected version", "Scroll a line"}},
-		{detailLocation{panel: preview}, "Keys · Artifact preview", []string{"Scroll a line", "Scroll a page", "Workflow actions: decisions and native sessions"}},
+		{detailLocation{panel: preview}, "Keys · Artifact preview", []string{"Scroll a line", "Scroll a page", "Card moves, inbox actions and native sessions"}},
 	} {
 		at := c.at
 		at.owner, at.task = owner, f.value.ID

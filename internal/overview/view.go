@@ -239,8 +239,6 @@ func (m *Model) stripRow(label, content string) string {
 // switch. When this terminal cannot dispatch, the reason replaces s and c.
 func (m *Model) runActions(o offer) string {
 	var parts []string
-	// The suggestion leads: the phase skill when it can act, then the
-	// decisions the task waits on, which are under a in its details.
 	if o.picker && o.blocked == "" {
 		parts = append(parts, m.keyBlock("s")+" "+paint("choose a phase skill", sgrBold))
 	} else if o.skill != "" && o.blocked == "" {
@@ -249,13 +247,6 @@ func (m *Model) runActions(o offer) string {
 			skill += m.tint(" (inline)", toneDim)
 		}
 		parts = append(parts, skill)
-	}
-	next := m.tint("Next ", toneDim)
-	if len(o.next.decisions) != 0 {
-		parts, next = append(parts, next+m.keyHints("⏎ a", o.next.decisionList())), ""
-	}
-	if o.next.retryQA {
-		parts = append(parts, next+m.tint("shipit task decision retry-qa", toneDim))
 	}
 	if o.blocked != "" {
 		parts = append(parts, m.tint("✕ "+o.blocked, toneWarning))

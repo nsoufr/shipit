@@ -13,7 +13,6 @@ import (
 
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/service"
-	"github.com/contribyard/shipit/internal/tracking"
 )
 
 func main() {
@@ -62,9 +61,6 @@ func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, ho
 			grace = shutdownOutputGrace
 		}
 		if writeOutput(ctx, grace, func() error { return writeResult(stdout, value, opts.json) }) == nil {
-			if merge, ok := value.(tracking.MergeReceipt); ok && (!merge.Merged() || merge.ConflictingEvidence()) {
-				return 4
-			}
 			return 0
 		}
 		err = outputError
@@ -147,10 +143,6 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return todoistAuthCommand(ctx, *opts, host.platform, rest)
 	case "tad":
 		return tadCommand(ctx, *opts, rest)
-	case "merge":
-		return mergeCommand(ctx, *opts, rest)
-	case "pr-review":
-		return prReviewCommand(ctx, *opts, rest)
 	case "task":
 		if len(rest) != 0 && (rest[0] == "report" || rest[0] == "move") {
 			return cardCommand(ctx, *opts, rest[0], rest[1:])
@@ -163,9 +155,6 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		}
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "project":
-		if len(rest) != 0 && rest[0] == "probe" {
-			return deploymentProbeCommand(ctx, *opts, rest[1:])
-		}
 		if len(rest) != 0 && rest[0] == "execution" {
 			return executionCommand(ctx, *opts, rest[1:])
 		}

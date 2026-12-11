@@ -14,15 +14,9 @@ type EligibilityReason string
 const (
 	EligibilityReady             EligibilityReason = "ready"
 	EligibilityProjectPaused     EligibilityReason = "project_paused"
-	EligibilityTaskStopped       EligibilityReason = "task_stopped"
 	EligibilityTodoistPlacement  EligibilityReason = "todoist_placement_unreconciled"
 	EligibilityNotQueued         EligibilityReason = "not_queued"
-	EligibilityUnsupportedPhase  EligibilityReason = "unsupported_phase"
 	EligibilityReserved          EligibilityReason = "reserved"
-	EligibilityAggregate         EligibilityReason = "aggregate"
-	EligibilityBuildUnauthorized EligibilityReason = "build_unauthorized"
-	EligibilityPlanSuperseded    EligibilityReason = "plan_superseded"
-	EligibilityGraphSuperseded   EligibilityReason = "graph_superseded"
 	EligibilityDependencyUnknown EligibilityReason = "dependency_unknown"
 )
 
@@ -35,7 +29,6 @@ type EligibilitySnapshot struct {
 	// PrerequisiteID is the first prerequisite whose delivery is unknown.
 	PrerequisiteID TaskID
 	conditions     []store.Condition
-	qaSpecialized  QASpecializedKind
 }
 
 func (s EligibilitySnapshot) Eligible() bool { return s.Reason == EligibilityReady }
@@ -111,18 +104,16 @@ func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, con
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 	claim := active.claim
-	planCurrent, handoff, err := readEligibilitySubjects(observed, task, claim)
+
 	hold, holdErr := observed.Get(TodoistPlacementHoldNamespace, string(id))
-	if err := errors.Join(err, holdErr); err != nil {
+	native, nativeErr := readNativeSession(observed, owner, id)
+	if err := errors.Join(holdErr, nativeErr); err != nil {
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 
-	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, graph, claim != own, planCurrent, correctness)}
+	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, claim != own || native != nil && native.Held())}
 	if result.Eligible() && hold != nil {
 		result.Reason = EligibilityTodoistPlacement
-	}
-	if result.Eligible() && task.Phase == PhaseBuild && handoff != nil && !handoff.matchesGraph(task, graph) {
-		result.Reason = EligibilityGraphSuperseded
 	}
 	if result.Eligible() {
 		for _, prerequisite := range graph.Dependencies[id] {
@@ -139,33 +130,14 @@ func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, con
 	return result, active, nil
 }
 
-func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, reserved, planCurrent, correctness bool) EligibilityReason {
+func eligibilityPosition(control ExecutionControl, task Task, reserved bool) EligibilityReason {
 	switch {
 	case control.State != ExecutionEnabled:
 		return EligibilityProjectPaused
-	case task.Stopped:
-		return EligibilityTaskStopped
-	case task.FlowCard || task.Phase != PhaseBacklog && task.Phase != PhaseShaping && task.Phase != PhaseBuild && task.Phase != PhaseQA:
-		return EligibilityUnsupportedPhase
-	case !eligibilityStatus(task, correctness):
+	case task.Status != StatusQueued:
 		return EligibilityNotQueued
 	case reserved:
 		return EligibilityReserved
-	}
-	if task.Phase == PhaseBuild || task.Phase == PhaseQA {
-		// Relationship edges currently carry no child kind. Every attached
-		// child contributes to its parent's aggregate completion.
-		for _, parent := range graph.Parents {
-			if parent == task.ID {
-				return EligibilityAggregate
-			}
-		}
-	}
-	switch {
-	case task.Phase == PhaseBuild && task.BuildDecisionVersion == 0:
-		return EligibilityBuildUnauthorized
-	case !planCurrent:
-		return EligibilityPlanSuperseded
 	default:
 		return EligibilityReady
 	}
@@ -194,40 +166,6 @@ func readEligibilityReservation(db recordGetter, control ExecutionControl, id Ta
 
 func validClaimControl(control ExecutionControl, claim Reservation) bool {
 	return control.Revision != 0 && (control.Revision != 1 || !claim.ReservedAt.Before(control.UpdatedAt))
-}
-
-func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (bool, *ImplementationHandoff, error) {
-	if task.FlowCard {
-		return true, nil, nil
-	}
-	if err := validateSplitPublication(db, task.ProjectID, task.ID, task); err != nil {
-		return false, nil, err
-	}
-	var handoff *ImplementationHandoff
-	if task.DecisionVersion != 0 {
-		decision, err := readDecision(db, task, task.DecisionVersion)
-		if err != nil {
-			return false, nil, err
-		}
-		if claim.ID == "" && !decision.reachesCurrentTask(task) ||
-			claim.ID != "" && !decision.reachesCurrentTaskWithReservation(task, claim) {
-			return false, nil, store.ErrCorrupt
-		}
-		handoff = decision.Handoff
-	} else if !history.reachesFromOriginWithoutDecisions(task, claim) {
-		return false, nil, store.ErrCorrupt
-	}
-	if task.Plan == (PlanVersion{}) {
-		return true, handoff, nil
-	}
-	head, err := readCommittedPlan(db, task, task.Plan)
-	if err != nil || head == task.Plan.Version {
-		return err == nil, handoff, err
-	}
-	// A newer committed version makes the selected plan obsolete. A head
-	// pointing to missing or invalid metadata is a damaged reference.
-	_, _, err = readArtifactVersion(db, task.ProjectID, task.ID, task.Plan.ArtifactID, head)
-	return false, handoff, err
 }
 
 // eligibilityRecords retains the exact owned bytes used by accepted readers.

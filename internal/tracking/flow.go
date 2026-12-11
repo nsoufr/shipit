@@ -222,10 +222,15 @@ func (l *Local) CreateFlowTask(view FlowView, draft NewTask) (Task, error) {
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return Task{}, err
 	}
-	initial := Task{Phase: Phase(view.Definition.Phases[0].Name), Status: StatusQueued, FlowCard: view.Source != "default"}
-	if raw != nil {
-		initial.Phase, initial.FlowCard = Phase(record.Manifest.Definition.Phases[0].Name), true
+	view = view.withAcceptance(record)
+	phase := draft.Phase
+	if phase == "" {
+		phase = Phase(view.Definition.Phases[0].Name)
 	}
+	if !slices.Contains(view.Definition.Names(), string(phase)) || !validPRURL(draft.PRURL) {
+		return Task{}, ErrInvalid
+	}
+	initial := Task{Phase: phase, Status: StatusQueued, FlowCard: true, PRURL: draft.PRURL}
 	task, event := newTaskRecord(owner, draft, initial, "task.created", l.now().UTC())
 	return commit(l.db, taskNamespace(owner), string(task.ID), nil, task, event,
 		store.Condition{Namespace: projectNamespace, Key: string(owner), Expected: projectRow},

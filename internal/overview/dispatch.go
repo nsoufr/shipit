@@ -32,17 +32,6 @@ func (h Harness) Name() string {
 	return "Claude"
 }
 
-// phaseSkill is the bundled skill of a canonical phase and the configured
-// role whose harness it opens by default. Ship has neither.
-type phaseSkill struct{ skill, role string }
-
-var phaseSkills = map[tracking.Phase]phaseSkill{
-	tracking.PhaseBacklog: {"shipit-investigate", "investigate"},
-	tracking.PhaseShaping: {"shipit-shape", "shape"},
-	tracking.PhaseBuild:   {"shipit-delegate", "build"},
-	tracking.PhaseQA:      {"shipit-qa", "qa"},
-}
-
 // promptLimit bounds a custom prompt in bytes.
 const promptLimit = 4000
 
@@ -69,36 +58,35 @@ type Dispatch struct {
 // Dispatch is nonzero only after an explicit dispatch confirmation.
 func (m *Model) Dispatch() Dispatch { return m.dispatch }
 
-// SetRoles supplies the configured harness of each role for a project.
-// Without it, every phase defaults to Claude.
-func (m *Model) SetRoles(roles func(project.ID) map[string]Harness) { m.roles = roles }
-
-// dispatchPhase is the phase whose skill and harness apply: monitoring
-// cards belong to their delivered Ship task.
-func dispatchPhase(phase tracking.Phase) tracking.Phase {
-	if phase == tracking.PhaseTAD {
-		return tracking.PhaseShip
-	}
-	return phase
+// SetManualHarness supplies the saved harness preference for phases that
+// do not declare an autopilot.
+func (m *Model) SetManualHarness(preference func(project.ID, tracking.Phase) Harness) {
+	m.manualHarness = preference
 }
 
 // harnessFor is the harness chosen with h for this session, else the
-// project's configured role harness, else Claude.
-func (m *Model) harnessFor(owner project.ID, phase tracking.Phase) Harness {
+// phase's configured autopilot harness, else the saved preference or Claude.
+func (m *Model) harnessFor(view tracking.FlowView, phase tracking.Phase) Harness {
 	if h, ok := m.harnesses[phase]; ok {
 		return h
 	}
-	if role := phaseSkills[phase].role; m.roles != nil && role != "" {
-		if h := m.roles(owner)[role]; h == Claude || h == Codex {
-			return h
+	for _, definition := range view.Definition.Phases {
+		if definition.Name == string(phase) && definition.Autopilot != nil {
+			if definition.Autopilot.Harness == "codex" {
+				return Codex
+			}
+			return Claude
 		}
+	}
+	if m.manualHarness != nil && m.manualHarness(view.ProjectID, phase) == Codex {
+		return Codex
 	}
 	return Claude
 }
 
-func (m *Model) toggleHarness(owner project.ID, phase tracking.Phase) {
+func (m *Model) toggleHarness(view tracking.FlowView, phase tracking.Phase) {
 	next := Codex
-	if m.harnessFor(owner, phase) == Codex {
+	if m.harnessFor(view, phase) == Codex {
 		next = Claude
 	}
 	if m.harnesses == nil {
@@ -169,12 +157,6 @@ type ProjectSkillReader func(tracking.FlowView, tracking.Phase, Harness, string)
 func (m *Model) SetProjectSkill(reader ProjectSkillReader) { m.projectSkill = reader }
 
 func phaseChoices(view tracking.FlowView, phase tracking.Phase) []string {
-	if view.ProjectID == "" {
-		if skill := phaseSkills[dispatchPhase(phase)].skill; skill != "" {
-			return []string{skill}
-		}
-		return nil
-	}
 	for _, p := range view.Definition.Phases {
 		if p.Name != string(phase) {
 			continue
@@ -192,12 +174,6 @@ func phaseChoices(view tracking.FlowView, phase tracking.Phase) []string {
 
 func (d *detailState) skillGap() string {
 	t := d.data.task
-	if d.flow.ProjectID == "" {
-		return skillGap(t)
-	}
-	if d.legacySkills() && (t.Stopped || t.CompletedOutside() || t.ExternalReview) {
-		return skillGap(t)
-	}
 	if len(phaseChoices(d.flow, t.Phase)) == 0 {
 		name := safe(string(t.Phase))
 		if i := slices.Index(phases, t.Phase); i >= 0 {
@@ -208,8 +184,8 @@ func (d *detailState) skillGap() string {
 	return ""
 }
 
-func (m *Model) phaseOffer(owner project.ID, view tracking.FlowView, phase tracking.Phase, names []string, legacy bool) offer {
-	h := m.harnessFor(owner, routePhase(phase, legacy))
+func (m *Model) phaseOffer(owner project.ID, view tracking.FlowView, phase tracking.Phase, names []string) offer {
+	h := m.harnessFor(view, phase)
 	switch len(names) {
 	case 0:
 		return m.offerFor(owner, h, "")
@@ -270,8 +246,6 @@ type offer struct {
 	background string
 	// conversations is how many conversations the task has.
 	conversations int
-	// next is the suggested next step for the task's typed state.
-	next nextStep
 }
 
 // inlineNote explains a skill sent inline and how to install it.
@@ -310,9 +284,6 @@ func (o offer) title() string { return "Dispatch → " + o.harness.Name() }
 // row is the one-line form: a cyan bar and title, then each key.
 func (o offer) row() string {
 	parts := []string{paint("▌", sgrCyan) + paint(o.title(), sgrBold, sgrCyan)}
-	if next := o.next.text(); next != "" {
-		parts = append(parts, "Next: "+next)
-	}
 	if o.blocked != "" {
 		parts = append(parts, paint("✕ "+o.blocked, sgrYellow))
 	} else {
@@ -378,9 +349,6 @@ func (o offer) panel(width int) []string {
 	if enabled && o.profile != "" {
 		prose(o.profile, sgrFaint)
 	}
-	if next := o.next.text(); next != "" {
-		prose("Next: "+next, sgrBold)
-	}
 	switch n := len(o.sessions); {
 	case n == 1:
 		s := o.sessions[0]
@@ -416,26 +384,6 @@ func (o offer) panel(width int) []string {
 	return append(lines, border("╰"+strings.Repeat("─", outer-2)+"╯"))
 }
 
-func (m *Model) selectedDispatchCard() boardCard {
-	for _, card := range m.cards() {
-		if m.selected(card) {
-			return card
-		}
-	}
-	return boardCard{}
-}
-
-func usesLegacySkills(view tracking.FlowView, flowCard bool) bool {
-	return view.ProjectID == "" || view.Source == "default" && !flowCard
-}
-
-func routePhase(phase tracking.Phase, legacy bool) tracking.Phase {
-	if legacy {
-		return dispatchPhase(phase)
-	}
-	return phase
-}
-
 // boardOffer previews the selected card's dispatch by its displayed
 // phase. The review that follows uses the canonical task.
 func (m *Model) boardOffer() (offer, bool) {
@@ -443,16 +391,8 @@ func (m *Model) boardOffer() (offer, bool) {
 		return offer{}, false
 	}
 	phase, view := m.cardPhase, m.saved.flow
-	card := m.selectedDispatchCard()
-	next := suggest(phase, card.Status, card.Decisions)
-	legacy := usesLegacySkills(view, card.FlowCard)
-	names := phaseChoices(view, phase)
-	if legacy && (next.blocked != "" || next.halted || phase == tracking.PhaseTAD) {
-		names = nil // legacy monitoring projections are not TAD cards
-	}
-	o := m.phaseOffer(m.selection.owner, view, phase, names, legacy)
-	o.next = next
-	return o, true
+	return m.phaseOffer(m.selection.owner, view, phase, phaseChoices(view, phase)), true
+
 }
 
 // boardDispatch opens the selected task and, once its canonical record
@@ -460,8 +400,7 @@ func (m *Model) boardOffer() (offer, bool) {
 func (m *Model) boardDispatch(key string) tea.Cmd {
 	if key == "h" {
 		if m.card != "" {
-			legacy := usesLegacySkills(m.saved.flow, m.selectedDispatchCard().FlowCard)
-			m.toggleHarness(m.selection.owner, routePhase(m.cardPhase, legacy))
+			m.toggleHarness(m.saved.flow, m.cardPhase)
 		}
 		return nil
 	}
@@ -486,70 +425,21 @@ func (m *Model) detailActions(d *detailState) []string {
 		return nil
 	}
 	t := d.data.task
-	next := taskNext(t)
 	note := d.skillGap()
-	if note == "" && d.legacySkills() {
-		note = next.blocked
-	}
-	var names []string
-	if note == "" {
-		names = phaseChoices(d.flow, t.Phase)
-	}
-	o := m.phaseOffer(d.owner, d.flow, t.Phase, names, d.legacySkills())
+	o := m.phaseOffer(d.owner, d.flow, t.Phase, phaseChoices(d.flow, t.Phase))
 	o.profile = m.launchProfile(d.owner, o.harness, t.Phase)
 	o.note, o.sessions, o.now, o.background, o.conversations = note, m.sessionTarget(d), d.now(), m.sessionNote, d.conversationCount()
-	o.next = next
 	if m.width < panelMinWidth || m.height < panelMinHeight {
 		return []string{o.row()}
 	}
 	return o.panel(m.width)
 }
 
-// taskNext suggests the canonical task's next step. A confirmed delivery
-// leaves no decision to suggest.
-func taskNext(t tracking.Task) nextStep {
-	var decisions []tracking.DecisionAction
-	if t.Delivery.State != tracking.DeliveryDeployed {
-		decisions = tracking.AllowedDecisions(t)
-	}
-	return suggest(t.Phase, t.Status, decisions)
-}
-
-// skillGap explains why the canonical task has no phase skill to run.
-func skillGap(t tracking.Task) string {
-	phase := dispatchPhase(t.Phase)
-	switch {
-	case t.Stopped:
-		return "Stopped tasks have no phase skill."
-	case t.CompletedOutside():
-		return "Tasks completed outside Shipit have no phase skill."
-	case t.ExternalReview:
-		return "External reviews have no phase skill."
-	case phaseSkills[phase].skill == "":
-		name := safe(string(phase))
-		if i := slices.Index(phases, phase); i >= 0 {
-			name = phaseNames[i]
-		}
-		return name + " has no phase skill."
-	}
-	return ""
-}
-
-// dispatchKey handles s, c and h on a loaded task. s and c explain at once,
-// without a review, when there is no skill or this terminal cannot dispatch.
-func (d *detailState) legacySkills() bool {
-	return usesLegacySkills(d.flow, d.data.task.FlowCard)
-}
-
-func (d *detailState) routingPhase() tracking.Phase {
-	return routePhase(d.data.task.Phase, d.legacySkills())
-}
-
 func (m *Model) dispatchKey(d *detailState, key string) {
 	t := d.data.task
-	phase := d.routingPhase()
+	phase := d.data.task.Phase
 	if key == "h" {
-		m.toggleHarness(d.owner, phase)
+		m.toggleHarness(d.flow, phase)
 		return
 	}
 	names := []string{""}
@@ -558,13 +448,9 @@ func (m *Model) dispatchKey(d *detailState, key string) {
 			d.output = gap + " Press c for a custom prompt."
 			return
 		}
-		if blocked := taskNext(t).blocked; d.legacySkills() && blocked != "" {
-			d.output = blocked + " Press c for a custom prompt."
-			return
-		}
 		names = phaseChoices(d.flow, t.Phase)
 	}
-	h := m.harnessFor(d.owner, phase)
+	h := m.harnessFor(d.flow, phase)
 	dir, blocked := m.dispatchTarget(d.owner, h)
 	if blocked != "" {
 		d.output = blocked
@@ -656,9 +542,9 @@ func (m *Model) launchKey(d *detailState, c *confirmation, key string) tea.Cmd {
 	item := c.items[c.index]
 	switch key {
 	case "h":
-		phase := d.routingPhase()
-		m.toggleHarness(d.owner, phase)
-		item.dispatch.Harness = m.harnessFor(d.owner, phase)
+		phase := d.data.task.Phase
+		m.toggleHarness(d.flow, phase)
+		item.dispatch.Harness = m.harnessFor(d.flow, phase)
 		if !m.prepareSkill(d, &item.dispatch) {
 			d.confirmation = nil
 			return nil

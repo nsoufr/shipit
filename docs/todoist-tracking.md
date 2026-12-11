@@ -1,6 +1,6 @@
 # Todoist tracking adapter
 
-The internal `tracking/todoist` package provides context-aware Todoist API v1 operations for Shipit's repository tracking. Local tracking remains the default and its transactional revisions, workflow decisions, original reports, audit history, inbox, metrics and TAD remain authoritative. Configuring the provider name alone does not activate synchronization. The daemon uses the adapter for verified project bindings, operation journaling, reconciliation and explicit conflict decisions. Shipit skills continue to work through the CLI.
+The internal `tracking/todoist` package provides context-aware Todoist API v1 operations for Shipit's repository tracking. Local tracking remains the default and its transactional revisions, original reports, card positions, audit history, inbox and metrics remain authoritative. Configuring the provider name alone does not activate synchronization. The daemon uses the adapter for verified project bindings, operation journaling, reconciliation and explicit conflict decisions. Shipit skills continue to work through the CLI.
 
 ## Reads and identity
 
@@ -36,21 +36,13 @@ The status marker is a label in the reserved `shipit-status-` namespace. The v1 
 
 Todoist subtasks share their parent's placement. The adapter observes a subtask only when its supplied parent is active and gives a consistent project and section. A parent with a completion timestamp blocks child projection even if its checked flag is false. It rejects a phase move requiring detachment and can still project status independently in the parent's section. Native task completion can affect descendants, so Shipit status `complete` remains a managed label. Dependencies and independent child workflow state remain local. The reconciliation worker records gaps when a native relationship prevents projection. [Todoist task placement and completion](https://developer.todoist.com/api/v1/)
 
-Todoist projects the canonical workflow phase and status. A task can remain
-in Ship with its canonical waiting status after deployment is confirmed.
-`shipit task get` displays delivery separately. The [overview](overview.md)
-can show that delivery in Ship/Complete and show a second card for a current
-TAD schedule. Use `shipit tad list --task-id TASK_ID` for monitoring windows
-and results. For the default flow, the TAD section is part of the verified mapping. Delivery proof and TAD jobs do not move a Todoist item to that
-section or mark it natively complete. During migration, retain the existing
-IDs and original evidence, and record uncertain historical delivery or
-monitoring rather than deriving either from a remote status.
-
-A task marked complete outside Shipit with `shipit task decision complete`
-projects like any other canonical position: the Ship section and the
-`shipit-status-v1-complete` label. Shipit does not mark the Todoist item
-natively complete. Returning it to shaping moves it back to the Shaping
-section with the waiting label.
+Todoist projects each card’s recorded phase and status. A card moved to
+`ship` with status `complete` projects to the Ship section with the
+`shipit-status-v1-complete` label. Historical delivery appears separately
+in `shipit task get`. Use `shipit tad list --task-id TASK_ID` for previously
+recorded monitoring windows and results. During migration, retain the
+existing IDs and original evidence. Record uncertain historical delivery
+or monitoring as unknown.
 
 ## Activate a project
 
@@ -137,6 +129,5 @@ identity for a held task, its issue page shows an acknowledgement-only
 notice. Existing placement issues still refer to their original board.
 
 Keep unreconciled historical items on hold and keep the project paused
-until the cutover has been checked, role routes are verified, and the
-deployment probe has been tested and accepted. Verify execution settings
-separately before enabling scheduling.
+until the cutover has been checked. Review the effective flow and verify
+its harness settings, scripts, and watchers before enabling execution.

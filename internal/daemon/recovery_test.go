@@ -126,3 +126,22 @@ func TestStartupRecoveryCancellation(t *testing.T) {
 	_, err := os.Lstat(filepath.Join(cfg.RuntimeDir, socketName))
 	wantError(t, err, os.ErrNotExist)
 }
+
+func TestStartupRejectsUnsafeFlowRunnerArtifactStorage(t *testing.T) {
+	cfg := layout(t)
+	cfg.ConfigFile = filepath.Join(filepath.Dir(cfg.DataDir), "config.json")
+	check(t, os.Mkdir(cfg.DataDir, 0700))
+	source := t.TempDir()
+	check(t, os.Symlink(source, filepath.Join(cfg.DataDir, "artifacts")))
+	cfg.OnReady = func(context.Context) error {
+		t.Fatal("readiness advertised before verifying flow artifact storage")
+		return nil
+	}
+	err := Run(t.Context(), cfg)
+	wantError(t, err, tracking.ErrUnsafeArtifact)
+	if !strings.Contains(err.Error(), "prepare flow runner") {
+		t.Fatalf("unsafe artifacts did not fail flow-runner setup: %v", err)
+	}
+	_, err = os.Lstat(filepath.Join(cfg.RuntimeDir, socketName))
+	wantError(t, err, os.ErrNotExist)
+}

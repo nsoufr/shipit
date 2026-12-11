@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -57,7 +58,7 @@ func openFixture(t *testing.T, f *interactionFixture, at detailLocation) *Model 
 	t.Helper()
 	m := New(t.Context(), f, owner, false)
 	m.width, m.height = 120, 24
-	m.saved = loaded{board: tracking.OverviewSnapshot{OverviewRequest: tracking.OverviewRequest{ProjectID: owner}, Name: "Fixture project"}}
+	m.saved = loaded{board: tracking.OverviewSnapshot{OverviewRequest: tracking.OverviewRequest{ProjectID: owner}, Name: "Fixture project"}, flow: tracking.FlowView{ProjectID: owner, Definition: flow.Default()}}
 	m.hasData = true
 	apply(m, m.openDetail(at))
 	fixedClock(m)
@@ -298,33 +299,13 @@ func TestTaskSummaryCollapsesEmptyRelationshipsAndRelease(t *testing.T) {
 	contains(t, visible(m), ruledHeader("▾ Relationships (unavailable)")+"\nRelationship evidence unavailable\n")
 }
 
-// Next points to the release path only when the action chooser would offer
-// Release from a reviewed plan preview.
-func TestTaskSummaryNextRowFollowsReleaseConditions(t *testing.T) {
-	const next = "Next        release a reviewed plan: Artifacts › ⏎ › a"
-	for _, tc := range []struct {
-		name  string
-		edit  func(*interactionFixture)
-		shown bool
-	}{
-		{"shaping waiting", func(*interactionFixture) {}, true},
-		{"external review", func(f *interactionFixture) { f.value.ExternalReview = true }, false},
-		{"stopped", func(f *interactionFixture) { f.value.Stopped = true }, false},
-		{"build phase", func(f *interactionFixture) { f.value.Phase = tracking.PhaseBuild }, false},
-		{"failed", func(f *interactionFixture) { f.value.Status = tracking.StatusFailed }, false},
-		{"graph unavailable", func(f *interactionFixture) { f.graphErr = errors.New("unverified") }, false},
-		{"parent", func(f *interactionFixture) { f.graph.ChildIDs = []tracking.TaskID{"child"} }, false},
-	} {
-		f := newInteractionFixture(t)
-		tc.edit(f)
-		m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
-		rows := detailScreen(m)
-		if got := rows[10] == next; got != tc.shown {
-			t.Errorf("%s: Next row shown=%v, want %v: %q", tc.name, got, tc.shown, rows[7:13])
-		}
-		if tc.shown && rows[11] != "Project     Fixture project · aaaaaaaa" {
-			t.Errorf("%s: Next is not between Status and Project: %q", tc.name, rows[7:13])
-		}
+func TestTaskSummaryShowsTheLinkedPR(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.value.PRURL = "https://github.com/example/widgets/pull/42"
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	contains(t, visible(m), f.value.PRURL)
+	if strings.Contains(visible(m), "release a reviewed plan") {
+		t.Fatal("summary still offers a release gate")
 	}
 }
 
@@ -629,9 +610,8 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	key(m, 'a', 0)
 	rows := detailScreen(m)
 	contains(t, visible(m), "Workflow actions")
-	contains(t, visible(m), "› Request repair")
-	contains(t, visible(m), "  Return to shaping")
-	contains(t, m.View().Content, paint("›", sgrBold, sgrCyan)+" Request repair")
+	contains(t, visible(m), "› Move card")
+	contains(t, m.View().Content, paint("›", sgrBold, sgrCyan)+" Move card")
 	if rows[23] != "? keys  ↑↓ select  ⏎ review  esc cancel" {
 		t.Fatalf("chooser hints = %q", rows[23])
 	}
@@ -639,7 +619,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	item := m.detail().confirmation.items[0]
 	rows = detailScreen(m)
 	box := slicesWithPrefix(rows, "┌", "└")
-	if len(box) == 0 || box[0] != "┌─ Request repair "+strings.Repeat("─", 66-5-len("Request repair"))+"┐" {
+	if len(box) == 0 || box[0] != "┌─ Move card "+strings.Repeat("─", 66-5-len("Move card"))+"┐" {
 		t.Fatalf("box top = %q", box)
 	}
 	for _, row := range box {
@@ -658,12 +638,18 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 		t.Fatalf("collecting hints = %q", rows[23])
 	}
 	raw := m.View().Content
-	contains(t, raw, "┌─ "+paint("Request repair", sgrBold)+" ")
+	contains(t, raw, "┌─ "+paint("Move card", sgrBold)+" ")
 	contains(t, raw, "│ "+paint("Subject ", sgrFaint)+" ")
 	contains(t, raw, paint("⏎", sgrBold)+" continue   "+paint("esc", sgrBold)+" cancel")
 	assertOnlyStyles(t, raw)
 	enterText(m, "operator")
 	contains(t, visible(m), "│ > operator_")
+	key(m, tea.KeyEnter, 0)
+	enterText(m, "qa")
+	key(m, tea.KeyEnter, 0)
+	enterText(m, "queued")
+	key(m, tea.KeyEnter, 0)
+	enterText(m, "Move after review")
 	key(m, tea.KeyEnter, 0)
 	contains(t, visible(m), "│ Actor    operator")
 	contains(t, visible(m), "│ y confirm   esc cancel")
@@ -671,19 +657,6 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	if rows := detailScreen(m); rows[23] != "? keys  ↑↓ scroll  esc cancel" {
 		t.Fatalf("confirm hints = %q", rows[23])
 	}
-	key(m, tea.KeyEscape, 0)
-
-	// Destructive actions title the box in red.
-	key(m, 'a', 0)
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyEnter, 0)
-	contains(t, m.View().Content, "┌─ "+paint("Return to shaping", sgrBold, sgrRed)+" ")
-	key(m, tea.KeyEscape, 0)
-	key(m, 'a', 0)
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyEnter, 0)
-	contains(t, m.View().Content, "┌─ "+paint("Stop", sgrBold, sgrRed)+" ")
 	key(m, tea.KeyEscape, 0)
 
 	// A narrow terminal uses the full width and still never truncates.

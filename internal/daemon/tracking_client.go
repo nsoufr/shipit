@@ -56,7 +56,8 @@ func (c Client) GetProjectRepository(ctx context.Context, id project.ID) (tracki
 // CreateTask records the original report and initial description.
 func (c Client) CreateTask(ctx context.Context, owner project.ID, draft tracking.NewTask) (tracking.Task, error) {
 	return callTracking(ctx, c, taskCreate, newTaskDraft{projectScope{owner}, draft}, func(t tracking.Task) bool {
-		return t.ProjectID == owner && t.Revision == 1 && t.Valid()
+		return t.ProjectID == owner && t.Revision == 1 && t.Valid() && t.PRURL == draft.PRURL &&
+			(draft.Phase == "" || t.Phase == draft.Phase)
 	}, true)
 }
 
@@ -70,7 +71,7 @@ func (c Client) GetTask(ctx context.Context, owner project.ID, id tracking.TaskI
 // UpdateTask replaces editable task fields at the expected revision.
 func (c Client) UpdateTask(ctx context.Context, owner project.ID, id tracking.TaskID, revision uint64, draft tracking.TaskDraft) (tracking.Task, error) {
 	return callTracking(ctx, c, taskUpdate, taskDraft{taskScope{projectScope{owner}, id}, revision, draft}, func(t tracking.Task) bool {
-		return t.ProjectID == owner && t.ID == id && updatedRevision(revision, t.Revision) && t.Valid()
+		return t.ProjectID == owner && t.ID == id && updatedRevision(revision, t.Revision) && t.Valid() && (draft.PRURL == nil || t.PRURL == *draft.PRURL)
 	}, true)
 }
 
@@ -106,11 +107,7 @@ func callTracking[P, R any](ctx context.Context, c Client, method string, params
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	timeout := ioTimeout
-	if method == prReviewMethod {
-		timeout = prReviewTimeout
-	} else if method == prMergeMethod {
-		timeout = prMergeTimeout
-	} else if isTodoistAuthMethod(method) {
+	if isTodoistAuthMethod(method) {
 		timeout = todoistAuthRPCBudget
 	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))

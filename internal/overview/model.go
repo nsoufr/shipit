@@ -100,10 +100,9 @@ type Model struct {
 	generation    uint64
 	handoff       NativeHandoff
 	dispatch      Dispatch
-	// roles reads the configured role harnesses; harnesses holds the
 	// phase harnesses chosen with h in this session.
-	roles     func(project.ID) map[string]Harness
-	harnesses map[tracking.Phase]Harness
+	manualHarness func(project.ID, tracking.Phase) Harness
+	harnesses     map[tracking.Phase]Harness
 	// check explains why this terminal cannot dispatch to a harness for a
 	// project, or returns nothing. The launch re-checks either way.
 	check func(project.ID, Harness) (string, string)
@@ -225,17 +224,11 @@ func (m *Model) loadBoard(ctx context.Context, result *loaded, previous []tracki
 			return
 		}
 		result.flow = view
-		if view.Source != "default" {
-			for _, phase := range view.Definition.Phases {
-				result.flowPhases = append(result.flowPhases, tracking.Phase(phase.Name))
-			}
-		}
-		current := result.flowPhases
-		if current == nil {
-			current = phases
+		for _, phase := range view.Definition.Phases {
+			result.flowPhases = append(result.flowPhases, tracking.Phase(phase.Name))
 		}
 		if result.phase != 0 {
-			result.activePhase = slices.Index(current, previous[result.phase-1]) + 1
+			result.activePhase = slices.Index(result.flowPhases, previous[result.phase-1]) + 1
 		}
 	}
 	switch {

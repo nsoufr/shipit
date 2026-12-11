@@ -11,21 +11,20 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-// A task completed outside Shipit projects like any other workflow position:
-// the Ship section and the managed complete status label. Shipit never closes
-// the Todoist item and invents no delivery.
-func TestTodoistProjectsCompletedOutsideLikeOtherCompletedTasks(t *testing.T) {
+// A complete card projects to its phase and the managed status label.
+// The provider item stays open and the card retains independent delivery evidence.
+func TestTodoistProjectsCompletedCardWithoutClosingRemoteItem(t *testing.T) {
 	b, row, raw := backendFixture(t)
 	wire := fixtureRemote("outbound", row.RemoteProject, "", false)
 	binding := importFixtureTask(t, b, row, wire)
 	task, err := b.local.GetTask(row.Project, binding.Local)
 	checkBackend(t, err)
-	task, decision, err := b.local.RecordHumanDecision(row.Project, task.ID, task.Revision, tracking.DecisionInput{
-		Action: tracking.Complete, Actor: "fixture", Note: "Shipped by a direct commit on main.",
-	})
-	checkBackend(t, err)
-	if !task.CompletedOutside() || decision.Action != tracking.Complete || task.Delivery.State != "" {
-		t.Fatalf("completion recorded %+v, %+v", task, decision)
+	moved := moveFixtureCard(t, b, task, tracking.PhaseShip, tracking.StatusComplete)
+	task = moved.Task
+	if task.Phase != tracking.PhaseShip || task.Status != tracking.StatusComplete ||
+		moved.Audit.Kind != tracking.CardMoved || moved.Audit.PreviousPhase != tracking.PhaseBacklog ||
+		task.Delivery.State != "" {
+		t.Fatalf("completion recorded %+v", moved)
 	}
 	var mu sync.Mutex
 	var types []string

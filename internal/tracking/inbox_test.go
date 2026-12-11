@@ -137,8 +137,6 @@ func TestInboxPersistsIndependentActionsAndLeavesWorkflowAlone(t *testing.T) {
 	decisions, err := local.ListTaskDecisions(owner, task.ID, PageRequest{})
 	require(t, err)
 	assertEqual(t, len(decisions.Items), 0)
-	_, err = local.TransitionTask(owner, task.ID, task.Revision, StartBuild, task.PR)
-	assertError(t, err, ErrTransition)
 	events := inboxEvents(t, db)[startEvents:]
 	wantEvents := []InboxEvent{
 		{Kind: "inbox.created", ProjectID: owner, EntryID: entry.ID, TaskID: task.ID, Revision: 1, At: fixtureTime},

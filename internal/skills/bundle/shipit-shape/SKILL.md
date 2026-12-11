@@ -1,16 +1,12 @@
 ---
 name: shipit-shape
-description: Help the user lead shaping for a Shipit task in its existing native session. Refine scope, implementation approach, and checkable acceptance criteria.
+description: Shape a Shipit card with the user and hand off approved work.
 ---
 
-# Shape with the user
+Read the investigation and relevant source. Ask the user to settle scope, acceptance checks, rollout and monitoring. Record the reviewed plan as a task artifact when useful. Wait for explicit approval inside this session. While approval is pending, report waiting_for_user in Shaping.
 
-Continue the task's existing investigation session. Use `shipit session status <task>` to identify the run. The user can resume it in a foreground terminal with `shipit session open <task>`. Read the original report and pinned investigation evidence. Confirm the source revision and recheck consequential claims.
+After approval, summarize the approved scope and artifact version. Report complete and move to Build queued. Record cancellation or a changed plan in the card with the user's direction.
 
-Work through the affected behavior, scope, and testable acceptance criteria with the user. Develop the technical approach around the verified cause, existing callers, compatibility with existing data, failure paths, and rollout. Identify open decisions and propose independently deliverable children where useful. Define the post-deploy observation, the expected result, and what evidence would be inconclusive.
+## Record the result
 
-When authorized, create or append the reviewed plan with the Shipit JSON artifact commands. If the user chooses to split, use `shipit task split` once per independent child with the reviewed parent revision, shared plan artifact version and child scope. Retain each caller-assigned child ID for recovery. Record dependencies with `task relationship` and save a task-owned implementation plan with acceptance and validation for each child.
-
-Present each implementation unit's task revision, exact current plan artifact version, reviewed full Git commit, `graph_revision` from `task relationship get`, and any linked PR head. The user runs `shipit task decision release` with those subjects for each unit they approve. If a write returns `uncertain_write`, read the existing artifact, child or immutable decision before continuing. Keep the task waiting for an explicit user decision.
-
-If the work is already on the main branch, the user can record `shipit task decision complete` with the task revision, a note and optional `--commit` references instead of releasing a plan. A stopped task is not a dead end: the user can reopen it with `shipit task decision return-to-shaping` or mark it done with `complete`. Suggest the decision; never record it yourself.
+Use `shipit --json task get --task-id ID` for the current revision. Write with `shipit --json task report --task-id ID --revision REV --actor SKILL --status STATUS --summary TEXT`. If the card should move, add `--to-phase PHASE --to-status STATUS` using the names in the effective flow. Pass `--run-id` when Shipit supplies a run ID. Use the scoped project ID if running outside its checkout. After a revision conflict, reread the card and verify the action still applies before retrying. Add an inbox item when a human needs to act.

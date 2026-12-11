@@ -47,11 +47,7 @@ type phaseRuns struct {
 }
 
 func (s phaseRuns) dispatch(ctx context.Context, req request) (any, errorCode) {
-	result, code := track(ctx, req.Params, s.admit)
-	if code == codeProbeCapacity {
-		code = codePhaseCapacity
-	}
-	return result, code
+	return track(ctx, req.Params, s.admit)
 }
 
 func (s phaseRuns) admit(p phaseRunRequest) (PhaseRunReceipt, error) {

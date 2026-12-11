@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -21,7 +23,7 @@ func TestPhaseRunRPCValidatesAndAttachesCard(t *testing.T) {
 	resourceOK(t, err)
 	cfg := filepath.Join(t.TempDir(), "config.json")
 	prompt := filepath.Join(t.TempDir(), "prompt")
-	synthetic := nativeFixturePath(t, investigationCodexProbe+"cat > "+codexShellLiteral(prompt)+"\nprintf '%s' "+codexShellLiteral(investigationCodexOutput("fixture"))+"\n")
+	synthetic := nativeFixturePath(t, autopilotCodexProbe+"cat > "+codexShellLiteral(prompt)+"\nprintf '%s' "+codexShellLiteral(autopilotCodexOutput("fixture"))+"\n")
 	runner, err := NewRunner(f.resources)
 	resourceOK(t, err)
 	var pending sync.WaitGroup
@@ -47,6 +49,18 @@ func TestPhaseRunRPCValidatesAndAttachesCard(t *testing.T) {
 	task, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Fixture card"})
 	resourceOK(t, err)
 	p.TaskID = task.ID
+	claim, _, err := f.local.ReserveScriptRun(view, p.Phase, "")
+	resourceOK(t, err)
+	params, err := json.Marshal(p)
+	resourceOK(t, err)
+	result, code := s.dispatch(t.Context(), request{Params: jsontext.Value(params)})
+	if code != codePhaseCapacity || result != nil {
+		t.Fatalf("occupied phase returned %q and %+v", code, result)
+	}
+	settings, err := config.Load(cfg)
+	resourceOK(t, err)
+	_, err = f.local.Reservations(settings).Release(f.owner, claim.ID, claim.Revision, "fixture")
+	resourceOK(t, err)
 	receipt, err := s.admit(p)
 	resourceOK(t, err)
 	pending.Wait()

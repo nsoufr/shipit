@@ -31,27 +31,6 @@ const (
 //go:embed bundle
 var embedded embed.FS
 
-//go:embed bundle/shipit-investigate/SKILL.md
-var investigationGuide string
-
-//go:embed bundle/shipit-delegate/SKILL.md
-var buildGuide string
-
-//go:embed bundle/shipit-qa/SKILL.md
-var qaGuide string
-
-//go:embed bundle/shipit-tad/SKILL.md
-var tadGuide string
-
-// TADGuide supplies the bundled monitoring procedure to the native runner.
-func TADGuide() string { return tadGuide }
-
-// QAGuide returns the same procedure installed into the native harnesses.
-func QAGuide() string { return qaGuide }
-
-// BuildGuide returns the same guidance installed into the native harnesses.
-func BuildGuide() string { return buildGuide }
-
 var (
 	ErrBundle = errors.New("invalid Shipit skill bundle")
 	skillName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -103,18 +82,6 @@ func instructions(source fs.FS, name string) (string, string, error) {
 	}
 	metadata, body, _ := skillFrontmatter(data)
 	return strings.TrimSpace(metadata.Description), string(bytes.TrimSpace(body)), nil
-}
-
-// InvestigationGuide returns the same bundled guidance installed by init.
-func InvestigationGuide() string {
-	task, _, _ := strings.Cut(investigationGuide, "\n## Investigate a deployment probe\n\n")
-	return task
-}
-
-// DeploymentProbeGuide selects project setup guidance independently of task shaping.
-func DeploymentProbeGuide() string {
-	_, probe, _ := strings.Cut(investigationGuide, "\n## Investigate a deployment probe\n\n")
-	return probe
 }
 
 func loadBundle(source fs.FS) (bundle, error) {

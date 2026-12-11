@@ -44,7 +44,7 @@ func TestBoardOpensCanonicalTaskDetails(t *testing.T) {
 	}
 	apply(m, cmd)
 	contains(t, visible(m), "External review")
-	contains(t, visible(m), "qa")
+	contains(t, visible(m), "Phase       QA")
 	key(m, tea.KeyEscape, 0)
 	if m.card != id || m.selection.phase != 5 {
 		t.Fatalf("return changed board location: %+v/%s", m.selection, m.card)
@@ -99,6 +99,11 @@ func newInteractionFixture(t *testing.T) *interactionFixture {
 	return f
 }
 
+func (f *interactionFixture) MoveCard(_ context.Context, owner project.ID, task tracking.TaskID, revision uint64, input tracking.CardUpdate) (tracking.CardReceipt, error) {
+	f.writes = append(f.writes, intent{move: &input, at: detailLocation{owner: owner, task: task}, revision: revision})
+	return tracking.CardReceipt{}, f.writeErr
+}
+
 func (f *interactionFixture) GetTaskRelationships(context.Context, project.ID, tracking.TaskID) (daemon.RelationshipSnapshot, error) {
 	return f.graph, f.graphErr
 }
@@ -151,11 +156,6 @@ func (f *interactionFixture) GetInboxEntry(context.Context, project.ID, tracking
 	return f.item, f.err
 }
 
-func (f *interactionFixture) RecordHumanDecision(_ context.Context, projectID project.ID, taskID tracking.TaskID, rev uint64, input tracking.DecisionInput) (daemon.DecisionReceipt, error) {
-	f.writes = append(f.writes, intent{at: detailLocation{owner: projectID, task: taskID}, revision: rev, decision: input})
-	return daemon.DecisionReceipt{}, f.writeErr
-}
-
 func (f *interactionFixture) AcknowledgeInboxEntry(_ context.Context, projectID project.ID, id tracking.InboxID, rev uint64, actor string) (tracking.InboxEntry, error) {
 	f.writes = append(f.writes, intent{at: detailLocation{owner: projectID, entry: id}, revision: rev, read: true,
 		resolution: tracking.InboxResolutionInput{Actor: actor}})
@@ -165,11 +165,6 @@ func (f *interactionFixture) AcknowledgeInboxEntry(_ context.Context, projectID 
 func (f *interactionFixture) ResolveInboxEntry(_ context.Context, projectID project.ID, id tracking.InboxID, rev uint64, input tracking.InboxResolutionInput) (tracking.InboxEntry, error) {
 	f.writes = append(f.writes, intent{at: detailLocation{owner: projectID, entry: id}, revision: rev, resolution: input})
 	return f.item, f.writeErr
-}
-
-func (f *interactionFixture) DecideTAD(_ context.Context, projectID project.ID, taskID tracking.TaskID, schedule string, window int, input tracking.TADDecisionInput) (tracking.TADDecision, error) {
-	f.writes = append(f.writes, intent{at: detailLocation{owner: projectID, task: taskID}, schedule: schedule, window: window, tad: input})
-	return tracking.TADDecision{}, f.writeErr
 }
 
 func enterText(m *Model, s string) {
@@ -321,59 +316,21 @@ func TestInboxDetailsKeepImmutableEvidenceAndIndependentDecisions(t *testing.T) 
 	}
 }
 
-func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
+func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := New(t.Context(), f, owner, false)
-	at := detailLocation{owner: owner, task: f.value.ID}
 	f.value.PR = tracking.PRRevision{Identity: "owner/repo#7", Revision: strings.Repeat("c", 40)}
 	f.value.Phase, f.value.Status = tracking.PhaseQA, tracking.StatusFailed
 	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "exact production", Evidence: "Proof"}
 	f.value.ExternalReview = true
-	// Delivery follows the reports, so keep the whole Summary on screen.
 	m.height = 60
-	apply(m, m.openDetail(at))
-	contains(t, visible(m), "External PR review")
-	// The delivery section is below the pinned dispatch panel's fold.
-	key(m, tea.KeyPgDown, 0)
+	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
+	contains(t, visible(m), "Historical external PR review")
 	contains(t, visible(m), "exact production")
-	key(m, tea.KeyPgUp, 0)
-	key(m, 'a', 0)
-	if got := m.detail().confirmation.items; len(got) != 2 || got[0].decision.Action != tracking.Stop || got[1].move == nil {
-		t.Fatalf("an external review offered implementation: %+v", got)
-	}
-	key(m, tea.KeyEscape, 0)
-	f.value.ExternalReview = false
-	f.value.Delivery.Aggregate = true
-	f.value.Plan = tracking.PlanVersion{ArtifactID: "released", Version: 6}
-	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), "Aggregate delivery")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 4 || items[0].decision.Action != tracking.Repair || items[1].decision.Action != tracking.ReturnToShaping ||
-		items[2].decision.Action != tracking.Stop || items[3].move == nil {
-		t.Fatalf("wrong decision menu: %+v", items)
-	}
-	key(m, tea.KeyEnter, 0)
-	key(m, tea.KeyEnter, 0)
-	key(m, 'y', 0)
-	contains(t, visible(m), "Enter a nonempty actor")
-	enterText(m, "reviewer")
-	key(m, tea.KeyEnter, 0)
-	f.writeErr = tracking.ErrConflict
-	apply(m, apply(m, key(m, 'y', 0)))
-	want := tracking.DecisionInput{Action: tracking.Repair, PR: f.value.PR, Plan: f.value.Plan, Actor: "reviewer"}
-	if len(f.writes) != 1 || f.writes[0].revision != f.value.Revision || f.writes[0].decision != want {
-		t.Fatalf("repair did not retain reviewed subjects: %+v", f.writes)
-	}
-	contains(t, visible(m), "Subject changed")
-	f.value.Stopped = true
-	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), "Task stopped")
-	// A stopped task is not a dead end: it can return to shaping. Its
-	// confirmed delivery rules out marking it done outside Shipit.
-	key(m, 'a', 0)
-	if got := m.detail().confirmation.items; len(got) != 2 || got[0].decision.Action != tracking.ReturnToShaping || got[1].move == nil {
-		t.Fatalf("stopped task actions = %+v", got)
+	if len(items) != 1 || items[0].move == nil || items[0].revision != f.value.Revision {
+		t.Fatalf("historical external review did not offer the reviewed generic move: %+v", items)
 	}
 }
 
@@ -416,25 +373,11 @@ func TestMissedMonitoringSelectsExactNoticeAndWindow(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 	key(m, tea.KeyDown, 0)
 	key(m, 'a', 0)
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "operator")
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "tomorrow")
-	key(m, tea.KeyEnter, 0)
-	key(m, 'y', 0)
-	contains(t, visible(m), "Enter a date and time")
-	enterText(m, "operator")
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "2026-12-09T10:00:00-03:00")
-	key(m, tea.KeyEnter, 0)
-	apply(m, apply(m, key(m, 'y', 0)))
-	want := tracking.TADDecisionInput{Actor: "operator", Action: tracking.TADReschedule, Revision: 4, At: due.Add(4 * time.Hour)}
-	if got := f.writes; len(got) != 1 || got[0].tad != want || got[0].schedule != "schedule" || got[0].window != 2 ||
-		got[0].at.task != f.value.ID {
-		t.Fatalf("reschedule did not preserve exact subject and timestamp: %+v", got)
+	contains(t, visible(m), "Historical monitoring windows are read-only.")
+	if len(m.detail().confirmation.items) != 0 || len(f.writes) != 0 {
+		t.Fatal("the exact historical window exposed a mutation")
 	}
+	key(m, tea.KeyEscape, 0)
 	f.monitor.BlockedReason = "Current monitoring is blocked"
 	f.monitor.Schedule.Source = tracking.TADSource{ReleasePlan: tracking.PlanVersion{ArtifactID: "plan", Version: 1}, ReleaseDecision: 2}
 	apply(m, key(m, 'r', 0))
@@ -493,7 +436,7 @@ func TestNativeReviewAndReturnRetainExactRun(t *testing.T) {
 	contains(t, visible(m), "Foreground terminal unavailable")
 }
 
-func TestReleaseRequiresAnExplicitReviewedPreview(t *testing.T) {
+func TestHistoricalPlanPreviewPreservesItsEvidence(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := New(t.Context(), f, owner, false)
 	m.height, m.width = 30, 150
@@ -504,29 +447,11 @@ func TestReleaseRequiresAnExplicitReviewedPreview(t *testing.T) {
 	f.artifactErr = nil
 	f.value.Split = tracking.SplitOrigin{ParentID: "parent", SharedPlan: tracking.PlanVersion{ArtifactID: "shared", Version: 2}}
 	apply(m, key(m, 'r', 0))
+	contains(t, visible(m), "Verified preview")
 	key(m, 'a', 0)
-	key(m, tea.KeyEnter, 0)
-	// The Summary shortens the graph revision; the reviewed subject does not.
-	if subject := m.detail().confirmation.items[0].subject; !strings.HasSuffix(subject, " · graph "+f.graph.GraphRevision) {
-		t.Fatalf("release subject lost the full graph revision: %q", subject)
-	}
-	_, _ = m.Update(tea.PasteMsg{Content: "reviewer\x1b"})
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "a")
-	key(m, tea.KeyEnter, 0)
-	key(m, 'y', 0)
-	contains(t, visible(m), "Enter the full reviewed source commit")
-	enterText(m, "reviewer")
-	key(m, tea.KeyEnter, 0)
-	commit := strings.Repeat("a", 40)
-	enterText(m, commit)
-	key(m, tea.KeyEnter, 0)
-	apply(m, apply(m, key(m, 'y', 0)))
-	want := tracking.DecisionInput{Action: tracking.Release, Actor: "reviewer",
-		Plan:   tracking.PlanVersion{ArtifactID: f.artifact.ID, Version: f.artifact.Version},
-		Review: tracking.ReleaseReview{SourceCommit: commit, GraphRevision: f.graph.GraphRevision}}
-	if len(f.writes) != 1 || f.writes[0].decision != want {
-		t.Fatalf("release lost immutable plan and source: %+v", f.writes)
+	items := m.detail().confirmation.items
+	if len(items) != 1 || items[0].move == nil || len(f.writes) != 0 {
+		t.Fatalf("an artifact preview still offers a release: %+v", items)
 	}
 	key(m, tea.KeyEscape, 0)
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
@@ -578,12 +503,22 @@ func TestDetailFailuresAndMissingSelectionRemainReadOnly(t *testing.T) {
 		t.Fatalf("unbounded actor input: %d bytes", len(got))
 	}
 	key(m, tea.KeyEnter, 0)
+	enterText(m, "qa")
+	key(m, tea.KeyEnter, 0)
+	enterText(m, "queued")
+	key(m, tea.KeyEnter, 0)
+	key(m, tea.KeyEnter, 0)
 	apply(m, apply(m, key(m, 'y', 0)))
 	contains(t, visible(m), "Reconnect and review current evidence")
 	f.writeErr = tracking.ErrTransition
 	key(m, 'a', 0)
 	key(m, tea.KeyEnter, 0)
 	enterText(m, "actor")
+	key(m, tea.KeyEnter, 0)
+	enterText(m, "qa")
+	key(m, tea.KeyEnter, 0)
+	enterText(m, "queued")
+	key(m, tea.KeyEnter, 0)
 	key(m, tea.KeyEnter, 0)
 	apply(m, apply(m, key(m, 'y', 0)))
 	contains(t, visible(m), "Action denied or failed")
@@ -598,7 +533,7 @@ func TestDetailFailuresAndMissingSelectionRemainReadOnly(t *testing.T) {
 	}
 }
 
-func TestDecisionPRSubjectsEscapeTerminalFormattingAndPreserveAuthority(t *testing.T) {
+func TestHistoricalPRSubjectsEscapeTerminalFormatting(t *testing.T) {
 	f := newInteractionFixture(t)
 	original := tracking.PRRevision{Identity: "owner/\u202erepo#7", Revision: "head\u2069ref"}
 	if !original.Valid() {
@@ -624,20 +559,10 @@ func TestDecisionPRSubjectsEscapeTerminalFormattingAndPreserveAuthority(t *testi
 		}
 	}
 	assertEscaped()
-	key(m, 'a', 0)
-	key(m, tea.KeyEnter, 0)
-	assertEscaped()
-	enterText(m, "operator")
-	key(m, tea.KeyEnter, 0)
-	apply(m, apply(m, key(m, 'y', 0)))
-	if len(f.writes) != 1 || f.writes[0].decision.PR != original {
-		t.Fatalf("rendering changed the submitted PR identity: %+v", f.writes)
-	}
 	f.value.PR.Identity = strings.Repeat("o", 4097)
 	apply(m, key(m, 'r', 0))
 	key(m, 'a', 0)
 	if items := m.detail().confirmation.items; len(items) != 1 || items[0].move == nil {
-		t.Fatal("oversized PR subject must offer only the position change")
+		t.Fatal("historical PR data changed the available card move")
 	}
-	contains(t, visible(m), "inspect it with the task CLI")
 }

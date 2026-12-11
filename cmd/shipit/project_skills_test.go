@@ -169,7 +169,7 @@ func TestOverviewFlowSkillPickerCLISmoke(t *testing.T) {
 		t.Fatalf("sync accepted flow: %#v", got)
 	}
 
-	bin := dispatchPath(t, f, "flow-harness-bin", map[string]string{"claude": dispatchHarness})
+	bin := dispatchPath(t, f, "flow-harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
 	cmd := f.command(t)
 	cmd.Dir = linked // main is synced, this user-owned linked worktree is not
 	cmd.Env = append(cmd.Env, "PATH="+bin)
@@ -180,12 +180,12 @@ func TestOverviewFlowSkillPickerCLISmoke(t *testing.T) {
 	expect("Choose a phase skill")
 	// Enter selects the first item. The declared autopilot skill sorts first.
 	send("\r")
-	expect("Run investigate in Claude (sent inline)")
+	expect("Run investigate in Codex (sent inline)")
 	send("\r")
-	expect("FIXTURE HARNESS claude on a terminal")
+	expect("FIXTURE HARNESS codex on a terminal")
 	send("done\r")
-	expect("Claude session ended")
-	raw, err := os.ReadFile(filepath.Join(bin, "claude.log"))
+	expect("Codex session ended")
+	raw, err := os.ReadFile(filepath.Join(bin, "codex.log"))
 	sessionOK(t, err)
 	if !strings.Contains(string(raw), "---\nname: investigate\ndescription: Flow skill.\n---\nExact instructions for investigate.") {
 		t.Fatalf("inline launch did not include the exact authored skill: %q", raw)

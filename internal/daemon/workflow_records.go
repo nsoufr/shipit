@@ -35,12 +35,6 @@ func decodeHumanDecision(data []byte, decision *tracking.HumanDecision) error {
 	return decodeWorkflowRecord(data, (*fields)(decision), workflowSubjectDecoders)
 }
 
-func decodeDecisionReceipt(data []byte, receipt *DecisionReceipt) error {
-	type fields DecisionReceipt
-	records := json.JoinUnmarshalers(json.UnmarshalFunc(decodeTaskResult), json.UnmarshalFunc(decodeHumanDecision))
-	return decodeWorkflowRecord(data, (*fields)(receipt), records)
-}
-
 func decodeSplitReceipt(data []byte, receipt *tracking.SplitReceipt) error {
 	type fields tracking.SplitReceipt
 	records := json.JoinUnmarshalers(json.UnmarshalFunc(decodeTaskResult), relationshipIDDecoder)

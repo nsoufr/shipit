@@ -1,10 +1,10 @@
 # Project flows
 
-A flow lists phases in board order and names the phase that counts as done. Shipit assigns new cards to the first phase with status `queued`. The six statuses are `queued`, `running`, `waiting_for_user`, `blocked`, `failed`, and `complete`.
+A flow lists phases in board order and names the phase that counts as done. New cards begin queued in the first phase, or in the phase selected by `task create --phase NAME`. The six statuses are `queued`, `running`, `waiting_for_user`, `blocked`, `failed`, and `complete`.
 
 ## Choose a flow
 
-Existing projects without a selection use the built-in `default` flow. Its phases are Backlog, Shaping, Build, QA, Ship, and TAD, with Ship as the done phase. Existing task records, decisions, deliveries, deployments, and monitoring evidence keep their original identities and timestamps. Flow autopilot is off for this migration. The existing execution control and legacy workflow continue to govern legacy cards.
+Existing projects without a selection use the built-in `default` flow. Its phases are Backlog, Shaping, Build, QA, Ship, and TAD, with Ship as the done phase. Existing task records, decisions, deliveries, deployments, and monitoring evidence keep their original identities and timestamps. Flow autopilot is off for this migration. The [six-phase repository example](../examples/six-phase/README.md) adds optional autopilots and provider-specific scripts.
 
 Define reusable flows in Shipit's `config.json` and select one in the registered project's existing entry. The key below represents the repository's project ID.
 
@@ -94,12 +94,10 @@ the audit and card together. A revision conflict requires rereading the card
 before retrying. On the board, press `g` with a card selected or choose **Move
 card** under `a` in the task summary, then review and confirm with `y`.
 
-An actual position change switches that card to flow-managed placement. Existing
-plan, PR, delivery, and monitoring evidence retains its original authority,
-and historical decisions and linked subjects stay readable. The default flow's
-legacy workflow and decisions continue for cards it still manages. A held
-investigation claim remains held after a move and can still be released using
-the original run ID. Releasing it preserves the card’s chosen position.
+Moves and reports accept any phase and status in the effective flow.
+Existing plan, PR, delivery and monitoring evidence and decision history
+remain readable. An interrupted process can hold execution capacity after
+a card move. The claim release operation reconciles process ownership.
 
 Interactive skill sessions can report outcomes through the CLI.
 
@@ -118,8 +116,7 @@ introduced initialize off. Shipit selects queued cards by priority, then
 creation time, then task ID. A prerequisite is ready when its card is
 complete in the flow's done phase. Every live claim occupies a slot in its
 original phase until the process stops, even if its card has since moved.
-Declaring an autopilot replaces the phase's corresponding legacy scheduler,
-including when the autopilot is off.
+Only phases that declare autopilot can schedule queued cards automatically.
 
 Autopilot uses the declared harness and the project's launch profile.
 Isolated mode uses a Shipit-owned checkout of the current main revision.

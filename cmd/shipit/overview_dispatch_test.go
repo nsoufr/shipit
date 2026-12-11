@@ -99,14 +99,14 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	// Harness configuration lives here for the overview and its harnesses;
 	// nothing may write it.
 	harnessConfig := filepath.Join(f.root, "harness-config")
-	configEnv := []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(harnessConfig, "claude"), "CODEX_HOME=" + filepath.Join(harnessConfig, "codex")}
+	configEnv := []string{"SHIPIT_CLAUDE_CONFIG_DIR=" + filepath.Join(harnessConfig, "claude"), "SHIPIT_CODEX_HOME=" + filepath.Join(harnessConfig, "codex")}
 	brief := "Shipit task " + string(task.ID) + " in project " + string(owner.ID) + " (backlog, revision 1): Broken login"
 
 	cmd := f.command(t)
 	cmd.Dir = repo
 	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
 	expect, send, _, wait := runOverviewTTY(t, cmd)
-	// The configured investigate role makes Codex the Backlog default.
+	// The saved investigate role makes Codex the Backlog default.
 	expect(" in Codex")
 	send("s")
 	expect("Run shipit-investigate in Codex")

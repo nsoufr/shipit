@@ -24,21 +24,18 @@ case "$mode" in
     smoke-service-macos)
         pattern='^TestLaunchdCLISmoke$'
         ;;
-    smoke-shaping-handoff)
-        pattern='^TestShapingHandoffCLISmoke$'
-        ;;
-    smoke-released-build)
-        pattern='^TestReleasedBuildCLISmoke$'
+    smoke-flow)
+        pattern='^Test(ExampleFlow.*|AutopilotHarnessReportsThroughCLI|PhaseScriptCLI|PhaseWatcherCLI|ClaimReleaseCLISmoke)$'
         ;;
     smoke-todoist-auth)
         pattern='^TestTodoistOAuthCLISmoke$'
         ;;
     smoke-overview-interactions)
-        pattern='^TestOverview(Interaction|NativeAndRelease)CLISmoke$'
+        pattern='^TestOverview(Interaction|NativeSession)CLISmoke$'
         ;;
     release-journey)
         release_commit=$(git rev-parse --verify 'HEAD^{commit}')
-        pattern='^Test(RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills|OverviewNativeAndReleaseCLISmoke|ReleasedBuildPreservesStagingAfterInterruptedCleanup|TADSchedulingCLISmoke|DailyReportsCLIScheduled|MetricsCLISmoke)$'
+        pattern='^Test(RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills|OverviewNativeSessionCLISmoke|AutopilotHarnessReportsThroughCLI|PhaseWatcherCLI|ClaimReleaseCLISmoke|TADHistoricalCLISmoke|DailyReportsCLIScheduled|MetricsCLISmoke)$'
         ;;
 esac
 

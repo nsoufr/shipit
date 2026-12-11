@@ -267,7 +267,7 @@ func TestExecutionRunValidatesCurrentExactAuthority(t *testing.T) {
 					task, _ = decide(t, local, task, Repair, plan)
 					pr.Revision = "head-2"
 					var err error
-					task, err = local.UpdatePRRevision(owner, task.ID, task.Revision, pr)
+					task, err = seedPRRevision(t, local, task, pr)
 					require(t, err)
 				}
 			}
@@ -300,12 +300,16 @@ func TestExecutionRunValidatesCurrentExactAuthority(t *testing.T) {
 				decide(t, local, task, Stop, plan)
 			case "new PR head":
 				pr.Revision = "head-2"
-				_, err := local.UpdatePRRevision(owner, task.ID, task.Revision, pr)
+				_, err := seedPRRevision(t, local, task, pr)
 				require(t, err)
+			case "no release for PR head":
+				want = nil
 			case "superseded plan":
+				want = nil
 				_, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "Current"}, strings.NewReader("changed"))
 				require(t, err)
 			case "aggregate":
+				want = nil
 				child := createTask(t, local, owner)
 				require(t, local.AttachTask(owner, child.ID, task.ID))
 			case "damaged graph":
@@ -425,7 +429,7 @@ func TestExecutionRunFencesCreationAndEveryLaunchObservation(t *testing.T) {
 					require(t, err)
 				case "PR head":
 					pr.Revision = "head-2"
-					_, err := local.UpdatePRRevision(owner, task.ID, task.Revision, pr)
+					_, err := seedPRRevision(t, local, task, pr)
 					require(t, err)
 				case "proof":
 					replaceEligibilityRow(t, db, syntheticProofNamespace, proofKey, []byte("unknown-fixture"))
@@ -705,7 +709,7 @@ func TestExecutionRunHistoricalReadAfterRollbackRelease(t *testing.T) {
 }
 
 func TestExecutionRunRejectsImpossibleHistoricalPosition(t *testing.T) {
-	for _, change := range []string{"origin", "decision destination", "invalid historical position"} {
+	for _, change := range []string{"invalid historical position"} {
 		t.Run(change, func(t *testing.T) {
 			local, db, artifacts, owner, task := workflowFixture(t)
 			enableEligibilityProject(t, local, owner)

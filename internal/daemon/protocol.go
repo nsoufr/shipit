@@ -167,7 +167,7 @@ func exchangeProbe[T any](conn io.ReadWriter, method string) (T, error) {
 	return reply, nil
 }
 
-func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}, probes *probeWorker) {
+func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
@@ -192,10 +192,6 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		return
 	case r.Method == sessionOpen:
 		serveNativeOpen(ctx, conn, reader, resources, cfg, nativeSlots, r)
-		return
-	case r.Method == probeInvestigate || r.Method == probeShow || r.Method == probeAccept || r.Method == probeCancel:
-		reply.Result, reply.Error = probes.dispatch(ctx, r)
-		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return
 	case isTodoistAuthMethod(r.Method) && resources.todoistAuth != nil:
 		_ = conn.SetDeadline(time.Now().Add(todoistAuthRPCBudget))
@@ -226,11 +222,6 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		serveArtifact(ctx, conn, reader, resources.local, cfg.DataDir, r)
 		return
 	default:
-		if r.Method == prReviewMethod {
-			_ = conn.SetWriteDeadline(time.Now().Add(prReviewTimeout))
-		} else if r.Method == prMergeMethod {
-			_ = conn.SetWriteDeadline(time.Now().Add(prMergeTimeout))
-		}
 		reply.Result, reply.Error = dispatchTracking(ctx, resources.local, r, cfg)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return

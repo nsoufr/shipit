@@ -54,14 +54,10 @@ const (
 	codeInvalidInput       errorCode = "invalid_input"
 	codeNotFound           errorCode = "not_found"
 	codeConflict           errorCode = "conflict"
-	// Specific return-to-shaping preconditions for a failed investigation.
-	codeInvestigationUnconfirmed errorCode = "investigation_unconfirmed"
-	codeInvestigationMismatch    errorCode = "investigation_mismatch"
 	// Specific refusals of an operator's release of an interrupted claim.
 	codeClaimRunMismatch     errorCode = "claim_run_mismatch"
 	codeClaimInboxUnresolved errorCode = "claim_inbox_unresolved"
 	codeCycle                errorCode = "cycle"
-	codeTransition           errorCode = "transition"
 	codeCorruptStore         errorCode = "corrupt_store"
 	codeMetricsLimit         errorCode = "metrics_evidence_limit"
 	codeDailyCalendar        errorCode = "daily_calendar"
@@ -72,67 +68,43 @@ const (
 )
 
 var remoteErrors = map[errorCode]error{
-	codeInvalidRequest:           ErrInvalidRequest,
-	codeRequestTooLarge:          ErrRequestTooLarge,
-	codeResponseTooLarge:         ErrResponseTooLarge,
-	codeUnsupportedVersion:       ErrVersion,
-	codeUnknownMethod:            ErrUnknownMethod,
-	codeInvalidInput:             tracking.ErrInvalid,
-	codeNotFound:                 tracking.ErrNotFound,
-	codeConflict:                 tracking.ErrConflict,
-	codeInvestigationUnconfirmed: tracking.ErrInvestigationUnconfirmed,
-	codeInvestigationMismatch:    tracking.ErrInvestigationMismatch,
-	codeClaimRunMismatch:         tracking.ErrClaimRunMismatch,
-	codeClaimInboxUnresolved:     tracking.ErrClaimInboxUnresolved,
-	"decision_revision":          tracking.ErrDecisionRevision,
-	"decision_stopped":           tracking.ErrDecisionStopped,
-	"decision_state":             tracking.ErrDecisionState,
-	"decision_plan":              tracking.ErrDecisionPlan,
-	"decision_plan_stale":        tracking.ErrDecisionPlanHead,
-	"decision_pr":                tracking.ErrDecisionPR,
-	"decision_claim_held":        tracking.ErrDecisionClaim,
-	"decision_delivered":         tracking.ErrDecisionDelivered,
-	"decision_children":          tracking.ErrDecisionChildren,
-	"claim_not_held":             tracking.ErrClaimNotHeld,
-	"claim_release_recorded":     tracking.ErrClaimReleaseRecorded,
-	codeCycle:                    tracking.ErrCycle,
-	codeTransition:               tracking.ErrTransition,
-	codeCorruptStore:             store.ErrCorrupt,
-	codeMetricsLimit:             tracking.ErrMetricsEvidenceLimit,
-	codeDailyCalendar:            tracking.ErrDailyCalendar,
-	codeInvalidTransfer:          ErrInvalidTransfer,
-	codeArtifactTooLarge:         ErrArtifactTooLarge,
-	codeArtifactContent:          tracking.ErrArtifactContent,
-	codeInternal:                 ErrServer,
-	codePRBinding:                ErrPRBinding,
-	codeProbeRoute:               ErrProbeRoute,
-	codeProbeSource:              ErrProbeSource,
-	codeProbeCapacity:            tracking.ErrReservationCapacity,
-	codePhaseCapacity:            ErrPhaseCapacity,
-	codePRProvider:               ErrPRProvider,
+	codeInvalidRequest:       ErrInvalidRequest,
+	codeRequestTooLarge:      ErrRequestTooLarge,
+	codeResponseTooLarge:     ErrResponseTooLarge,
+	codeUnsupportedVersion:   ErrVersion,
+	codeUnknownMethod:        ErrUnknownMethod,
+	codeInvalidInput:         tracking.ErrInvalid,
+	codeNotFound:             tracking.ErrNotFound,
+	codeConflict:             tracking.ErrConflict,
+	codeClaimRunMismatch:     tracking.ErrClaimRunMismatch,
+	codeClaimInboxUnresolved: tracking.ErrClaimInboxUnresolved,
+	"decision_revision":      tracking.ErrDecisionRevision,
+	"claim_not_held":         tracking.ErrClaimNotHeld,
+	"claim_release_recorded": tracking.ErrClaimReleaseRecorded,
+	codeCycle:                tracking.ErrCycle,
+	codeCorruptStore:         store.ErrCorrupt,
+	codeMetricsLimit:         tracking.ErrMetricsEvidenceLimit,
+	codeDailyCalendar:        tracking.ErrDailyCalendar,
+	codeInvalidTransfer:      ErrInvalidTransfer,
+	codeArtifactTooLarge:     ErrArtifactTooLarge,
+	codeArtifactContent:      tracking.ErrArtifactContent,
+	codeInternal:             ErrServer,
+	codePhaseCapacity:        ErrPhaseCapacity,
 }
 
-// decisionRefusals name why a decision or claim release was refused, each
+// claimReleaseRefusals name why an interrupted claim release was refused, each
 // with its own wire code. Each still wraps the conflict or transition class.
-var decisionRefusals = []struct {
+var claimReleaseRefusals = []struct {
 	code errorCode
 	err  error
 }{
 	{"decision_revision", tracking.ErrDecisionRevision},
-	{"decision_stopped", tracking.ErrDecisionStopped},
-	{"decision_state", tracking.ErrDecisionState},
-	{"decision_plan", tracking.ErrDecisionPlan},
-	{"decision_plan_stale", tracking.ErrDecisionPlanHead},
-	{"decision_pr", tracking.ErrDecisionPR},
-	{"decision_claim_held", tracking.ErrDecisionClaim},
-	{"decision_delivered", tracking.ErrDecisionDelivered},
-	{"decision_children", tracking.ErrDecisionChildren},
 	{"claim_not_held", tracking.ErrClaimNotHeld},
 	{"claim_release_recorded", tracking.ErrClaimReleaseRecorded},
 }
 
-func decisionRefusal(err error) errorCode {
-	for _, refusal := range decisionRefusals {
+func claimReleaseRefusal(err error) errorCode {
+	for _, refusal := range claimReleaseRefusals {
 		if errors.Is(err, refusal.err) {
 			return refusal.code
 		}
@@ -223,7 +195,7 @@ func trackingPrefix(prefix []byte) bool {
 			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, projectRepositoryGet, taskCreate, taskGet, taskUpdate, taskList, taskSplit, cardMove, cardReport,
 				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
 				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
-				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList, decisionReleaseClaim:
+				decisionGet, decisionList, decisionReleaseClaim:
 				return true
 			default:
 				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String()) || isTADMethod(method.String())
@@ -323,9 +295,6 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 			if err != nil {
 				return tracking.OverviewSnapshot{}, err
 			}
-			if current.Source == "default" {
-				return local.Overview(ctx, q)
-			}
 			return local.OverviewWithFlow(ctx, q, current.Definition)
 		})
 	case metricsQueryMethod:
@@ -338,21 +307,12 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchUsageRuns(ctx, local, cfg.DataDir, req)
 	case dailyQuery, dailyPublished, dailyScheduleGet, dailyScheduleChange:
 		return dispatchDailyReport(ctx, local, configFile, req)
-	case tadInspect, tadPublish, tadDecide, tadHistory:
-		var cfg Config
-		if len(configs) != 0 {
-			cfg = configs[0]
-		}
-		return dispatchTAD(ctx, local, cfg, req)
-	case prReviewMethod, prMergeMethod:
-		var cfg Config
-		if len(configs) != 0 {
-			cfg = configs[0]
-		}
-		if req.Method == prMergeMethod {
-			return dispatchMerge(ctx, local, cfg, req)
-		}
-		return dispatchPRReview(ctx, local, cfg, req)
+	case probeHistory:
+		return track(ctx, req.Params, func(p probeHistoryParams) (tracking.ProbeView, error) {
+			return local.ShowProbe(p.ProjectID, p.ID)
+		})
+	case tadInspect, tadHistory:
+		return dispatchTADHistory(ctx, local, req)
 	case sessionStatus:
 		return track(ctx, req.Params, func(p taskScope) (tracking.NativeStatus, error) {
 			return local.GetNativeStatus(p.ProjectID, p.TaskID)
@@ -405,8 +365,8 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return track(ctx, req.Params, func(p claimReleaseParams) (ClaimReleaseReceipt, error) {
 			return releaseClaim(local, p)
 		})
-	case externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList:
-		return dispatchWorkflow(ctx, local, req, configs...)
+	case decisionGet, decisionList:
+		return dispatchDecisionHistory(ctx, local, req)
 	default:
 		return dispatchComments(ctx, local, req)
 	}
@@ -425,7 +385,7 @@ func track[P, R any](ctx context.Context, raw jsontext.Value, execute func(P) (R
 }
 
 var paramDecoders = json.JoinUnmarshalers(json.UnmarshalFunc(decodeEvidenceProvenance),
-	json.UnmarshalFunc(decodeTADDecisionRequest), workflowSubjectDecoders)
+	workflowSubjectDecoders)
 
 func decodeParams(raw jsontext.Value, params any) bool {
 	return validParams(raw) && json.Unmarshal(raw, params, json.RejectUnknownMembers(true), json.WithUnmarshalers(paramDecoders)) == nil
@@ -437,36 +397,22 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return result, ""
 	case errors.Is(err, ErrInvalidRequest):
 		return nil, codeInvalidRequest
-	case errors.Is(err, ErrProbeRoute):
-		return nil, codeProbeRoute
-	case errors.Is(err, ErrProbeSource):
-		return nil, codeProbeSource
 	case errors.Is(err, tracking.ErrReservationCapacity):
-		return nil, codeProbeCapacity
-	case errors.Is(err, ErrPRBinding):
-		return nil, codePRBinding
-	case errors.Is(err, ErrPRProvider):
-		return nil, codePRProvider
+		return nil, codePhaseCapacity
 	case errors.Is(err, tracking.ErrInvalid):
 		return nil, codeInvalidInput
 	case errors.Is(err, tracking.ErrNotFound):
 		return nil, codeNotFound
-	case errors.Is(err, tracking.ErrInvestigationUnconfirmed):
-		return nil, codeInvestigationUnconfirmed
-	case errors.Is(err, tracking.ErrInvestigationMismatch):
-		return nil, codeInvestigationMismatch
 	case errors.Is(err, tracking.ErrClaimRunMismatch):
 		return nil, codeClaimRunMismatch
 	case errors.Is(err, tracking.ErrClaimInboxUnresolved):
 		return nil, codeClaimInboxUnresolved
-	case decisionRefusal(err) != "":
-		return nil, decisionRefusal(err)
+	case claimReleaseRefusal(err) != "":
+		return nil, claimReleaseRefusal(err)
 	case errors.Is(err, tracking.ErrConflict):
 		return nil, codeConflict
 	case errors.Is(err, tracking.ErrCycle):
 		return nil, codeCycle
-	case errors.Is(err, tracking.ErrTransition):
-		return nil, codeTransition
 	case errors.Is(err, store.ErrCorrupt):
 		return nil, codeCorruptStore
 	case errors.Is(err, tracking.ErrMetricsEvidenceLimit):
@@ -519,7 +465,6 @@ var recordResultDecoders = json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodeHumanDecision),
 	json.UnmarshalFunc(decodeInboxEntryResult),
 	json.UnmarshalFunc(decodeExecutionControlResult),
-	json.UnmarshalFunc(decodeDecisionReceipt),
 	json.UnmarshalFunc(decodeRelationshipChange),
 	json.UnmarshalFunc(decodeRelationshipSnapshot),
 	json.UnmarshalFunc(decodeSplitReceipt),
@@ -534,8 +479,6 @@ var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodePageResult[tracking.HumanDecision]),
 	json.UnmarshalFunc(decodePageResult[tracking.InboxEntry]),
 	json.UnmarshalFunc(decodeTADResult[tracking.TADView]),
-	json.UnmarshalFunc(decodeTADResult[tracking.TADPlan]),
-	json.UnmarshalFunc(decodeTADResult[tracking.TADDecision]),
 	json.UnmarshalFunc(decodeTADResult[tracking.Page[tracking.TADDecision]]),
 ))
 

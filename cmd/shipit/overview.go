@@ -69,8 +69,8 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	model := overview.New(ctx, session.client, session.owner, session.watchCurrent)
-	model.SetRoles(session.roles)
 	model.SetDispatchCheck(session.dispatchCheck)
+	model.SetManualHarness(session.manualHarness)
 	model.SetLaunchNote(session.codex.note)
 	model.SetLaunchProfile(session.launchProfile)
 	model.SetProjectSkill(session.projectSkill)
@@ -144,17 +144,18 @@ func (session overviewSession) sessionHost(model *overview.Model) sessionhost.Ho
 	return tmux
 }
 
-// roles maps the project's configured role routes to dispatch harnesses.
-func (session overviewSession) roles(owner project.ID) map[string]overview.Harness {
+// manualHarness preserves the configured interactive preference of the
+// original phase names when the flow leaves the harness unspecified.
+func (session overviewSession) manualHarness(owner project.ID, phase tracking.Phase) overview.Harness {
+	role := map[tracking.Phase]string{
+		tracking.PhaseBacklog: "investigate", tracking.PhaseShaping: "shape",
+		tracking.PhaseBuild: "build", tracking.PhaseQA: "qa",
+	}[phase]
 	settings, _ := session.settings.Project(owner)
-	roles := make(map[string]overview.Harness, len(settings.Roles))
-	for role, route := range settings.Roles {
-		roles[role] = overview.Codex
-		if route.Harness == config.ClaudeCode {
-			roles[role] = overview.Claude
-		}
+	if settings.Roles[role].Harness == config.Codex {
+		return overview.Codex
 	}
-	return roles
+	return overview.Claude
 }
 
 // configHarness is the configuration's name for a dispatch harness.

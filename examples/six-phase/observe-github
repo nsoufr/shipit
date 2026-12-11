@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+mode=$1
+environment=$2
+cli() {
+    "$SHIPIT_BIN" --json "$@" --project-id "$SHIPIT_PROJECT_ID" --task-id "$SHIPIT_TASK_ID"
+}
+card=$(cli task get)
+pr=$(printf '%s' "$card" | jq -r '.pr_url // ""')
+status=$(printf '%s' "$card" | jq -er '.status')
+revision=$(printf '%s' "$card" | jq -er '.revision')
+[ -n "$pr" ] || exit 0
+printf '%s\n' "$pr" | grep -Eq '^https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+/pull/[1-9][0-9]*$'
+repository=${pr#https://github.com/}
+repository=${repository%/pull/*}
+
+view=$(gh pr view "$pr" --json url,state,mergeCommit)
+printf '%s' "$view" | jq -e --arg pr "$pr" '.url == $pr' >/dev/null
+state=$(printf '%s' "$view" | jq -er '.state')
+[ "$state" = MERGED ] || exit 0
+sha=$(printf '%s' "$view" | jq -er '.mergeCommit.oid | select(test("^[0-9a-f]{40}$"))')
+
+report() {
+    cli task report --revision "$revision" --actor github-watcher "$@" >/dev/null
+}
+
+if [ "$mode" = delivery ] && [ "$status" = waiting_for_user ]; then
+    report --status running --summary "GitHub reported $pr merged as $sha. Awaiting $environment deployment."
+    exit
+fi
+
+# Ask for the latest deployment in the target environment, then compare its
+# revision. An older successful deployment does not prove current placement.
+deployments=$(gh api --hostname github.com --method GET "repos/$repository/deployments" -f "environment=$environment" -f per_page=1)
+deployment=$(printf '%s' "$deployments" | jq -r --arg sha "$sha" --arg env "$environment" '
+    .[0] | select(.sha == $sha and .environment == $env) | .id | select(type == "number")')
+[ -n "$deployment" ] || exit 0
+
+statuses=$(gh api --hostname github.com --method GET "repos/$repository/deployments/$deployment/statuses" -f per_page=1)
+deployed=$(printf '%s' "$statuses" | jq -r '.[0].state // ""')
+case "$mode:$deployed" in
+    delivery:success)
+        report --status complete --summary "GitHub deployment $repository/$deployment reports success for $sha in $environment." --to-phase tad --to-status queued
+        ;;
+    delivery:failure|delivery:error)
+        report --status failed --summary "GitHub deployment $repository/$deployment reports $deployed for $sha in $environment."
+        ;;
+    verify:success)
+        check=$3
+        deployed_at=$(printf '%s' "$statuses" | jq -er '.[0].created_at | fromdateiso8601')
+        result=$(gh api --hostname github.com "repos/$repository/commits/$sha/status")
+        verification=$(printf '%s' "$result" | jq -r --arg sha "$sha" --arg check "$check" --argjson after "$deployed_at" '
+            select(.sha == $sha) | [.statuses[] | select(.context == $check)][0] |
+            select((try (.updated_at | fromdateiso8601) catch -1) >= $after) | .state // ""')
+        case "$verification" in
+            success) report --status complete --summary "$check passed on $sha for deployment $repository/$deployment." ;;
+            failure|error) report --status failed --summary "$check reported $verification on $sha for deployment $repository/$deployment." ;;
+        esac
+        ;;
+esac

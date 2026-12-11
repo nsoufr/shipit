@@ -32,7 +32,6 @@ const (
 	OnboardingConfigUnsure OnboardingFailure = "configuration_write_uncertain"
 	OnboardingRegistration OnboardingFailure = "onboarding_registration"
 	OnboardingBinding      OnboardingFailure = "onboarding_repository_binding"
-	OnboardingOffer        OnboardingFailure = "onboarding_offer"
 )
 
 type OnboardingReceipt struct {
@@ -76,8 +75,6 @@ func (r OnboardingReceipt) valid(id project.ID) bool {
 	}
 	switch r.Failure {
 	case "":
-		return registered && r.Execution != nil && r.OfferID == tracking.DeploymentProbeOfferID(id)
-	case OnboardingOffer:
 		return registered && r.Execution != nil && r.OfferID == ""
 	case OnboardingBinding:
 		return registered && !bound && r.Execution == nil && r.OfferID == ""
@@ -193,11 +190,5 @@ func registerOnboarding(local *tracking.Local, identity project.Identity, draft 
 		return result
 	}
 	result.Execution = &execution
-	offer, err := local.EnsureDeploymentProbeOffer(id)
-	if err != nil {
-		result.Failure = OnboardingOffer
-		return result
-	}
-	result.OfferID = offer.ID
 	return result
 }

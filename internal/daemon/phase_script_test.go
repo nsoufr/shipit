@@ -215,7 +215,7 @@ func TestPhaseScriptDiscoveryAndRetry(t *testing.T) {
 	if desired := w.desiredScripts(t.Context()); len(desired) != 0 {
 		t.Fatalf("invalid configuration desired scripts: %v", desired)
 	}
-	resourceOK(t, os.WriteFile(cfg, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","script":"discover","default":"on"}}],"done":"intake"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
+	resourceOK(t, os.WriteFile(cfg, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","script":"discover","default":"on"}},{"name":"done"}],"done":"done"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
 	resourceOK(t, os.WriteFile(filepath.Join(dir, "discover"), []byte("#!/bin/sh\nexit 1\n"), 0600))
 	resourceOK(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("synthetic"), 0600))
 	for i := range tracking.MaxPageSize + 1 {

@@ -276,7 +276,7 @@ func TestExecutionRecoveryRejectsActiveLedgerAndRunCorruption(t *testing.T) {
 				change = store.Change{Namespace: runBindingNamespace(owner), Key: string(claim.ID), Value: []byte(runIDForClaim(claim.ID))}
 			case "missing decision":
 				// A real stop creates new current decision evidence after the claim.
-				_, decision, err := local.RecordHumanDecision(owner, task.ID, task.Revision, DecisionInput{Action: Stop, Actor: "operator"})
+				_, decision, err := seedDecision(t, local, task, Stop, PlanVersion{}, "operator")
 				require(t, err)
 				change = store.Change{Namespace: decisionNamespace(owner, task.ID), Key: versionKey(decision.Version), Delete: true}
 			case "exhausted generation":
@@ -368,57 +368,6 @@ func TestExecutionRecoveryReceiptIntegrity(t *testing.T) {
 			require(t, err)
 			assertEqual(t, active, claim)
 		})
-	}
-}
-
-func TestExecutionRecoveryFencesCurrentDecisionForBoundRuns(t *testing.T) {
-	for _, state := range []RunState{RunPrepared, RunLaunchIntended} {
-		for _, race := range []bool{false, true} {
-			name := string(state) + "/missing"
-			if race {
-				name = string(state) + "/removed during publication"
-			}
-			t.Run(name, func(t *testing.T) {
-				local, db, ledger, task, claim := runFixture(t)
-				owner := task.ProjectID
-				var run Run
-				if state == RunPrepared {
-					run = bindFixtureRun(t, local, claim)
-				} else {
-					run = intendFixtureRun(t, local, claim)
-				}
-				stopped, decision := decide(t, local, task, Stop, PlanVersion{})
-				var before []store.Event
-				removeDecision := func() {
-					recoveryFixtureWrite(t, db, store.Change{Namespace: decisionNamespace(owner, task.ID),
-						Key: versionKey(decision.Version), Delete: true})
-					before = inboxEvents(t, db)
-				}
-				attempt, want := local, store.ErrCorrupt
-				if race {
-					attempt = NewLocal(db, func() time.Time { removeDecision(); return fixtureTime })
-					want = ErrConflict
-				} else {
-					removeDecision()
-				}
-
-				assertError(t, attempt.RecoverInterruptedExecutions(t.Context()), want)
-				assertEqual(t, inboxEvents(t, db), before)
-				_, err := local.GetRecoveryReceipt(owner, claim.ID)
-				assertError(t, err, ErrNotFound)
-				_, err = local.GetInboxEntry(owner, InboxID(claim.ID))
-				assertError(t, err, ErrNotFound)
-				active, err := ledger.ActiveForTask(owner, task.ID)
-				require(t, err)
-				assertEqual(t, active, claim)
-				current, err := local.GetTask(owner, task.ID)
-				require(t, err)
-				assertEqual(t, current, stopped)
-				preserved, err := local.GetRun(owner, run.ID)
-				require(t, err)
-				assertEqual(t, preserved, run)
-			})
-		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -49,6 +50,7 @@ func phaseBoard(t *testing.T, width, height int, p Palette) *Model {
 	m.SetPalette(p)
 	_, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	apply(m, m.load())
+	m.saved.flow = tracking.FlowView{ProjectID: owner, Definition: flow.Default()}
 	m.live = []sessionhost.Session{running("task-s1", Claude, "shipit-task-s1-claude-1", 0), running("task-a1", Codex, "shipit-task-a1-codex-1", 0)}
 	return m
 }

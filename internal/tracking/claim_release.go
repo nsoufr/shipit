@@ -27,13 +27,13 @@ const (
 var (
 	// ErrClaimRunMismatch means the named run is not the task's current
 	// interrupted investigation.
-	ErrClaimRunMismatch = fmt.Errorf("%w: the run is not the task's interrupted investigation", ErrConflict)
+	ErrClaimRunMismatch = fmt.Errorf("%w: the run does not match the task's interrupted claim", ErrConflict)
 	// ErrClaimInboxUnresolved means the run's interrupted_run inbox entry is
 	// unresolved and the caller did not ask to resolve it in the same act.
 	ErrClaimInboxUnresolved = fmt.Errorf("%w: the run's interrupted_run inbox entry is unresolved", ErrConflict)
 	// ErrClaimNotHeld means the task has no interrupted investigation whose
 	// claim an operator could release.
-	ErrClaimNotHeld = fmt.Errorf("%w: no interrupted investigation holds the task's claim", ErrTransition)
+	ErrClaimNotHeld = fmt.Errorf("%w: the task has no matching interrupted claim", ErrTransition)
 	// ErrClaimReleaseRecorded means a release was already recorded for the
 	// run with another revision, actor or note.
 	ErrClaimReleaseRecorded = fmt.Errorf("%w: the run's claim release was recorded with other input", ErrConflict)
@@ -139,19 +139,6 @@ func operatorReleasedClaim(db recordGetter, row HarnessExecution, claim Reservat
 		release.TaskID == row.TaskID && claim.ReleasedBy == release.Actor && claim.ReleasedAt.Equal(release.RecordedAt)
 }
 
-// heldInvestigationClaim names the held claim of a task whose interrupted
-// investigation has not been released by an operator.
-func heldInvestigationClaim(db recordGetter, task Task) error {
-	if task.InvestigationFailure == "" {
-		return nil
-	}
-	row, err := readInvestigation(db, task.ProjectID, task.InvestigationFailure)
-	if err == nil && row.Outcome == InvestigationInterrupted {
-		return ErrInvestigationUnconfirmed
-	}
-	return nil
-}
-
 type claimReleasePlan struct {
 	task      Task
 	run       Run
@@ -161,15 +148,10 @@ type claimReleasePlan struct {
 	existing  *ClaimRelease
 }
 
-// ReleaseInterruptedClaim records an operator's release of the capacity
-// claim held by the task's interrupted investigation. inspect runs outside
-// the store transaction with the run's resource journal and returns the
-// automatic process check. The task moves from shaping/failed to
-// shaping/waiting_for_user, the claim is released, the interrupted_run inbox
-// entry is resolved when requested and the record is written, all in one
-// transaction. A flow card keeps its explicit position. The owned workspace
-// is retained in place. Repeating the same
-// input returns the recorded release without inspecting again.
+// ReleaseInterruptedClaim records a reviewed release of an exact interrupted
+// run. Process inspection runs outside the transaction. The audited release
+// preserves the card position and workspace, and can resolve its notice
+// atomically. Replaying the same request returns the recorded release.
 func (l *Local) ReleaseInterruptedClaim(owner project.ID, taskID TaskID, expectedRevision uint64, input ClaimReleaseInput,
 	inspect func(RunResources) ProcessCheck) (Task, ClaimRelease, error) {
 	if !owner.Valid() || !taskID.Valid() || expectedRevision == 0 || !input.Valid() || inspect == nil {
@@ -219,35 +201,31 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 		return p, err
 	case p.task.Revision != expectedRevision || p.task.Revision == math.MaxUint64:
 		return p, ErrDecisionRevision
-	case !p.task.FlowCard && p.task.InvestigationFailure == "":
+	}
+	active, err := readActiveReservation(db, owner, taskID)
+	if errors.Is(err, ErrNotFound) {
 		return p, ErrClaimNotHeld
-	case !p.task.FlowCard && p.task.InvestigationFailure != input.RunID:
+	}
+	if err != nil {
+		return p, err
+	}
+	if runIDForClaim(active.claim.ID) != input.RunID {
 		return p, ErrClaimRunMismatch
 	}
 	p.run, p.binding, err = readRun(db, owner, input.RunID)
 	if err != nil {
 		return p, inboxReferenceError(err)
 	}
-	if p.run.TaskID != taskID {
+	if p.run.State != RunLaunchIntended || p.run.HarnessAdapter == "" {
 		return p, ErrClaimNotHeld
 	}
-	if p.run.Skill == "" {
-		row, err := readInvestigation(db, owner, input.RunID)
-		if err != nil || row.Outcome != InvestigationInterrupted {
-			// A confirmed stop or a run that never launched released its claim.
-			return p, errors.Join(ErrClaimNotHeld, inboxReferenceError(err))
-		}
-	}
-	execution, err := readHarnessExecutionWithResources(db, p.run, p.binding.claim, &p.resources)
-	if err != nil {
+	// The exact active reservation above is revision one. The harness
+	// reader rejects a completed execution still paired with that claim.
+	if _, err = readHarnessExecutionWithResources(db, p.run, p.binding.claim, &p.resources); err != nil {
 		return p, err
 	}
-	if p.run.Skill != "" && (execution.CapacityReleased || p.binding.claim.Revision != 1) {
-		return p, ErrClaimNotHeld
-	}
 	p.entry, _, err = read(db, inboxNamespace(owner), string(p.run.ClaimID), decodeInboxEntry)
-	if err != nil || p.entry.Kind != InboxInterruptedRun || p.entry.TaskID != taskID ||
-		p.binding.claim.Revision != 1 || p.binding.head.Generation == math.MaxUint64 {
+	if err != nil || !isRunInterruption(p.entry, p.run) || p.binding.head.Generation == math.MaxUint64 {
 		return p, errors.Join(store.ErrCorrupt, err)
 	}
 	if p.entry.Resolution == nil && !input.ResolveInbox {
@@ -267,13 +245,8 @@ func (l *Local) commitClaimRelease(conditions []store.Condition, p claimReleaseP
 	changes, claimEvent, err := reservationWrite(head, claim, false)
 	events := []store.NewEvent{claimEvent}
 
-	event := workflowAudit(task, "workflow."+string(releaseInterruptedInvestigation))
-	if task.FlowCard {
-		event.Kind = "workflow.interrupted_claim_released"
-		event.Actor, event.RunID, event.Summary = input.Actor, input.RunID, input.Note
-	} else {
-		task = workflowStepResult(task, releaseInterruptedInvestigation, workflowSteps[releaseInterruptedInvestigation].to, task.PR)
-	}
+	event := workflowAudit(task, "workflow.interrupted_claim_released")
+	event.Actor, event.RunID, event.Summary = input.Actor, input.RunID, input.Note
 	task.Revision++
 	task.UpdatedAt = at
 	event.Revision, event.At, event.Phase, event.Status, event.PR = task.Revision, at, task.Phase, task.Status, task.PR

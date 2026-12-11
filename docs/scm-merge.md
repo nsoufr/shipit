@@ -1,5 +1,9 @@
 # Explicit GitHub merge
 
+> Historical reference for records written by releases through Task 56.
+> For current setup and actions, see [project flows](flows.md) and the
+> [six-phase example](../examples/six-phase/README.md).
+
 Run `shipit merge <task-or-pr> [--force]` inside the registered worktree. Use `--project-id` or `--repo` to select a project explicitly. A GitHub PR URL outside a worktree resolves through the unique registered binding for its repository.
 
 Normal mode requires Shipit’s current QA PASS and a clear provider readiness and required-check preflight. A matching check that failed or is incomplete blocks normal preflight while GitHub still reports it. A PR URL without a task can be merged with `--force`. Its journal records the missing local QA gate and leaves the task list untouched. Force bypasses recorded local readiness gates only. A stopped task, active execution ownership, a changed local decision or a mismatched provider identity prevents dispatch.

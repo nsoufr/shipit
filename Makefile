@@ -10,9 +10,9 @@ override CLI_TEST_OVERLAY := $(value CLI_TEST_OVERLAY)
 override CLI_TEST_COUNT := $(value CLI_TEST_COUNT)
 export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
-smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-investigation smoke-shaping-handoff smoke-scm-observation smoke-scm-publication smoke-released-build smoke-qa-baseline smoke-qa-correctness smoke-qa-specialized smoke-deployment-probe smoke-deployment-observation smoke-tad smoke-tad-execution smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions smoke-todoist-auth
-isolated := test test-race coverage smoke smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions smoke-todoist-auth validate test-cli test-cli-race release-journey
-checks := build $(filter-out $(isolated),$(smokes)) security lint clean
+smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-scm-observation smoke-scm-publication smoke-tad-history smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions smoke-todoist-auth smoke-flow
+isolated := test test-race coverage smoke smoke-service-macos smoke-overview-interactions smoke-todoist-auth validate test-cli test-cli-race release-journey smoke-flow
+checks := build $(filter-out $(isolated),$(smokes)) security lint clean test-race-packages
 .PHONY: dev shell $(checks) $(isolated)
 .NOTPARALLEL:
 
@@ -127,7 +127,7 @@ smoke-admission:
 
 smoke-run-intent:
 	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/tracking -run "^TestExecutionRunIntentSmoke$$" | tee "$$VALIDATION_DIR/smoke-run-intent.txt"'
+	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestAutopilotSyntheticRuns$$" | tee "$$VALIDATION_DIR/smoke-run-intent.txt"'
 
 smoke-execution-recovery:
 	mkdir -p "$$VALIDATION_DIR"
@@ -161,10 +161,6 @@ smoke-onboarding:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestRepositoryOnboardingCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-onboarding.txt"'
 
-smoke-investigation:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestInvestigationHandoffSmoke$$" | tee "$$VALIDATION_DIR/smoke-investigation.txt"'
-
 smoke-scm-observation:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./internal/scmsmoke -run "^TestSCMObservationSmoke$$" | tee "$$VALIDATION_DIR/smoke-scm-observation.txt"'
@@ -173,33 +169,9 @@ smoke-scm-publication:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./internal/scmsmoke -run "^TestSCMPublicationSmoke$$" | tee "$$VALIDATION_DIR/smoke-scm-publication.txt"'
 
-smoke-qa-baseline:
+smoke-tad-history:
 	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestQABaselineSmoke$$" | tee "$$VALIDATION_DIR/smoke-qa-baseline.txt"'
-
-smoke-qa-correctness:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestQACorrectnessSmoke$$" | tee "$$VALIDATION_DIR/smoke-qa-correctness.txt"'
-
-smoke-qa-specialized:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestQASpecializedSmoke$$" | tee "$$VALIDATION_DIR/smoke-qa-specialized.txt"'
-
-smoke-deployment-probe:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestProbeNativeCancellationAndExplicitRetry$$" | tee "$$VALIDATION_DIR/smoke-deployment-probe.txt"'
-
-smoke-deployment-observation:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestAcceptedProbeObservesTrackedMerge$$" | tee "$$VALIDATION_DIR/smoke-deployment-observation.txt"'
-
-smoke-tad:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestTADSchedulingCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-tad.txt"'
-
-smoke-tad-execution:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestTAD(ExecutionSmoke|ClaudeExecutionAndPermissionDenial|ClaudeMixedDenialRetainsIndependentDefect)$$" | tee "$$VALIDATION_DIR/smoke-tad-execution.txt"'
+	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestTADHistoricalCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-tad-history.txt"'
 
 smoke-todoist:
 	mkdir -p "$$VALIDATION_DIR"
@@ -288,8 +260,8 @@ check-cli-test-count:
 	@bash .devcontainer/cli-tests.sh check-count
 
 test-cli test-cli-race: check-cli-test-count dev-image
-smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions smoke-todoist-auth: dev-image
-smoke-service-macos smoke-shaping-handoff smoke-released-build smoke-overview-interactions smoke-todoist-auth test-cli test-cli-race:
+smoke-service-macos smoke-overview-interactions smoke-todoist-auth smoke-flow: dev-image
+smoke-service-macos smoke-overview-interactions smoke-todoist-auth smoke-flow test-cli test-cli-race:
 	$(cli-tests)
 
 release-journey: dev-image

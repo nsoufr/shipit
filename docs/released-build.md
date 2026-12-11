@@ -1,5 +1,9 @@
 # Released Build execution
 
+> Historical reference for records written by releases through Task 56.
+> For current setup and actions, see [project flows](flows.md) and the
+> [six-phase example](../examples/six-phase/README.md).
+
 A local project starts paused. Enable execution after configuring its native
 Build route and its GitHub publication binding. The project key is the
 canonical repository's Shipit project ID. A linked checkout selects the same

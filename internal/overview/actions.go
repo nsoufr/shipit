@@ -27,12 +27,8 @@ type intent struct {
 	subject    string
 	at         detailLocation
 	revision   uint64
-	decision   tracking.DecisionInput
 	resolution tracking.InboxResolutionInput
 	read       bool
-	window     int
-	schedule   string
-	tad        tracking.TADDecisionInput
 	session    NativeHandoff
 	dispatch   Dispatch
 	task       tracking.Task
@@ -93,25 +89,10 @@ func (m *Model) actions(d *detailState) *confirmation {
 			}
 		}
 		if e.Kind == tracking.InboxMissedTAD {
-			c.output = "Use t to inspect this entry’s typed monitoring window."
+			c.output = "Use t to read this historical monitoring window."
 		}
 	case monitoring:
-		view := d.data.monitoring
-		schedule := view.Schedule
-		if d.selectedID() != "" && view.BlockedReason == "" && len(schedule.Gaps) == 0 && schedule.Jobs[d.index].State == tracking.TADMissed &&
-			(d.entry == "" || schedule.Jobs[d.index].Notice == d.entry) {
-			job := schedule.Jobs[d.index]
-			base.window, base.schedule = d.index+1, schedule.ID
-			base.subject = fmt.Sprintf("Task %s · schedule %s · plan %d · window %d revision %d · due %s",
-				t.ID, schedule.ID, schedule.PlanVersion, base.window, job.Revision, stamp(job.Due))
-			for _, action := range []tracking.TADAction{tracking.TADRun, tracking.TADSkip, tracking.TADReschedule} {
-				next := base
-				next.label = "Missed window · " + string(action)
-				next.tad = tracking.TADDecisionInput{Action: action, Revision: job.Revision}
-				c.items = append(c.items, next)
-			}
-		}
-		c.output = "Actions require a current missed window. See monitoring status and setup evidence."
+		c.output = "Historical monitoring windows are read-only."
 	case native, talks:
 		// The Conversations tab lists its native runs after the
 		// conversations.
@@ -131,13 +112,6 @@ func (m *Model) actions(d *detailState) *confirmation {
 		}
 		c.output = "A verified run and available native ownership are required."
 	case summary, preview:
-		pr, complete := prSubject(t.PR)
-		if complete {
-			c.items = taskActions(d, base, pr)
-			c.output = "Release requires a reviewed plan preview. QA source/recovery decisions use the QA CLI."
-		} else {
-			c.output = pr
-		}
 		if _, ok := m.interactions.(cardMover); ok {
 			c.items = append(c.items, m.moveAction(d))
 		}
@@ -151,42 +125,6 @@ func (m *Model) moveAction(d *detailState) intent {
 	t := d.data.task
 	return intent{label: "Move card", at: d.detailLocation, revision: t.Revision, move: &tracking.CardUpdate{},
 		subject: fmt.Sprintf("Task %s · revision %d · %s/%s", t.ID, t.Revision, safe(string(t.Phase)), safe(string(t.Status)))}
-}
-
-func taskActions(d *detailState, base intent, pr string) []intent {
-	t := d.data.task
-	var actions []intent
-	makeAction := func(label string, action tracking.DecisionAction, plan tracking.PlanVersion) intent {
-		next := base
-		next.label = label
-		next.decision = tracking.DecisionInput{Action: action, Plan: plan, PR: t.PR}
-		next.subject = fmt.Sprintf("Task %s · revision %d · plan %s/%d · %s",
-			t.ID, t.Revision, plan.ArtifactID, plan.Version, pr)
-		return next
-	}
-	if d.panel == preview && d.data.artifact.Size <= previewLimit && d.releasable() {
-		next := makeAction("Release reviewed plan", tracking.Release, tracking.PlanVersion{ArtifactID: d.data.artifact.ID, Version: d.data.artifact.Version})
-		next.decision.Review.GraphRevision = d.data.graph.GraphRevision
-		next.subject += " · graph " + next.decision.Review.GraphRevision
-		actions = append(actions, next)
-	}
-	// The same check the daemon records with orders the remaining
-	// decisions. Release needs the preview above; Retry QA stays in the CLI.
-	for _, action := range tracking.AllowedDecisions(t) {
-		delivered := action == tracking.Complete && t.Delivery.State == tracking.DeliveryDeployed
-		if action != tracking.Release && action != tracking.RetryQA && !delivered {
-			actions = append(actions, makeAction(decisionLabels[action], action, t.Plan))
-		}
-	}
-	return actions
-}
-
-// releasable reports whether the canonical task and its verified graph let
-// a reviewed plan preview offer Release. Summary uses it for its Next row.
-func (d *detailState) releasable() bool {
-	t := d.data.task
-	return !t.Stopped && !t.ExternalReview && d.graphReady() && len(d.data.graph.ChildIDs) == 0 &&
-		t.Phase == tracking.PhaseShaping && t.Status == tracking.StatusWaitingForUser
 }
 
 func (d *detailState) graphReady() bool {
@@ -334,15 +272,8 @@ func (i intent) fields() []inputField {
 		return append(fields, inputField{"Phase", "Destination phase (use its name from the board)"},
 			inputField{"Status", "Status (queued, running, waiting_for_user, blocked, failed, complete)"},
 			inputField{"Summary", "Move summary (optional)"})
-	case i.decision.Action == tracking.Release:
-		return append(fields, inputField{"Commit", "Reviewed source commit (blank only for legacy unbound projects)"})
-	case i.decision.Action == tracking.Complete:
-		return append(fields, inputField{"Note", "Why the work is done outside Shipit (required)"},
-			inputField{"Commits", "Commit references, space-separated (optional, never verified)"})
 	case i.resolution.Disposition != "":
 		return append(fields, inputField{"Note", "Resolution note (optional)"})
-	case i.tad.Action == tracking.TADReschedule:
-		return append(fields, inputField{"Time", "New time (RFC3339 with timezone)"})
 	default:
 		return fields
 	}
@@ -363,40 +294,11 @@ func (i intent) withInput(values []string) (intent, error) {
 			return intent{}, errors.New("Enter a phase name and a supported status")
 		}
 		i.move = &update
-	case i.decision.Action != "":
-		i.decision.Actor = actor
-		if i.decision.Action == tracking.Release && values[1] != "" {
-			i.decision.Review.SourceCommit = values[1]
-			if !i.decision.Review.Valid() {
-				return intent{}, errors.New("Enter the full reviewed source commit")
-			}
-		}
-		if i.decision.Action == tracking.Complete {
-			i.decision.Note = values[1]
-			commits := strings.Fields(strings.ToLower(values[2]))
-			if len(commits) > len(i.decision.Commits) {
-				return intent{}, fmt.Errorf("Enter at most %d commit references", len(i.decision.Commits))
-			}
-			copy(i.decision.Commits[:], commits)
-			// Check only the typed fields; the daemon checks the subject.
-			typed := tracking.DecisionInput{Action: tracking.Complete, Actor: actor, Note: i.decision.Note, Commits: i.decision.Commits}
-			if !typed.Valid() {
-				return intent{}, errors.New("Enter a note and unique commit references of 7 to 64 hexadecimal digits")
-			}
-		}
 	case i.resolution.Disposition != "":
 		i.resolution.Actor, i.resolution.Note = actor, values[1]
 	case i.read:
 		i.resolution.Actor = actor
-	default:
-		i.tad.Actor = actor
-		if i.tad.Action == tracking.TADReschedule {
-			at, err := time.Parse(time.RFC3339Nano, values[1])
-			if err != nil {
-				return intent{}, errors.New("Enter a date and time in RFC3339 format")
-			}
-			i.tad.At = at.UTC()
-		}
+
 	}
 	return i, nil
 }
@@ -406,17 +308,11 @@ func (i intent) submit(ctx context.Context, client interactions) error {
 	case i.move != nil:
 		_, err := client.(cardMover).MoveCard(ctx, i.at.owner, i.at.task, i.revision, *i.move)
 		return err
-	case i.decision.Action != "":
-		_, err := client.RecordHumanDecision(ctx, i.at.owner, i.at.task, i.revision, i.decision)
-		return err
 	case i.read:
 		_, err := client.AcknowledgeInboxEntry(ctx, i.at.owner, i.at.entry, i.revision, i.resolution.Actor)
 		return err
-	case i.resolution.Disposition != "":
-		_, err := client.ResolveInboxEntry(ctx, i.at.owner, i.at.entry, i.revision, i.resolution)
-		return err
 	default:
-		_, err := client.DecideTAD(ctx, i.at.owner, i.at.task, i.schedule, i.window, i.tad)
+		_, err := client.ResolveInboxEntry(ctx, i.at.owner, i.at.entry, i.revision, i.resolution)
 		return err
 	}
 }
@@ -441,14 +337,6 @@ func actionOutcome(err error, success string) string {
 		return success
 	case errors.Is(err, daemon.ErrUncertainWrite), errors.Is(err, daemon.ErrNativeReply), errors.Is(err, context.DeadlineExceeded):
 		return "Outcome uncertain. Inspect refreshed evidence or session status before choosing another action."
-	case errors.Is(err, tracking.ErrDecisionClaim):
-		return "A run holds this task. Stop it, or release an interrupted claim with shipit task decision release-claim."
-	case errors.Is(err, tracking.ErrDecisionDelivered):
-		return "This task's delivery is already confirmed; it cannot be marked done outside Shipit."
-	case errors.Is(err, tracking.ErrDecisionChildren):
-		return "A child task is not delivered or done. Finish or mark its children first."
-	case errors.Is(err, tracking.ErrDecisionStopped), errors.Is(err, tracking.ErrDecisionState):
-		return "The task's state no longer allows this decision. Review refreshed evidence and choose again."
 	case errors.Is(err, tracking.ErrConflict), errors.Is(err, tracking.ErrNotFound):
 		return "Subject changed or was removed. Review refreshed evidence and choose again."
 	case errors.Is(err, tracking.ErrNativeBusy):

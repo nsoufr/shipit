@@ -96,42 +96,28 @@ func diagnose(err error) problem {
 		return problem{"artifact_content", "The daemon could not store or verify the artifact content.", 1}
 	case errors.Is(err, daemon.ErrResponseTooLarge):
 		return problem{"response_too_large", "The result exceeds the local daemon's size limit. For a list, use a smaller --limit.", 1}
-	case errors.Is(err, daemon.ErrProbeRoute):
-		return problem{"deployment_probe_route", "Configure roles.deployment-probe for the registered project or globally, then retry explicit setup.", 4}
-	case errors.Is(err, daemon.ErrProbeSource):
-		return problem{"deployment_probe_source", "Restore the registered repository and its HEAD, or initialize the intended checkout before setup.", 4}
 	case errors.Is(err, daemon.ErrPhaseCapacity):
 		return problem{"phase_capacity", "The phase has no free execution slot.", 4}
-	case errors.Is(err, tracking.ErrReservationCapacity):
-		return problem{"deployment_probe_capacity", "Project or global execution capacity is occupied. Check active work before requesting setup again.", 4}
-	case errors.Is(err, daemon.ErrPRBinding):
-		return problem{"pr_review_binding", "No usable registered GitHub project binding and daemon credential matched this request.", 4}
-	case errors.Is(err, daemon.ErrPRProvider):
-		return problem{"pr_review_provider", "Could not verify the exact open GitHub pull. Check provider access and the configured repository identity.", 4}
 	case errors.Is(err, tracking.ErrMetricsEvidenceLimit):
 		return problem{"metrics_evidence_limit", "The retained project history exceeds the metrics replay limit.", 1}
 	case errors.Is(err, tracking.ErrDailyCalendar):
 		return problem{"daily_calendar", "The local reporting date has no single continuous UTC interval.", 4}
 	case errors.Is(err, tracking.ErrInvalid):
 		return problem{"invalid_input", "The tracking operation contains invalid input.", 4}
-	case decisionRefusal(err) != (problem{}):
-		return decisionRefusal(err)
+	case errors.Is(err, tracking.ErrDecisionRevision):
+		return problem{"decision_revision", "The task is at a different revision. Read it again and review its current state.", 6}
+	case errors.Is(err, tracking.ErrClaimNotHeld):
+		return problem{"claim_not_held", "No interrupted run holds the task's claim. Read the task.", 4}
+	case errors.Is(err, tracking.ErrClaimReleaseRecorded):
+		return problem{"claim_release_recorded", "A claim release was already recorded for the run with another revision, actor or note. Read it with the same input or the task.", 6}
 	case errors.Is(err, tracking.ErrCycle):
 		return problem{"cycle", "The relationship would create a completion cycle.", 4}
-	case errors.Is(err, tracking.ErrTransition):
-		return problem{"transition", "The task's current workflow state does not allow that operation.", 4}
 	case errors.Is(err, tracking.ErrNotFound):
 		return problem{"not_found", "The requested record was not found in this scope.", 5}
-	case errors.Is(err, tracking.ErrInvestigationUnconfirmed):
-		return problem{"investigation_unconfirmed", "Shipit could not confirm that the failed investigation's process stopped, so its capacity claim and workspace stay held and the task cannot be returned to shaping, split, repaired or released. " +
-			"Inspect the run named by the task's investigation_failure, its interrupted_run inbox entry and its harness output artifacts, then record shipit task decision release-claim for that run.", 6}
 	case errors.Is(err, tracking.ErrClaimRunMismatch):
-		return problem{"claim_run_mismatch", "The run is not the task's interrupted investigation. Use the run named by the task's investigation_failure.", 6}
+		return problem{"claim_run_mismatch", "The run does not match the task's interrupted run. Read the run ID in the interruption inbox entry.", 6}
 	case errors.Is(err, tracking.ErrClaimInboxUnresolved):
 		return problem{"claim_inbox_unresolved", "The run's interrupted_run inbox entry is unresolved. Resolve it first, or add --resolve-inbox to resolve it with this decision and note.", 6}
-	case errors.Is(err, tracking.ErrInvestigationMismatch):
-		return problem{"investigation_mismatch", "The task's failed investigation record does not allow a retry: it is not a published failure, a retry was already recorded, or its failure revision does not match the task and decision history. " +
-			"Read the task and its decision list, and inspect the run named by investigation_failure.", 6}
 	case errors.Is(err, tracking.ErrConflict):
 		return problem{"conflict", "The record already exists or its expected revision, subject or parent differs. Read the current record.", 6}
 	case errors.Is(err, config.ErrInvalid), errors.Is(err, config.ErrRead), errors.Is(err, config.ErrHome), errors.Is(err, config.ErrPath):
@@ -251,18 +237,10 @@ func humanResult(value any) string {
 		return formatDailySchedule(result)
 	case tracking.TADView:
 		return formatTAD(result)
-	case tracking.TADPlan:
-		return formatTADPlan(result)
-	case tracking.TADDecision:
-		return formatTADDecision(result)
 	case tracking.Page[tracking.TADDecision]:
 		return formatPage(result, formatTADDecision)
-	case tracking.MergeReceipt:
-		return formatMerge(result)
 	case tracking.ProbeView:
 		return formatProbe(result)
-	case tracking.PRIntakeReceipt:
-		return formatPRReview(result)
 	case tracking.ExecutionControl:
 		return formatExecutionControl(result)
 	case tracking.NativeStatus:
@@ -292,8 +270,6 @@ func humanResult(value any) string {
 			result.TaskID, result.ProjectID, result.ParentID, result.ChildIDs, result.DependencyIDs, result.DependentIDs, result.GraphRevision)
 	case tracking.SplitReceipt:
 		return formatTask(result.Task) + fmt.Sprintf("  Current parent: %s\n", result.ParentID)
-	case daemon.DecisionReceipt:
-		return formatTask(result.Task) + formatDecision(result.Decision)
 	case daemon.ClaimReleaseReceipt:
 		return formatTask(result.Task) + formatClaimRelease(result.Release)
 	case tracking.HumanDecision:
@@ -354,8 +330,10 @@ func formatTask(t tracking.Task) string {
 	text := fmt.Sprintf("Task %s (project %s, revision %d)\n  Title: %q\n  Description: %q\n  Original report: %q\n  Priority: P%d\n  Labels: %q\n  Phase: %s\n  Status: %s\n",
 		t.ID, t.ProjectID, t.Revision, t.Title, t.Description, t.OriginalReport, t.Priority, t.Labels, t.Phase, t.Status)
 	if t.Split != (tracking.SplitOrigin{}) {
-		text += fmt.Sprintf("  Split from: %s (revision %d) by %q\n  Shared plan: %s (version %d)\n",
-			t.Split.ParentID, t.Split.ParentRevision, t.Split.Actor, t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)
+		text += fmt.Sprintf("  Split from: %s (revision %d) by %q\n", t.Split.ParentID, t.Split.ParentRevision, t.Split.Actor)
+		if t.Split.SharedPlan != (tracking.PlanVersion{}) {
+			text += fmt.Sprintf("  Shared plan: %s (version %d)\n", t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)
+		}
 	}
 	if d := t.Delivery; d.State != "" {
 		text += fmt.Sprintf("  Delivery: %s\n", d.State)
@@ -371,6 +349,9 @@ func formatTask(t tracking.Task) string {
 		if d.Reason != "" {
 			text += fmt.Sprintf("  Delivery detail: %s\n", d.Reason)
 		}
+	}
+	if t.PRURL != "" {
+		text += fmt.Sprintf("  Pull request: %q\n", t.PRURL)
 	}
 	return text + formatSubjects(t.Plan, t.PR)
 }
@@ -395,7 +376,7 @@ func formatDecision(d tracking.HumanDecision) string {
 		d.Version, d.TaskID, d.ProjectID, d.Action, d.Actor, d.ReviewedRevision, d.RecordedAt.Format(time.RFC3339Nano)) +
 		formatSubjects(d.Plan, d.PR)
 	if recovery := d.QABaseRecovery; recovery != nil {
-		text += fmt.Sprintf("  Invalidated QA baseline: %s\n  Previous base: %s\n  Current base: %s\n  A fresh QA baseline is queued.\n",
+		text += fmt.Sprintf("  Invalidated QA baseline: %s\n  Previous base: %s\n  Current base: %s\n  A fresh QA baseline was queued.\n",
 			recovery.Baseline.Run, recovery.Previous.Base.SHA, recovery.Current.Base.SHA)
 	}
 	if d.PRSource != "" {

@@ -41,12 +41,6 @@ func (p TADPlanInput) Valid() bool {
 		validInboxText(p.Capability, 256, false) && validTADChecks(p.Checks)
 }
 
-// Matches compares the exact plan input represented by a mutation receipt.
-func (p TADPlanInput) Matches(other TADPlanInput) bool {
-	return p.Actor == other.Actor && p.Source == other.Source && p.Instructions == other.Instructions &&
-		p.Environment == other.Environment && p.Capability == other.Capability && slices.Equal(p.Offsets, other.Offsets) && slices.Equal(p.Checks, other.Checks)
-}
-
 type TADPlan struct {
 	TADPlanInput
 	ProjectID       project.ID `json:"project_id"`
@@ -64,10 +58,6 @@ func (p TADPlan) Valid() bool {
 		p.TADPlanInput.Valid() && p.Source != (TADSource{}) && p.PR.Valid() && validTADTime(p.At)
 }
 
-func (p TADPlan) matches(task Task, source TADSource) bool {
-	return p.Source == source && p.matchesSubject(task.DecisionVersion, task.PRHeadRevision, task.PR)
-}
-
 func (p TADPlan) matchesSubject(decision, generation uint64, pr PRRevision) bool {
 	// An internal plan approved during shaping can follow the initial Build PR.
 	// A replacement head or newer human decision always needs fresh review.
@@ -75,17 +65,15 @@ func (p TADPlan) matchesSubject(decision, generation uint64, pr PRRevision) bool
 		(p.PR == pr || p.Source.ReleaseDecision != 0 && p.PR == (PRRevision{}) && generation == 0)
 }
 
-func tadGaps(external bool, s TADSource, p TADPlan, environments []string) []string {
+func tadGaps(s TADSource, p TADPlan, environments []string) []string {
 	gaps := make([]string, 0, 5)
-	if external {
+	if s.ReleaseDecision == 0 {
 		if s.PRSource == "" {
 			gaps = append(gaps, "Matching pinned PR context is unavailable.")
 		}
 		if s.QARun == "" {
 			gaps = append(gaps, "Matching QA evidence is unavailable.")
 		}
-	} else if s.ReleaseDecision == 0 {
-		gaps = append(gaps, "A released shaping plan is unavailable.")
 	}
 	if strings.TrimSpace(p.Instructions) == "" {
 		gaps = append(gaps, "Reviewed monitoring instructions are missing.")

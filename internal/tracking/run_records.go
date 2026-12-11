@@ -174,14 +174,10 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		}
 		subject = current
 	}
-	if !subject.validWorkflow() || run.State == RunLaunchIntended && run.Phase == PhaseBuild && run.BuildDecisionVersion == 0 {
+	if !subject.validWorkflow() {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
-	if run.DecisionVersion == 0 {
-		if !history.reachesFromOriginWithoutDecisions(subject, claim) {
-			return runClaimObservation{}, store.ErrCorrupt
-		}
-	} else {
+	if run.DecisionVersion != 0 {
 		decision, err := readDecision(db, subject, run.DecisionVersion)
 		if err != nil || decision.RecordedAt.After(current.UpdatedAt) || decision.investigationRetry() != run.LastInvestigationRetry {
 			return runClaimObservation{}, store.ErrCorrupt
@@ -189,19 +185,11 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		if current.Revision != run.TaskRevision && run.TaskRevision == decision.ReviewedRevision+1 {
 			subject.UpdatedAt = decision.RecordedAt
 		}
-		if !decision.reachesCurrentTaskWithReservation(subject, claim) {
+		if !decision.matchesRecordedTime(subject, claim) {
 			return runClaimObservation{}, store.ErrCorrupt
 		}
 	}
-	// Equal decision versions bound a decision-free interval. The run pins
-	// the workflow subject, while ordinary edits can fill unused revisions.
-	// Free placement retains the pinned subject and permits a later position.
-	if subject.DecisionVersion == current.DecisionVersion &&
-		(subject.Plan != current.Plan || subject.Stopped != current.Stopped ||
-			!current.FlowCard && !workflowReachesWithoutDecision(subject, current.PR, revisionGap, func(reached Task) bool {
-				return reached.Phase == current.Phase && reached.Status == current.Status &&
-					reached.BuildDecisionVersion == current.BuildDecisionVersion
-			})) {
+	if subject.DecisionVersion == current.DecisionVersion && subject.Plan != current.Plan {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	return binding, nil
@@ -247,7 +235,7 @@ func validateRunPurpose(db recordGetter, run Run) error {
 		if err != nil || review.TaskID != run.TaskID || review.Subject.revision() != run.PR ||
 			review.Plan != run.Plan || review.DecisionVersion != run.DecisionVersion ||
 			run.HarnessAdapter != "" && run.HarnessAdapter != review.adapter() ||
-			checkSpecializedDependencies(db, review, false) != nil {
+			checkSpecializedDependencies(db, review) != nil {
 			return store.ErrCorrupt
 		}
 	}

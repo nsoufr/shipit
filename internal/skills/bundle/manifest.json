@@ -1,25 +1,29 @@
 {
-  "version": 13,
+  "version": 14,
   "skills": [
     {
       "name": "shipit-delegate",
-      "sha256": "e0133dd0c2b253010ccdbd004afd9b1d2213960af906177b9b13a9368021421c"
+      "sha256": "433a7bdab345364c8196320880649f320dd965891a96f93daa5fa0a77570310a"
     },
     {
       "name": "shipit-investigate",
-      "sha256": "edb1cfa2ca0989962532e181decbf4d3bf8e7eddb677fafe14c365441213f9ff"
+      "sha256": "ec6de97b4825beed72896a4903b5567b89461f7e8281af86199b6857f4358b34"
     },
     {
       "name": "shipit-qa",
-      "sha256": "7f3685d5b52ab4541ef81b915937a8937c31ea7309fa625626a7169f31044ca3"
+      "sha256": "edbebf3c0afe64a923eeab744cd9c692ff85c2b8bd6a78b7bf6e1c49b6e0883d"
     },
     {
       "name": "shipit-shape",
-      "sha256": "40aa653c3b23d295ecacb5544c283dc33486fb401aae9e6180285abe7c801b87"
+      "sha256": "85404d1e689219ba05492808b11f3bc81e7470abe285101bbf7a3d0cae4b8b96"
+    },
+    {
+      "name": "shipit-ship",
+      "sha256": "4e49c39ce74d9738dd93fe6aa401bf7b31356f13bf35bc1b632d977ba89c2178"
     },
     {
       "name": "shipit-tad",
-      "sha256": "4d0e0c6d801bb36798bdd1782430fbe8ca0dcd3aa18b5d15cfdd898b95756f08"
+      "sha256": "8cf31a193714186f0b01c7b739a2c7a41bb29ebf840d78833b0aa850a3ad6e91"
     }
   ],
   "previous": [
@@ -316,6 +320,31 @@
         {
           "name": "shipit-shape",
           "sha256": "6e485076486217b3f1ad3ac8a8ce77333a8403c54151e9edac4b14ebc73a4afe"
+        },
+        {
+          "name": "shipit-tad",
+          "sha256": "4d0e0c6d801bb36798bdd1782430fbe8ca0dcd3aa18b5d15cfdd898b95756f08"
+        }
+      ]
+    },
+    {
+      "version": 13,
+      "skills": [
+        {
+          "name": "shipit-delegate",
+          "sha256": "e0133dd0c2b253010ccdbd004afd9b1d2213960af906177b9b13a9368021421c"
+        },
+        {
+          "name": "shipit-investigate",
+          "sha256": "edb1cfa2ca0989962532e181decbf4d3bf8e7eddb677fafe14c365441213f9ff"
+        },
+        {
+          "name": "shipit-qa",
+          "sha256": "7f3685d5b52ab4541ef81b915937a8937c31ea7309fa625626a7169f31044ca3"
+        },
+        {
+          "name": "shipit-shape",
+          "sha256": "40aa653c3b23d295ecacb5544c283dc33486fb401aae9e6180285abe7c801b87"
         },
         {
           "name": "shipit-tad",

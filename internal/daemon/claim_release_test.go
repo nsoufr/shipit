@@ -10,44 +10,62 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-// interruptedDaemonInvestigation leaves an investigation launched without a
-// stop receipt, recovers it as interrupted and returns its owned worktree.
-func interruptedDaemonInvestigation(t *testing.T, f *resourceFixture) (tracking.Run, tracking.Task, string) {
+// interruptedDaemonRun recovers a flow run with no stop receipt while retaining
+// its claim and its owned worktree.
+func interruptedDaemonRun(t *testing.T, f *resourceFixture, title string) (tracking.Run, tracking.Task, string) {
 	t.Helper()
-	run, _ := bindInvestigationFixture(t, f, config.Codex)
-	owned, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, nil)
+	identity, err := project.Discover(t.Context(), f.repo)
 	resourceOK(t, err)
-	_, _, err = f.local.RecordHarnessLaunch(f.owner, run.ID, run.Revision, 2, "codex", nil)
+	_, err = f.local.EnsureProjectRepository(identity)
 	resourceOK(t, err)
+	concurrency := 2
+	view := tracking.FlowView{ProjectID: f.owner, Name: "fixture", Source: "user",
+		Definition: flow.Definition{Phases: []flow.Phase{
+			{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"},
+				Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on", Concurrency: &concurrency}},
+			{Name: "done"},
+		}, Done: "done"}}
+	view, err = f.local.ObserveAutopilots(t.Context(), view, "", 0)
+	resourceOK(t, err)
+	task, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: title})
+	resourceOK(t, err)
+	claim, _, err := f.local.SelectAutopilot(view, "intake")
+	resourceOK(t, err)
+	run, err := f.local.BindRun(f.owner, claim.ID, claim.Revision)
+	resourceOK(t, err)
+	owned, err := f.resources.acquireSource(t.Context(), identity, run.ID, f.commit, nil)
+	resourceOK(t, err)
+	_, granted, err := f.local.RecordHarnessLaunch(f.owner, run.ID, run.Revision, 2, "codex", nil)
+	resourceOK(t, err)
+	if granted == (tracking.HarnessLaunch{}) {
+		t.Fatal("fixture failed to grant launch")
+	}
 	resourceOK(t, f.local.RecoverInterruptedExecutions(t.Context()))
-	runner, err := NewRunner(f.resources)
+	task, err = f.local.GetTask(f.owner, run.TaskID)
 	resourceOK(t, err)
-	resourceOK(t, investigator{runner: runner}.reconcile(t.Context()))
-	task, err := f.local.GetTask(f.owner, run.TaskID)
-	resourceOK(t, err)
-	if task.Status != tracking.StatusFailed || task.InvestigationFailure != run.ID {
-		t.Fatalf("investigation was not interrupted: %+v", task)
+	if task.Phase != "intake" || task.Status != tracking.StatusFailed {
+		t.Fatalf("run did not fail in place after interruption: %+v", task)
 	}
 	return run, task, owned.Worktree
 }
 
 func TestClaimReleaseOverSocketChecksTheWorkspace(t *testing.T) {
 	f := newResourceFixture(t)
-	run, task, worktree := interruptedDaemonInvestigation(t, f)
+	run, task, worktree := interruptedDaemonRun(t, f, "Interrupted run")
 	client := serveNativeFixture(t, f, Config{})
 	ctx := t.Context()
-	_, err := client.RecordHumanDecision(ctx, f.owner, task.ID, task.Revision, tracking.DecisionInput{Action: tracking.ReturnToShaping, Actor: "operator"})
-	resourceError(t, err, tracking.ErrInvestigationUnconfirmed)
 
 	input := tracking.ClaimReleaseInput{RunID: run.ID, Actor: "operator", Note: "The Codex MCP servers exited."}
-	_, err = client.ReleaseInterruptedClaim(ctx, f.owner, task.ID, task.Revision, input)
+	_, err := client.ReleaseInterruptedClaim(ctx, f.owner, task.ID, task.Revision, input)
 	resourceError(t, err, tracking.ErrClaimInboxUnresolved)
 	wrong := input
-	wrong.RunID = tracking.RunID("run_" + strings.Repeat("0", 32))
+	other, _, _ := interruptedDaemonRun(t, f, "Other interrupted run")
+	wrong.RunID = other.ID
 	_, err = client.ReleaseInterruptedClaim(ctx, f.owner, task.ID, task.Revision, wrong)
 	resourceError(t, err, tracking.ErrClaimRunMismatch)
 
@@ -71,7 +89,7 @@ func TestClaimReleaseOverSocketChecksTheWorkspace(t *testing.T) {
 
 	receipt, err := client.ReleaseInterruptedClaim(ctx, f.owner, task.ID, task.Revision, input)
 	resourceOK(t, err)
-	if receipt.Task.Status != tracking.StatusWaitingForUser || receipt.Task.Revision != task.Revision+1 ||
+	if receipt.Task.Status != task.Status || receipt.Task.Phase != task.Phase || receipt.Task.Revision != task.Revision+1 ||
 		receipt.Release.ProcessCheck.Outcome != tracking.ProcessCheckClear || !receipt.Release.InboxResolved ||
 		!strings.HasPrefix(worktree, receipt.Release.ProcessCheck.Directory+"/") {
 		t.Fatalf("unexpected release receipt: %+v", receipt)
@@ -90,16 +108,13 @@ func TestClaimReleaseOverSocketChecksTheWorkspace(t *testing.T) {
 	_, err = client.ReleaseInterruptedClaim(ctx, f.owner, task.ID, task.Revision, tracking.ClaimReleaseInput{RunID: run.ID, Actor: "operator"})
 	resourceError(t, err, tracking.ErrInvalid)
 
-	// Startup recovery and investigation reconciliation accept the released run.
+	// Startup recovery accepts the released run.
 	resourceOK(t, f.local.RecoverInterruptedExecutions(t.Context()))
-	runner, err := NewRunner(f.resources)
-	resourceOK(t, err)
-	resourceOK(t, investigator{runner: runner}.reconcile(t.Context()))
 }
 
 func TestClaimReleaseRecordsAnUnavailableCheck(t *testing.T) {
 	f := newResourceFixture(t)
-	run, task, _ := interruptedDaemonInvestigation(t, f)
+	run, task, _ := interruptedDaemonRun(t, f, "Interrupted run")
 	original := workspaceProcesses
 	t.Cleanup(func() { workspaceProcesses = original })
 	workspaceProcesses = func(string) ([]tracking.LiveProcess, error) { return nil, errors.New("no process table") }
@@ -164,6 +179,8 @@ func TestClaimReleaseErrorsPropagateOnWire(t *testing.T) {
 		code errorCode
 	}{
 		{tracking.ErrClaimRunMismatch, codeClaimRunMismatch},
+		{tracking.ErrDecisionRevision, "decision_revision"},
+		{tracking.ErrClaimReleaseRecorded, "claim_release_recorded"},
 		{tracking.ErrClaimInboxUnresolved, codeClaimInboxUnresolved},
 	} {
 		t.Run(string(tc.code), func(t *testing.T) {

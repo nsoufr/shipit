@@ -339,7 +339,7 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 	if cmd := key(m, tea.KeyEnter, 0); cmd == nil {
 		t.Fatal("an inline skill did not launch")
 	}
-	_, body, err := skills.Instructions("shipit-shape")
+	description, body, err := skills.Instructions("shipit-shape")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 	equal(t, got.Inline, true)
 	equal(t, got.Prompt, "Shipit sent the shipit-shape skill inline because it is not installed in Claude. "+
 		"Follow its instructions for the Shipit task named after them.\n\n<shipit-skill name=\"shipit-shape\">\n"+
-		"Description: Help the user lead shaping for a Shipit task in its existing native session. Refine scope, implementation approach, and checkable acceptance criteria.\n\n"+
+		"Description: "+description+"\n\n"+
 		body+"\n</shipit-skill>\n\n"+brief)
 	m.ReturnFromNative(nil, "")
 	apply(m, m.Init()().(tea.BatchMsg)[0])

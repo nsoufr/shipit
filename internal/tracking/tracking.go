@@ -57,6 +57,7 @@ type Task struct {
 	OriginalReport         string          `json:"original_report"`
 	Priority               Priority        `json:"priority"`
 	Labels                 []string        `json:"labels"`
+	PRURL                  string          `json:"pr_url,omitempty"`
 	FlowCard               bool            `json:"flow_card,omitempty"`
 	Phase                  Phase           `json:"phase"`
 	Status                 Status          `json:"status"`
@@ -78,6 +79,8 @@ type Task struct {
 
 // NewTask sets the original report and initial description to the same text.
 type NewTask struct {
+	Phase          Phase    `json:"phase,omitempty"`
+	PRURL          string   `json:"pr_url,omitempty"`
 	Title          string   `json:"title"`
 	OriginalReport string   `json:"original_report"`
 	Priority       Priority `json:"priority"`
@@ -86,6 +89,7 @@ type NewTask struct {
 
 // TaskDraft supplies every editable field of an existing task.
 type TaskDraft struct {
+	PRURL       *string  `json:"pr_url,omitempty"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	Priority    Priority `json:"priority"`
@@ -94,6 +98,8 @@ type TaskDraft struct {
 
 // AuditEvent identifies an accepted mutation and its explicit audit context.
 type AuditEvent struct {
+	PRURL            string         `json:"pr_url,omitempty"`
+	PreviousPRURL    string         `json:"previous_pr_url,omitempty"`
 	Kind             string         `json:"kind"`
 	Actor            string         `json:"actor,omitempty"`
 	RunID            RunID          `json:"run_id,omitempty"`

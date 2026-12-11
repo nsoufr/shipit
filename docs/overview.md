@@ -4,7 +4,7 @@ Run `shipit` with no command in a foreground terminal. Shipit opens the register
 
 | Key | Action |
 | --- | --- |
-| Tab / Shift-Tab | Move through Overview, Backlog, Shaping, Build, QA, Ship and TAD |
+| Tab / Shift-Tab | Move through Overview and the project’s configured phases |
 | Up / Down | Move through every card and collapsed status on the page, or through projects in the picker |
 | Left / Right | Jump to the previous or next status |
 | Space | Collapse or expand the selected status |
@@ -28,19 +28,20 @@ The header names the project and shows the page and connection state on the righ
 The board is one full-width list under the phase tabs. Each status with cards on the current page has a header with its glyph, name and count on that page: ◆ Waiting for user, ✕ Failed, ■ Blocked, ◐ Running, ○ Queued and ✓ Complete, in that order, so the statuses that need someone to act come first. Statuses without cards on the page are not drawn. The order is for display only and does not change task status. The board opens with the first card in this order selected. The selected card sits on the selection band across the row, with an accent `▌` in its first cell, and its status header name is in the accent colour. Titles are regular weight. Each card shows its title and the first eight characters of its task ID, and an exclamation point beside a card marks attention. The list scrolls to keep the selected card visible. Space collapses the status of the selected card to its header, marked ▸ after the count, and selects that header. Up, Down, Left and Right stop on a collapsed header instead of its cards, and the strip names the status and how many cards it hides. A collapsed header offers no dispatch actions. A selected collapsed header sits on the selection band. Space or Enter on the header expands it and selects its first card. Collapsed statuses stay collapsed on every tab and page until the overview exits, and on the Overview tab a collapsed status hides its cards of every phase. When a refresh moves the selected card into a collapsed status, the selection moves to that header. The strip at the bottom is a rule and three rows, each with a dim label: `Task` shows the selected card’s short task ID in bold, then its phase, status and revision, then its summary; `Run` shows its dispatch actions; `Keys` shows `⏎ open task`, `^F search`, `i inbox`, `? all keys` and `q quit`. No key appears on two rows. With no card selected the `Task` row reads `No card selected` and there is no `Run` row; on a selected collapsed header the `Task` row is replaced by the status and how many cards it hides, there is no `Run` row and `⏎` reads `expand`. Before the first snapshot arrives only the `Keys` row is shown. The strip keeps its height, so outlined tabs cost the board only their two extra rows. The board refreshes in the background and keeps the selected task by its ID when it remains on the page. Each page scans a bounded range of task IDs. A sparse page can have no cards for the current phase while later pages still contain tasks.
 
 The project’s [flow](flows.md) supplies the names and order of the phase tabs.
-For a custom flow, Overview counts and displays every card, including cards in
-phases from previous layouts. The tabs follow the current phase list. The
-default flow retains the separate display of delivery and monitoring.
+Overview counts and displays every card at its recorded phase and status,
+including cards in phases from previous layouts.
 
 Press `g` on a selected card to move it, or choose **Move card** under `a` in its summary. Enter a phase from the project flow, a status and an actor label. Press `y` to confirm against the displayed revision.
 
-The board opens on the Overview tab, before the phase tabs. It shows the cards of every phase for the same range of task IDs in the same status sections, and each row names its phase before the short task ID, padded to seven cells in the phase’s colour. A delivered task with monitoring has a Ship card and a separate TAD card, and each can be selected. For the default flow, Overview reads every phase of the page at once and shows the result only when every phase read succeeds.
+The board opens on the Overview tab, before the phase tabs. It shows the cards of every phase for the same range of task IDs in the same status sections, and each row names its phase before the short task ID, padded to seven cells in the phase’s colour.
 
 Press Ctrl-F to search. A search line under the tabs shows the query, how many cards on this page match out of the tab’s cards, and the tab it searches. Matching is a case-insensitive substring of a card’s title, full task ID and summary, and on the Overview tab also its phase name. A phase tab searches only that phase’s cards; the Overview tab searches every phase. The list filters as you type. While the search line has focus, letters, `?` and other shortcut keys are typed into the query; Up and Down move through the matches, Tab and Shift-Tab change tab, Backspace deletes a character and Ctrl-U empties the query. Enter keeps the filter and returns the keys to the board, where Enter opens the selected match as usual. Ctrl-F edits the current query again. Esc clears the search and shows every card; with no search active, Esc chooses another project. When the selected card stops matching, the first match is selected. Collapsed statuses stay collapsed while searching: their headers count the matching cards, and a selected header stays selected while its status has matches. A query with no matches shows `no cards match` with the query. The query stays active when you change tab and applies to the new tab’s cards. Choosing another project clears it. Searching only filters the displayed page; it does not read more records or change any task.
 
 The board uses a fixed truecolor palette when the terminal declares it with `COLORTERM=truecolor` or `24bit`, and otherwise maps every colour to attributes and the terminal’s own ANSI-16 colours: dim text is faint, the accent is magenta, the selection band is reverse video and phase names keep the terminal’s foreground, with Backlog faint. Purple marks only selection, focus and the key to press; yellow, green and red mark only status. The background is never painted, except for the selection band and the primary key block in truecolor. With `NO_COLOR` set the board keeps bold, faint and reverse and drops every colour, and output that is not a terminal is plain text. A stale board draws the selection band, the selected tab and the tab counts faint. Task details and the other views use only attributes and ANSI-16 colours.
 
-The Ship tab displays confirmed deliveries in Complete, including external PRs and aggregates whose workflow positions are recorded independently. A current, confirmed delivery with a matching monitoring schedule also has an independent TAD card. Its status reflects the current monitoring windows, with the next recorded window intent, latest result, and setup or outcome gaps shown for the selected card. An exclamation point marks cards with a setup or execution gap or skipped, failed or incomplete windows.
+Historical delivery and monitoring evidence is available in task details. In
+the six-phase example, the Ship and TAD tabs show cards placed there by an
+operator, skill, or watcher.
 
 Metrics cover the preceding seven days through the most recent UTC minute boundary. The collapsed row shows total phase exits, the queue at the window end, evidence gaps and stale data. Press `m` for the window, lead time, and the open tab's phase figures. The Overview tab shows details for the flow's done phase. Switch to a phase tab to see its elapsed time by status, exits, queue and autopilot outcomes. Quota and 30-day tokens appear below the phase figures when space permits. See [project metrics](metrics.md).
 
@@ -62,15 +63,11 @@ Dispatch is the featured action. The strip's `Run` row shows the selected card's
 ╰────────────────────────────────────────────────────────────────╯
 ```
 
-Phases without a skill show only `c` and `h` with a short note. Terminals narrower than 32 columns or shorter than 18 rows show the one-line row instead. The key hints of the board and of task details lead with `s run skill` and `c prompt`. The `a` key opens Workflow actions: decisions and native continuation, never dispatch.
+Phases without a skill show only `c` and `h` with a short note. Terminals narrower than 32 columns or shorter than 18 rows show the one-line row instead. The key hints of the board and of task details lead with `s run skill` and `c prompt`. The `a` key opens card, inbox and native continuation actions.
 
-- `s` runs the only skill declared for the task's canonical phase or opens a picker for multiple skills. In the default flow, Ship has no skill and a legacy monitoring projection in TAD keeps its delivered task's Ship actions. A card moved into TAD through the flow can run `shipit-tad`. Legacy Build and QA cards offer their skills during a running daemon run. The board previews the skill from the card's displayed phase and the review uses the canonical task.
+- `s` runs the only skill declared for the task's phase or opens a picker for multiple skills. The default flow has a skill for each of its six phases. The board preview uses the recorded phase.
 - `c` opens a prompt input. Type the prompt, press Ctrl-J for a new line and Enter to continue. Esc cancels. Prompts keep up to 4,000 bytes.
 - `h` switches between Claude and Codex for that phase for the rest of the session. The default is the project's configured role harness for the phase (`investigate`, `shape`, `build` or `qa`), else Claude.
-
-### Next step
-
-The Dispatch panel and the board's `Run` row suggest the next step from the canonical phase, status and the decisions the daemon's own check allows (the board card carries that list). Where the phase skill can act, its `s` entry is the suggestion: `shipit-investigate` in Backlog, `shipit-shape` in Shaping. A failed, stopped or completed task adds `Next: a → …` with the decisions to choose under `a` in its details, for example `Request repair · Return to shaping · Stop · Mark done outside Shipit` for a failed Build and `Return to shaping · Mark done outside Shipit` for a stopped task. Retry QA is suggested as the `shipit task decision retry-qa` command. Suggestions are display only; every decision still goes through the review and `y` confirmation below.
 
 ### Launch settings
 
@@ -181,12 +178,8 @@ wrapping at the full terminal width.
 Summary opens with rows that always stay at the top: the task ID and revision,
 its phase, its status with the board’s glyph and name, and its project. The
 project row shows the board name and the first eight characters of the project
-ID, or only the short ID when the board belongs to another project. When the
-task is in Shaping, waiting for the user, not stopped, not an external review,
-and its verified relationship graph has no children, a Next row points to the
-release path: open Artifacts, preview the plan with Enter and press a. This is
-the same condition that lets a plan preview offer Release, and the row records
-no decision.
+ID, or only the short ID when the board belongs to another project. A linked
+pull request appears with these fields.
 
 Below them come the Original report, the Current description when it differs,
 then Relationships, Release and Delivery. Each is a section that starts after a
@@ -209,8 +202,7 @@ Relationships show the first eight characters of the graph revision. Without a
 parent, children, dependencies or dependents they shrink to one row,
 `none · graph` and the short revision. Release shows `none` without a linked PR
 and `none released` without a released plan. Head generation, decision and
-Build decision numbers appear only when they are recorded. The Release
-confirmation keeps the full graph revision in its subject. Delivery shows the
+Build decision numbers appear only when they are recorded. Delivery shows the
 delivery evidence and its time source. Artifacts and linked inbox entries keep
 QA reports, findings and verification gaps available by version. Monitoring
 shows its own schedule, window decisions, attempts and evidence gaps. If a
@@ -221,7 +213,7 @@ source QA report is linked, press e to preview its exact version.
 Press i on the board to open the project inbox. Use arrows and Enter to inspect
 an entry, t to open its task, and Enter on a selected evidence reference to
 preview that version. If refresh removes the selected item, use the arrows to
-select another item. Press a to open the Workflow actions menu. Choose an action with
+select another item. Press a to open the actions menu. Choose an action with
 arrows and Enter, enter the requested audit label and inputs, then review the
 displayed subject and press y to confirm. Esc cancels. The actor label is audit
 text supplied by the operator using the local socket.
@@ -230,24 +222,10 @@ text supplied by the operator using the local socket.
   acknowledged or dismissed disposition. Reading an entry or previewing an
   artifact leaves its receipts unchanged. An inbox resolution records a
   disposition only.
-- A missed-monitoring entry opens its linked monitoring window with t.
-  The current missed window offers run, skip or reschedule. Reschedule takes
-  an RFC 3339 timestamp with a timezone.
-- Summary offers **Request repair**, **Return to shaping**, **Stop** and
-  **Mark done outside Shipit** when the daemon's check of the canonical task
-  allows them, including for stopped tasks. External review tasks have no
-  implementation repair or return-to-shaping action. Mark done asks for the
-  actor, a required note and optional space-separated commit references, then
-  shows them with the subject for review before y records `complete`. It is not
-  offered for a task with confirmed delivery.
-- To **Release**, open the exact plan artifact version, review its preview, and
-  use a. Release binds the task, plan, PR and displayed graph revision. Enter
-  the full reviewed Git commit for registered source-bound projects. A legacy
-  unbound release still needs the reviewed graph revision when the commit is
-  left blank.
-- External QA source selection and baseline recovery use
-  `shipit task retry-qa`. Deployment probe and tracking-backend decisions use
-  their specialized CLI operations.
+- A missed-monitoring entry opens its historical monitoring window with t.
+- Summary and artifact preview offer **Move card**. Choose any declared
+  phase and status and confirm with y. The card revision fences the write.
+- The Decisions and Monitoring detail tabs show historical evidence.
 
 The daemon checks whether the displayed subject still applies. After a denial
 or an uncertain result, inspect the refreshed records before choosing an action

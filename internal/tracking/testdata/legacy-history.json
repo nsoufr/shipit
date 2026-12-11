@@ -1,0 +1,259 @@
+{
+  "Task": {
+    "id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "title": "Example task",
+    "description": "Original report",
+    "original_report": "Original report",
+    "priority": 4,
+    "labels": null,
+    "phase": "qa",
+    "status": "queued",
+    "plan": {
+      "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+      "version": 1
+    },
+    "pr": {
+      "identity": "example/project#51",
+      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+    },
+    "decision_version": 1,
+    "delivery": {
+      "state": "deployed",
+      "attempt_id": "run_9ba2aed07c13c3d7681e50a84ea2b665",
+      "deployment_id": "fixture-rollout",
+      "deployed_revision": "cccccccccccccccccccccccccccccccccccccccc",
+      "observed_at": "2026-01-02T03:04:35.000000006Z",
+      "deployed_at": "2026-01-02T03:04:05.000000006Z",
+      "time_source": "actual_deployment",
+      "evidence": "confirmed"
+    },
+    "revision": 7,
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "updated_at": "2026-01-02T03:04:05.000000006Z"
+  },
+  "Monitoring": {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "task_revision": 7,
+    "plan_version": 2,
+    "available_source": {
+      "release_plan": {
+        "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+        "version": 1
+      },
+      "release_decision": 1
+    },
+    "plan": {
+      "actor": "Fixture reviewer",
+      "source": {
+        "release_plan": {
+          "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+          "version": 1
+        },
+        "release_decision": 1
+      },
+      "instructions": "Verify the dashboard signal",
+      "environment": "production",
+      "capability": "native-shell",
+      "offsets_seconds": [
+        0,
+        10,
+        120
+      ],
+      "checks": [
+        {
+          "id": "status",
+          "service": "service",
+          "command": "read-status",
+          "expected": "healthy",
+          "defect": "regressed"
+        }
+      ],
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+      "version": 2,
+      "task_revision": 7,
+      "decision_version": 1,
+      "head_generation": 0,
+      "pr": {
+        "identity": "example/project#51",
+        "revision": "dddddddddddddddddddddddddddddddddddddddd"
+      },
+      "published_at": "2026-01-02T03:04:35.000000006Z"
+    },
+    "schedule": {
+      "schedule_id": "23b8fa46cea3a0ff843c703655410d1e",
+      "subject": {
+        "provider": "github",
+        "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+        "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+        "pull": {
+          "Repository": {
+            "owner": "example",
+            "name": "project",
+            "id": 22
+          },
+          "Number": 51
+        },
+        "pull_id": 180,
+        "head": "dddddddddddddddddddddddddddddddddddddddd",
+        "head_generation": 0,
+        "decision_version": 1,
+        "expected_merged_revision": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "deployment_id": "fixture-rollout",
+      "delivery_attempt": "run_9ba2aed07c13c3d7681e50a84ea2b665",
+      "plan_version": 2,
+      "source": {
+        "release_plan": {
+          "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+          "version": 1
+        },
+        "release_decision": 1
+      },
+      "anchor_at": "2026-01-02T03:04:05.000000006Z",
+      "anchor_source": "actual_deployment",
+      "task_confirmed_at": "2026-01-02T03:04:35.000000006Z",
+      "created_at": "2026-01-02T03:04:35.000000006Z",
+      "offsets_seconds": [
+        0,
+        10,
+        120
+      ],
+      "setup_gaps": [],
+      "jobs": [
+        {
+          "due_at": "2026-01-02T03:04:05.000000006Z",
+          "intent_at": "2026-01-02T03:04:35.000000006Z",
+          "state": "attempted",
+          "revision": 3,
+          "decision_version": 1,
+          "run_id": "run_0e5f9f71082ccb69ddc93e2300db30e6"
+        },
+        {
+          "due_at": "2026-01-02T03:04:15.000000006Z",
+          "intent_at": "2026-01-02T03:04:35.000000006Z",
+          "state": "run_requested",
+          "revision": 3,
+          "decision_version": 1
+        },
+        {
+          "due_at": "2026-01-02T03:06:05.000000006Z",
+          "intent_at": "2026-01-02T03:06:05.000000006Z",
+          "state": "scheduled",
+          "revision": 1,
+          "decision_version": 0
+        }
+      ]
+    },
+    "attempts": [
+      {
+        "run_id": "run_0e5f9f71082ccb69ddc93e2300db30e6",
+        "schedule_id": "23b8fa46cea3a0ff843c703655410d1e",
+        "window": 1,
+        "intent_revision": 3,
+        "due_at": "2026-01-02T03:04:05.000000006Z",
+        "intent_at": "2026-01-02T03:04:35.000000006Z",
+        "decision_version": 1,
+        "route": {
+          "harness": "codex",
+          "model": "fixture-exact"
+        },
+        "repository": {
+          "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+          "common_dir": "/synthetic/shipit-history/.git"
+        },
+        "execution_revision": 1,
+        "reserved_at": "2026-01-02T03:04:35.000000006Z",
+        "finished_at": "2026-01-02T03:05:35.000000006Z",
+        "outcome": "inconclusive",
+        "reason": "Fixture stopped before launch."
+      }
+    ]
+  },
+  "Decisions": {
+    "items": [
+      {
+        "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+        "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+        "version": 1,
+        "reviewed_revision": 4,
+        "action": "release",
+        "actor": "Reviewer",
+        "plan": {
+          "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+          "version": 1
+        },
+        "recorded_at": "2026-01-02T03:04:05.000000006Z",
+        "handoff": {
+          "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "graph_revision": "30fe534aecfddd24051ebafb1bd60f8ad50025ed52660b46ba5e9b1585e6cafa",
+          "repository": {
+            "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+            "common_dir": "/synthetic/shipit-history/.git"
+          },
+          "graph_generation": 0,
+          "prerequisite_ids": []
+        }
+      }
+    ],
+    "next_cursor": ""
+  },
+  "Probe": {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "id": "run_d5e269d8b1e9097f65d566b58c4071cb",
+    "route": {
+      "harness": "codex",
+      "model": "fixture"
+    },
+    "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "updated_at": "2026-01-02T03:04:05.000000006Z",
+    "state": "reviewable",
+    "candidate": {
+      "script": "#!/bin/sh\n# reviewed fixture\n",
+      "sources": [
+        {
+          "path": "delivery.md",
+          "blob": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "services": [
+        "service"
+      ],
+      "environments": [
+        "production"
+      ],
+      "observations": [
+        "Pinned source names deployment service"
+      ],
+      "gaps": [
+        "Credentials unverified"
+      ],
+      "gap_requirements": [
+        {
+          "index": 1,
+          "gap": "Credentials unverified",
+          "kind": "runtime_untested"
+        }
+      ],
+      "syntax": "passed",
+      "protocol": "deployment-probe/v1 (runtime behavior unverified)"
+    },
+    "digest": "7a2ba3dfbab1e0e966e509c9d48bbee0d9a598e906d48eb676e5ba4a08041dc2",
+    "native_stop_proof": "child-reaped-group-absent",
+    "current_accepted": {
+      "version": 1,
+      "run_id": "run_d5e269d8b1e9097f65d566b58c4071cb",
+      "digest": "7a2ba3dfbab1e0e966e509c9d48bbee0d9a598e906d48eb676e5ba4a08041dc2",
+      "accepted_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "accepted": {
+      "version": 1,
+      "run_id": "run_d5e269d8b1e9097f65d566b58c4071cb",
+      "digest": "7a2ba3dfbab1e0e966e509c9d48bbee0d9a598e906d48eb676e5ba4a08041dc2",
+      "accepted_at": "2026-01-02T03:04:05.000000006Z"
+    }
+  }
+}

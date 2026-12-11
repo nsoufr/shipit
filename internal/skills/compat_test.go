@@ -125,7 +125,7 @@ func TestPersonalSkillCurrent(t *testing.T) {
 func TestInstructionsStripFrontmatter(t *testing.T) {
 	description, body, err := Instructions("shipit-shape")
 	requireOK(t, err)
-	if !strings.HasPrefix(description, "Help the user lead shaping") || !strings.HasPrefix(body, "# Shape with the user\n") ||
+	if !strings.HasPrefix(description, "Shape a Shipit card with the user") || !strings.Contains(body, "shipit --json task report") ||
 		strings.Contains(body, "name: shipit-shape") || strings.HasSuffix(body, "\n") {
 		t.Fatalf("instructions: %q %q", description, body)
 	}

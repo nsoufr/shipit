@@ -67,7 +67,7 @@ func TestSkillsSyncCLI(t *testing.T) {
 		t.Fatalf("first sync: %+v", first)
 	}
 	for _, target := range first.Skills {
-		if target.Status != skills.Complete || len(target.Skills) != 5 {
+		if target.Status != skills.Complete || len(target.Skills) != 6 {
 			t.Fatalf("first sync target: %+v", target)
 		}
 		for _, skill := range target.Skills {
@@ -127,7 +127,7 @@ func TestSkillsSyncCLI(t *testing.T) {
 			t.Fatalf("backup outside Shipit data: %+v", skill)
 		}
 	}
-	if strings.Join(statuses, ",") != "shipit-delegate unchanged,shipit-investigate unchanged,shipit-qa installed,shipit-shape unchanged,shipit-tad updated" {
+	if strings.Join(statuses, ",") != "shipit-delegate unchanged,shipit-investigate unchanged,shipit-qa installed,shipit-shape unchanged,shipit-ship unchanged,shipit-tad updated" {
 		t.Fatalf("update sync: %v", statuses)
 	}
 

@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -29,196 +29,6 @@ func expectEligibility(t *testing.T, inspector *ExecutionEligibility, task Task,
 	assertEqual(t, snapshot.Reason, reason)
 	assertEqual(t, snapshot.Eligible(), reason == EligibilityReady)
 	return snapshot
-}
-
-func TestExecutionEligibilityProjectAndPositions(t *testing.T) {
-	local, db, artifacts, owner, task := workflowFixture(t)
-	inspector := local.Eligibility(nil)
-	expectEligibility(t, inspector, task, EligibilityProjectPaused)
-	enableEligibilityProject(t, local, owner)
-	expectEligibility(t, inspector, task, EligibilityReady)
-
-	task = advance(t, local, task, QueueShaping, task.PR)
-	expectEligibility(t, inspector, task, EligibilityReady)
-	task = advance(t, local, task, StartShaping, task.PR)
-	expectEligibility(t, inspector, task, EligibilityNotQueued)
-	task = advance(t, local, task, AwaitShapingDecision, task.PR)
-	expectEligibility(t, inspector, task, EligibilityNotQueued)
-
-	plan := planArtifact(t, artifacts, task)
-	task, release := decide(t, local, task, Release, plan)
-	snapshot := expectEligibility(t, inspector, task, EligibilityReady)
-	expectObserved(t, db, snapshot, decisionNamespace(owner, task.ID), versionKey(release.Version))
-	expectObserved(t, db, snapshot, historyNamespace("artifacts", owner, task.ID), string(plan.ArtifactID))
-	expectObserved(t, db, snapshot, artifactVersionNamespace(owner, task.ID, plan.ArtifactID), versionKey(plan.Version))
-	task = advance(t, local, task, StartBuild, task.PR)
-	expectEligibility(t, inspector, task, EligibilityNotQueued)
-	pr := PRRevision{Identity: "repo#1", Revision: "head-a"}
-	task = advance(t, local, task, ReportBuildFailure, pr)
-	expectEligibility(t, inspector, task, EligibilityNotQueued)
-	task, _ = decide(t, local, task, Repair, plan)
-	expectEligibility(t, inspector, task, EligibilityReady)
-	task = advance(t, local, task, StartBuild, task.PR)
-	task = advance(t, local, task, ReportBuildReady, pr)
-	expectEligibility(t, inspector, task, EligibilityReady)
-	task = advance(t, local, task, StartQA, pr)
-	expectEligibility(t, inspector, task, EligibilityNotQueued)
-	task = advance(t, local, task, ReportQAIncomplete, pr)
-	expectEligibility(t, inspector, task, EligibilityNotQueued)
-	task, _ = decide(t, local, task, RetryQA, plan)
-	expectEligibility(t, inspector, task, EligibilityReady)
-	task = advance(t, local, task, StartQA, pr)
-	task = advance(t, local, task, ReportQAPass, pr)
-	expectEligibility(t, inspector, task, EligibilityUnsupportedPhase)
-	task, _ = decide(t, local, task, Stop, plan)
-	expectEligibility(t, inspector, task, EligibilityTaskStopped)
-
-	other := createTask(t, local, owner)
-	_, err := local.PauseProjectExecution(owner, 1, "operator")
-	require(t, err)
-	expectEligibility(t, inspector, other, EligibilityProjectPaused)
-	_, err = local.EnableProjectExecution(owner, 2, "operator")
-	require(t, err)
-	expectEligibility(t, inspector, other, EligibilityReady)
-}
-
-func TestExecutionEligibilityLegacyTaskAndRequestedScope(t *testing.T) {
-	local, db, _, owner, task := workflowFixture(t)
-	enableEligibilityProject(t, local, owner)
-	raw, err := json.Marshal(task)
-	require(t, err)
-	var row map[string]json.RawMessage
-	require(t, json.Unmarshal(raw, &row))
-	delete(row, "phase")
-	delete(row, "status")
-	legacy, err := json.Marshal(row)
-	require(t, err)
-	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), legacy)
-	inspector := local.Eligibility(nil)
-	expectEligibility(t, inspector, task, EligibilityReady)
-	otherOwner := projectID(2)
-	otherTask := createTask(t, local, owner)
-	for _, tc := range []struct {
-		owner project.ID
-		task  TaskID
-		want  error
-	}{
-		{"invalid", task.ID, ErrInvalid},
-		{owner, "invalid", ErrInvalid},
-		{otherOwner, task.ID, ErrNotFound},
-	} {
-		got, err := inspector.InspectTask(tc.owner, tc.task)
-		assertError(t, err, tc.want)
-		assertEqual(t, got, EligibilitySnapshot{})
-	}
-	createProject(t, local, otherOwner)
-	_, err = inspector.InspectTask(otherOwner, otherTask.ID)
-	assertError(t, err, ErrNotFound)
-	require(t, db.Close())
-	_, err = inspector.InspectTask(owner, task.ID)
-	assertError(t, err, store.ErrClosed)
-}
-
-func TestExecutionEligibilityBuildAuthorityNeverRevivesOnPRABA(t *testing.T) {
-	local, _, artifacts, owner, task := workflowFixture(t)
-	enableEligibilityProject(t, local, owner)
-	inspector := local.Eligibility(nil)
-	task = shape(t, local, task)
-	plan := planArtifact(t, artifacts, task)
-	task, _ = decide(t, local, task, Release, plan)
-	task = advance(t, local, task, StartBuild, task.PR)
-	pr := PRRevision{Identity: "repo#8", Revision: "head-a"}
-	task = advance(t, local, task, ReportBuildFailure, pr)
-	task, _ = decide(t, local, task, Repair, plan)
-	expectEligibility(t, inspector, task, EligibilityReady)
-	for _, head := range []string{"head-b", "head-a"} {
-		var err error
-		task, err = local.UpdatePRRevision(owner, task.ID, task.Revision, PRRevision{Identity: pr.Identity, Revision: head})
-		require(t, err)
-		expectEligibility(t, inspector, task, EligibilityBuildUnauthorized)
-	}
-	task, _ = decide(t, local, task, ReturnToShaping, plan)
-	expectEligibility(t, inspector, task, EligibilityReady)
-	task = advance(t, local, task, StartShaping, pr)
-	task = advance(t, local, task, AwaitShapingDecision, pr)
-	task, _ = decide(t, local, task, Release, plan)
-	expectEligibility(t, inspector, task, EligibilityReady)
-}
-
-func TestExecutionEligibilityCurrentInternalAndExternalQA(t *testing.T) {
-	local, db, artifacts, owner, task := workflowFixture(t)
-	enableEligibilityProject(t, local, owner)
-	inspector := local.Eligibility(nil)
-	task = shape(t, local, task)
-	plan := planArtifact(t, artifacts, task)
-	task, release := decide(t, local, task, Release, plan)
-	task = advance(t, local, task, StartBuild, task.PR)
-	pr := PRRevision{Identity: "repo#3", Revision: "head-a"}
-	task = advance(t, local, task, ReportBuildReady, pr)
-	pr.Revision = "head-b"
-	task, err := local.UpdatePRRevision(owner, task.ID, task.Revision, pr)
-	require(t, err)
-	snapshot := expectEligibility(t, inspector, task, EligibilityReady)
-	expectObserved(t, db, snapshot, decisionNamespace(owner, task.ID), versionKey(release.Version))
-	expectObserved(t, db, snapshot, historyNamespace("artifacts", owner, task.ID), string(plan.ArtifactID))
-	_, err = artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "New plan"}, strings.NewReader("Plan v2"))
-	require(t, err)
-	expectEligibility(t, inspector, task, EligibilityPlanSuperseded)
-
-	external, err := local.CreateExternalReview(owner, NewTask{Title: "Review contribution"}, pr)
-	require(t, err)
-	snapshot = expectEligibility(t, inspector, external, EligibilityReady)
-	for _, condition := range snapshot.conditions {
-		if strings.Contains(condition.Namespace, "artifact") || strings.Contains(condition.Namespace, "decision") {
-			t.Fatalf("external review unexpectedly depends on a plan or decision: %+v", condition)
-		}
-	}
-	external = advance(t, local, external, StartQA, pr)
-	external = advance(t, local, external, ReportQAFindings, pr)
-	external, retry := decide(t, local, external, RetryQA, PlanVersion{})
-	pr.Revision = "head-c"
-	external, err = local.UpdatePRRevision(owner, external.ID, external.Revision, pr)
-	require(t, err)
-	snapshot = expectEligibility(t, inspector, external, EligibilityReady)
-	expectObserved(t, db, snapshot, decisionNamespace(owner, external.ID), versionKey(retry.Version))
-}
-
-func TestExecutionEligibilityAggregateAndReservation(t *testing.T) {
-	local, db, artifacts, owner, parent := workflowFixture(t)
-	enableEligibilityProject(t, local, owner)
-	inspector := local.Eligibility(nil)
-	child := createTask(t, local, owner)
-	require(t, local.AttachTask(owner, child.ID, parent.ID))
-	expectEligibility(t, inspector, parent, EligibilityReady)
-	parent = advance(t, local, parent, QueueShaping, parent.PR)
-	expectEligibility(t, inspector, parent, EligibilityReady)
-	parent = advance(t, local, parent, StartShaping, parent.PR)
-	parent = advance(t, local, parent, AwaitShapingDecision, parent.PR)
-	plan := planArtifact(t, artifacts, parent)
-	parent, _ = decide(t, local, parent, Release, plan)
-	expectEligibility(t, inspector, parent, EligibilityAggregate)
-	parent = advance(t, local, parent, StartBuild, parent.PR)
-	pr := PRRevision{Identity: "repo#4", Revision: "head-a"}
-	parent = advance(t, local, parent, ReportBuildReady, pr)
-	expectEligibility(t, inspector, parent, EligibilityAggregate)
-	expectEligibility(t, inspector, child, EligibilityReady)
-
-	cfg, err := config.Load(filepath.Join(t.TempDir(), "absent.json"))
-	require(t, err)
-	ledger := local.Reservations(cfg)
-	claim, err := ledger.Reserve(owner, child.ID, child.Revision)
-	require(t, err)
-	expectEligibility(t, inspector, child, EligibilityReserved)
-	unrelated := createTask(t, local, owner)
-	expectEligibility(t, inspector, unrelated, EligibilityReady)
-	_, err = ledger.Release(owner, claim.ID, claim.Revision, "operator")
-	require(t, err)
-	snapshot := expectEligibility(t, inspector, child, EligibilityReady)
-	expectObserved(t, db, snapshot, projectNamespace, string(owner))
-	expectObserved(t, db, snapshot, executionNamespace, string(owner))
-	expectObserved(t, db, snapshot, taskNamespace(owner), string(child.ID))
-	expectObserved(t, db, snapshot, relationshipNamespace, string(owner))
-	expectObserved(t, db, snapshot, reservationActiveNamespace, reservationActiveKey(owner, child.ID))
 }
 
 func replaceEligibilityRow(t *testing.T, db *store.Store, namespace, key string, value []byte) {
@@ -240,62 +50,6 @@ func expectObserved(t *testing.T, db *store.Store, snapshot EligibilitySnapshot,
 		}
 	}
 	t.Fatalf("missing condition for %s/%s in %+v", namespace, key, snapshot.conditions)
-}
-
-func TestExecutionEligibilityReferencedCorruption(t *testing.T) {
-	for _, damage := range []string{"project", "control", "task", "graph", "graph endpoint", "reservation head", "active index",
-		"decision", "missing decision", "wrong decision subject", "plan head", "missing pinned plan", "superseded missing pinned plan"} {
-		t.Run(damage, func(t *testing.T) {
-			local, db, artifacts, owner, task := workflowFixture(t)
-			enableEligibilityProject(t, local, owner)
-			task = shape(t, local, task)
-			plan := planArtifact(t, artifacts, task)
-			task, release := decide(t, local, task, Release, plan)
-			ns, key := "", ""
-			value := []byte("{}")
-			switch damage {
-			case "project":
-				ns, key = projectNamespace, string(owner)
-			case "control":
-				ns, key = executionNamespace, string(owner)
-			case "task":
-				ns, key = taskNamespace(owner), string(task.ID)
-			case "graph":
-				ns, key = relationshipNamespace, string(owner)
-			case "graph endpoint":
-				other := createTask(t, local, owner)
-				require(t, local.AttachTask(owner, other.ID, task.ID))
-				ns, key, value = taskNamespace(owner), string(other.ID), nil
-			case "reservation head":
-				ns, key = reservationHeadNamespace, reservationHeadKey
-			case "active index":
-				ns, key = reservationActiveNamespace, reservationActiveKey(owner, task.ID)
-			case "decision", "missing decision":
-				ns, key = decisionNamespace(owner, task.ID), versionKey(release.Version)
-				if damage == "missing decision" {
-					value = nil
-				}
-			case "wrong decision subject":
-				ns, key = decisionNamespace(owner, task.ID), versionKey(release.Version)
-				release.Plan = planArtifact(t, artifacts, task)
-				var err error
-				value, err = json.Marshal(release)
-				require(t, err)
-			case "plan head":
-				ns, key = historyNamespace("artifacts", owner, task.ID), string(plan.ArtifactID)
-			case "missing pinned plan", "superseded missing pinned plan":
-				if damage == "superseded missing pinned plan" {
-					_, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "New plan"}, strings.NewReader("Plan v2"))
-					require(t, err)
-				}
-				ns, key, value = artifactVersionNamespace(owner, task.ID, plan.ArtifactID), versionKey(plan.Version), nil
-			}
-			replaceEligibilityRow(t, db, ns, key, value)
-			snapshot, err := local.Eligibility(nil).InspectTask(owner, task.ID)
-			assertError(t, err, store.ErrCorrupt)
-			assertEqual(t, snapshot, EligibilitySnapshot{})
-		})
-	}
 }
 
 const syntheticProofNamespace = "synthetic.delivery"
@@ -461,21 +215,6 @@ func TestExecutionEligibilityConcurrentProofReadsShareSnapshot(t *testing.T) {
 	expectEligibility(t, local.Eligibility(nil), task, EligibilityProjectPaused)
 }
 
-func TestExecutionEligibilityPlanSupersededInBuild(t *testing.T) {
-	local, db, artifacts, owner, task := workflowFixture(t)
-	enableEligibilityProject(t, local, owner)
-	task = shape(t, local, task)
-	plan := planArtifact(t, artifacts, task)
-	task, _ = decide(t, local, task, Release, plan)
-	next, err := artifacts.AppendArtifact(owner, task.ID, plan.ArtifactID, ArtifactDraft{Title: "New plan"}, strings.NewReader("Plan v2"))
-	require(t, err)
-	inspector := local.Eligibility(nil)
-	expectEligibility(t, inspector, task, EligibilityPlanSuperseded)
-	replaceEligibilityRow(t, db, artifactVersionNamespace(owner, task.ID, plan.ArtifactID), versionKey(next.Version), nil)
-	_, err = inspector.InspectTask(owner, task.ID)
-	assertError(t, err, store.ErrCorrupt)
-}
-
 func TestExecutionEligibilityProofObservationScope(t *testing.T) {
 	local, db, _, owner, task := workflowFixture(t)
 	enableEligibilityProject(t, local, owner)
@@ -533,22 +272,93 @@ func TestExecutionEligibilityRejectsActiveBeforeFirstEnable(t *testing.T) {
 	}
 }
 
-func TestExecutionEligibilityRejectsInternalQAWithDifferentDecisionPlan(t *testing.T) {
-	local, db, artifacts, owner, task := workflowFixture(t)
-	enableEligibilityProject(t, local, owner)
-	task = shape(t, local, task)
-	plan := planArtifact(t, artifacts, task)
-	otherPlan := planArtifact(t, artifacts, task)
-	task, decision := decide(t, local, task, Release, plan)
-	task = advance(t, local, task, StartBuild, task.PR)
-	pr := PRRevision{Identity: "repo#5", Revision: "head-a"}
-	task = advance(t, local, task, ReportBuildReady, pr)
-	inspector := local.Eligibility(nil)
-	expectEligibility(t, inspector, task, EligibilityReady)
+func editEligibilityTask(t *testing.T, local *Local, task Task) Task {
+	t.Helper()
+	next, err := local.UpdateTask(task.ProjectID, task.ID, task.Revision, TaskDraft{
+		Title: task.Title, Description: "Edited task description", Priority: task.Priority,
+	})
+	require(t, err)
+	return next
+}
 
-	decision.Plan = otherPlan
-	replaceDecisionRow(t, db, decision)
-	got, err := inspector.InspectTask(owner, task.ID)
+func TestExecutionEligibilityRejectsInvalidSnapshotRecords(t *testing.T) {
+	for _, scenario := range []struct {
+		name    string
+		corrupt func(*testing.T, *store.Store, Task)
+		want    error
+	}{
+		{"project control", func(t *testing.T, db *store.Store, task Task) {
+			replaceEligibilityRow(t, db, executionNamespace, string(task.ProjectID), []byte("{}"))
+		}, store.ErrCorrupt},
+		{"task missing", func(t *testing.T, db *store.Store, task Task) {
+			replaceEligibilityRow(t, db, taskNamespace(task.ProjectID), string(task.ID), nil)
+		}, ErrNotFound},
+		{"relationship graph", func(t *testing.T, db *store.Store, task Task) {
+			replaceEligibilityRow(t, db, relationshipNamespace, string(task.ProjectID), []byte("{}"))
+		}, store.ErrCorrupt},
+		{"native ownership", func(t *testing.T, db *store.Store, task Task) {
+			replaceEligibilityRow(t, db, nativeAudit, reservationActiveKey(task.ProjectID, task.ID), []byte("{}"))
+		}, store.ErrCorrupt},
+		{"active claim", func(t *testing.T, db *store.Store, task Task) {
+			replaceEligibilityRow(t, db, reservationActiveNamespace, reservationActiveKey(task.ProjectID, task.ID), []byte("invalid"))
+		}, store.ErrCorrupt},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			local, db, _, owner, task := workflowFixture(t)
+			enableEligibilityProject(t, local, owner)
+			scenario.corrupt(t, db, task)
+			before := inboxEvents(t, db)
+			noClock := NewLocal(db, func() time.Time {
+				t.Fatal("a rejected snapshot consulted the clock")
+				return time.Time{}
+			})
+			snapshot, err := noClock.Eligibility(nil).InspectTask(owner, task.ID)
+			assertError(t, err, scenario.want)
+			assertEqual(t, snapshot, EligibilitySnapshot{})
+			assertEqual(t, inboxEvents(t, db), before)
+		})
+	}
+}
+
+func TestExecutionEligibilityKeepsPlacementAndScopeFences(t *testing.T) {
+	local, db, _, owner, task := workflowFixture(t)
+	enableEligibilityProject(t, local, owner)
+	inspector := local.Eligibility(nil)
+	for _, scope := range []struct {
+		owner project.ID
+		task  TaskID
+	}{{"invalid", task.ID}, {owner, "invalid"}} {
+		got, err := inspector.InspectTask(scope.owner, scope.task)
+		assertError(t, err, ErrInvalid)
+		assertEqual(t, got, EligibilitySnapshot{})
+	}
+	replaceEligibilityRow(t, db, TodoistPlacementHoldNamespace, string(task.ID), []byte("fixture hold"))
+	before := inboxEvents(t, db)
+	expectEligibility(t, inspector, task, EligibilityTodoistPlacement)
+	assertEqual(t, inboxEvents(t, db), before)
+	replaceEligibilityRow(t, db, TodoistPlacementHoldNamespace, string(task.ID), nil)
+	moved, err := local.UpdateCard(FlowView{ProjectID: owner, Definition: flow.Default()}, task.ID, task.Revision,
+		CardUpdate{Actor: "fixture", Phase: PhaseBacklog, Status: StatusBlocked}, false)
+	require(t, err)
+	expectEligibility(t, inspector, moved.Task, EligibilityNotQueued)
+}
+
+func TestExecutionEligibilityReadsAnArchivedRunningQAClaim(t *testing.T) {
+	local, db, _, owner, task := workflowFixture(t)
+	enableEligibilityProject(t, local, owner)
+	ledger := local.Reservations(reservationSettings(t, ""))
+	claim := takeReservation(t, ledger, task)
+	claim.QACorrectness = true
+	task.FlowCard, task.Phase, task.Status = true, PhaseQA, StatusRunning
+	replaceEligibilityRow(t, db, reservationNamespace(owner), string(claim.ID), tadRaw(t, reservationRecord{Kind: "reserved", Reservation: claim}))
+	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, task))
+	before := inboxEvents(t, db)
+	got, err := ledger.ActiveForTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, got, claim)
+	assertEqual(t, inboxEvents(t, db), before)
+	task.Status = StatusFailed
+	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, task))
+	_, err = ledger.ActiveForTask(owner, task.ID)
 	assertError(t, err, store.ErrCorrupt)
-	assertEqual(t, got, EligibilitySnapshot{})
 }

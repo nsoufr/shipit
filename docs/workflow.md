@@ -1,5 +1,9 @@
 # Local workflow
 
+> Historical reference for records written by releases through Task 56.
+> For current setup and actions, see [project flows](flows.md) and the
+> [six-phase example](../examples/six-phase/README.md).
+
 Every task has a phase, a status, and a task revision. A normal creation
 starts at Backlog/queued. External PR intake starts at QA/queued with a PR
 identity and exact head revision. It leaves the plan and decision history
