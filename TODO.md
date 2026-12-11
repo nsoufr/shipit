@@ -62,7 +62,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 53 | implemented | Supervised phase scripts and script-initiated skill runs |
 | 54 | implemented | Per-phase watchers |
 | 55 | implemented | Generic per-phase metrics and daily reports |
-| 56 | pending | Todoist sections follow the flow |
+| 56 | implemented | Todoist sections follow the flow |
 | 57 | pending | Example flow; legacy orchestration leaves the core |
 | 58 | pending | Real runtime cutover to the default flow |
 
@@ -1324,6 +1324,22 @@ Replace the delivery-specific metrics (including the Task 47 intervals) with tim
 ## Task 56 — Todoist sections follow the flow
 
 Map the flow's phases to Todoist sections, creating missing ones and never deleting existing sections. Preserve legacy sections, explicit placement holds and provider identities. Synthetic Todoist fixtures only.
+
+### Evidence
+
+- Suggested commit subject `Map Todoist sections to the effective flow`. Raw logs and exit receipts are under `artifacts/validation/56/codex/`, abbreviated as `$V` below.
+- Red `make smoke-foundation test-cli CLI_TEST_RUN='^TestTodoistFlowSectionsCLI$' VALIDATION_DIR="$V/red"` exited 2. The foundation smoke passed. The synthetic bind without section flags reached the daemon and returned `invalid_input` before implementation. The earlier fixture compilation error and exit 2 are retained in `red-compile.log` and `red-compile.exit`.
+- Final `make lint VALIDATION_DIR="$V/final"`, `make security VALIDATION_DIR="$V/final"`, and `make smoke-foundation VALIDATION_DIR="$V/final"` each exited 0. Lint checked gofmt and ran go vet. Gosec reported zero findings.
+- `make -f Makefile -f "$V/checks.mk" task56-format task56-focused GO_FILES="internal/tracking/todoist/sections_test.go" VALIDATION_DIR="$V/final"` exited 0. The Todoist package ran under race with a dedicated coverage profile.
+- `make test-cli CLI_TEST_RUN='^Test(Todoist|FlowCLI|CardCommandsCLI)' VALIDATION_DIR="$V/final"` exited 0. The synthetic CLI fixture reused an existing phase section, created the missing section, moved a card by provider ID, and retained the legacy placement hold.
+- `make test-cli-race CLI_TEST_RUN='^Test(Todoist|FlowCLI|CardCommandsCLI)' VALIDATION_DIR="$V/final"` exited 0. Both focused CLI runs passed 15 top-level tests.
+- `make -f Makefile -f "$V/checks.mk" task56-packages VALIDATION_DIR="$V/checks"` exited 0. The tracking, Todoist and daemon packages all passed under race.
+- `make coverage VALIDATION_DIR="$V/coverage-final"` exited 2 after the existing `TestPhaseRunCLIArguments` hit a Go runtime `netpoll` failure in the phase-script helper. Its package tests passed. The unchanged full coverage retry is recorded separately.
+- Preliminary `make coverage VALIDATION_DIR="$V/coverage"` exited 2 at the exact gate with 26,959 covered and 131 uncovered of 27,090 reported statements. The package and CLI tests passed, but the two profiles spanned a source edit in `reconcile.go` and contained different coverage coordinates. The final coverage run uses one unchanged source tree.
+- Independent exact audit `make -f Makefile -f "$V/checks.mk" task56-coverage-audit VALIDATION_DIR="$V/coverage-audit"` exited 0 using the passing package and CLI profiles with matching final coverage coordinates. It measured **26,740 covered, 0 uncovered, 26,740 total statements across 255 production Go sources**, with 1,590 real CLI entry executions. Input hashes and coordinate checks are in `coverage-audit/inputs.txt`.
+- The unchanged retry `make coverage VALIDATION_DIR="$V/coverage-retry"` exited 0. All package and instrumented CLI tests passed. The exact gate and independent count agree on **26,740 covered, 0 uncovered, 26,740 total statements across 255 production Go sources**, with 1,571 real CLI entry executions in this run.
+- `git diff --check` exited 0. No remaining Task 56 verification gaps. The coordinator owns the full validation gate.
+- Section creation uses the existing command journal, including exact replay after restart and explicit mapping of aged uncertain creates. Built-in labels retain their capitalization, and custom labels use exact phase names. Duplicate active names require an explicit ID. Local cards keep their existing placement when a phase leaves the flow.
 
 ## Task 57 — Example flow; legacy orchestration leaves the core
 

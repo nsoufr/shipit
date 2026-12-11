@@ -28,7 +28,9 @@ Every request honors its context and has a 15-second HTTP timeout. Lists also ha
 
 ## Workflow projection
 
-A binding uses confirmed section IDs in one project to represent Backlog, Shaping, Build, QA, Ship and TAD. Shipit can provision the display names with `PhaseSectionName`. `BindSections` takes explicit IDs and verifies those IDs, names, ownership and active state against observed sections. An unbound section with a matching name confers no phase.
+A binding uses confirmed section IDs from one Todoist project to represent the phases of the effective Shipit flow. The six built-in names remain Backlog, Shaping, Build, QA, Ship and TAD. Other phases use the exact name declared in the flow. For each phase, Shipit verifies a supplied or previously bound ID, adopts a uniquely matching active section by exact name, or creates a missing section. If several active sections match, use an explicit ID. Shipit leaves existing sections and their ordering in place. An archived, deleted or renamed bound section produces a binding discrepancy and retains its recorded ID.
+
+Changes to a user flow or a newly accepted repository flow are picked up on the next synchronization pass. An unaccepted repository candidate leaves the current mapping in use. Removed phases retain their sections and IDs. Cards still in those phases keep their existing placement until their local phase changes. Explicit placement holds, native hierarchy and provider task and comment identities carry through flow changes.
 
 The status marker is a label in the reserved `shipit-status-` namespace. The v1 values end in `queued`, `running`, `waiting-for-user`, `blocked`, `failed` or `complete`. The projection preserves unrelated labels in order and constructs only a section and/or label edit from the caller's position. Missing markers, unbound sections, contradictory parent placement, multiple markers, unknown versions and native completion or deletion have explicit observation gaps. A root task's missing marker can be filled from caller-authorized intent during provisioning. Labels, section positions and comment or description text never authorize workflow transitions.
 
@@ -39,8 +41,7 @@ in Ship with its canonical waiting status after deployment is confirmed.
 `shipit task get` displays delivery separately. The [overview](overview.md)
 can show that delivery in Ship/Complete and show a second card for a current
 TAD schedule. Use `shipit tad list --task-id TASK_ID` for monitoring windows
-and results. The required TAD section is part of the verified section
-mapping. Delivery proof and TAD jobs do not move a Todoist item to that
+and results. For the default flow, the TAD section is part of the verified mapping. Delivery proof and TAD jobs do not move a Todoist item to that
 section or mark it natively complete. During migration, retain the existing
 IDs and original evidence, and record uncertain historical delivery or
 monitoring rather than deriving either from a remote status.
@@ -53,7 +54,7 @@ section with the waiting label.
 
 ## Activate a project
 
-Initialize the local repository before preparing the mapping. Local tracking is the default. In Todoist, identify the target project and its six active sections named Backlog, Shaping, Build, QA, Ship and TAD. Use the project URL or the API v1 project listing to identify the project ID. Use the API v1 sections listing with that project ID to look up the six section IDs. Treat IDs as literal strings. [Todoist API v1](https://developer.todoist.com/api/v1/)
+Initialize the local repository before preparing the mapping. Local tracking is the default. Use the target Todoist project URL or the API v1 project listing to identify the project ID. Treat IDs as literal strings. [Todoist API v1](https://developer.todoist.com/api/v1/)
 
 Start the Shipit daemon and authorize your account in Todoist. Use the returned status to confirm the account and grant.
 
@@ -73,15 +74,12 @@ Use `shipit todoist disconnect` to clear local authorization. To revoke the appl
 For explicit personal-token compatibility, place the token in an owned mode-0600 regular file named `todoist.token` beside Shipit's `config.json`, then run `shipit todoist use-personal-token`. Shipit never selects this file automatically after OAuth fails. OAuth and personal tokens stay out of command arguments, CLI JSON, tracking events and provider diagnostics.
 
 ```sh
-shipit project todoist bind --repo . --remote-project PROJECT_ID \
-  --section backlog=BACKLOG_ID --section shaping=SHAPING_ID \
-  --section build=BUILD_ID --section qa=QA_ID \
-  --section ship=SHIP_ID --section tad=TAD_ID
+shipit project todoist bind --repo . --remote-project PROJECT_ID
 shipit project settings --repo .
 shipit --json project todoist status --repo .
 ```
 
-The bind command queues project verification on the daemon. Setup becomes confirmed after it identifies the authenticated account, opens the specified project and verifies the six section IDs. Read access does not prove permission for a particular mutation. The project settings show the configured default, the selected transport and the currently effective transport. The explicit binding overrides the file default after verification. A project configured as Todoist solely in the file requires a binding before it can use that transport. Unbinding with the generation from status returns selection to the configured default. It retains local history, previous bindings and operation receipts. The setup commands leave execution pause, role routing and workflow decisions alone.
+Add a repeatable `--section PHASE=ID` to choose an existing section by ID. The daemon scopes the binding to the authenticated account and confirms setup after verifying the project and all current phase sections. Creating missing sections requires provider write access. The project settings show the configured default, the selected transport and the currently effective transport. The explicit binding overrides the file default after verification. A project configured as Todoist solely in the file requires a binding before it can use that transport. Unbinding with the generation from status returns selection to the configured default. It retains local history, previous bindings and operation receipts. The setup commands leave execution pause, role routing and workflow decisions alone.
 
 ## Reconciliation and recovery
 
@@ -93,11 +91,11 @@ shipit project todoist operations --repo .
 shipit project todoist resolve --repo . --issue ISSUE_ID --version VERSION --decision project-local
 ```
 
-The daemon reads incremental Sync changes, stages a bounded batch transactionally with the next read token, then applies the staged rows to the local store. A malformed envelope retains the previous token. Invalid scoped changes produce durable issues. Child tasks and comments with unresolved owners can be deferred until the owner is known. Unknown account note owners retain only references until the daemon can verify a project-scoped task. Initial and restarted full snapshots contain active resources, so absence does not prove completion or deletion. Incoming tasks enter the local Backlog with their original report. Incoming comment edits add a new local version with the provider reference and author. Local releases, evidence, execution history and monitoring remain authoritative.
+The daemon reads incremental Sync changes, stages a bounded batch transactionally with the next read token, then applies the staged rows to the local store. A malformed envelope retains the previous token. Invalid scoped changes produce durable issues. Child tasks and comments with unresolved owners can be deferred until the owner is known. Unknown account note owners retain only references until the daemon can verify a project-scoped task. Initial and restarted full snapshots contain active resources, so absence does not prove completion or deletion. Incoming tasks enter the first phase of the effective flow with their original report. Incoming comment edits add a new local version with the provider reference and author. Local releases, evidence, execution history and monitoring remain authoritative.
 
 Task content reconciliation compares the last agreed content with current local and provider content. Independent remote edits can be accepted automatically. A conflict shows the task revision, issue version and inbox reference, with observed editable fields for content conflicts and observed placement and lifecycle for workflow conflicts. `adopt-content` accepts the observed values for conflicting fields through a new local revision and preserves independent local edits. A return to the previously accepted placement reconciles that workflow conflict without changing the local task. `project-local` authorizes reconciling to the current local content or existing workflow position when that projection is supported. `acknowledge` records a decision while preserving the gap. Direct completion, deletion, status or phase changes cannot authorize local workflow. A new managed child is a root Todoist item with a `shipit-parent-v1-` label carrying the lowercase, unpadded base32 parent resource ID. A provider parent ID that would exceed the label limit produces a gap. Existing native subtask relationships remain in place. Phase moves that would detach a native child or move a parent with observed native children are blocked. [Todoist label limits](https://www.todoist.com/help/account-and-billing/plans/usage-limits-in-todoist-e5rcSY)
 
-Every attempted command has a prior durable journal record with its original UUID, temporary ID and exact payload. Per-command receipts distinguish acknowledged, rejected and uncertain outcomes. A successful replay cannot verify the current task contents. The daemon replays only current, unchanged intent with a safety margin before the supported UUID retention boundary. For an unresolved create that cannot be replayed, inspect the remote resource independently and explicitly associate its verified ID using `shipit project todoist map --repo . --generation GENERATION --operation OPERATION --remote-id REMOTE_ID`. The daemon verifies scope and uniqueness and records an observed mapping while retaining the historical uncertainty. Comment sends and manual comment mappings verify the owner task against its current project before using its provider ID. An unresolved identity can defer new publications or imports in that project to avoid duplicates. Use `operations` to inspect partial receipts and `issues` to inspect reconciliation gaps. [Todoist Sync command UUID](https://developer.todoist.com/api/v1/)
+Every attempted command has a prior durable journal record with its original UUID, temporary ID and exact payload. Per-command receipts distinguish acknowledged, rejected and uncertain outcomes. A successful replay cannot verify the current task contents. The daemon replays only current, unchanged intent with a safety margin before the supported UUID retention boundary. For an unresolved create that cannot be replayed, inspect the remote resource independently and explicitly associate its verified ID using `shipit project todoist map --repo . --generation GENERATION --operation OPERATION --remote-id REMOTE_ID`. The daemon verifies scope and uniqueness and records an observed mapping while retaining the historical uncertainty. Section creates use the same journal. For an unresolved section creation, use the operation’s phase to identify the provider section before running `map`. Shipit verifies its project, exact name, active state and identity before accepting it. Comment sends and manual comment mappings verify the owner task against its current project before using its provider ID. An unresolved identity can defer new publications or imports in that project to avoid duplicates. Use `operations` to inspect partial receipts and `issues` to inspect reconciliation gaps. [Todoist Sync command UUID](https://developer.todoist.com/api/v1/)
 
 The provider has no conditional writes. The daemon compares observations before sending writes and later reads back provider changes. Another writer can still modify a field between those steps. In particular, updating a label list can race another label edit. [Todoist concurrent edits](https://developer.todoist.com/api/v1/)
 
@@ -113,19 +111,16 @@ board. Keep a private offline backup of the Linux installation and local
 Shipit state before changing the live binding.
 
 Map existing sections only when they already have the exact canonical names.
-For the Kurumin board, use the existing Backlog and Shaping sections. Add
-empty Build, QA, Ship and TAD sections for future projection and leave
+For the Kurumin board, use the existing Backlog and Shaping sections. Allow Shipit to add missing Build, QA, Ship and TAD sections for future projection and leave
 Ready to delegate, Needs a human, In progress, QA review, Deployed,
 Test after deploys and Done in place. Those legacy sections describe where
 items were tracked. Treat historical approvals, delivery, deployment times
 and TAD observations as unknown until verified independently.
 
-A newly imported item first seen in a non-Backlog section is held for
-reconciliation. A native child with a null section inherits its effective
-placement from the latest observations of its known provider ancestry. Ordinary Backlog and unsectioned root
-items enter through the usual intake. A held item retains its Todoist
+A newly imported item first seen outside the first phase’s mapped section is held for reconciliation if it has a section. A native child with a null section inherits its effective
+placement from the latest observations of its known provider ancestry. Items in the first phase’s section and unsectioned root items enter through the usual intake. A held item retains its Todoist
 placement and local original report, comments and native hierarchy. Its
-local Backlog entry is ineligible for scheduling even if the project is
+local entry is ineligible for scheduling even if the project is
 enabled. Synchronization skips provider writes for the held item. This protection
 also applies to advanced items added to Todoist after the cutover.
 

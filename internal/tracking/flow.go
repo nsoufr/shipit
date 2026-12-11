@@ -163,14 +163,18 @@ func (l *Local) writeFlowAcceptance(owner project.ID, projectRow, old []byte, cu
 // CurrentFlow applies the last accepted declaration without consulting
 // repository files. It can be used for placement while acceptance is paused.
 func (l *Local) CurrentFlow(view FlowView) (FlowView, error) {
-	record, _, err := read(l.db, flowNamespace, string(view.ProjectID), decodeFlowAcceptance)
-	if errors.Is(err, ErrNotFound) {
-		return view, nil
+	current, _, err := l.FlowSource(view)
+	return current, err
+}
+
+// FlowSource returns the effective accepted definition and its store fence.
+func (l *Local) FlowSource(view FlowView) (FlowView, store.Condition, error) {
+	key := string(view.ProjectID)
+	record, raw, err := read(l.db, flowNamespace, key, decodeFlowAcceptance)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return FlowView{}, store.Condition{}, err
 	}
-	if err != nil {
-		return FlowView{}, err
-	}
-	return view.withAcceptance(record), nil
+	return view.withAcceptance(record), store.Condition{Namespace: flowNamespace, Key: key, Expected: raw}, nil
 }
 
 func (view FlowView) withAcceptance(record flowAcceptance) FlowView {

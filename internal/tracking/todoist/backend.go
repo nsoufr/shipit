@@ -7,13 +7,16 @@ import (
 	"encoding/hex"
 	json "encoding/json/v2"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -77,18 +80,22 @@ type connection struct {
 	ScanCursor    string
 	CommentCursor string
 	Retry         bool
+	Phases        []tracking.Phase `json:",omitempty"`
+	FlowCard      bool             `json:",omitempty"`
+	flowCheck     store.Condition
 }
 
 type Backend struct {
-	db     *store.Store
-	local  *tracking.Local
-	client func(context.Context, string) (*Client, error)
-	proofs map[string]accountProof
-	now    func() time.Time
+	db             *store.Store
+	local          *tracking.Local
+	client         func(context.Context, string) (*Client, error)
+	proofs         map[string]accountProof
+	now            func() time.Time
+	configuredFlow func(project.ID) (tracking.FlowView, error)
 }
 
-func NewBackend(db *store.Store, local *tracking.Local, client func(context.Context, string) (*Client, error), now func() time.Time) *Backend {
-	return &Backend{db: db, local: local, client: client, proofs: make(map[string]accountProof), now: now}
+func NewBackend(db *store.Store, local *tracking.Local, client func(context.Context, string) (*Client, error), now func() time.Time, configuredFlow func(project.ID) (tracking.FlowView, error)) *Backend {
+	return &Backend{db: db, local: local, client: client, proofs: make(map[string]accountProof), now: now, configuredFlow: configuredFlow}
 }
 
 func (b *Backend) readConnection(owner project.ID) (connection, []byte, error) {
@@ -140,7 +147,7 @@ func (row connection) status(owner project.ID, configured string) SyncStatus {
 }
 
 func (setup Setup) valid() bool {
-	if !setup.RemoteProject.valid() || len(setup.Sections) != len(phaseNames) || !fixtureOrigin(setup.Origin) {
+	if !setup.RemoteProject.valid() || !fixtureOrigin(setup.Origin) {
 		return false
 	}
 	seen := make(map[ResourceID]bool)
@@ -168,6 +175,15 @@ func (b *Backend) Bind(owner project.ID, setup Setup) error {
 	}
 	if _, err := b.local.GetProject(owner); err != nil {
 		return err
+	}
+	view, _, err := b.flowSource(owner)
+	if err != nil {
+		return err
+	}
+	for phase := range setup.Sections {
+		if !slices.Contains(view.Definition.Names(), string(phase)) {
+			return tracking.ErrInvalid
+		}
 	}
 	prior, raw, err := b.readConnection(owner)
 	if err != nil {
@@ -216,11 +232,22 @@ func (b *Backend) Unbind(owner project.ID, generation string) error {
 	if generation == "" || row.Generation != generation {
 		return tracking.ErrConflict
 	}
-	return b.commit(row, "unbound", tracking.TodoistReplicaChange{
+	write := tracking.TodoistReplicaChange{
 		Conditions: []store.Condition{connectionCheck(owner, raw)},
 		Changes: []store.Change{{Namespace: connectionRecords, Key: string(owner), Delete: true},
 			{Namespace: tracking.TodoistReadyNamespace, Key: string(owner), Delete: true}},
-	})
+	}
+	key := providerKey(row.Origin, row.RemoteProject)
+	prior, before, err := readRow[projectOwner](b.db, projectOwners, key)
+	if err != nil {
+		return err
+	}
+	if before != nil && prior.Local == row.Project && prior.Account == row.Account {
+		prior.Sections = row.Sections
+		write.Conditions = append(write.Conditions, store.Condition{Namespace: projectOwners, Key: key, Expected: before})
+		write.Put(projectOwners, key, prior)
+	}
+	return b.commit(row, "unbound", write)
 }
 
 func (b *Backend) saveConnection(raw []byte, row connection, kind string) error {
@@ -245,10 +272,6 @@ func readRow[T any](db interface {
 }
 
 func (b *Backend) setup(ctx context.Context, c *Client, row connection, raw []byte, account ResourceID) error {
-	if err := validateProject(ctx, c, row); err != nil {
-		return err
-	}
-
 	key := providerKey(row.Origin, row.RemoteProject)
 	owner, previous, err := readRow[projectOwner](b.db, projectOwners, key)
 	if err != nil {
@@ -257,15 +280,40 @@ func (b *Backend) setup(ctx context.Context, c *Client, row connection, raw []by
 	if previous != nil && (owner.Local != row.Project || owner.Account != account) {
 		return GapBinding
 	}
-	row.Account, row.Ready, row.Problem = account, true, ""
+	alreadyScoped := row.Account != ""
+	row.Account, row.Problem = account, ""
+	if row.Sections == nil {
+		row.Sections = make(map[tracking.Phase]ResourceID)
+	}
+	for phase, id := range owner.Sections {
+		if row.Sections[phase] == "" && !slices.Contains(slices.Collect(maps.Values(row.Sections)), id) {
+			row.Sections[phase] = id
+		}
+	}
+	missing, err := b.prepareSections(ctx, c, &row)
+	if err != nil {
+		return err
+	}
+	row.Ready = missing == ""
+	if !row.Ready && alreadyScoped {
+		return b.planSection(row, raw, missing)
+	}
+
 	row.State = pending
 	write := tracking.TodoistReplicaChange{
 		Conditions: []store.Condition{connectionCheck(row.Project, raw), {Namespace: projectOwners, Key: key, Expected: previous}},
-		Changes:    []store.Change{{Namespace: tracking.TodoistReadyNamespace, Key: string(row.Project), Value: []byte(strings.ReplaceAll(row.Generation, "-", ""))}},
+	}
+	if row.Ready {
+		write.Changes = append(write.Changes, store.Change{Namespace: tracking.TodoistReadyNamespace, Key: string(row.Project), Value: []byte(strings.ReplaceAll(row.Generation, "-", ""))})
+	}
+	write.Put(projectOwners, key, projectOwner{Local: row.Project, Account: account, Sections: row.Sections})
+	kind := "setup-scoped"
+	if row.Ready {
+		kind = "setup-verified"
+		row.Invalid = false
 	}
 	write.Put(connectionRecords, string(row.Project), row)
-	write.Put(projectOwners, key, projectOwner{row.Project, account})
-	return b.commit(row, "setup-verified", write)
+	return b.commit(row, kind, write)
 }
 
 func providerKey(origin string, id ResourceID) string {
@@ -354,24 +402,19 @@ func (b *Backend) Sweep(ctx context.Context, after string) (string, error) {
 }
 
 func (b *Backend) advance(ctx context.Context, row connection, raw []byte) error {
-	var err error
-	if row.Ready && row.Pending != "" && row.Active == "" && row.Mapping == nil && !row.Invalid {
-		// This batch was already read under this binding's proven actor.
-		err = b.applyPending(row, raw)
-	} else {
-		var c *Client
-		var account ResourceID
-		c, account, err = b.authorizedClient(ctx, row.Origin)
-		if err == nil {
-			switch {
-			case !row.Ready:
-				err = b.setup(ctx, c, row, raw, account)
-			case account != row.Account:
-				err = errAccount
-			default:
-				err = b.reconcile(ctx, c, row, raw)
-			}
+	prior := row
+	view, check, err := b.flowSource(row.Project)
+	if err == nil {
+		phases := make([]tracking.Phase, 0, len(view.Definition.Phases))
+		for _, phase := range view.Definition.Phases {
+			phases = append(phases, tracking.Phase(phase.Name))
 		}
+		if row.Ready && !slices.Equal(row.phases(), phases) {
+			row.Invalid = true
+		}
+		row.Phases, row.FlowCard, row.flowCheck = phases, view.Source != "default", check
+		row.Sections = maps.Clone(row.Sections)
+		err = b.advanceFlow(ctx, row, raw)
 	}
 	b.forgetAuthentication(row.Origin, err)
 
@@ -381,39 +424,57 @@ func (b *Backend) advance(ctx context.Context, row connection, raw []byte) error
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	row.State = failed
-	row.Problem, row.NextAt = providerProblem(err, b.now().UTC())
-	return b.saveConnection(raw, row, "sync-failed")
+	prior.State = failed
+	prior.Problem, prior.NextAt = providerProblem(err, b.now().UTC())
+	return b.saveConnection(raw, prior, "sync-failed")
+}
+
+func (b *Backend) advanceFlow(ctx context.Context, row connection, raw []byte) error {
+	if row.Ready && row.Pending != "" && row.Active == "" && row.Mapping == nil && !row.Invalid {
+		// This batch was already read under this binding's proven actor.
+		return b.applyPending(row, raw)
+	}
+	client, account, err := b.authorizedClient(ctx, row.Origin)
+	if err != nil {
+		return err
+	}
+	if row.Account != "" && account != row.Account {
+		return errAccount
+	}
+	if !row.Ready && row.Active == "" && row.Mapping == nil {
+		return b.setup(ctx, client, row, raw, account)
+	}
+	return b.reconcile(ctx, client, row, raw)
 }
 
 func (b *Backend) recheckBinding(ctx context.Context, client *Client, row connection, raw []byte) error {
-	if err := validateProject(ctx, client, row); err != nil {
+	missing, err := b.prepareSections(ctx, client, &row)
+	if err != nil {
 		return err
 	}
-
+	if missing != "" {
+		return b.planSection(row, raw, missing)
+	}
 	row.Invalid = false
 	return b.saveConnection(raw, row, "binding-reverified")
 }
 
 type projectOwner struct {
-	Local   project.ID
-	Account ResourceID
+	Local    project.ID
+	Account  ResourceID
+	Sections map[tracking.Phase]ResourceID `json:",omitempty"`
 }
 
-func validateProject(ctx context.Context, c *Client, row connection) error {
-	remote, err := c.currentProject(ctx, row.RemoteProject)
-	if err != nil {
-		return err
+func (b *Backend) flowSource(owner project.ID) (tracking.FlowView, store.Condition, error) {
+	view := tracking.FlowView{ProjectID: owner, Source: "default", Definition: flow.Default()}
+	if b.configuredFlow != nil {
+		configured, err := b.configuredFlow(owner)
+		if err != nil {
+			return tracking.FlowView{}, store.Condition{}, err
+		}
+		view = configured
 	}
-	if remote.Archived || remote.Deleted {
-		return GapBinding
-	}
-	sections, err := c.ListSections(ctx, row.RemoteProject)
-	if err != nil {
-		return err
-	}
-	_, err = BindSections(row.RemoteProject, row.Sections, sections)
-	return err
+	return b.local.FlowSource(view)
 }
 
 const accountProofTTL = 2 * time.Minute

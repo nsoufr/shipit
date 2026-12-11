@@ -80,7 +80,7 @@ func TestTodoistWorkerReportsUnavailableStore(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
 	defer cancel()
-	loopTodoist(ctx, todoist.NewBackend(db, nil, nil, time.Now))
+	loopTodoist(ctx, todoist.NewBackend(db, nil, nil, time.Now, nil))
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatal("worker exited without waiting or reconciling")
 	}

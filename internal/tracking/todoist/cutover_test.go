@@ -149,7 +149,7 @@ func TestTodoistPlacementHoldSurvivesRestartAndFencesDecisions(t *testing.T) {
 	reopened, err := store.Open(path)
 	checkBackend(t, err)
 	t.Cleanup(func() { checkBackend(t, reopened.Close()) })
-	b = NewBackend(reopened, tracking.NewLocal(reopened, b.now), nil, b.now)
+	b = NewBackend(reopened, tracking.NewLocal(reopened, b.now), nil, b.now, nil)
 	commitTaskDelta(t, b, row.Project, wire)
 	scan()
 	repeated := getIssue()
@@ -456,7 +456,7 @@ func TestTodoistHeldTaskWithoutIdentityOnReplacementBoard(t *testing.T) {
 	reopened, err := store.Open(path)
 	checkBackend(t, err)
 	t.Cleanup(func() { checkBackend(t, reopened.Close()) })
-	b = NewBackend(reopened, tracking.NewLocal(reopened, b.now), nil, b.now)
+	b = NewBackend(reopened, tracking.NewLocal(reopened, b.now), nil, b.now, nil)
 
 	issues, _, err = b.Issues(original.Project, "")
 	checkBackend(t, err)

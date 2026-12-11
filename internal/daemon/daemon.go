@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 	"github.com/contribyard/shipit/internal/tracking/todoist"
@@ -148,7 +149,9 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	}
 	resources.todoistAuth = newTodoistAuth(ctx, cfg, os.Getenv("SHIPIT_TODOIST_OAUTH_FIXTURE"))
 
-	resources.todoist = todoist.NewBackend(db, resources.local, resources.todoistAuth.trackingClient, time.Now)
+	resources.todoist = todoist.NewBackend(db, resources.local, resources.todoistAuth.trackingClient, time.Now, func(owner project.ID) (tracking.FlowView, error) {
+		return configuredFlow(cfg.ConfigFile, owner)
+	})
 	probes := &probeWorker{cfg: cfg, resources: resources, ctx: ctx, requests: &requests, active: make(map[tracking.RunID]context.CancelFunc)}
 	if err := resources.local.RecoverProbes(ctx, probes.cleanup); err != nil {
 		if ctx.Err() != nil {

@@ -87,7 +87,7 @@ func (w *TodoistReplicaChange) add(namespace, key string, before []byte, record 
 // PrepareTodoistTask plans a materialized content mutation. Every proposed
 // row is fenced by the exact previous bytes and can be committed with the
 // matching provider binding and read checkpoint.
-func (l *Local) PrepareTodoistTask(owner project.ID, id TaskID, rev uint64, draft TaskDraft, parent TaskID) (Task, TodoistReplicaChange, error) {
+func (l *Local) PrepareTodoistTask(owner project.ID, id TaskID, rev uint64, draft TaskDraft, parent TaskID, initial Task) (Task, TodoistReplicaChange, error) {
 	var task Task
 	var write TodoistReplicaChange
 	if !validTaskDraft(draft) {
@@ -108,8 +108,8 @@ func (l *Local) PrepareTodoistTask(owner project.ID, id TaskID, rev uint64, draf
 	if _, err := l.GetProject(owner); err != nil {
 		return task, write, err
 	}
-	initial := NewTask{Title: draft.Title, OriginalReport: draft.Description, Priority: draft.Priority, Labels: draft.Labels}
-	record, event := newTaskRecord(owner, initial, Task{Phase: PhaseBacklog, Status: StatusQueued}, "task.todoist_intake", l.now().UTC())
+	draftTask := NewTask{Title: draft.Title, OriginalReport: draft.Description, Priority: draft.Priority, Labels: draft.Labels}
+	record, event := newTaskRecord(owner, draftTask, initial, "task.todoist_intake", l.now().UTC())
 	write.add(taskNamespace(owner), string(record.ID), nil, record, event)
 	if parent != "" {
 		if _, err := l.GetTask(owner, parent); err != nil {

@@ -14,7 +14,7 @@ import (
 )
 
 var todoistUsage = map[string]string{
-	"bind":       scopeHelp + " --remote-project ID --section PHASE=ID ...\nConnect first with shipit todoist login.",
+	"bind":       scopeHelp + " --remote-project ID [--section PHASE=ID ...]\nConnect first with shipit todoist login.",
 	"status":     scopeHelp,
 	"sync":       scopeHelp,
 	"retry":      scopeHelp,
@@ -137,6 +137,9 @@ func formatTodoistIssue(i todoist.Issue) string {
 func formatTodoistOperation(o todoist.OperationStatus) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Operation %s %s, generation %s, task %s, attempts %d\n", o.ID, o.State, o.Generation, o.Task, o.Attempts)
+	if o.Phase != "" {
+		fmt.Fprintf(&out, "  Section for phase %s\n", o.Phase)
+	}
 	for _, cmd := range o.Commands {
 		fmt.Fprintf(&out, "  Command %s %s, remote %q, HTTP %d, code %d\n", cmd.UUID, cmd.Outcome, cmd.ResourceID, cmd.HTTPStatus, cmd.ErrorCode)
 	}

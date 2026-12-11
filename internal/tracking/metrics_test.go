@@ -251,7 +251,7 @@ func TestMetricsUsesLocalTodoistIntakeAndRetainsUnknownOrigin(t *testing.T) {
 	local, db := backendFixture(t)
 	owner := projectID(1)
 	createProject(t, local, owner)
-	_, intake, err := local.PrepareTodoistTask(owner, "", 0, TaskDraft{Title: "Remote report", Description: "Provider content"}, "")
+	_, intake, err := local.PrepareTodoistTask(owner, "", 0, TaskDraft{Title: "Remote report", Description: "Provider content"}, "", Task{Phase: PhaseBacklog, Status: StatusQueued})
 	require(t, err)
 	require(t, db.WriteIf(intake.Conditions, intake.Changes, intake.Events))
 	now := fixtureTime.Add(time.Hour)
