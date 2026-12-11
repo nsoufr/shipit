@@ -45,15 +45,13 @@ var phaseRoles = map[string]string{"backlog": "investigate", "shaping": "shape",
 const MaxLaunchDirs = 16
 
 // Allowed values, from each harness's --help (Claude Code 2.1.341, Codex
-// 0.174.0). Claude's bypassPermissions and Codex's danger-full-access
-// remove the harness's own safeguards and are refused outright.
+// 0.174.0). Shipit refuses Claude Code's bypassPermissions.
 var (
 	claudeEfforts     = []string{"low", "medium", "high", "xhigh", "max"}
 	claudePermissions = []string{"manual", "acceptEdits", "auto", "dontAsk", "plan"}
 	codexEfforts      = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
-	codexSandboxes    = []string{"read-only", "workspace-write"}
+	codexSandboxes    = []string{"read-only", "workspace-write", "danger-full-access"}
 	codexApprovals    = []string{"on-request", "never"}
-	unsafeModes       = []string{"bypassPermissions", "danger-full-access"}
 )
 
 // Problem says why the profile is invalid for harness h, or nothing.
@@ -69,8 +67,8 @@ func (p LaunchProfile) Problem(h Harness) string {
 		return "invalid model name"
 	case p.Effort != "" && !slices.Contains(efforts, p.Effort):
 		return fmt.Sprintf("effort must be one of %s", strings.Join(efforts, ", "))
-	case slices.Contains(unsafeModes, p.Permission) || slices.Contains(unsafeModes, p.Sandbox):
-		return "Shipit refuses bypassPermissions and danger-full-access"
+	case p.Permission == "bypassPermissions":
+		return "Shipit refuses bypassPermissions"
 	case h == Codex && p.AllowShipitCLI:
 		return "allow_shipit_cli applies only to Claude Code"
 	case h == Codex && p.Permission != "":
@@ -196,7 +194,9 @@ func (p LaunchProfile) Summary() string {
 	if p.Permission != "" {
 		parts = append(parts, p.Permission+" mode")
 	}
-	if p.Sandbox != "" {
+	if p.Sandbox == "danger-full-access" {
+		parts = append(parts, "full access")
+	} else if p.Sandbox != "" {
 		parts = append(parts, p.Sandbox)
 	}
 	if p.Approval != "" {

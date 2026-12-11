@@ -25,9 +25,11 @@ func TestPhaseScriptCLI(t *testing.T) {
 case "$*" in
 --version) printf 'codex-cli 0.174.0\n'; exit ;;
 "exec --help")
-    printf '%%s\n' 'Usage: codex exec [OPTIONS] [PROMPT]' '  [PROMPT] read from stdin' '  --json JSON output' '  --model <MODEL> Model' '  --sandbox <MODE>' '          [possible values: read-only, workspace-write]' '  --color <COLOR>' '          [possible values: never]'
+    printf '%%s\n' 'Usage: codex exec [OPTIONS] [PROMPT]' '  [PROMPT] read from stdin' '  --json JSON output' '  --model <MODEL> Model' '  --sandbox <MODE>' '          [possible values: read-only, workspace-write, danger-full-access]' '  --color <COLOR>' '          [possible values: never]'
     exit ;;
 esac
+set -eu
+test "$4" = --sandbox=danger-full-access
 cat >%s
 while [ ! -e %s ]; do sleep 0.02; done
 printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
@@ -62,7 +64,7 @@ head -c 70000 /dev/zero | tr '\000' a
 exec sleep 120
 `, quoteBuildFixtureArg(repo), quoteBuildFixtureArg(receipt), quoteBuildFixtureArg(receipt), quoteBuildFixtureArg(marker))
 	sessionOK(t, os.WriteFile(filepath.Join(f.config, "discover"), []byte(script), 0700))
-	writeOnboardingFile(t, filepath.Join(f.config, "config.json"), `{"version":1,"flows":{"test":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","script":"./discover","default":"on"}},{"name":"done"}],"done":"done"}},"projects":{"`+owner+`":{"flow":"test"}}}`)
+	writeOnboardingFile(t, filepath.Join(f.config, "config.json"), `{"version":1,"flows":{"test":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","script":"./discover","default":"on"}},{"name":"done"}],"done":"done"}},"projects":{"`+owner+`":{"flow":"test","launch":{"codex":{"default":{"sandbox":"danger-full-access"}}}}}}`)
 	successJSON[tracking.AutopilotState](t, f, "flow", "autopilot", "on", "--phase", "intake", "--project-id", owner)
 	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", owner, "--revision", "0", "--actor", "fixture")
 

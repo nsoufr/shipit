@@ -138,7 +138,7 @@ func TestLaunchOptionsPrecedeTheOperands(t *testing.T) {
 	launched(t, cmd, err, work, claude, "--effort", "max", "prompt")
 
 	full = LaunchOptions{Model: "gpt-x", Effort: "xhigh", Sandbox: "workspace-write", Approval: "on-request", AddDirs: []string{"/a", "/b"}}
-	codexOptions := []string{"-m", "gpt-x", "-c", `model_reasoning_effort="xhigh"`, "-s", "workspace-write", "-a", "on-request",
+	codexOptions := []string{"-m", "gpt-x", "-c", `model_reasoning_effort="xhigh"`, "--sandbox=workspace-write", "-a", "on-request",
 		"--add-dir", "/a", "--add-dir", "/b"}
 	keys := []string{"-c", "tui.keymap.global.open_agents=[]"}
 	cmd, err = DispatchCommand("codex", work, "prompt", "", true, full)
@@ -146,7 +146,7 @@ func TestLaunchOptionsPrecedeTheOperands(t *testing.T) {
 	cmd, err = ResumeCommand("codex", work, testNativeID, true, full)
 	launched(t, cmd, err, work, slices.Concat([]string{codex, "resume"}, keys, codexOptions, []string{testNativeID})...)
 	cmd, err = ResumeCommand("codex", work, testNativeID, false, LaunchOptions{Sandbox: "read-only"})
-	launched(t, cmd, err, work, codex, "resume", "-s", "read-only", testNativeID)
+	launched(t, cmd, err, work, codex, "resume", "--sandbox=read-only", testNativeID)
 
 	// Values that could read as options, and relative directories, are refused.
 	for _, bad := range []LaunchOptions{{Model: "--dangerously-skip-permissions"}, {Effort: "-x"}, {Permission: "-p"},

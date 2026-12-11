@@ -20,7 +20,7 @@ const launchHelp = `Usage: shipit [global options] project launch get [--project
        shipit [global options] project launch unset [--project-id ID | --repo DIR]
            --harness claude|codex [--phase PHASE] [--field FIELD ...] [--revision REVISION]
 
-Configure how the overview starts a project's Claude and Codex sessions.
+Configure a project's Claude and Codex sessions in the overview and autopilot.
 Each harness has a project default and optional per-phase overrides
 (backlog, shaping, build, qa, ship, tad). A field resolves from the phase
 override, else the harness default; the model last from the phase role's
@@ -29,12 +29,13 @@ route for that harness; otherwise the harness uses its own default.
   --effort      Claude: low, medium, high, xhigh, max
                 Codex: none, minimal, low, medium, high, xhigh
   --permission  Claude permission mode: manual, acceptEdits, auto, dontAsk, plan
-  --sandbox     Codex sandbox: read-only, workspace-write
+  --sandbox     Codex sandbox: read-only, workspace-write, danger-full-access
   --approval    Codex approval policy: on-request, never
   --add-dir     An absolute extra directory; repeat it to give several. It
                 replaces the profile's list. Each must exist at launch.
 
-Shipit refuses bypassPermissions and danger-full-access.
+Shipit refuses Claude Code bypassPermissions. Codex danger-full-access opts
+into running without the Codex sandbox, with the user's full authority.
 unset clears the named fields (model, effort, permission, sandbox, approval,
 add-dirs), or the whole profile without --field. --revision refuses a change
 when the configuration changed since get reported that revision.

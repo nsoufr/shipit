@@ -168,7 +168,12 @@ type CodexAccess string
 const (
 	CodexReadOnly       CodexAccess = "read-only"
 	CodexWorkspaceWrite CodexAccess = "workspace-write"
+	CodexFullAccess     CodexAccess = "danger-full-access"
 )
+
+func (access CodexAccess) sandboxArg() string {
+	return "--sandbox=" + string(access)
+}
 
 // CodexRequest contains trusted runtime choices for one local attempt.
 // Prompt and sensitive values are private inputs.
@@ -193,7 +198,7 @@ func (c Codex) Invocation(req CodexRequest) (Invocation, error) {
 	if access == "" && !req.UseDefaultAccess {
 		access = CodexReadOnly
 	}
-	if access != "" && access != CodexReadOnly && access != CodexWorkspaceWrite {
+	if access != "" && access != CodexReadOnly && access != CodexWorkspaceWrite && access != CodexFullAccess {
 		return Invocation{}, fmt.Errorf("%w: unsupported access mode", ErrCodexInvocation)
 	}
 	if !validPrompt(req.Prompt, req.SkillPrompt) {
@@ -201,7 +206,7 @@ func (c Codex) Invocation(req CodexRequest) (Invocation, error) {
 	}
 	args := []string{"exec", "--json", "--color=never"}
 	if access != "" {
-		args = append(args, "--sandbox="+string(access))
+		args = append(args, access.sandboxArg())
 	}
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model)

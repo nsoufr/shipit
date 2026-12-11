@@ -23,8 +23,8 @@ func TestLaunchResolutionOrder(t *testing.T) {
 	cfg, err := Load(launchConfig(t, `{
 		"claude-code":{"default":{"effort":"high","permission":"plan","add_dirs":["/a","/b"]},
 			"phases":{"build":{"model":"opus","permission":"acceptEdits"},"qa":{"add_dirs":["/q"]}}},
-		"codex":{"default":{"model":"gpt-x","sandbox":"read-only","approval":"on-request"},
-			"phases":{"tad":{"effort":"minimal"}}}}`))
+		"codex":{"default":{"model":"gpt-x","sandbox":"danger-full-access","approval":"on-request"},
+			"phases":{"tad":{"effort":"minimal","sandbox":"read-only"}}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestLaunchResolutionOrder(t *testing.T) {
 		// The project role's model applies to its own harness only.
 		{ClaudeCode, "backlog", LaunchProfile{Model: "sonnet", Effort: "high", Permission: "plan", AddDirs: []string{"/a", "/b"}}},
 		{ClaudeCode, "ship", LaunchProfile{Effort: "high", Permission: "plan", AddDirs: []string{"/a", "/b"}}},
-		{Codex, "backlog", LaunchProfile{Model: "gpt-x", Sandbox: "read-only", Approval: "on-request"}},
+		{Codex, "backlog", LaunchProfile{Model: "gpt-x", Sandbox: "danger-full-access", Approval: "on-request"}},
 		{Codex, "tad", LaunchProfile{Model: "gpt-x", Effort: "minimal", Sandbox: "read-only", Approval: "on-request"}},
 	} {
 		if got := cfg.Launch(fixtureProject, c.h, c.phase); !reflect.DeepEqual(got, c.want) {
@@ -84,13 +84,13 @@ func TestLaunchSettingsAreValidatedStrictly(t *testing.T) {
 		{`{"codex":{"default":{"model":"` + strings.Repeat("m", 201) + `"}}}`, "invalid model name"},
 		{`{"codex":{"default":{"effort":"max"}}}`, "effort must be one of none, minimal, low, medium, high, xhigh"},
 		{`{"claude-code":{"default":{"effort":"minimal"}}}`, "effort must be one of low, medium, high, xhigh, max"},
-		{`{"claude-code":{"default":{"permission":"bypassPermissions"}}}`, "Shipit refuses bypassPermissions and danger-full-access"},
-		{`{"codex":{"default":{"sandbox":"danger-full-access"}}}`, "Shipit refuses bypassPermissions and danger-full-access"},
+		{`{"claude-code":{"default":{"permission":"bypassPermissions"}}}`, "Shipit refuses bypassPermissions"},
+		{`{"claude-code":{"default":{"sandbox":"danger-full-access"}}}`, "sandbox and approval are Codex settings; use permission for Claude Code"},
 		{`{"codex":{"default":{"permission":"plan"}}}`, "permission is a Claude Code setting; use sandbox and approval for Codex"},
 		{`{"claude-code":{"default":{"sandbox":"read-only"}}}`, "sandbox and approval are Codex settings; use permission for Claude Code"},
 		{`{"claude-code":{"default":{"approval":"never"}}}`, "sandbox and approval are Codex settings; use permission for Claude Code"},
 		{`{"claude-code":{"default":{"permission":"default"}}}`, "permission must be one of manual, acceptEdits, auto, dontAsk, plan"},
-		{`{"codex":{"default":{"sandbox":"full"}}}`, "sandbox must be one of read-only, workspace-write"},
+		{`{"codex":{"default":{"sandbox":"full"}}}`, "sandbox must be one of read-only, workspace-write, danger-full-access"},
 		{`{"codex":{"default":{"approval":"on-failure"}}}`, "approval must be one of on-request, never"},
 		{`{"codex":{"default":{"add_dirs":["relative/dir"]}}}`, "extra directories must be absolute paths"},
 		{`{"codex":{"default":{"add_dirs":["/a/../b"]}}}`, "extra directories must be clean absolute paths"},
@@ -113,6 +113,7 @@ func TestLaunchProfileSummaryAndDirectories(t *testing.T) {
 		want    string
 	}{
 		{LaunchProfile{}, ""},
+		{LaunchProfile{Sandbox: "danger-full-access"}, "full access"},
 		{LaunchProfile{Model: "opus", Effort: "high", Permission: "plan", AddDirs: []string{"/a", "/b"}}, "opus · effort high · plan mode · +2 dirs"},
 		{LaunchProfile{Sandbox: "workspace-write", Approval: "never", AddDirs: []string{"/a"}}, "workspace-write · approval never · +1 dir"},
 	} {
@@ -181,7 +182,7 @@ func TestConfigureLaunchChangesOneProfile(t *testing.T) {
 	var setting LaunchSettingError
 	for _, change := range []LaunchChange{
 		{Harness: ClaudeCode, Set: LaunchProfile{Permission: "bypassPermissions"}},
-		{Harness: Codex, Phase: "qa", Set: LaunchProfile{Sandbox: "danger-full-access"}},
+		{Harness: Codex, Phase: "qa", Set: LaunchProfile{Sandbox: "full"}},
 		{Harness: Codex, Set: LaunchProfile{Permission: "plan"}},
 		{Harness: Codex, Set: LaunchProfile{AddDirs: []string{"relative"}}},
 		{Harness: "claude", Set: LaunchProfile{Model: "opus"}},
@@ -203,7 +204,7 @@ func TestConfigureLaunchChangesOneProfile(t *testing.T) {
 		t.Fatalf("emptied harness kept: %+v", got)
 	}
 	cfg, _, _ = configure(LaunchChange{Harness: Codex, Phase: "qa",
-		Set: LaunchProfile{Model: "m", Effort: "low", Sandbox: "workspace-write", Approval: "never", AddDirs: []string{"/x"}}})
+		Set: LaunchProfile{Model: "m", Effort: "low", Sandbox: "danger-full-access", Approval: "never", AddDirs: []string{"/x"}}})
 	cfg, _, _ = configure(LaunchChange{Harness: Codex, Set: LaunchProfile{Model: "d"}})
 	cfg, _, _ = configure(LaunchChange{Harness: Codex, Phase: "qa", Unset: []string{"sandbox", "approval"}})
 	if got := cfg.Launch(fixtureProject, Codex, "qa"); !reflect.DeepEqual(got, LaunchProfile{Model: "m", Effort: "low", AddDirs: []string{"/x"}}) {

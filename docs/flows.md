@@ -285,8 +285,13 @@ authority and allocate a terminal to satisfy the CLI confirmation. The harness
 sandbox and skill permissions provide containment. An OS-level isolation
 boundary can further restrict a process running under the daemon user.
 
-An unset Codex sandbox leaves its harness default in effect. For unattended
-Claude Code in modes that require preapproved shell calls, set
+An unset Codex sandbox leaves its harness default in effect. The project or
+phase can explicitly opt into Codex `danger-full-access`, including runs
+a phase script triggers. A Codex run in this mode that receives untrusted text
+in its prompt acts with the user's full authority. The run-scoped credential
+limits only Shipit operations made with that credential.
+
+Shipit refuses Claude Code `bypassPermissions`. For unattended Claude Code in modes that require preapproved shell calls, set
 `allow_shipit_cli` on the applicable Claude Code launch profile. This adds
 Bash permission for the scoped Shipit commands. For artifact export, use the
 literal executable path supplied in `SHIPIT_BIN` followed by

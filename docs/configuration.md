@@ -52,7 +52,7 @@ A project can override its tracking backend (`local` or `todoist`), flow selecti
 
 ## Launch settings
 
-A project's `launch` object sets how the [overview](overview.md#launch-settings) starts its Claude and Codex sessions: every dispatch kind (phase skill, skill sent inline, custom prompt) and every conversation resume. Each harness key (`claude-code` or `codex`) has an optional `default` profile and optional per-phase overrides under `phases` (`backlog`, `shaping`, `build`, `qa`, `ship`, `tad`).
+A project's `launch` object sets how the [overview](overview.md#launch-settings) starts its Claude and Codex sessions: every dispatch kind (phase skill, skill sent inline, custom prompt) and every conversation resume. It also configures the harness for phase autopilot runs. Each harness key (`claude-code` or `codex`) has an optional `default` profile and optional per-phase overrides under `phases` (`backlog`, `shaping`, `build`, `qa`, `ship`, `tad`).
 
 ```json
 "launch": {
@@ -72,11 +72,11 @@ A project's `launch` object sets how the [overview](overview.md#launch-settings)
 | `model` | `--model MODEL` | `-m MODEL` |
 | `effort` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max` | `-c model_reasoning_effort="…"`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `permission` | `--permission-mode`: `manual`, `acceptEdits`, `auto`, `dontAsk`, `plan` | not accepted |
-| `sandbox` | not accepted | `-s`: `read-only`, `workspace-write` |
+| `sandbox` | not accepted | `--sandbox`: `read-only`, `workspace-write`, `danger-full-access` |
 | `approval` | not accepted | `-a`: `on-request`, `never` |
 | `add_dirs` | `--add-dir=DIR` for each | `--add-dir DIR` for each |
 
-Permission is harness-specific rather than a common vocabulary, because Claude's permission modes and Codex's sandbox and approval policy do not map onto each other without loss. Shipit refuses `bypassPermissions` and `danger-full-access` outright; there is no opt-in, because a session the overview starts must keep the harness's own safeguards. A model is plain text that does not start with `-`, up to 200 bytes. Extra directories are clean absolute paths, at most 16 per profile, without duplicates; each must be an existing directory when a session starts, or the launch is refused and names it.
+Claude Code uses permission modes and Shipit refuses `bypassPermissions`. Codex uses a sandbox and an approval policy. Explicitly set `danger-full-access` for a project or phase to run Codex without its sandbox, with the user's full authority. Human-readable output shows `full access`. The configuration and CLI JSON use `danger-full-access`. A model is plain text that does not start with `-`, up to 200 bytes. Extra directories are clean absolute paths, at most 16 per profile, without duplicates; each must be an existing directory when a session starts, or the launch is refused and names it.
 
 Each field resolves on its own: the phase override, else the harness's project default. A model that neither sets comes from the route of the phase's role (`investigate` for Backlog, `shape` for Shaping, `build`, `qa`) when that route names the same harness. Anything still unset passes nothing and leaves the harness's own default. A phase override's `add_dirs` replaces the default's list.
 

@@ -59,7 +59,7 @@ func TestAutopilotSyntheticRuns(t *testing.T) {
 	resourceOK(t, os.WriteFile(configFile, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[
 		{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},
 		{"name":"main","worktree":"main","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on","retries":0}},
-		{"name":"done"}],"done":"done"}},"projects":{%q:{"flow":"fixture","launch":{"codex":{"default":{"model":"test-model","effort":"medium","sandbox":"read-only","approval":"never","add_dirs":[%q]}}}}}}`, f.owner, root)), 0600))
+		{"name":"done"}],"done":"done"}},"projects":{%q:{"flow":"fixture","launch":{"codex":{"default":{"model":"test-model","effort":"medium","sandbox":"danger-full-access","approval":"never","add_dirs":[%q]}}}}}}`, f.owner, root)), 0600))
 	settings, err := config.Load(configFile)
 	resourceOK(t, err)
 	f.resources.configFile = configFile
@@ -72,7 +72,7 @@ func TestAutopilotSyntheticRuns(t *testing.T) {
 	synthetic := nativeFixturePath(t, autopilotCodexProbe+`
 set -eu
 test "$1" = exec
-test "$4" = --sandbox=read-only
+test "$4" = --sandbox=danger-full-access
 test "$5" = --model=test-model
 test "$6" = -c
 test "$7" = 'model_reasoning_effort="medium"'

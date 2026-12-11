@@ -91,9 +91,16 @@ func TestProjectLaunchSettingsCLI(t *testing.T) {
 		t.Fatalf("set: %+v", set)
 	}
 	set = cli.json(append([]string{"set", "--harness", "claude-code", "--phase", "build", "--permission", "acceptEdits"}, scope...)...)
-	codex := cli.json(append([]string{"set", "--harness", "codex", "--phase", "qa", "--sandbox", "workspace-write", "--approval", "never", "--effort", "xhigh"}, scope...)...)
+	codex := cli.json(append([]string{"set", "--harness", "codex", "--phase", "qa", "--sandbox", "danger-full-access", "--approval", "never", "--effort", "xhigh"}, scope...)...)
 	if got := codex.Resolved[config.ClaudeCode]["build"]; got.Permission != "acceptEdits" || got.Model != "opus" {
 		t.Fatalf("phase override: %+v", got)
+	}
+	persisted := cli.json(append([]string{"get"}, scope...)...)
+	if !codex.Changed || persisted.Changed || persisted.Revision != codex.Revision ||
+		persisted.Settings[config.Codex].Phases["qa"].Sandbox != "danger-full-access" ||
+		persisted.Resolved[config.Codex]["qa"].Sandbox != "danger-full-access" ||
+		persisted.Resolved[config.Codex]["ship"].Sandbox != "" {
+		t.Fatalf("Codex launch settings roundtrip: %+v", persisted)
 	}
 	// The human form names each profile and resolved launch.
 	human := cli.run(append([]string{"project", "launch", "get"}, scope...)...)
@@ -101,7 +108,7 @@ func TestProjectLaunchSettingsCLI(t *testing.T) {
 		"Launch settings for project " + launchProject + " (revision " + codex.Revision + ", unchanged)\n",
 		"Claude\n  Default   opus · effort high · plan mode · dirs " + extra + "\n  build     acceptEdits mode\n",
 		"    build     opus · effort high · acceptEdits mode · dirs " + extra + "\n",
-		"Codex\n  Default   harness defaults\n  qa        effort xhigh · workspace-write · approval never\n",
+		"Codex\n  Default   harness defaults\n  qa        effort xhigh · full access · approval never\n",
 		"    build     role-build\n", "    ship      harness defaults\n",
 	} {
 		if got := human.out; human.code != 0 || !strings.Contains(got, want) {
@@ -112,7 +119,7 @@ func TestProjectLaunchSettingsCLI(t *testing.T) {
 	// Refusals.
 	cli.refused(6, "conflict", append([]string{"set", "--harness", "codex", "--model", "x", "--revision", initial.Revision}, scope...)...)
 	cli.refused(4, "launch_setting", append([]string{"set", "--harness", "claude", "--permission", "bypassPermissions"}, scope...)...)
-	cli.refused(4, "launch_setting", append([]string{"set", "--harness", "codex", "--sandbox", "danger-full-access"}, scope...)...)
+	cli.refused(4, "launch_setting", append([]string{"set", "--harness", "codex", "--sandbox", "full"}, scope...)...)
 	cli.refused(4, "launch_setting", append([]string{"set", "--harness", "codex", "--permission", "plan"}, scope...)...)
 	cli.refused(4, "launch_setting", append([]string{"set", "--harness", "codex", "--add-dir", "relative/dir"}, scope...)...)
 	cli.refused(4, "launch_setting", append([]string{"unset", "--harness", "codex", "--field", "colour"}, scope...)...)
