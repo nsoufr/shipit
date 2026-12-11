@@ -55,7 +55,11 @@ func (l *Local) createProject(id project.ID, draft ProjectDraft, definition *flo
 		return Project{}, ErrInvalid
 	}
 	at := l.now().UTC()
-	record := projectRecord{AutopilotDefaults: definition == nil, Project: Project{ID: id, Name: draft.Name, Description: draft.Description, Revision: 1, CreatedAt: at, UpdatedAt: at}}
+	record := projectRecord{
+		Project:                     Project{ID: id, Name: draft.Name, Description: draft.Description, Revision: 1, CreatedAt: at, UpdatedAt: at},
+		AutopilotDefaults:           definition == nil,
+		RepositoryAutopilotDefaults: true,
+	}
 	event := AuditEvent{Kind: "project.created", ProjectID: id, Revision: record.Revision, At: at}
 	if definition == nil {
 		created, err := commit(l.db, projectNamespace, string(id), nil, record, event)
@@ -89,10 +93,15 @@ func (l *Local) readProject(id project.ID) (Project, []byte, error) {
 }
 
 func readProject(db recordGetter, id project.ID) (Project, []byte, error) {
+	record, raw, err := readProjectRecord(db, id)
+	return record.Project, raw, err
+}
+
+func readProjectRecord(db recordGetter, id project.ID) (projectRecord, []byte, error) {
 	if !id.Valid() {
-		return Project{}, nil, ErrInvalid
+		return projectRecord{}, nil, ErrInvalid
 	}
-	return read(db, projectNamespace, string(id), decodeProject)
+	return read(db, projectNamespace, string(id), decodeProjectRecord)
 }
 
 func (l *Local) UpdateProject(id project.ID, expectedRevision uint64, draft ProjectDraft) (Project, error) {
@@ -286,6 +295,9 @@ func (t Task) Valid() bool {
 type projectRecord struct {
 	Project
 	AutopilotDefaults bool `json:"initialize_autopilot_defaults,omitempty"`
+	// A legacy project row lacks this flag. The first accepted repository
+	// flow uses it only for phases that have no persisted control.
+	RepositoryAutopilotDefaults bool `json:"initialize_repository_autopilot_defaults,omitempty"`
 }
 
 func decodeProject(namespace, key string, value []byte) (Project, error) {
@@ -397,6 +409,7 @@ func commitTracking(db *store.Store, conditions []store.Condition, changes []sto
 		if event.At.IsZero() || err != nil {
 			return ErrInvalid
 		}
+		changes = dependencyPlacementWrites(changes, event)
 		events = append(events, store.NewEvent{Namespace: auditNamespace, Data: data})
 	}
 	err := db.WriteIf(conditions, changes, events)

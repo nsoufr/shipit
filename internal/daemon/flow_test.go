@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,6 +228,96 @@ func TestCorrectionRepositoryObservationDoesNotPauseWhenUnreadable(t *testing.T)
 	if !unavailable.ObservationUnavailable || len(unavailable.Paused) != 0 {
 		t.Fatalf("read failure persisted a trust pause: %+v", unavailable)
 	}
+	if want := "cannot read repository flow path " + strconv.Quote(flow.RepositoryFile); unavailable.Problem != want {
+		t.Fatalf("observed problem %q, want %q", unavailable.Problem, want)
+	}
 	_, err = resolveFlow(t.Context(), f.local, "", f.owner, view.AcceptedDigest)
 	resourceError(t, err, tracking.ErrConflict)
+}
+
+func TestCorrectionUnreadableFlowNoticeEpisode(t *testing.T) {
+	f := newResourceFixture(t)
+	identity, err := project.Discover(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(identity)
+	resourceOK(t, err)
+	definition := filepath.Join(f.repo, flow.RepositoryFile)
+	watcher := filepath.Join(f.repo, "synthetic-watcher")
+	resourceOK(t, os.WriteFile(definition, []byte(`{"phases":[{"name":"backlog","watchers":[{"script":"synthetic-watcher","interval":"10s"}]}],"done":"backlog"}`), 0600))
+	resourceOK(t, os.WriteFile(watcher, []byte("#!/bin/sh\nexit 0\n"), 0600))
+	view, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+	resourceOK(t, err)
+	_, err = resolveFlow(t.Context(), f.local, "", f.owner, view.Repository.Digest)
+	resourceOK(t, err)
+	observe := func(unavailable bool, noticeCount int, filename string) {
+		t.Helper()
+		got, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+		resourceOK(t, err)
+		if got.ObservationUnavailable != unavailable || len(got.Paused) != 0 {
+			t.Fatalf("unexpected trust state: unavailable=%v, paused=%v", got.ObservationUnavailable, got.Paused)
+		}
+		page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+		resourceOK(t, err)
+		if len(page.Items) != noticeCount {
+			t.Fatalf("got %d inbox notices after observing %s, want %d", len(page.Items), filename, noticeCount)
+		}
+		if filename != "" && noticeCount > 0 && !slices.ContainsFunc(page.Items, func(entry tracking.InboxEntry) bool {
+			return entry.Kind == tracking.InboxIntegrationFailure && strings.Contains(entry.Message, filename)
+		}) {
+			t.Fatalf("no inbox notice names %s: %+v", filename, page.Items)
+		}
+	}
+	resourceOK(t, os.Chmod(definition, 0))
+	observe(true, 0, "")
+	observe(true, 0, "")
+	resourceOK(t, os.Chmod(definition, 0600))
+	observe(false, 0, "")
+	for index, file := range []string{definition, watcher} {
+		resourceOK(t, os.Chmod(file, 0))
+		observe(true, index, "")
+		observe(true, index, "")
+		f.reopen(t)
+		observe(true, index+1, file)
+		f.reopen(t)
+		observe(true, index+1, file)
+		resourceOK(t, os.Chmod(file, 0600))
+		observe(false, index+1, "")
+	}
+	// Switching the failing file before the threshold is still one episode.
+	resourceOK(t, os.Chmod(definition, 0))
+	observe(true, 2, "")
+	// Temporary worktree discovery failure is no proof of file readability.
+	moved := f.repo + "-moved"
+	resourceOK(t, os.Rename(f.repo, moved))
+	observe(true, 2, "")
+	resourceOK(t, os.Rename(moved, f.repo))
+	resourceOK(t, os.Chmod(definition, 0600))
+	resourceOK(t, os.Chmod(watcher, 0))
+	observe(true, 2, "")
+	// An unpublishable inbox entry must leave the episode at observation two.
+	local := f.local
+	f.local = tracking.NewLocal(f.db, func() time.Time { return time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) })
+	_, err = resolveFlow(t.Context(), f.local, "", f.owner, "")
+	resourceError(t, err, tracking.ErrInvalid)
+	f.local = local
+	observe(true, 3, watcher)
+	page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+	resourceOK(t, err)
+	watcherNotices := 0
+	for _, entry := range page.Items {
+		if entry.Kind == tracking.InboxIntegrationFailure && strings.Contains(entry.Message, watcher) {
+			watcherNotices++
+		}
+	}
+	if watcherNotices != 2 {
+		t.Fatalf("expected watcher path from both threshold observations: %+v", page.Items)
+	}
+	resourceOK(t, os.Chmod(definition, 0))
+	observe(true, 3, watcher)
+
+	resourceOK(t, f.db.WriteIf(nil,
+		[]store.Change{{Namespace: "project.flow.readability", Key: string(f.owner), Value: []byte("9")}},
+		[]store.NewEvent{{Namespace: "fixture", Data: []byte("injected state")}}))
+	_, err = resolveFlow(t.Context(), f.local, "", f.owner, "")
+	resourceError(t, err, store.ErrCorrupt)
 }

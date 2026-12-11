@@ -253,9 +253,10 @@ func TestProjectSkillsOfflineNamedFlowAndSourceErrors(t *testing.T) {
 
 	writeOnboardingFile(t, filepath.Join(f.config, "SKILL.md"), "missing skill metadata")
 	jsonError(t, f.call(t, append([]string{"--json"}, args...)...), 1, "skill_source")
-	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"), `{"phases":[{"name":"review","skills":{"inspect":"SKILL.md"}}],"done":"review"}`)
+	sessionOK(t, os.Mkdir(filepath.Join(repo, "inspect"), 0700))
+	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"), `{"phases":[{"name":"review","skills":{"inspect":"inspect/SKILL.md"}}],"done":"review"}`)
 	jsonError(t, f.call(t, append([]string{"--json"}, args...)...), 1, "skill_source")
-	writeOnboardingFile(t, filepath.Join(repo, "SKILL.md"), authored)
+	writeOnboardingFile(t, filepath.Join(repo, "inspect", "SKILL.md"), authored)
 	got := f.call(t, append([]string{"--json"}, args...)...)
 	jsonError(t, got, 1, "skill_source")
 	if !strings.Contains(got.errOut, "accept") {

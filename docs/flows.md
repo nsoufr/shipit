@@ -66,7 +66,7 @@ After acceptance, the repository definition takes precedence. If a referenced fi
 
 The board adds tabs in flow order. In a custom flow, cards from earlier phase layouts remain visible in Overview with their recorded phase. Legacy history remains accessible from task details and the CLI.
 
-Run `shipit skills sync` to install the current flow's skills in the project's worktree. Press `s` on a card to review its single skill or choose among several. The picker lists a declared autopilot skill first. Project skills sync and dispatch use the repository acceptance when the flow comes from the repository. See [project skill installation](skills.md).
+Run `shipit skills sync` to install the current flow's skills in the project's worktree. Press `s` on a card to review its single skill or choose among several. The picker lists a declared autopilot skill first. Project skills sync and dispatch use the repository acceptance when the flow comes from the repository. Acceptance digests the main worktree. An isolated run starts from committed HEAD and checks the chosen skill directory there against the accepted digest. Newly created Shipit-owned worktrees also install repository skills from their checkout when the skill directories match. Commit reviewed edits to the skill and its companions before running them in isolation. See [project skill installation](skills.md).
 
 
 ## Move a card or report a skill result
@@ -110,12 +110,13 @@ Turning it off prevents new launches. Skill runs that already started can
 finish and report normally. A repository trust pause also prevents new launches
 while preserving the stored setting for reacceptance.
 
-Project creation records `default` for the effective flow's declared
-autopilots. Phases added to an existing project start off, including phases
-added by a later repository acceptance. Shipit selects queued cards by
-priority, then creation time, then task ID. A prerequisite is satisfied on its
-first audited entry into the flow's done phase and remains satisfied after it
-moves on. Every live claim occupies a slot in its
+Project creation and first repository acceptance use `default` to initialize
+declared autopilots. Acceptance preserves existing phase settings. Later
+additions and migrated projects initialize autopilots off. Shipit selects
+queued cards by priority, then creation time, then task ID. A prerequisite
+is satisfied at its first audited entry into the flow's done phase with status
+`complete`, or at its first audited entry into a later phase. It remains
+satisfied after subsequent moves. Every live claim occupies a slot in its
 original phase until the process stops, even if its card has since moved.
 Only phases that declare autopilot can schedule queued cards automatically.
 
@@ -207,30 +208,31 @@ can launch.
 Review the manifest using `shipit flow validate` and confirm the digest with
 `shipit flow accept --digest SHA256`. The manifest covers the flow file, every
 declared script, and the regular files recursively in each declared skill's
-directory. Git metadata is excluded. Keep skills in dedicated directories so
-generated files elsewhere in the checkout do not affect their digests. Files
+directory. Git metadata is excluded. Put each repository skill in a dedicated
+subdirectory that does not contain the flow file. Generated files elsewhere in
+the checkout do not affect skill digests. Files
 that a script sources at runtime are outside the manifest unless independently
 covered by a declaration. Include such code in the reviewed script when its
 bytes need to be covered.
 
 Repository acceptance, `project execution enable|pause`, and
 `flow autopilot on|off --phase NAME` require a confirmation with stdout and
-stdin attached to a terminal. Use Shift+A on the board to toggle a phase. A
+stdin attached to a terminal. Interactive confirmation guards against
+accidental control changes. Use Shift+A on the board to toggle a phase. A
 project execution pause gates autopilot launches, phase scripts and watchers,
-and the board shows an enabled autopilot as paused. An autopilot's default is
-applied from the effective configuration when the project is created. An
-autopilot added to an existing project starts off. A prerequisite stays
-satisfied after its first audited entry into the done phase.
+and the board shows an enabled autopilot as paused.
 
-The daemon supplies a short-lived flow credential and its absolute executable
-path in `SHIPIT_BIN`. An agent can read, report on and move its own card and
-create cards and inbox items in its project. A phase script can submit
-`flow run` for its own project and phase. A watcher can read, report on and
-move only its assigned card. The credential expires at process exit or daemon
-restart. A same-user process can still reach the Unix socket and deliberately
-construct its own unscoped requests, so these controls constrain Shipit's
-normal delegated interface. Use an OS-level isolation boundary when trusting
-the daemon user and a process differently.
+The daemon supplies a run-scoped credential and its absolute executable
+path in `SHIPIT_BIN`. The run-scoped credential confines a delegated process
+that uses it to the operations assigned to its role. An agent can read, report
+on and move its own card and create cards and inbox items in its project. A
+phase script can submit `flow run` for its own project and phase. A watcher
+can read, report on and move only its assigned card. The credential expires
+at process exit or daemon restart. A process running as the daemon user can
+omit the credential to use the socket with full user authority and allocate
+a terminal to satisfy the CLI confirmation. The harness sandbox and skill
+permissions provide containment. An OS-level isolation boundary can further
+restrict a process running under the daemon user.
 
 An unset Codex sandbox leaves its harness default in effect. For unattended
 Claude Code in modes that require preapproved shell calls, set
@@ -240,7 +242,10 @@ Code's higher-priority deny rules still apply. See
 [Claude Code permissions](https://code.claude.com/docs/en/permissions).
 
 A temporarily unavailable observation preserves the last known script and
-watcher state. A successful observation of a changed declaration, an
+watcher state. Three consecutive observations of unreadable repository flow
+files create one inbox notice naming the path seen on the third observation.
+When the files are readable again, the episode clears and the notice stays
+in the inbox. A successful observation of a changed declaration, an
 execution pause or a card leaving its watched phase can stop an attempt.
 Watchers run at intervals of at least 10 seconds. One open failure notice
 covers a watcher and card until resolved. A subsequent failure opens a new
