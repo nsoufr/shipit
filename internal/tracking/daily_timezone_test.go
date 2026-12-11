@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/contribyard/shipit/internal/flow"
 )
 
 func TestDailyReportAndScheduleRequireExplicitIANAZone(t *testing.T) {
@@ -19,7 +21,7 @@ func TestDailyReportAndScheduleRequireExplicitIANAZone(t *testing.T) {
 				Action: DailyScheduleSet, ProjectID: owner, Timezone: zone, LocalTime: "02:30",
 			})
 			assertError(t, err, ErrInvalid)
-			_, err = local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner, Timezone: zone})
+			_, err = local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner, Timezone: zone}, flow.Default())
 			assertError(t, err, ErrInvalid)
 		})
 	}
@@ -44,7 +46,7 @@ func TestDailyReportAndScheduleRequireExplicitIANAZone(t *testing.T) {
 			for _, zone := range []string{"", test.zone} {
 				report, err := local.QueryDailyReport(t.Context(), DailyReportQuery{
 					ProjectID: owner, Timezone: zone, Date: "2019-03-10",
-				})
+				}, flow.Default())
 				require(t, err)
 				assertEqual(t, report.Timezone, test.zone)
 				assertEqual(t, report.DayStart, dailyTestTime(t, test.start))

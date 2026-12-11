@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -16,13 +17,13 @@ const (
 	dailyScheduleChange = "report.daily.schedule.change"
 )
 
-func dispatchDailyReport(ctx context.Context, local *tracking.Local, req request) (any, errorCode) {
+func dispatchDailyReport(ctx context.Context, local *tracking.Local, file string, req request) (any, errorCode) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	switch req.Method {
 	case dailyQuery:
 		return track(ctx, req.Params, func(q tracking.DailyReportQuery) (tracking.DailyReport, error) {
-			return local.QueryDailyReport(ctx, q)
+			return local.QueryDailyReport(ctx, q, reportFlow(file, q.ProjectID))
 		})
 	case dailyPublished:
 		return track(ctx, req.Params, func(p inboxScope) (tracking.PublishedDailyReport, error) {
@@ -83,12 +84,13 @@ func (c Client) ChangeDailySchedule(ctx context.Context, change tracking.DailySc
 	}, true)
 }
 
-func loopDailyReports(ctx context.Context, local *tracking.Local, interval time.Duration) {
+func loopDailyReports(ctx context.Context, local *tracking.Local, interval time.Duration, file string) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var cursor project.ID
+	configured := func(owner project.ID) flow.Definition { return reportFlow(file, owner) }
 	for ctx.Err() == nil {
-		next, err := local.TickDailyReports(ctx, cursor)
+		next, err := local.TickDailyReports(ctx, cursor, configured)
 		cursor = next
 		if err != nil && ctx.Err() == nil {
 			log.Printf("shipit: daily report publication pending: %v", err)

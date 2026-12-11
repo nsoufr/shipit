@@ -326,10 +326,10 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 			if current.Source == "default" {
 				return local.Overview(ctx, q)
 			}
-			return local.OverviewWithFlow(ctx, q, current.Definition.Names())
+			return local.OverviewWithFlow(ctx, q, current.Definition)
 		})
 	case metricsQueryMethod:
-		return dispatchMetrics(ctx, local, req)
+		return dispatchMetrics(ctx, local, configFile, req)
 	case usageRunsMethod:
 		var cfg Config
 		if len(configs) != 0 {
@@ -337,7 +337,7 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		}
 		return dispatchUsageRuns(ctx, local, cfg.DataDir, req)
 	case dailyQuery, dailyPublished, dailyScheduleGet, dailyScheduleChange:
-		return dispatchDailyReport(ctx, local, req)
+		return dispatchDailyReport(ctx, local, configFile, req)
 	case tadInspect, tadPublish, tadDecide, tadHistory:
 		var cfg Config
 		if len(configs) != 0 {

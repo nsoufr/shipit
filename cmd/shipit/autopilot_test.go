@@ -91,7 +91,7 @@ $(awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
 DATA
 test -n "$run"
 %s --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status complete --to-phase done --summary "Synthetic skill completed." >%s
-printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":"Reported card progress."}}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}'
 `, quoteBuildFixtureArg(f.binary), quoteBuildFixtureArg(receipt))
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700))
 	daemon := f.command(t, "daemon")
@@ -118,6 +118,14 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 			t.Fatalf("synthetic skill did not finish via CLI: %+v, receipt %q", current, data)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	now := time.Now().UTC()
+	metrics := successJSON[tracking.MetricsReport](t, f, "metrics", "--project-id", string(registered.Owner),
+		"--from", now.Add(-time.Hour).Format(time.RFC3339Nano), "--to", now.Format(time.RFC3339Nano))
+	if !metrics.CaughtUp || metrics.HistoricalMetrics != nil || len(metrics.Phases) != 2 || metrics.DonePhase != "done" ||
+		metrics.Phases[0].Phase != "intake" || metrics.Phases[0].Throughput != 1 ||
+		metrics.Phases[0].AutopilotRuns != 1 || metrics.Phases[0].AutopilotFailures != 0 || metrics.LeadTime.Samples != 1 {
+		t.Fatalf("metrics did not use the configured flow and persisted skill run: %+v", metrics.MetricsValues)
 	}
 	if got := stop(syscall.SIGTERM); got.code != 0 {
 		t.Fatalf("stop: %+v", got)

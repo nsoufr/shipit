@@ -19,10 +19,8 @@ const (
 	// overviewCountLimit bounds the whole-project task scan behind the
 	// per-phase counts. Larger projects publish no counts.
 	overviewCountLimit = 2000
-	// The board's flow figures cover 7 days and its throughput 30 days, both
-	// ending at the snapshot minute.
-	overviewFlowWindow       = 7 * 24 * time.Hour
-	overviewThroughputWindow = 30 * 24 * time.Hour
+	// The board's flow figures cover seven days to the snapshot minute.
+	overviewFlowWindow = 7 * 24 * time.Hour
 )
 
 var overviewPhases = []Phase{PhaseBacklog, PhaseShaping, PhaseBuild, PhaseQA, PhaseShip, PhaseTAD}
@@ -95,10 +93,6 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 	}
 	if r := s.Metrics; r != nil {
 		end := s.At.UTC().Truncate(time.Minute)
-		if r.MetricsValues != nil && r.Throughput != nil &&
-			(!r.Throughput.To.Equal(end) || !r.Throughput.From.Equal(end.Add(-overviewThroughputWindow))) {
-			return false
-		}
 		return r.ProjectID == q.ProjectID && r.To.Equal(end) && r.From.Equal(end.Add(-overviewFlowWindow)) &&
 			!r.AsOf.Before(r.To) && r.EvidenceWatermark <= r.SourceWatermark &&
 			r.CaughtUp == (r.EvidenceWatermark == r.SourceWatermark) && r.CaughtUp == (r.MetricsValues != nil)
@@ -154,10 +148,14 @@ func validPhaseCounts(counts map[Phase]int, phase Phase, cards, flowTAD int) boo
 }
 
 func (l *Local) Overview(ctx context.Context, q OverviewRequest) (OverviewSnapshot, error) {
-	return l.OverviewWithFlow(ctx, q, nil)
+	return l.overview(ctx, q, nil, flow.Default())
 }
 
-func (l *Local) OverviewWithFlow(ctx context.Context, q OverviewRequest, names []string) (OverviewSnapshot, error) {
+func (l *Local) OverviewWithFlow(ctx context.Context, q OverviewRequest, definition flow.Definition) (OverviewSnapshot, error) {
+	return l.overview(ctx, q, definition.Names(), definition)
+}
+
+func (l *Local) overview(ctx context.Context, q OverviewRequest, names []string, definition flow.Definition) (OverviewSnapshot, error) {
 	known := slices.Contains(overviewPhases, q.Phase)
 	if names != nil {
 		known = q.Phase == "overview" || slices.Contains(names, string(q.Phase))
@@ -187,9 +185,7 @@ func (l *Local) OverviewWithFlow(ctx context.Context, q OverviewRequest, names [
 	metricsCtx, cancelMetrics := context.WithTimeout(ctx, 850*time.Millisecond)
 	defer cancelMetrics()
 	end := result.At.Truncate(time.Minute)
-	// One replay serves the 7-day flow figures and the 30-day throughput.
-	report, err := l.queryMetrics(metricsCtx, MetricsQuery{ProjectID: q.ProjectID, From: end.Add(-overviewFlowWindow), To: end},
-		&MetricsQuery{ProjectID: q.ProjectID, From: end.Add(-overviewThroughputWindow), To: end})
+	report, err := l.QueryMetricsWithFlow(metricsCtx, MetricsQuery{ProjectID: q.ProjectID, From: end.Add(-overviewFlowWindow), To: end}, definition)
 	if err == nil {
 		result.Metrics = &report
 	}
@@ -531,13 +527,13 @@ func overviewWindow(db recordGetter, schedule TADSchedule, plan TADPlan, i int, 
 		case attempt.Outcome == TADUncertain:
 			return StatusBlocked, attempt, nil
 		default:
-			checks, err := metricAttemptChecks(db, schedule, plan, attempt)
+			checks, err := overviewAttemptChecks(db, schedule, plan, attempt)
 			if err != nil {
 				return "", attempt, err
 			}
 			if attempt.Outcome == TADPassed {
-				if len(checks) == 0 || len(checks) != len(plan.Checks) || slices.ContainsFunc(checks, func(check metricCheck) bool {
-					return check.Outcome != TADPassed
+				if len(checks) == 0 || len(checks) != len(plan.Checks) || slices.ContainsFunc(checks, func(outcome TADOutcome) bool {
+					return outcome != TADPassed
 				}) {
 					return "", attempt, store.ErrCorrupt
 				}
@@ -546,4 +542,38 @@ func overviewWindow(db recordGetter, schedule TADSchedule, plan TADPlan, i int, 
 			return StatusFailed, attempt, nil
 		}
 	}
+}
+
+func overviewAttemptChecks(view recordGetter, schedule TADSchedule, plan TADPlan, attempt TADAttempt) ([]TADOutcome, error) {
+	var checks []TADOutcome
+	if attempt.Outcome == TADPassed || attempt.Outcome == TADDefect || attempt.Outcome == TADPartial {
+		if attempt.ObservedAt.IsZero() || len(attempt.Readings) != len(plan.Checks) {
+			return nil, store.ErrCorrupt
+		}
+		for i, finding := range attempt.Readings {
+			check := plan.Checks[i]
+			if finding.Outcome != TADPassed && finding.Outcome != TADDefect {
+				continue
+			}
+			if finding.Check != check.ID || finding.Reading == nil ||
+				finding.Reading.Deployment != schedule.DeploymentID || finding.Reading.Revision != schedule.Subject.MergedRevision ||
+				finding.Reading.Environment != plan.Environment || finding.Reading.Service != check.Service {
+				return nil, store.ErrCorrupt
+			}
+			key := tadDefectKey(schedule, plan, check)
+			value := check.Expected
+			if finding.Outcome == TADDefect {
+				link, err := deliveryRecord[tadDefectLink](view, tadDefects, key)
+				if err != nil || !finding.DefectTask.Valid() || finding.DefectTask != link.Task {
+					return nil, store.ErrCorrupt
+				}
+				value = check.Defect
+			}
+			if finding.Reading.Value != value {
+				return nil, store.ErrCorrupt
+			}
+			checks = append(checks, finding.Outcome)
+		}
+	}
+	return checks, nil
 }

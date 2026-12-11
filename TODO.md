@@ -61,7 +61,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 52 | implemented | Per-phase autopilot loop, concurrency and Shift+A |
 | 53 | implemented | Supervised phase scripts and script-initiated skill runs |
 | 54 | implemented | Per-phase watchers |
-| 55 | pending | Generic per-phase metrics and daily reports |
+| 55 | implemented | Generic per-phase metrics and daily reports |
 | 56 | pending | Todoist sections follow the flow |
 | 57 | pending | Example flow; legacy orchestration leaves the core |
 | 58 | pending | Real runtime cutover to the default flow |
@@ -1305,6 +1305,21 @@ Test-first: intervals with a fake clock, timeouts, overlap prevention, cards ent
 ## Task 55 — Generic per-phase metrics and daily reports
 
 Replace the delivery-specific metrics (including the Task 47 intervals) with time in each phase and status, throughput and queue per phase, lead time to the flow's done phase, and autopilot runs and failures. Persisted history stays readable; never invent missing timing. Daily reports and the overview metrics use the same figures.
+
+### Evidence
+
+- Suggested commit subject `Report metrics by flow phase`. Raw logs and exit receipts are under `artifacts/validation/55/codex/`, abbreviated as `$V` below.
+- Red `make smoke-foundation test-cli CLI_TEST_RUN='^TestMetricsCLISmoke$' VALIDATION_DIR=$V/red` exited 2. The foundation smoke passed. The metrics CLI returned the legacy delivery projection before phase timing and queue size were implemented.
+- `make lint VALIDATION_DIR=$V/verified`, `make security VALIDATION_DIR=$V/verified`, and `make smoke-foundation VALIDATION_DIR=$V/verified` each exited 0. Gosec found zero issues.
+- `make -f Makefile -f $V/checks.mk task55-projection VALIDATION_DIR=$V/behavior-5` and `make -f Makefile -f $V/checks.mk task55-overview VALIDATION_DIR=$V/overview-verification` each exited 0. The second command ran the entire overview package under race.
+- `make test-cli CLI_TEST_RUN='^Test(Metrics|DailyReport|Overview|Autopilot|TodoistReconciliation|ReleasedBuild|FlowCLI)' VALIDATION_DIR=$V/verified` exited 0. Earlier attempts at `$V/final` and `$V/cli-retry` exited 2. The synthetic Codex fixture now emits its complete usage record, and the terminal assertions check generic phase figures. The two corrected regressions also passed via `make test-cli CLI_TEST_RUN='^Test(AutopilotHarnessReportsThroughCLI|OverviewCLISmoke)$' VALIDATION_DIR=$V/cli-debug` (0).
+- `TASK55_FLAGS='-race -count=1' make -f Makefile -f $V/checks.mk task55-packages VALIDATION_DIR=$V/race` exited 2. Tracking and daemon passed under race. The old overview row assertions failed and passed on the updated fixture with the independent `task55-overview` check above.
+- `make -f Makefile -f $V/checks.mk task55-coverage-regressions VALIDATION_DIR=$V/coverage-regressions` exited 0 under race. It verifies the daily worker reports a corrupt schedule and continues publishing, and that the Build ledger rejects timing attached to an unpublished draft or repair.
+- `make lint VALIDATION_DIR=$V/lint-complete` exited 0 after the final regression edits.
+- `make test-cli-race CLI_TEST_RUN='^Test(Metrics|DailyReport|Overview|Autopilot|TodoistReconciliation|ReleasedBuild|FlowCLI)' VALIDATION_DIR=$V/race` exited 0 with 30 top-level CLI tests passed.
+- `make coverage VALIDATION_DIR=$V/coverage` and `make coverage VALIDATION_DIR=$V/coverage-final` exited 2 on earlier overview fixture assertions. `make coverage VALIDATION_DIR=$V/coverage-verified` exited 2 at the exact statement gate with 26,585 covered and one uncovered Build ledger statement. The focused coverage regression above covers that statement.
+- Final `make coverage VALIDATION_DIR=$V/coverage-complete` exited 0. All package tests and the full instrumented CLI suite passed. The merged profile contains **26,586 covered, 0 uncovered, 26,586 total statements across 254 production Go sources**. The independent count is in `coverage-complete/exact-statement-count.txt`.
+- Throughput counts audited phase exits, queue size is sampled immediately before the cutoff, and lead time uses the first audited entry into the configured done phase. Only managed attempts with recorded launch intent supply run counts. Failed attempts need a durable finish. Imported origins and incomplete histories can produce unknown timing. Historical facts and report snapshots remain readable. The coordinator owns the full validation gate.
 
 ## Task 56 — Todoist sections follow the flow
 

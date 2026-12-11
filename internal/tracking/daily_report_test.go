@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -23,43 +25,45 @@ func TestDailyReportCalendarDefaultsAndPartialWindow(t *testing.T) {
 	createProject(t, local, owner)
 	createTask(t, local, owner)
 	q := DailyReportQuery{ProjectID: owner, Date: "2025-11-02", Timezone: "America/New_York"}
-	empty, err := local.QueryDailyReport(t.Context(), q)
+	empty, err := local.QueryDailyReport(t.Context(), q, flow.Default())
 	require(t, err)
 	if !empty.Valid() || empty.Metrics != nil || empty.CompleteDay ||
 		!strings.Contains(FormatDailyReport(empty), "No time has elapsed") {
 		t.Fatalf("empty partial day presented metric aggregates: %+v", empty)
 	}
 	now = now.Add(time.Hour)
-	partial, err := local.QueryDailyReport(t.Context(), q)
+	partial, err := local.QueryDailyReport(t.Context(), q, flow.Default())
 	require(t, err)
-	if !partial.Valid() || partial.CompleteDay || partial.Metrics.To != now || partial.Metrics.Implementation.QueueSeconds != 3600 {
+	if !partial.Valid() || partial.CompleteDay || partial.Metrics.To != now || partial.Metrics.Phases[0].StatusSeconds[StatusQueued] != 3600 {
 		t.Fatalf("in-progress day lost its elapsed window: %+v", partial)
 	}
 	now = now.Add(24 * time.Hour)
 	dailySet(t, local, owner, q.Timezone, "08:00")
-	report, err := local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner})
+	report, err := local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner}, flow.Default())
 	require(t, err)
 	if !report.Valid() || !report.CompleteDay || report.Date != q.Date || report.Timezone != q.Timezone ||
-		report.DayEnd.Sub(report.DayStart) != 25*time.Hour || report.Metrics.Implementation.QueueSeconds != 90000 {
+		report.DayEnd.Sub(report.DayStart) != 25*time.Hour || report.Metrics.Phases[0].StatusSeconds[StatusQueued] != 90000 {
 		t.Fatalf("disabled setup did not supply the completed 25-hour day: %+v", report)
 	}
 	for _, date := range []string{"2025-11-2", "2025-11-04", "0000-01-01"} {
 		q.Date = date
-		_, err := local.QueryDailyReport(t.Context(), q)
+		_, err := local.QueryDailyReport(t.Context(), q, flow.Default())
 		assertError(t, err, ErrInvalid)
 	}
 	q = DailyReportQuery{ProjectID: owner, Timezone: "America/St_Johns", Date: "1988-10-30"}
-	_, err = local.QueryDailyReport(t.Context(), q)
+	_, err = local.QueryDailyReport(t.Context(), q, flow.Default())
 	assertError(t, err, ErrDailyCalendar)
 	q.Timezone, q.Date = "Pacific/Apia", "2011-12-30"
-	_, err = local.QueryDailyReport(t.Context(), q)
+	_, err = local.QueryDailyReport(t.Context(), q, flow.Default())
 	assertError(t, err, ErrDailyCalendar)
 	now = dailyTestTime(t, "2011-12-30T20:00:00Z") // local December 31 follows December 29
 	q.Date = ""
-	skipped, err := local.QueryDailyReport(t.Context(), q)
+	skipped, err := local.QueryDailyReport(t.Context(), q, flow.Default())
 	require(t, err)
 	assertEqual(t, skipped.Date, "2011-12-29")
 }
+
+func defaultReportFlow(project.ID) flow.Definition { return flow.Default() }
 
 func dailySet(t *testing.T, local *Local, owner project.ID, zone, clock string) DailySchedule {
 	t.Helper()
@@ -86,7 +90,7 @@ func dailyList(t *testing.T, local *Local, owner project.ID) []InboxEntry {
 
 func dailyTick(t *testing.T, local *Local) {
 	t.Helper()
-	next, err := local.TickDailyReports(t.Context(), "")
+	next, err := local.TickDailyReports(t.Context(), "", defaultReportFlow)
 	require(t, err)
 	assertEqual(t, next, project.ID(""))
 }
@@ -116,7 +120,7 @@ func TestDailySchedulePublicationReplaysAcrossClockAndRestart(t *testing.T) {
 	var parallel sync.WaitGroup
 	for range 6 {
 		parallel.Go(func() {
-			if _, err := local.TickDailyReports(t.Context(), ""); err != nil {
+			if _, err := local.TickDailyReports(t.Context(), "", defaultReportFlow); err != nil {
 				t.Error(err)
 			}
 		})
@@ -131,7 +135,7 @@ func TestDailySchedulePublicationReplaysAcrossClockAndRestart(t *testing.T) {
 	assertEqual(t, snapshot.ScheduledAt, now)
 	assertEqual(t, snapshot.PublishedAt, now)
 	assertEqual(t, snapshot.ScheduleVersion, enabled.Version)
-	assertEqual(t, snapshot.Metrics.Implementation.QueueSeconds, 36000.0)
+	assertEqual(t, snapshot.Metrics.Phases[0].StatusSeconds[StatusQueued], 36000.0)
 	assertEqual(t, item.Read, (*InboxRead)(nil))
 	assertEqual(t, item.Resolution, (*InboxResolution)(nil))
 	ack, err := local.AcknowledgeInboxEntry(owner, item.ID, item.Revision, "Report reader")
@@ -167,7 +171,7 @@ func TestDailySchedulePublicationReplaysAcrossClockAndRestart(t *testing.T) {
 	old, err := local.GetPublishedDailyReport(owner, item.ID)
 	require(t, err)
 	assertEqual(t, old, snapshot)
-	newView, err := local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner, Date: snapshot.Date, Timezone: snapshot.Timezone})
+	newView, err := local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner, Date: snapshot.Date, Timezone: snapshot.Timezone}, flow.Default())
 	require(t, err)
 	if !newView.Metrics.AsOf.After(snapshot.Metrics.AsOf) || newView.Metrics.SourceWatermark <= snapshot.Metrics.SourceWatermark {
 		t.Fatalf("fresh evidence observation failed to advance independently: %+v", newView)
@@ -185,7 +189,7 @@ func TestDailyScheduleFencesStaleAndCanceledCalculation(t *testing.T) {
 	now = dailyTestTime(t, "2026-01-02T08:00:00Z")
 	slot, err := schedule.dueSlot(now)
 	require(t, err)
-	result, err := local.dailyMetrics(t.Context(), owner, schedule.Timezone, slot.date, slot.interval, now)
+	result, err := local.dailyMetrics(t.Context(), owner, schedule.Timezone, slot.date, slot.interval, now, flow.Default())
 	require(t, err)
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -224,7 +228,7 @@ func TestDailyScheduleLagAndCorruptionNeverPublish(t *testing.T) {
 	}
 	require(t, db.Write(nil, events))
 	q := DailyReportQuery{ProjectID: owner, Timezone: "UTC"}
-	lag, err := local.QueryDailyReport(t.Context(), q)
+	lag, err := local.QueryDailyReport(t.Context(), q, flow.Default())
 	require(t, err)
 	if !lag.Valid() || !lag.CompleteDay || lag.Metrics.CaughtUp || lag.Metrics.MetricsValues != nil ||
 		!strings.Contains(FormatDailyReport(lag), "catching up") || strings.Contains(FormatDailyReport(lag), "delivered") {
@@ -238,10 +242,10 @@ func TestDailyScheduleLagAndCorruptionNeverPublish(t *testing.T) {
 	now = now.AddDate(0, 0, 1)
 	change := store.Change{Namespace: metricNamespace(owner), Key: versionKey(1), Value: []byte("corrupt")}
 	require(t, db.Write([]store.Change{change}, events[:1]))
-	result, err := local.QueryDailyReport(t.Context(), q)
+	result, err := local.QueryDailyReport(t.Context(), q, flow.Default())
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, result, DailyReport{})
-	_, err = local.TickDailyReports(t.Context(), "")
+	_, err = local.TickDailyReports(t.Context(), "", defaultReportFlow)
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, len(dailyList(t, local, owner)), 1)
 }
@@ -265,10 +269,10 @@ func TestDailyReportRealMetricsBudgetReturnsNoValues(t *testing.T) {
 	}
 	require(t, db.Write(records, []store.NewEvent{{Namespace: "fixture", Data: []byte("budget")}}))
 	now = dailyTestTime(t, "2026-01-02T08:00:00Z")
-	result, err := local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner, Timezone: "UTC"})
+	result, err := local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner, Timezone: "UTC"}, flow.Default())
 	assertError(t, err, ErrMetricsEvidenceLimit)
 	assertEqual(t, result, DailyReport{})
-	_, err = local.TickDailyReports(t.Context(), "")
+	_, err = local.TickDailyReports(t.Context(), "", defaultReportFlow)
 	if !errors.Is(err, ErrMetricsEvidenceLimit) && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("scheduled report did not preserve the bounded query failure: %v", err)
 	}
@@ -288,18 +292,18 @@ func TestDailyWorkerPaginatesAndIsolatesBadSchedules(t *testing.T) {
 	change := store.Change{Namespace: dailySchedules, Key: string(projectID(1)), Value: []byte("not JSON")}
 	require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
 	now = dailyTestTime(t, "2026-01-02T08:00:00Z")
-	next, err := local.TickDailyReports(t.Context(), "")
+	next, err := local.TickDailyReports(t.Context(), "", defaultReportFlow)
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, next, projectID(dailyPageSize))
 	assertEqual(t, len(dailyList(t, local, projectID(2))), 1)
 	assertEqual(t, len(dailyList(t, local, projectID(dailyPageSize+1))), 0)
-	last, err := local.TickDailyReports(t.Context(), next)
+	last, err := local.TickDailyReports(t.Context(), next, defaultReportFlow)
 	require(t, err)
 	assertEqual(t, last, project.ID(""))
 	assertEqual(t, len(dailyList(t, local, projectID(dailyPageSize+1))), 1)
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	failed, err := local.TickDailyReports(cancelled, next)
+	failed, err := local.TickDailyReports(cancelled, next, defaultReportFlow)
 	assertError(t, err, context.Canceled)
 	assertEqual(t, failed, next)
 }
@@ -343,12 +347,12 @@ func TestDailyScheduleRejectsMalformedInputsAndStoreFailures(t *testing.T) {
 	_, err = local.ChangeDailySchedule(t.Context(), DailyScheduleChange{ProjectID: projectID(2), Action: DailyScheduleEnable})
 	assertError(t, err, ErrNotFound)
 	for _, zone := range []string{"", "Local", "/UTC", "../UTC", "No/Fixture_Zone", strings.Repeat("A", 129)} {
-		_, err = local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner, Timezone: zone})
+		_, err = local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: owner, Timezone: zone}, flow.Default())
 		assertError(t, err, ErrInvalid)
 	}
-	_, err = local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: projectID(2)})
+	_, err = local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: projectID(2)}, flow.Default())
 	assertError(t, err, ErrNotFound)
-	_, err = local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: projectID(2), Timezone: "UTC"})
+	_, err = local.QueryDailyReport(t.Context(), DailyReportQuery{ProjectID: projectID(2), Timezone: "UTC"}, flow.Default())
 	assertError(t, err, ErrNotFound)
 
 	first := dailySet(t, local, owner, "UTC", "07:00")
@@ -373,7 +377,7 @@ func TestDailyScheduleRejectsMalformedInputsAndStoreFailures(t *testing.T) {
 	_, err = readDailySchedule(db, "")
 	assertError(t, err, store.ErrInvalid)
 	require(t, db.Close())
-	_, err = local.TickDailyReports(t.Context(), "")
+	_, err = local.TickDailyReports(t.Context(), "", defaultReportFlow)
 	assertError(t, err, store.ErrClosed)
 }
 
@@ -390,7 +394,7 @@ func TestDailyPublicationRejectsCorruptLinkAndRollsBackConflicts(t *testing.T) {
 	now = dailyTestTime(t, "2026-01-02T08:00:00Z")
 	slot, err := schedule.dueSlot(now)
 	require(t, err)
-	result, err := local.dailyMetrics(t.Context(), owner, schedule.Timezone, slot.date, slot.interval, now)
+	result, err := local.dailyMetrics(t.Context(), owner, schedule.Timezone, slot.date, slot.interval, now, flow.Default())
 	require(t, err)
 	id := dailyReportID(owner, result.Date)
 	assertEqual(t, (DailyReport{}).Valid(), false)
@@ -406,12 +410,12 @@ func TestDailyPublicationRejectsCorruptLinkAndRollsBackConflicts(t *testing.T) {
 	malformedResult := result
 	malformedResult.Timezone = ""
 	assertError(t, local.commitDailyPublication(t.Context(), schedule, slot, malformedResult), ErrInvalid)
-	result.Metrics.Implementation.QueueSeconds = math.NaN()
+	result.Metrics.Phases[0].StatusSeconds[StatusQueued] = math.NaN()
 	err = local.commitDailyPublication(t.Context(), schedule, slot, result)
 	if err == nil {
 		t.Fatal("committed an unencodable metric")
 	}
-	result.Metrics.Implementation.QueueSeconds = 0
+	result.Metrics.Phases[0].StatusSeconds[StatusQueued] = 0
 
 	dailyRaw(t, db, dailySchedules, string(owner), "malformed schedule")
 	assertError(t, local.commitDailyPublication(t.Context(), schedule, slot, result), store.ErrCorrupt)
@@ -450,4 +454,42 @@ func TestDailyPublicationRejectsCorruptLinkAndRollsBackConflicts(t *testing.T) {
 	dailyRaw(t, db, inboxNamespace(owner), string(id), nil)
 	_, err = local.GetPublishedDailyReport(owner, id)
 	assertError(t, err, store.ErrCorrupt)
+}
+
+func TestDailyPublishedWideFlowKeepsFullSnapshot(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(1)
+	createProject(t, local, owner)
+	clock := fixtureTime
+	local = NewLocal(db, func() time.Time { return clock })
+	dailySet(t, local, owner, "UTC", "08:00")
+	schedule := dailyEnable(t, local, owner)
+	clock = clock.AddDate(0, 0, 1)
+	slot, err := schedule.dueSlot(clock)
+	require(t, err)
+	values := &MetricsValues{}
+	for i := range 32 {
+		name := Phase(fmt.Sprintf("long-phase-name-for-the-flow-%03d", i))
+		times := make(map[Status]float64)
+		for _, status := range metricStatuses {
+			times[status] = 864000
+		}
+		values.Phases = append(values.Phases, PhaseMetrics{Phase: name, Seconds: 864000 * float64(len(times)),
+			StatusSeconds: times, Throughput: 10000, QueuedAtEnd: 10000, AutopilotRuns: 10000, AutopilotFailures: 10000})
+	}
+	values.DonePhase = values.Phases[len(values.Phases)-1].Phase
+	report := DailyReport{ProjectID: owner, Date: slot.date.Format(time.DateOnly), Timezone: "UTC",
+		DayStart: slot.interval.from, DayEnd: slot.interval.to, CompleteDay: true,
+		Metrics: &MetricsReport{MetricsQuery: MetricsQuery{ProjectID: owner, From: slot.interval.from, To: slot.interval.to},
+			AsOf: clock, CaughtUp: true, MetricsValues: values}}
+	if len(FormatDailyReport(report)) <= inboxMessageLimit {
+		t.Fatal("fixture does not exercise the bounded inbox notice")
+	}
+	require(t, local.commitDailyPublication(t.Context(), schedule, slot, report))
+	items := dailyList(t, local, owner)
+	assertEqual(t, len(items), 1)
+	assertEqual(t, items[0].Message, "Daily report for "+report.Date+" (UTC) is ready.")
+	snapshot, err := local.GetPublishedDailyReport(owner, items[0].ID)
+	require(t, err)
+	assertEqual(t, snapshot.Metrics.Phases, values.Phases)
 }

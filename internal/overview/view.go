@@ -163,12 +163,14 @@ func (m *Model) boardView() []string {
 	if m.searching || m.query != "" {
 		lines = append(lines, m.searchLine())
 	}
-	lines = append(lines, m.metricRows()...)
+	metrics := m.metricRows()
+	space := max(1, m.height-len(lines)-stripRows-2)
+	lines = append(lines, metrics[:min(len(metrics), space)]...)
 	if m.height >= 16 {
 		lines = append(lines, "")
 	}
 	if m.hasData {
-		lines = append(lines, m.boardRows(m.height-len(lines)-stripRows)...)
+		lines = append(lines, m.boardRows(max(0, m.height-len(lines)-stripRows))...)
 	}
 	return append(fill(lines, m.height-stripRows), m.selectedStrip()...)
 }
@@ -510,9 +512,7 @@ func boardMarker(selected bool) string {
 	return "  "
 }
 
-// metricRows is the collapsed metrics row with any quota warnings, or the
-// open two rows after m with the Quota, Throughput and Tokens tables. The
-// collapsed row drops TAD, then WIP, when the terminal is too narrow.
+// metricRows shows project totals and, when expanded, the open phase's figures.
 func (m *Model) metricRows() []string {
 	report := m.saved.board.Metrics
 	if report == nil {
@@ -522,49 +522,47 @@ func (m *Model) metricRows() []string {
 		return []string{m.tint("Metrics catching up", toneDim)}
 	}
 	label := func(s string) string { return m.tint(s, toneDim) }
-	figure := func(format string, args ...any) string { return paint(fmt.Sprintf(format, args...), sgrBold) }
+	figure := func(n uint64) string { return paint(fmt.Sprint(n), sgrBold) }
 	v := report.MetricsValues
-	gaps := v.History.ImportedTasks != 0 || v.History.WorkflowGaps != 0 || v.History.LegacyAggregateReceipts != 0 ||
-		v.Monitoring.SetupGapWindows != 0 || v.Monitoring.UnknownWindowEligibility != 0
+	var throughput, queued uint64
+	for _, phase := range v.Phases {
+		throughput += phase.Throughput
+		queued += phase.QueuedAtEnd
+	}
+	exits := label("7d Phase exits ") + figure(throughput)
+	queue := label("Queued ") + figure(queued)
+	gaps := ""
+	if v.HistoryGaps != 0 || v.ImportedTasks != 0 {
+		gaps = "   " + m.tint("! gaps", toneWarning)
+	}
 	stale := ""
 	if m.loadErr != nil {
 		stale = "   " + m.tint("stale", toneWarning)
 	}
-	tad := label("TAD ") + figure("%d/%d", v.Monitoring.Covered, v.Monitoring.Due)
-	wip := label("WIP ") + figure("%d", v.Implementation.WIPAtEnd)
-	delivered := figure("%d", v.Implementation.Delivered) + label(" impl · ") +
-		figure("%d", v.AggregateParents.Delivered) + label(" parent · ") + figure("%d", v.ExternalPRReviews.Delivered) + label(" PR")
+	summary := exits + "   " + queue + gaps
 	if !m.metricsOpen {
-		tail := ""
-		if gaps {
-			tail += "   " + m.tint("! gaps", toneWarning)
+		tail := stale + "   " + m.keyHints("m", "metrics")
+		if ansi.StringWidth(summary+tail) > m.width {
+			summary = exits + gaps
 		}
-		tail += stale + "   " + m.keyHints("m", "quota, throughput, tokens")
-		groups := []string{label("7d Delivered ") + delivered, wip, tad}
-		for len(groups) > 1 && ansi.StringWidth(strings.Join(groups, "   ")+tail) > m.width {
-			groups = groups[:len(groups)-1]
-		}
-		return append([]string{strings.Join(groups, "   ") + tail}, m.quotaWarnings()...)
-	}
-	deploys := label("Deploys ") + figure("%d", v.Deployments.Actual)
-	if n := v.Deployments.ObservedWithoutActual; n != 0 {
-		deploys += label(fmt.Sprintf(" +%d untimed", n))
-	}
-	flow := label("7d  Delivered ") + delivered + "   " + wip + "   " + deploys + "   " + tad
-	if gaps {
-		flow += "   " + m.tint("! evidence gaps", toneWarning)
+		return append([]string{summary + tail}, m.quotaWarnings()...)
 	}
 	window := label("to "+report.To.UTC().Format("Jan 02 15:04Z")) + stale + "   " + m.keyHints("m", "less")
-	rows := []string{flow, window}
+	rows := []string{summary, window, "Lead time to " + safe(string(v.DonePhase)) + " · " + tracking.FormatMetricDuration(v.LeadTime)}
+	focus := m.saved.board.Phase
+	if m.selection.phase == 0 {
+		focus = v.DonePhase
+	}
+	for _, phase := range v.Phases {
+		if phase.Phase == focus {
+			rows = append(rows, fmt.Sprintf("%s · %.3fs · %d exits · %d queued · autopilot %d runs / %d failures",
+				safe(string(phase.Phase)), phase.Seconds, phase.Throughput, phase.QueuedAtEnd, phase.AutopilotRuns, phase.AutopilotFailures),
+				label(tracking.FormatStatusSeconds(phase.StatusSeconds)))
+			break
+		}
+	}
 	if quota := m.quotaTable(); len(quota) != 0 {
 		rows = append(append(rows, ""), quota...)
-	}
-	if t := v.Throughput; t != nil {
-		i := t.Implementation
-		rows = append(rows, "",
-			m.tableRow("Throughput · 30d", label("n"), label("avg"), label("p75"), label("p90"), label("p95"), label("p99")),
-			m.intervalRow("Ready to build → PR open", i.ReadyToPROpen),
-			m.intervalRow("PR open → merged", i.PROpenToMerged.IntervalMetrics))
 	}
 	if tokens := m.tokenTable(); len(tokens) != 0 {
 		rows = append(append(rows, ""), tokens...)
@@ -584,19 +582,6 @@ func (m *Model) tableRow(name string, cells ...string) string {
 	row := name + strings.Repeat(" ", max(tableLabel-ansi.StringWidth(name), 0))
 	for _, cell := range cells {
 		row += strings.Repeat(" ", max(tableColumn-ansi.StringWidth(cell), 1)) + cell
-	}
-	return row
-}
-
-// intervalRow shows n dim, the average bold and the percentiles regular.
-// Unknown samples are excluded from the figures and counted after them.
-func (m *Model) intervalRow(name string, i tracking.IntervalMetrics) string {
-	row := m.tableRow(name, m.tint(fmt.Sprintf("%d", i.Samples), toneDim),
-		paint(tracking.FormatThroughputDuration(i.AvgSeconds), sgrBold),
-		tracking.FormatThroughputDuration(i.P75Seconds), tracking.FormatThroughputDuration(i.P90Seconds),
-		tracking.FormatThroughputDuration(i.P95Seconds), tracking.FormatThroughputDuration(i.P99Seconds))
-	if i.Unknown != 0 {
-		row += "   " + m.tint(fmt.Sprintf("+%d unknown", i.Unknown), toneDim)
 	}
 	return row
 }

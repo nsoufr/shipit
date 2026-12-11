@@ -6,36 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/store"
 )
-
-func TestMetricsLegacyAggregateKeepsAuditedReopening(t *testing.T) {
-	local, db := backendFixture(t)
-	owner := projectID(1)
-	createProject(t, local, owner)
-	parent := createTask(t, local, owner)
-	parent = advance(t, local, parent, QueueShaping, parent.PR)
-	child := createTask(t, local, owner)
-	require(t, local.AttachTask(owner, child.ID, parent.ID))
-	at := func(hours int) time.Time { return fixtureTime.Add(time.Duration(hours) * time.Hour) }
-	reopen := AuditEvent{Kind: "workflow.decision", TaskID: parent.ID, ProjectID: owner, At: at(2),
-		Phase: PhaseShaping, Status: StatusQueued, PreviousPhase: PhaseShaping, PreviousStatus: StatusQueued, DecisionAction: ReturnToShaping}
-	require(t, commitTracking(db, nil, nil, reopen))
-	// A legacy record and its unscoped event do not establish source order.
-	for _, id := range []TaskID{parent.ID, taskID(19)} {
-		change, event := deliveryWrite(aggregateDelivery, buildIndexKey(owner, id), aggregateReceipt{
-			Children: []TaskID{child.ID}, ObservedAt: at(1)})
-		require(t, db.Write([]store.Change{change}, []store.NewEvent{event}))
-	}
-	local = NewLocal(db, func() time.Time { return at(3) })
-	value, err := local.QueryMetrics(t.Context(), MetricsQuery{ProjectID: owner, From: at(0), To: at(3)})
-	require(t, err)
-	assertEqual(t, value.AggregateParents.WIPTaskSeconds, 7200.0)
-	assertEqual(t, value.AggregateParents.WIPAtEnd, uint64(1))
-	assertEqual(t, value.AggregateParents.Delivered, uint64(2))
-	assertEqual(t, value.AggregateParents.Rework[ReturnToShaping], uint64(1))
-	assertEqual(t, value.History.LegacyAggregateReceipts, uint64(2))
-}
 
 func TestMetricsLaggingQueryCancellationDoesNotAdvanceCheckpoint(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.db")
@@ -137,7 +110,7 @@ func TestMetricsReplayStopsBeforeReturningIncompleteValues(t *testing.T) {
 	require(t, err)
 	require(t, db.ReadRecords(func(view store.RecordView) error {
 		for _, budget := range []metricReplayBudget{{rows: 0, bytes: 4096}, {rows: 10, bytes: 1}} {
-			replay := newMetricReplay(query, nil)
+			replay := newMetricReplay(query, flow.Default())
 			assertError(t, replay.readFacts(t.Context(), view, &budget), ErrMetricsEvidenceLimit)
 			assertEqual(t, len(replay.tasks), 0)
 		}
@@ -149,39 +122,10 @@ func TestMetricsCancellationDuringFinalization(t *testing.T) {
 	owner := projectID(1)
 	query := MetricsQuery{ProjectID: owner, From: fixtureTime.Add(-time.Hour), To: fixtureTime}
 	id := taskID(9)
-	replay := newMetricReplay(query, nil)
+	replay := newMetricReplay(query, flow.Default())
 	replay.tasks[id] = &metricTask{since: query.From}
-	replay.legacy = map[TaskID]metricDelivery{id: {Task: id, Confirmed: query.From.Add(time.Minute)}}
-	replay.deliveries[id] = metricDelivery{Task: id}
-	replay.aggregates[id] = metricDelivery{Task: id}
-	replay.deployments["fixture"] = deploymentFact{}
-	for checks := 1; checks <= 5; checks++ {
-		assertError(t, replay.finishFlow(&metricsCancelAfter{Context: t.Context(), checks: checks}), context.Canceled)
-		// An earlier cancellation may have consumed the pending legacy entry.
-		replay.legacy[id] = metricDelivery{Task: id, Confirmed: query.From.Add(time.Minute)}
-	}
-	replay.attempts = []metricAttempt{{Schedule: "known", Run: "fixture", Finished: query.From, Observed: query.From,
-		Outcome: TADDefect, Checks: []metricCheck{{Scope: "fixture", Outcome: TADDefect, Defect: id}}}}
-	replay.schedules["known"] = metricSchedule{Created: query.From, Task: id, Windows: []metricWindow{{Due: query.From}}}
-	for checks := 1; checks <= 4; checks++ {
-		assertError(t, replay.finishMonitoring(&metricsCancelAfter{Context: t.Context(), checks: checks}, fixtureTime), context.Canceled)
-	}
-}
-
-func TestMetricsMaterializedActiveWindowRejectsCancellation(t *testing.T) {
-	local, db := backendFixture(t)
-	owner := projectID(1)
-	createProject(t, local, owner)
-	query := MetricsQuery{ProjectID: owner, From: fixtureTime.Add(-time.Hour), To: fixtureTime}
-	_, err := local.QueryMetrics(t.Context(), query)
-	require(t, err)
-	raw := tadRaw(t, metricFact{Schedule: &metricSchedule{ID: "fixture", Task: taskID(9), Created: query.From,
-		Windows: []metricWindow{{Due: fixtureTime.Add(-time.Minute), CanceledAt: query.From}}}})
-	damageDeliveryFixture(t, db, metricNamespace(owner), versionKey(2), raw)
-	report, err := local.QueryMetrics(t.Context(), query)
-	assertError(t, err, store.ErrCorrupt)
-	assertEqual(t, report.CaughtUp, false)
-	assertEqual(t, report.MetricsValues, (*MetricsValues)(nil))
+	assertError(t, replay.finish(&metricsCancelAfter{Context: t.Context(), checks: 1}), context.Canceled)
+	assertError(t, replay.finish(&metricsCancelAfter{Context: t.Context(), checks: 2}), context.Canceled)
 }
 
 type metricsContextHook struct {
@@ -277,49 +221,4 @@ func (w *synchronizeMetricsWriter) end(t *testing.T) {
 	close(w.release)
 	w.release = nil
 	require(t, <-w.done)
-}
-
-func TestMetricsReplayCancellationAcrossLegacyPass(t *testing.T) {
-	local, db := backendFixture(t)
-	owner := projectID(1)
-	createProject(t, local, owner)
-	parent := createTask(t, local, owner)
-	query := MetricsQuery{ProjectID: owner, From: fixtureTime.Add(-time.Hour), To: fixtureTime}
-	change, event := deliveryWrite(aggregateDelivery, buildIndexKey(owner, parent.ID),
-		aggregateReceipt{ObservedAt: query.From.Add(time.Minute), Children: []TaskID{taskID(2)}})
-	require(t, db.Write([]store.Change{change}, []store.NewEvent{event}))
-	_, err := local.QueryMetrics(&metricsCancelAfter{Context: t.Context(), checks: 3}, query)
-	assertError(t, err, context.Canceled)
-	_, err = local.QueryMetrics(t.Context(), query)
-	require(t, err)
-	require(t, db.ReadRecords(func(view store.RecordView) error {
-		for _, checks := range []int{3, 4} {
-			values, err := projectMetricValues(&metricsCancelAfter{Context: t.Context(), checks: checks}, view, query, nil, fixtureTime)
-			assertError(t, err, context.Canceled)
-			assertEqual(t, values, (*MetricsValues)(nil))
-		}
-		m := newMetricReplay(query, nil)
-		budget := metricReplayBudget{rows: 1, bytes: 1}
-		receipts, err := m.legacyAggregates(t.Context(), view, &budget)
-		assertError(t, err, ErrMetricsEvidenceLimit)
-		assertEqual(t, len(receipts), 0)
-		return nil
-	}))
-}
-
-func TestMetricsLegacyReceiptAmbiguousOrderRemainsGap(t *testing.T) {
-	id := taskID(1)
-	at := fixtureTime.Add(-time.Hour)
-	query := MetricsQuery{ProjectID: projectID(1), From: at, To: fixtureTime}
-	for _, confirmation := range []time.Time{at, at.Add(time.Minute)} {
-		m := newMetricReplay(query, nil)
-		m.legacy = map[TaskID]metricDelivery{id: {Task: id, Confirmed: confirmation}}
-		m.tasks[id] = &metricTask{since: at.Add(time.Minute), phase: PhaseShaping, status: StatusQueued}
-		if confirmation.Equal(m.tasks[id].since) {
-			m.workflow(metricWorkflow{Task: id, At: confirmation, Position: PhaseShaping, Status: StatusQueued,
-				Before: PhaseShaping, Prior: StatusQueued, Decision: ReturnToShaping})
-		}
-		require(t, m.finishFlow(t.Context()))
-		assertEqual(t, m.values.History.WorkflowGaps, uint64(1))
-	}
 }
