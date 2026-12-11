@@ -209,3 +209,110 @@ func TestInterruptedClaimReleaseRefusals(t *testing.T) {
 	_, err = l.GetHarnessExecution(owner, f.run.ID)
 	assertError(t, err, store.ErrCorrupt)
 }
+
+// The release fences the records it depends on, not the shared reservation
+// counters. A reservation of another task, in this or another project, that
+// lands while the daemon inspects the workspace neither refuses the release
+// nor loses its own count. A change to the released task, its claim or its
+// notice in the same window still refuses it with nothing written.
+func TestInterruptedClaimReleaseFencesOnlyItsOwnRecords(t *testing.T) {
+	for _, mode := range []string{"other project", "same project"} {
+		t.Run("unrelated reservation in "+mode, func(t *testing.T) {
+			f := interruptedAutopilot(t, true)
+			l, owner, task := f.local, f.task.ProjectID, f.task
+			ledger := l.Reservations(reservationSettings(t, ""))
+			otherOwner := owner
+			if mode == "other project" {
+				otherOwner = projectID(2)
+				enableReservations(t, l, otherOwner)
+			}
+			other := createTask(t, l, otherOwner)
+			input := releaseInput(f)
+			input.ResolveInbox = true
+			// The unrelated writer's clock is ahead; the release still
+			// follows the latest reservation mutation.
+			later := fixtureTime.Add(time.Minute)
+			ahead := NewLocal(f.db, func() time.Time { return later }).Reservations(reservationSettings(t, ""))
+			var unrelated Reservation
+			released, record, err := l.ReleaseInterruptedClaim(owner, task.ID, task.Revision, input, func(bundle RunResources) ProcessCheck {
+				unrelated = takeReservation(t, ahead, other)
+				return ProcessCheck{Outcome: ProcessCheckClear, Directory: filepath.Join(bundle.DataDir, "workspaces", string(bundle.RunID))}
+			})
+			require(t, err)
+			assertEqual(t, released.Revision, task.Revision+1)
+			assertEqual(t, record.TaskRevision, released.Revision)
+			assertEqual(t, record.RecordedAt, later)
+			assertEqual(t, released.UpdatedAt, later)
+
+			// Interrupted claim, unrelated claim, then the release.
+			head, _, err := readReservationHead(f.db)
+			require(t, err)
+			assertEqual(t, head, reservationHead{Generation: 3, Active: 1, UpdatedAt: record.RecordedAt})
+			_, err = ledger.ActiveForTask(owner, task.ID)
+			assertError(t, err, ErrNotFound)
+			active, err := ledger.ActiveForTask(otherOwner, other.ID)
+			require(t, err)
+			assertEqual(t, active, unrelated)
+			// Both lifecycles remain consistent with the shared counters.
+			_, err = l.GetHarnessExecution(owner, f.run.ID)
+			require(t, err)
+			_, err = ledger.Release(otherOwner, unrelated.ID, unrelated.Revision, "operator")
+			require(t, err)
+			head, _, err = readReservationHead(f.db)
+			require(t, err)
+			assertEqual(t, head.Active, uint64(0))
+			assertEqual(t, head.Generation, uint64(4))
+			_, again, err := l.ReleaseInterruptedClaim(owner, task.ID, task.Revision, input, clearCheck(t, new(int)))
+			require(t, err)
+			assertEqual(t, again, record)
+		})
+	}
+	for _, mode := range []string{"task edited", "notice resolved", "release recorded", "counters lost"} {
+		t.Run(mode, func(t *testing.T) {
+			f := interruptedAutopilot(t, true)
+			l, owner, task := f.local, f.task.ProjectID, f.task
+			input := releaseInput(f)
+			input.ResolveInbox = true
+			var recorded ClaimRelease
+			_, _, err := l.ReleaseInterruptedClaim(owner, task.ID, task.Revision, input, func(bundle RunResources) ProcessCheck {
+				switch mode {
+				case "task edited":
+					_, err := l.UpdateTask(owner, task.ID, task.Revision, TaskDraft{Title: "Edited meanwhile", Description: task.Description, Priority: task.Priority})
+					require(t, err)
+				case "notice resolved":
+					entry, err := l.GetInboxEntry(owner, InboxID(f.run.ClaimID))
+					require(t, err)
+					_, err = l.ResolveInboxEntry(owner, entry.ID, entry.Revision, InboxResolutionInput{Actor: "other", Disposition: InboxDismissed})
+					require(t, err)
+				case "counters lost":
+					investigationWriteFault(t, f.db, reservationHeadNamespace, reservationHeadKey, reservationHead{Generation: 2, Active: 0, UpdatedAt: fixtureTime})
+				case "release recorded":
+					var err error
+					_, recorded, err = l.ReleaseInterruptedClaim(owner, task.ID, task.Revision, input, clearCheck(t, new(int)))
+					require(t, err)
+				}
+				return ProcessCheck{Outcome: ProcessCheckClear, Directory: filepath.Join(bundle.DataDir, "workspaces", string(bundle.RunID))}
+			})
+			if mode == "counters lost" {
+				assertError(t, err, store.ErrCorrupt)
+				_, err = l.GetClaimRelease(owner, f.run.ID)
+				assertError(t, err, ErrNotFound)
+				return
+			}
+			assertError(t, err, ErrConflict)
+			stored, err := l.GetClaimRelease(owner, f.run.ID)
+			if mode == "release recorded" {
+				require(t, err)
+				assertEqual(t, stored, recorded)
+				return
+			}
+			assertError(t, err, ErrNotFound)
+			_, err = l.Reservations(reservationSettings(t, "")).ActiveForTask(owner, task.ID)
+			require(t, err)
+			head, _, err := readReservationHead(f.db)
+			require(t, err)
+			assertEqual(t, head.Active, uint64(1))
+			assertEqual(t, head.Generation, uint64(1))
+		})
+	}
+}

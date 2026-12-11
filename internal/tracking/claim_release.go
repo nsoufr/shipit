@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -238,14 +239,48 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 	return p, nil
 }
 
+// The release fences every record it observed except the shared reservation
+// counters, which any claim in any project advances. It applies its own
+// decrement to the counters current at commit instead, so an unrelated
+// reservation neither refuses the release nor loses its count.
 func (l *Local) commitClaimRelease(conditions []store.Condition, p claimReleasePlan, expectedRevision uint64,
 	input ClaimReleaseInput, check ProcessCheck) (Task, ClaimRelease, error) {
-	task, run := p.task, p.run
-	at, err := l.executionMutationTime(task.UpdatedAt, p.binding.head.UpdatedAt, p.entry.UpdatedAt)
+	at, err := l.executionMutationTime(p.task.UpdatedAt, p.binding.head.UpdatedAt, p.entry.UpdatedAt)
 	if err != nil {
 		return Task{}, ClaimRelease{}, err
 	}
-	head, claim := releaseReservation(p.binding.head, p.binding.claim, at, input.Actor)
+	own := slices.DeleteFunc(slices.Clone(conditions), func(c store.Condition) bool {
+		return c.Namespace == reservationHeadNamespace && c.Key == reservationHeadKey
+	})
+	var task Task
+	var release ClaimRelease
+	err = l.db.WriteFromView(func(view store.RecordView) ([]store.Change, []store.NewEvent, error) {
+		if err := view.CheckConditions(own); err != nil {
+			return nil, nil, err
+		}
+		// The fenced active claim is still counted in the current head.
+		head, _, err := readReservationHead(view)
+		if err != nil || head.Active == 0 || head.Generation == math.MaxUint64 {
+			return nil, nil, errors.Join(store.ErrCorrupt, err)
+		}
+		var changes []store.Change
+		var events []store.NewEvent
+		task, release, changes, events, err = claimReleaseWrite(p, head, laterTime(at, head.UpdatedAt), expectedRevision, input, check)
+		return changes, events, err
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			err = ErrConflict
+		}
+		return Task{}, ClaimRelease{}, err
+	}
+	return task, release, nil
+}
+
+func claimReleaseWrite(p claimReleasePlan, current reservationHead, at time.Time, expectedRevision uint64,
+	input ClaimReleaseInput, check ProcessCheck) (Task, ClaimRelease, []store.Change, []store.NewEvent, error) {
+	task, run := p.task, p.run
+	head, claim := releaseReservation(current, p.binding.claim, at, input.Actor)
 	changes, claimEvent, err := reservationWrite(head, claim, false)
 	events := []store.NewEvent{claimEvent}
 
@@ -287,16 +322,7 @@ func (l *Local) commitClaimRelease(conditions []store.Condition, p claimReleaseP
 	changes = append(changes, store.Change{Namespace: claimReleaseNamespace, Key: string(run.ID), Value: record})
 	events = append(events, store.NewEvent{Namespace: claimReleaseNamespace, Data: record})
 	// Encoding these validated scalar records cannot fail in practice.
-	if err = errors.Join(err, taskErr, auditErr, inboxErr, recordErr); err == nil {
-		err = l.db.WriteIf(conditions, changes, events)
-	}
-	if err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			err = ErrConflict
-		}
-		return Task{}, ClaimRelease{}, err
-	}
-	return task, release, nil
+	return task, release, changes, events, errors.Join(err, taskErr, auditErr, inboxErr, recordErr)
 }
 
 // GetClaimRelease reads the operator's recorded release of a run's claim.

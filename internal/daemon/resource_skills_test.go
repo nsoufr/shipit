@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,7 +135,16 @@ func TestOwnedWorktreeUsesOnlyEffectiveFlowSkills(t *testing.T) {
 				create := createDiagnosticLog
 				t.Cleanup(func() { createDiagnosticLog = create })
 				createDiagnosticLog = func(string, string) (*os.File, error) { return nil, os.ErrPermission }
+				var logged strings.Builder
+				original := log.Writer()
+				log.SetOutput(&logged)
 				f.resources.installWorkspaceSkills(ctx, workspace{bundle: bundle, owned: owned})
+				log.SetOutput(original)
+				// The operator log names the failure to record the notice, not the mismatch it was recording.
+				if line := logged.String(); !strings.Contains(line, "could not record the worktree skill mismatch") ||
+					!strings.Contains(line, os.ErrPermission.Error()) || strings.Contains(line, "does not match") {
+					t.Fatalf("diagnostic failure logged the wrong error: %q", line)
+				}
 				stillReady, err := f.resources.Get(f.owner, run.ID)
 				resourceOK(t, err)
 				if stillReady.State != tracking.ResourcesReady {

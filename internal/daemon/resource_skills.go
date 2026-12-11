@@ -48,7 +48,7 @@ func (m *Resources) installWorkspaceSkills(ctx context.Context, w workspace) {
 		}
 		if err := manifest.CheckSkillTrees(w.owned.Worktree, files...); err != nil {
 			if saveErr := m.recordWorktreeSkillMismatch(w, err); saveErr != nil {
-				log.Printf("Shipit could not record the worktree skill mismatch for run %s: %q", w.bundle.RunID, err)
+				log.Printf("Shipit could not record the worktree skill mismatch for run %s: %q", w.bundle.RunID, saveErr)
 			}
 			return
 		}
