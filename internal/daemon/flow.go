@@ -82,6 +82,9 @@ func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner 
 				view.Problem = err.Error()
 			} else {
 				view.Repository = observed
+				if observed != nil {
+					view.RepositoryRoot = tree.Root
+				}
 				if observed == nil && view.AcceptedDigest != "" {
 					view.Problem = "Accepted repository flow file is missing."
 				}

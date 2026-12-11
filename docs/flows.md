@@ -64,7 +64,9 @@ shipit flow accept --digest <repository-digest>
 
 After acceptance, the repository definition takes precedence. If a referenced file changes, Shipit persists a pause for the phases that reference it. An edited phase declaration pauses that phase. Changes to phase order, phase membership, the done phase or the raw definition without an identifiable phase change require a full review. An unavailable or malformed flow file also requires a full review. The daemon checks accepted repositories in the background and inspects the current files when a user runs a flow command. It retains the last accepted layout and creates one inbox notice per pause episode. Restoring the prior bytes still requires explicit acceptance to clear a recorded pause. Only `flow accept` grants acceptance, independently of reading or resolving the notice.
 
-The board adds tabs in flow order. In a custom flow, cards from earlier phase layouts remain visible in Overview with their recorded phase. Legacy history remains accessible from the task details and CLI. Task 49 stores declarations and trust decisions. Flow skill installation, per-phase autopilot, supervised scripts, and watchers arrive in subsequent tasks.
+The board adds tabs in flow order. In a custom flow, cards from earlier phase layouts remain visible in Overview with their recorded phase. Legacy history remains accessible from task details and the CLI.
+
+Run `shipit skills sync` to install the current flow's skills in the project's worktree. Press `s` on a card to review its single skill or choose among several. The picker lists a declared autopilot skill first. Project skills sync and dispatch use the repository acceptance when the flow comes from the repository. See [project skill installation](skills.md).
 
 
 ## Move a card or report a skill result
@@ -101,5 +103,6 @@ the original run ID. Releasing it preserves the card’s chosen position.
 
 The daemon's flow-run completion hook records a failed status and an inbox notice
 for an unreported exit or a crash, with no duplicate notice on replay. A newer
-card revision takes precedence over an exiting run. Phase skill dispatch and the
-autopilot will supply this hook with their run identities in later tasks.
+card revision takes precedence over an exiting run. Per-phase autopilot will use
+this hook for its managed runs. Interactive skill sessions can report outcomes
+through the CLI.

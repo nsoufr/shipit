@@ -84,7 +84,7 @@ func TestBackupRootAliasesAreRejected(t *testing.T) {
 	requireOK(t, os.Symlink(claude.LegacyDir, alias))
 	linkedBackup := opts
 	linkedBackup.BackupDir = filepath.Join(alias, "backups")
-	if _, err := Install(t.Context(), linkedBackup); !errors.Is(err, ErrOptions) {
+	if _, err := installTestBundle(t.Context(), linkedBackup); !errors.Is(err, ErrOptions) {
 		t.Fatalf("linked backup overlap allowed: %v", err)
 	}
 	assertAbsent(t, filepath.Join(claude.LegacyDir, "backups"))
@@ -92,7 +92,7 @@ func TestBackupRootAliasesAreRejected(t *testing.T) {
 	dangling := filepath.Join(filepath.Dir(claude.LegacyDir), "dangling")
 	requireOK(t, os.Symlink(filepath.Join(dangling, "absent"), dangling))
 	opts.BackupDir = dangling
-	if _, err := Install(t.Context(), opts); !errors.Is(err, ErrOptions) {
+	if _, err := installTestBundle(t.Context(), opts); !errors.Is(err, ErrOptions) {
 		t.Fatalf("unresolvable alias allowed: %v", err)
 	}
 	assertAbsent(t, opts.Overrides[Codex].SkillsDir)
@@ -120,7 +120,7 @@ func TestLegacyAndAliasedNamesPreserveEvidence(t *testing.T) {
 	support := filepath.Join(claude.SkillsDir, "unrelated", "references", "shipit-delegate", skillFile)
 	writeFile(t, support, []byte("support file in a Claude skill"), 0600)
 
-	results, err := Install(t.Context(), opts)
+	results, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	for i, expected := range []map[string]string{
 		{"shipit-investigate": nested, "shipit-qa": aliased, "shipit-shape": mismatched, "shipit-delegate": mismatched},
@@ -182,7 +182,7 @@ func TestUnreadableNamespacesFailClosedAndPreserveOtherTargets(t *testing.T) {
 				t.Cleanup(func() { requireOK(t, root.Close()) })
 				requireOK(t, unix.Flock(int(root.Fd()), unix.LOCK_EX|unix.LOCK_NB))
 			}
-			got, err := Install(t.Context(), opts)
+			got, err := installTestBundle(t.Context(), opts)
 			requireOK(t, err)
 			if got[0].Status != Incomplete || got[0].Error == "" || len(got[0].Skills) != 0 || got[1].Status != Complete {
 				t.Fatalf("unsafe target must not block independent target: %+v", got)
@@ -238,7 +238,7 @@ func TestInstallDoesNotRecognizeArbitraryReceiptOrUnsafeFile(t *testing.T) {
 			requireOK(t, os.MkdirAll(dir, 0700))
 		}
 	}
-	result, err := Install(t.Context(), opts)
+	result, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	for _, item := range result[0].Skills {
 		if item.Status != Conflict || item.ConflictPath != item.Path {
@@ -299,7 +299,7 @@ func TestOversizedDestinationIsAnIndividualConflict(t *testing.T) {
 	writeFile(t, target, large, 0600)
 	foreign := filepath.Join(opts.Overrides[Codex].SkillsDir, "shipit-delegate")
 	writeFile(t, foreign, []byte("owned path"), 0600)
-	got, err := Install(t.Context(), opts)
+	got, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	skills := bySkill(got[0])
 	if skills["shipit-qa"].Status != Conflict || skills["shipit-delegate"].Status != Conflict ||
@@ -318,7 +318,7 @@ func TestCodexIdentityBeyondInspectionLimitBlocksAmbiguousInstall(t *testing.T) 
 		"\nname: shipit-tad\ndescription: Personal verification\n---\nMy instructions.\n")
 	writeFile(t, path, data, 0600)
 
-	got, err := Install(t.Context(), opts)
+	got, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	if got[0].Status != Incomplete || !strings.Contains(got[0].Error, path) ||
 		!bytes.Equal(readFile(t, path), data) {
@@ -341,7 +341,7 @@ func TestCodexPersonalHeaderInspection(t *testing.T) {
 			root := opts.Overrides[Codex]
 			path := filepath.Join(root.LegacyDir, "my-check", skillFile)
 			writeFile(t, path, []byte(scenario.content), 0600)
-			got, err := Install(t.Context(), opts)
+			got, err := installTestBundle(t.Context(), opts)
 			requireOK(t, err)
 			if scenario.uncertain {
 				if got[0].Status != Incomplete || !strings.Contains(got[0].Error, path) ||
@@ -377,7 +377,7 @@ func TestConventionalLinksDiscloseAliasedLegacySkillNames(t *testing.T) {
 	linkedFile := filepath.Join(dir, skillFile)
 	requireOK(t, os.Symlink(fileAlias, linkedFile))
 
-	got, err := Install(t.Context(), opts)
+	got, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	for i, expected := range []map[string]string{
 		{"shipit-investigate": link, "shipit-tad": link, "shipit-shape": missing},

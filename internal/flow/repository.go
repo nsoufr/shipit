@@ -11,8 +11,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"reflect"
 	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -173,6 +175,25 @@ func readFile(root *os.Root, file string, limit int) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(handle, int64(limit)+1))
 	if err != nil || len(data) > limit {
 		return nil, fs.ErrInvalid
+	}
+	return data, nil
+}
+
+// ReadSkill confines skill reads to their declared source and binds repository
+// content to the digest already reviewed by the user.
+func ReadSkill(directory, file, expected string) ([]byte, error) {
+	file = strings.TrimPrefix(file, "./")
+	if !validFile(file) || path.Base(file) != "SKILL.md" {
+		return nil, fmt.Errorf("invalid flow skill path")
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open the flow skill source")
+	}
+	defer root.Close()
+	data, err := readFile(root, file, maxFile)
+	if err != nil || expected != "" && hash(data) != expected {
+		return nil, fmt.Errorf("flow skill is unreadable or changed since review")
 	}
 	return data, nil
 }

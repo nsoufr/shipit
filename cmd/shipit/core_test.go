@@ -20,11 +20,12 @@ import (
 )
 
 type cliFixture struct {
-	binary string
-	root   string
-	config string
-	data   string
-	run    string
+	binary   string
+	root     string
+	checkout string
+	config   string
+	data     string
+	run      string
 }
 
 func newCLIFixture(t *testing.T) cliFixture {
@@ -82,14 +83,13 @@ func (f cliFixture) command(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), f.binary, args...)
 	cmd.Dir = f.root
+	if f.checkout != "" {
+		cmd.Dir = f.checkout
+	}
 	cmd.Env = append(cmd.Environ(),
 		"SHIPIT_CONFIG_DIR="+f.config,
 		"SHIPIT_DATA_DIR="+f.data,
 		"SHIPIT_RUNTIME_DIR="+f.run,
-		// The overview checks phase skills here, never in personal roots;
-		// skills sync installs them here with explicit roots.
-		"SHIPIT_CLAUDE_SKILLS_DIR="+filepath.Join(f.root, "skills", "claude"),
-		"SHIPIT_CODEX_SKILLS_DIR="+filepath.Join(f.root, "skills", "codex"),
 		// The overview finds conversations in these stores, never in the
 		// person's own.
 		"SHIPIT_CLAUDE_CONFIG_DIR="+filepath.Join(f.root, "stores", "claude"),

@@ -76,7 +76,6 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
 	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
 	// Installed skills run by name.
-	successJSON[skillsSyncResult](t, f, syncSkillArgs(t, f)...)
 	// Every Claude launch has its agent view off and every Codex launch its
 	// agents key unbound, unless Codex refuses the override.
 	launched := func(name string) (string, string) {
@@ -180,7 +179,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 
 	// A phase skill that is not installed for the harness is sent inline,
 	// as its full bundled text.
-	sessionOK(t, os.RemoveAll(filepath.Join(f.root, "skills", "codex", "shipit-investigate")))
+	sessionOK(t, os.RemoveAll(filepath.Join(repo, ".agents", "skills", "shipit-investigate")))
 	cmd = f.command(t)
 	cmd.Dir = repo
 	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
@@ -192,10 +191,10 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	expect("FIXTURE HARNESS codex on a terminal")
 	send("done\r")
 	expect("Codex session ended")
-	_, body, err := skills.Instructions("shipit-investigate")
+	doc, err := (skills.Source{}).Skill("shipit-investigate", "shipit-investigate/SKILL.md")
 	sessionOK(t, err)
 	inline := "1|Shipit sent the shipit-investigate skill inline because it is not installed in Codex."
-	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(args, body+"\n</shipit-skill>\n\n"+brief) {
+	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(args, doc.Text()+"\n</shipit-skill>\n\n"+brief) {
 		t.Fatalf("inline codex prompt %q", args)
 	}
 	send("q")
@@ -377,11 +376,11 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	request := overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "/shipit-investigate brief", Dir: homeDir(root)}
 	var known problem
 	foreground := sessionhost.NewForeground()
-	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_cli" {
+	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request, ""); !errors.As(err, &known) || known.Code != "dispatch_cli" {
 		t.Fatalf("missing harness: %v", err)
 	}
 	request.Dir = homeDir(linkedRoot)
-	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
+	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request, ""); !errors.As(err, &known) || known.Code != "dispatch_worktree" ||
 		known.Message != "The project's directory changed since the review. Review the dispatch again." {
 		t.Fatalf("changed directory: %v", err)
 	}
@@ -391,7 +390,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 		t.Fatalf("the panel check was not cached: %q %q", dir, reason)
 	}
 	request.Dir = homeDir(root)
-	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
+	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request, ""); !errors.As(err, &known) || known.Code != "dispatch_worktree" || known.Message != missing {
 		t.Fatalf("launch after the repository moved: %v", err)
 	}
 	session.targets.clear()
@@ -426,13 +425,13 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	host := &recordingHost{}
 	keys := &codexKeys{checked: true, off: true}
 	request = overview.Dispatch{ProjectID: owner.ID, TaskID: "task", Harness: overview.Claude, Prompt: "brief", Dir: homeDir(root), Phase: tracking.PhaseBuild}
-	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request); err != nil {
+	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request, ""); err != nil {
 		t.Fatal(err)
 	}
 	host.launched(t, root, filepath.Join(bin, "claude"), "--add-dir="+extra, "--model", "opus", "--effort", "high", "--permission-mode", "acceptEdits", "brief")
 	// Without launch settings the phase role's model applies to its harness.
 	request.Harness, request.Phase = overview.Codex, tracking.PhaseBacklog
-	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request); err != nil {
+	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request, ""); err != nil {
 		t.Fatal(err)
 	}
 	host.launched(t, root, filepath.Join(bin, "codex"), "-c", "tui.keymap.global.open_agents=[]", "-m", "role-model", "brief")
@@ -453,7 +452,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	missingDir := "The extra directory " + extra + "/gone configured for Claude is missing or not a directory. " +
 		"Restore it, or change it with shipit project launch set or unset."
 	request.Harness, request.Phase = overview.Claude, tracking.PhaseQA
-	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request); !errors.As(err, &known) ||
+	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request, ""); !errors.As(err, &known) ||
 		known.Code != "launch_directory" || known.Message != missingDir {
 		t.Fatalf("missing extra directory: %v", err)
 	}

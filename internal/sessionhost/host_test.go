@@ -348,8 +348,9 @@ done
 	_, err = io.WriteString(term.master, "hello\r")
 	ok(t, err)
 	await(t, log, "got hello")
-	// Ctrl+Shift+Left, as an xterm-style terminal sends it, detaches
-	// without the prefix.
+	// This synthetic PTY does not answer tmux's terminal queries. Give the
+	// client time to settle before sending Ctrl+Shift+Left.
+	time.Sleep(500 * time.Millisecond)
 	_, err = io.WriteString(term.master, "\x1b[1;6D")
 	ok(t, err)
 	if got := finished(t, result); got != (attached{Detached, nil}) {
@@ -368,7 +369,13 @@ done
 	if data, _ := os.ReadFile(log); strings.Contains(string(data), "1;6") {
 		t.Fatalf("the harness read the return chord: %q", data)
 	}
-	_, err = io.WriteString(term.master, "\x02d")
+	// This synthetic PTY does not answer tmux's terminal queries. Let the
+	// client settle, then type the prefix and command as separate keys.
+	time.Sleep(500 * time.Millisecond)
+	_, err = io.WriteString(term.master, "\x02")
+	ok(t, err)
+	time.Sleep(100 * time.Millisecond)
+	_, err = io.WriteString(term.master, "d")
 	ok(t, err)
 	if got := finished(t, result); got != (attached{Detached, nil}) {
 		t.Fatalf("detach returned %+v", got)

@@ -93,6 +93,7 @@ type detailState struct {
 	free         bool // the operator scrolled since the selection last moved
 	loading      bool
 	confirmation *confirmation
+	flow         tracking.FlowView
 	busy         bool
 	output       string
 	// pending is a board dispatch key that applies once the task loads.
@@ -194,7 +195,7 @@ func (m *Model) openDetail(at detailLocation) tea.Cmd {
 	if m.folds == nil {
 		m.folds = map[foldKey]bool{}
 	}
-	m.details = append(m.details, detailState{detailLocation: at, now: now, folds: m.folds})
+	m.details = append(m.details, detailState{detailLocation: at, now: now, folds: m.folds, flow: m.saved.flow})
 	return m.loadDetail()
 }
 

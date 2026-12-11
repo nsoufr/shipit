@@ -74,6 +74,7 @@ type loaded struct {
 	all         []boardCard
 	projects    tracking.Page[tracking.Project]
 	flowPhases  []tracking.Phase
+	flow        tracking.FlowView
 	activePhase int
 	err         error
 }
@@ -114,11 +115,12 @@ type Model struct {
 	profile func(project.ID, Harness, tracking.Phase) string
 	// installed reports whether a harness has the current phase skill
 	// installed; bundled supplies a skill's text to send it inline.
-	installed   func(Harness, string) bool
-	bundled     func(string) (string, string, error)
-	resume      tea.Cmd
-	help        bool
-	metricsOpen bool
+	installed    func(Harness, string) bool
+	bundled      func(string) (string, string, error)
+	projectSkill ProjectSkillReader
+	resume       tea.Cmd
+	help         bool
+	metricsOpen  bool
 	// palette is how the board draws colour.
 	palette Palette
 	// query filters the cards of the current tab. It is view state only.
@@ -220,6 +222,7 @@ func (m *Model) loadBoard(ctx context.Context, result *loaded, previous []tracki
 			result.err = err
 			return
 		}
+		result.flow = view
 		if view.Source != "default" {
 			for _, phase := range view.Definition.Phases {
 				result.flowPhases = append(result.flowPhases, tracking.Phase(phase.Name))

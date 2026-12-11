@@ -20,6 +20,7 @@ type FlowView struct {
 	Source         string          `json:"source"`
 	Name           string          `json:"name"`
 	Definition     flow.Definition `json:"definition"`
+	RepositoryRoot string          `json:"repository_root,omitempty"`
 	Repository     *flow.Manifest  `json:"repository,omitempty"`
 	AcceptedDigest string          `json:"accepted_digest,omitempty"`
 	Paused         []string        `json:"paused_phases,omitempty"`

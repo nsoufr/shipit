@@ -209,7 +209,7 @@ func (d *detailState) hints(sessions bool) string {
 		lead = append(lead, keyHint{"r", "return"}, keyHint{"x", "end"})
 	}
 	if d.taskLoaded() {
-		if skillGap(d.data.task) == "" {
+		if d.skillGap() == "" {
 			lead = append(lead, keyHint{"s", "run skill"})
 		}
 		lead = append(lead, keyHint{"c", "prompt"})
@@ -657,6 +657,9 @@ const confirmationWidth = 66
 func (c *confirmation) lines(width int) ([]string, int, int) {
 	if !c.chosen {
 		heading := "Workflow actions"
+		if c.skillPicker {
+			heading = "Choose a phase skill"
+		}
 		if first := c.items; len(first) > 0 && (first[0].attach.ID != "" || first[0].end.ID != "") {
 			heading = "Running sessions"
 		}

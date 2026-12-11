@@ -288,3 +288,27 @@ func resourceError(t *testing.T, err, want error) {
 		t.Fatalf("got %v, want %v", err, want)
 	}
 }
+
+func TestOwnedWorktreeInstallsProjectSkills(t *testing.T) {
+	f := newResourceFixture(t)
+	run := f.run(t, "owned project skills")
+	bundle, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, nil)
+	resourceOK(t, err)
+	for _, root := range []string{".agents", ".claude"} {
+		path := filepath.Join(root, "skills", "shipit-shape", "SKILL.md")
+		_, err := os.ReadFile(filepath.Join(bundle.Worktree, path))
+		resourceOK(t, err)
+		if got := fixtureGit(t, bundle.Worktree, "check-ignore", path); got != path {
+			t.Fatalf("not excluded: %q", got)
+		}
+	}
+	edited := filepath.Join(bundle.Worktree, ".agents", "skills", "shipit-shape", "SKILL.md")
+	data, err := os.ReadFile(edited)
+	resourceOK(t, err)
+	resourceOK(t, os.WriteFile(edited, append([]byte("edited\n"), data...), 0600))
+	_, err = f.resources.Release(t.Context(), f.owner, run.ID)
+	resourceError(t, err, ErrWorkspaceDirty)
+	resourceOK(t, os.WriteFile(edited, data, 0600))
+	_, err = f.resources.Release(t.Context(), f.owner, run.ID)
+	resourceOK(t, err)
+}

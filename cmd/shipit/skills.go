@@ -7,29 +7,35 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/skills"
+	"github.com/contribyard/shipit/internal/tracking"
 	"golang.org/x/term"
 )
 
 const skillsHelp = `Usage: shipit [global options] skills <command>
 
 Commands
-  sync    Install or update Shipit's bundled skills for Codex and Claude
+  sync    Install or update the project's flow skills for Codex and Claude
 
 Run shipit skills sync --help for its options.
 `
 
 const skillsSyncHelp = `Usage: shipit [global options] skills sync [--target codex|claude ...] [--skill-backup-dir DIR]
        [--replace-conflicts | --keep-conflicts]
-       [--codex-executable PATH] [--codex-skills-dir DIR --codex-legacy-dir DIR]
-       [--claude-executable PATH] [--claude-skills-dir DIR --claude-legacy-dir DIR]
+       [--codex-executable PATH] [--claude-executable PATH]
 
-Install or update Shipit's bundled skills in personal Codex and Claude skills
-with the same installer as init, without registering a repository or
-contacting the daemon. Without --target both harnesses are synchronized.
+Install or update flow skills in the current repository's main worktree.
+Repository flows require daemon-recorded acceptance. Without --target both
+harnesses are synchronized.
 Updated skills are backed up first, by default to skill-backups in the Shipit
 data directory. Rerunning is safe.
 
@@ -37,14 +43,14 @@ An edited, unmanaged or unrecognized skill, or a legacy duplicate, is a
 conflict. On a terminal without --json, sync asks for each one whether to
 replace it or keep it. Replacing first backs up the whole existing entry to
 the backup directory. A kept skill is reported as kept and counts as
-synchronized; the choice is remembered until its content or the bundle
-version changes. --replace-conflicts and --keep-conflicts answer every
+synchronized; the choice is remembered until its content or the source
+changes. --replace-conflicts and --keep-conflicts answer every
 conflict without asking. Otherwise conflicts are left unchanged and
 reported, and the exit status is 1.
 `
 
 var (
-	skillsSyncOptions = problem{"skills_options", "Check the requested skill targets, executable and root overrides, and backup directory.", 2}
+	skillsSyncOptions = problem{"skills_options", "Check the skill targets, executable overrides and backup directory.", 2}
 	skillsSyncProblem = problem{"skills_sync", "One or more requested skill installations need attention. Inspect the target results, then rerun shipit skills sync on a terminal to choose, or with --replace-conflicts or --keep-conflicts.", 1}
 )
 
@@ -73,16 +79,32 @@ func skillsCommand(ctx context.Context, global globalOptions, args []string) (an
 	} else if err != nil || f.NArg() != 0 || finish(global.json) != nil {
 		return nil, argumentError
 	}
+	paths, runtime, err := global.directories()
+	if err != nil {
+		return nil, err
+	}
+	tree, err := project.DiscoverWorktree(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	main, err := project.MainWorktree(ctx, tree.Identity)
+	if err != nil {
+		return nil, skillSourceProblem("The project's main worktree must be available before syncing skills.")
+	}
 	if opts.BackupDir == "" {
-		paths, err := config.ResolvePaths(global.configDir, global.dataDir)
-		if err != nil {
-			return nil, err
-		}
-		opts.BackupDir = paths.DataDir + "/skill-backups"
+		opts.BackupDir = filepath.Join(paths.DataDir, "skill-backups")
+	}
+	opts.ProtectedDirs = append(tree.ProtectedDirectories(), main.Root)
+	opts.Project = &skills.ProjectInstall{Tree: main}
+	if err := skills.ValidateOptions(opts); err != nil {
+		return nil, skillsSyncOptions
+	}
+	if err := selectInstallFlow(ctx, daemon.Client{RuntimeDir: runtime}, paths.ConfigFile, opts.Project); err != nil {
+		return nil, err
 	}
 	targets, err := skills.Install(ctx, opts)
 	if err != nil {
-		return nil, skillsSyncOptions
+		return nil, skillSourceProblem(err.Error())
 	}
 	result := skillsSyncResult{Version: 1, Status: "complete", Skills: targets}
 	for _, target := range targets {
@@ -92,6 +114,50 @@ func skillsCommand(ctx context.Context, global globalOptions, args []string) (an
 		}
 	}
 	return result, nil
+}
+
+func skillSourceProblem(message string) problem {
+	return problem{"skill_source", message, 1}
+}
+
+// User and default flows can be installed without registering the project.
+// An on-disk repository declaration always requires an exact acceptance.
+func selectInstallFlow(ctx context.Context, client daemon.Client, configFile string, p *skills.ProjectInstall) error {
+	manifest, err := flow.ReadRepository(p.Tree.Root)
+	if err != nil {
+		return skillSourceProblem(err.Error())
+	}
+	view, err := client.Flow(ctx, p.Tree.ID, "")
+	switch {
+	case err == nil:
+		if view.Problem != "" {
+			return skillSourceProblem(view.Problem)
+		}
+		if manifest != nil || view.Source == "repository" {
+			if manifest == nil || manifest.Digest != view.AcceptedDigest || len(view.Paused) != 0 {
+				return skillSourceProblem("Accept the current repository flow with shipit flow accept before syncing skills.")
+			}
+			p.Source = skills.Source{Directory: p.Tree.Root, Digests: manifest.Files}
+			p.Definition = manifest.Definition
+			return nil
+		}
+	case manifest != nil:
+		return skillSourceProblem("Run the daemon and accept the repository flow with shipit flow accept before syncing skills.")
+	case errors.Is(err, daemon.ErrUnavailable), errors.Is(err, tracking.ErrNotFound), errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ECONNREFUSED):
+		// Offline or unregistered. Only configured user bytes can be selected.
+	default:
+		return err
+	}
+	cfg, err := config.Load(configFile)
+	if err != nil {
+		return err
+	}
+	name, definition := cfg.Flow(p.Tree.ID)
+	p.Definition = definition
+	if name != "default" {
+		p.Source.Directory = filepath.Dir(configFile)
+	}
+	return nil
 }
 
 // skillFlags reads the installer options init and skills sync share. Once
@@ -173,7 +239,7 @@ func (p *conflictPrompt) ask(ctx context.Context, c skills.SkillConflict) skills
 	if strings.ContainsRune("aeiou", rune(reason[0])) {
 		article = "an"
 	}
-	fmt.Fprintf(p.out, "%s skill %s conflicts with %s %s.\n  Bundled destination %q\n  Existing %q\n"+
+	fmt.Fprintf(p.out, "%s skill %s conflicts with %s %s.\n  Project destination %q\n  Existing %q\n"+
 		"Replacing backs up the existing entry first.\n", c.Target, c.Skill, article, reason, c.Destination, c.Path)
 	for {
 		fmt.Fprint(p.out, "Replace it? r = replace, k = keep, ra = replace all, ka = keep all [k]: ")

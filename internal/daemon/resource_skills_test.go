@@ -1,0 +1,107 @@
+package daemon
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/store"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+func TestOwnedWorktreeUsesOnlyEffectiveFlowSkills(t *testing.T) {
+	const skill = "---\nname: inspect\ndescription: Review the card.\n---\nReview the original report.\n"
+	for _, mode := range []string{"user", "accepted", "changed", "unaccepted", "invalid repository", "invalid configuration", "corrupt acceptance", "invalid skill", "tracked destination"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newResourceFixture(t)
+			ctx := t.Context()
+			run := f.run(t, mode)
+			path := filepath.Join(f.repo, flow.RepositoryFile)
+			skillPath := filepath.Join(f.repo, "SKILL.md")
+			cfgFile := filepath.Join(f.data, "skill-config.json")
+			definition := `{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"}}],"done":"intake"}`
+			wantSkill := false
+			switch mode {
+			case "user":
+				f.resources.configFile = cfgFile
+				resourceOK(t, os.WriteFile(cfgFile, []byte(`{"version":1,"flows":{"named":`+definition+`},"projects":{"`+string(f.owner)+`":{"flow":"named"}}}`), 0600))
+				resourceOK(t, os.WriteFile(filepath.Join(f.data, "SKILL.md"), []byte(skill), 0600))
+				wantSkill = true
+			case "invalid configuration":
+				f.resources.configFile = cfgFile
+				resourceOK(t, os.WriteFile(cfgFile, []byte("{}"), 0600))
+			case "invalid repository":
+				resourceOK(t, os.WriteFile(path, []byte("{}"), 0600))
+			case "corrupt acceptance":
+				resourceOK(t, f.db.Write([]store.Change{{Namespace: "project.flow.acceptance", Key: string(f.owner), Value: []byte("{}")}},
+					[]store.NewEvent{{Namespace: "fixture", Data: []byte("injected state")}}))
+			default:
+				content := skill
+				if mode == "invalid skill" {
+					content = "missing skill frontmatter"
+				}
+				resourceOK(t, os.WriteFile(path, []byte(definition), 0600))
+				resourceOK(t, os.WriteFile(skillPath, []byte(content), 0600))
+				if mode != "unaccepted" {
+					identity, err := project.Discover(ctx, f.repo)
+					resourceOK(t, err)
+					_, err = f.local.EnsureProjectRepository(identity)
+					resourceOK(t, err)
+					view, err := resolveFlow(ctx, f.local, "", f.owner, "")
+					resourceOK(t, err)
+					_, err = resolveFlow(ctx, f.local, "", f.owner, view.Repository.Digest)
+					resourceOK(t, err)
+				}
+				if mode == "tracked destination" {
+					dest := filepath.Join(f.repo, ".agents", "skills", "inspect", "SKILL.md")
+					resourceOK(t, os.MkdirAll(filepath.Dir(dest), 0700))
+					resourceOK(t, os.WriteFile(dest, []byte("tracked project content\n"), 0600))
+					fixtureGit(t, f.repo, "add", ".agents")
+					fixtureGit(t, f.repo, "commit", "-m", "authored fixture")
+					f.commit = fixtureGit(t, f.repo, "rev-parse", "HEAD")
+				}
+				if mode == "changed" {
+					resourceOK(t, os.WriteFile(skillPath, []byte(skill+"Changed source.\n"), 0600))
+				}
+				wantSkill = mode == "accepted" || mode == "tracked destination"
+			}
+			owned, err := f.resources.Acquire(ctx, f.owner, run.ID, f.repo, f.commit, nil)
+			resourceOK(t, err)
+			if owned.State != tracking.ResourcesReady {
+				t.Fatalf("skill fallback changed worktree readiness: %+v", owned)
+			}
+			installed := filepath.Join(owned.Worktree, ".agents", "skills", "inspect", "SKILL.md")
+			if mode == "tracked destination" {
+				data, err := os.ReadFile(installed)
+				resourceOK(t, err)
+				if string(data) != "tracked project content\n" {
+					t.Fatal("worktree setup overwrote the tracked skill")
+				}
+			} else if wantSkill {
+				data, err := os.ReadFile(installed)
+				resourceOK(t, err)
+				if len(data) <= len(skill) || string(data[:len(skill)]) != skill {
+					t.Fatalf("installed skill diverged from the effective flow: %q", data)
+				}
+			} else {
+				_, err := os.Stat(installed)
+				resourceError(t, err, os.ErrNotExist)
+			}
+			_, err = os.Stat(filepath.Join(owned.Worktree, ".agents", "skills", "shipit-shape", "SKILL.md"))
+			resourceError(t, err, os.ErrNotExist)
+			_, err = f.resources.Release(ctx, f.owner, run.ID)
+			resourceOK(t, err)
+		})
+	}
+}
+
+func TestOwnedWorktreeDoesNotResolveSkillsThroughMissingMainCheckout(t *testing.T) {
+	f := newResourceFixture(t)
+	w := f.journal(t, f.run(t, "workspace ownership before source loss"))
+	resourceOK(t, os.Rename(f.repo, f.repo+"-moved"))
+	f.resources.installWorkspaceSkills(t.Context(), w)
+	_, err := os.Stat(w.owned.Worktree)
+	resourceError(t, err, os.ErrNotExist)
+}

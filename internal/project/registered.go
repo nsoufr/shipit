@@ -30,6 +30,17 @@ func RegisteredWorktree(ctx context.Context, identity Identity) (Worktree, error
 	return Worktree{}, ErrNoWorktree
 }
 
+// MainWorktree verifies Git's first non-bare registration. A bare repository
+// has no main checkout, so its first linked checkout serves as the project
+// worktree. A missing first checkout never authorizes a different one.
+func MainWorktree(ctx context.Context, identity Identity) (Worktree, error) {
+	paths, err := ListedWorktrees(ctx, identity)
+	if err != nil || len(paths) == 0 {
+		return Worktree{}, errors.Join(ErrNoWorktree, err)
+	}
+	return VerifyWorktree(ctx, identity.ID, paths[0])
+}
+
 // ListedWorktrees is every absolute non-bare working tree path Git lists
 // for a registered repository, the main worktree first. The listing is not
 // trusted: verify a path with VerifyWorktree before running anything there.

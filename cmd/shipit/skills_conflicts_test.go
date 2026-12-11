@@ -17,9 +17,11 @@ import (
 
 func TestSkillsSyncConflictChoicesCLI(t *testing.T) {
 	f := newCLIFixture(t)
+	repo, _ := prepareOnboardingRepo(t, f)
+	f.checkout = repo
 	args := syncSkillArgs(t, f)
 	successJSON[skillsSyncResult](t, f, args...)
-	codexRoot := filepath.Join(f.root, "skills", "codex")
+	codexRoot := filepath.Join(repo, ".agents", "skills")
 	edit := filepath.Join(codexRoot, "shipit-qa", "SKILL.md")
 	writeOnboardingFile(t, edit, "My QA")
 
@@ -48,7 +50,7 @@ func TestSkillsSyncConflictChoicesCLI(t *testing.T) {
 	if again.code != 0 || !strings.Contains(again.out, fmt.Sprintf("  shipit-qa kept at %q (unmanaged skill with the same name)\n", filepath.Dir(edit))) {
 		t.Fatalf("remembered keep: %#v", again)
 	}
-	if skills.PersonalSkillCurrent(skills.Codex, "shipit-qa", codexRoot) {
+	if testDefaultSkillCurrent(t, repo, skills.Codex, "shipit-qa") {
 		t.Fatal("a kept skill counted as the bundled version")
 	}
 
@@ -62,7 +64,7 @@ func TestSkillsSyncConflictChoicesCLI(t *testing.T) {
 	if contents, err := os.ReadFile(filepath.Join(qa.Replaced[0].BackupPath, "SKILL.md")); err != nil || string(contents) != "My QA, revised" {
 		t.Fatalf("backup: %q %v", contents, err)
 	}
-	if !skills.PersonalSkillCurrent(skills.Codex, "shipit-qa", codexRoot) {
+	if !testDefaultSkillCurrent(t, repo, skills.Codex, "shipit-qa") {
 		t.Fatal("replacement is not the bundled version")
 	}
 	// The human result names the replaced entry and its backup.
@@ -75,9 +77,11 @@ func TestSkillsSyncConflictChoicesCLI(t *testing.T) {
 
 func TestSkillsSyncConflictPromptCLI(t *testing.T) {
 	f := newCLIFixture(t)
+	repo, _ := prepareOnboardingRepo(t, f)
+	f.checkout = repo
 	args := syncSkillArgs(t, f)
 	successJSON[skillsSyncResult](t, f, args...)
-	codexRoot, claudeRoot := filepath.Join(f.root, "skills", "codex"), filepath.Join(f.root, "skills", "claude")
+	codexRoot, claudeRoot := filepath.Join(repo, ".agents", "skills"), filepath.Join(repo, ".claude", "skills")
 	qa := filepath.Join(codexRoot, "shipit-qa", "SKILL.md")
 	data, err := os.ReadFile(qa)
 	sessionOK(t, err)
@@ -89,7 +93,7 @@ func TestSkillsSyncConflictPromptCLI(t *testing.T) {
 
 	expect, send, _, wait := runOverviewTTY(t, f.command(t, args...))
 	expect("codex skill shipit-qa conflicts with an edited managed skill.")
-	expect(fmt.Sprintf("Bundled destination %q", qa))
+	expect(fmt.Sprintf("Project destination %q", qa))
 	expect(fmt.Sprintf("Existing %q", filepath.Dir(qa)))
 	expect("r = replace, k = keep, ra = replace all, ka = keep all [k]: ")
 	send("\r")

@@ -86,9 +86,7 @@ func prepareOnboardingSkills(t *testing.T, f cliFixture) []string {
 		if err := os.WriteFile(exe, []byte(target.script), 0700); err != nil {
 			t.Fatal(err)
 		}
-		args = append(args, "--"+target.name+"-executable", exe,
-			"--"+target.name+"-skills-dir", exe+"-skills",
-			"--"+target.name+"-legacy-dir", exe+"-legacy")
+		args = append(args, "--"+target.name+"-executable", exe)
 	}
 	return append(args, "--skill-backup-dir", filepath.Join(f.root, "skill-backups"))
 }
@@ -231,7 +229,7 @@ func TestFedoraPolicyOnboardingConflictAfterPublication(t *testing.T) {
 		receipt.Project != nil || receipt.Config != nil || len(receipt.Skills) != 0 {
 		t.Fatalf("conflicting onboarding receipt: %+v", receipt)
 	}
-	for _, path := range []string{f.config, f.data, f.run, filepath.Join(f.root, "codex-skills")} {
+	for _, path := range []string{f.config, f.data, f.run, filepath.Join(repo, ".agents", "skills")} {
 		assertOnboardingAbsent(t, path)
 	}
 	published, err := os.Stat(m.unitPath())
@@ -356,7 +354,7 @@ func TestOnboardingReportsServicePublicationOnManagerFailure(t *testing.T) {
 			if _, err := os.Stat(m.unitPath()); err != nil {
 				t.Fatalf("confirmed service file is missing: %v", err)
 			}
-			for _, path := range []string{f.config, f.data, filepath.Join(f.root, "codex-skills")} {
+			for _, path := range []string{f.config, f.data, filepath.Join(repo, ".agents", "skills")} {
 				assertOnboardingAbsent(t, path)
 			}
 			m.mu.Lock()
@@ -410,7 +408,7 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 		t.Fatalf("uncertain reply reported an unverified state: %+v", receipt)
 	}
 	lost()
-	assertOnboardingAbsent(t, filepath.Join(f.root, "codex-skills"))
+	assertOnboardingAbsent(t, filepath.Join(repo, ".agents", "skills"))
 
 	proxy, listener = f.withPeer(t, "unusable-onboarding")
 	unusable := servePeer(t, listener, func(conn *net.UnixConn, req requestFrame) error {
@@ -434,7 +432,7 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 		t.Fatalf("unusable reply reported an unverified state: %+v", receipt)
 	}
 	unusable()
-	assertOnboardingAbsent(t, filepath.Join(f.root, "codex-skills"))
+	assertOnboardingAbsent(t, filepath.Join(repo, ".agents", "skills"))
 
 	projectRecord := successJSON[tracking.Project](t, f, "project", "get", "--repo", repo)
 	inbox := successJSON[tracking.Page[tracking.InboxEntry]](t, f, "inbox", "list", "--repo", repo)
@@ -456,7 +454,7 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 		t.Fatalf("replay duplicated or reopened the offer: %+v", afterOffer)
 	}
 
-	edit := filepath.Join(f.root, "codex-skills", "shipit-qa", "SKILL.md")
+	edit := filepath.Join(repo, ".agents", "skills", "shipit-qa", "SKILL.md")
 	writeOnboardingFile(t, edit, "Preserve my personal changes")
 	if err := os.Remove(filepath.Join(f.root, "claude")); err != nil {
 		t.Fatal(err)
@@ -565,7 +563,7 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 	if !strings.Contains(got.errOut, "separate terminal") {
 		t.Fatalf("absent service instructions: %s", got.errOut)
 	}
-	for _, path := range []string{f.config, f.data, f.run, filepath.Join(f.root, "codex-skills")} {
+	for _, path := range []string{f.config, f.data, f.run, filepath.Join(repo, ".agents", "skills")} {
 		assertOnboardingAbsent(t, path)
 	}
 
@@ -575,7 +573,7 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 	}
 	jsonError(t, call(append([]string{"--config-dir", filepath.Join(alias, "new-directory")}, base...)...), 1, "onboarding_repository_path")
 	skillUnsafe := append([]string(nil), base...)
-	skillUnsafe[7] = filepath.Join(alias, "new-skills")
+	skillUnsafe[len(skillUnsafe)-1] = filepath.Join(alias, "new-skills")
 	jsonError(t, call(skillUnsafe...), 1, "onboarding_repository_path")
 	assertOnboardingAbsent(t, filepath.Join(repo, "new-directory"))
 	assertOnboardingAbsent(t, filepath.Join(repo, "new-skills"))
@@ -654,7 +652,7 @@ func TestOnboardingLateFailuresPreserveKnownState(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := os.Symlink(repo, filepath.Join(f.root, "codex-skills")); err != nil {
+		if err := os.Symlink(repo, filepath.Join(f.root, "skill-backups")); err != nil {
 			return err
 		}
 		return replyFrame(conn, frame)
@@ -729,8 +727,8 @@ func TestOnboardingUsesDefaultBackupDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy = append(legacy, []byte("<!-- shipit-skill/v1 1 2afd53ef11a944a64957aa99d5239619b5c009fa1386c54608d1578911f518e0 -->\n")...)
-	dest := filepath.Join(f.root, "codex-skills", "shipit-qa", "SKILL.md")
+	legacy = projectReceiptForTest(legacy)
+	dest := filepath.Join(repo, ".agents", "skills", "shipit-qa", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package skills
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,7 +65,7 @@ func TestInstallerSmoke(t *testing.T) {
 		t.Fatalf("unexpected embedded catalog: %+v", manifest)
 	}
 
-	first, err := Install(t.Context(), opts)
+	first, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	for i, target := range []Target{Codex, Claude} {
 		result := first[i]
@@ -80,7 +81,7 @@ func TestInstallerSmoke(t *testing.T) {
 			}
 		}
 	}
-	repeat, err := Install(t.Context(), opts)
+	repeat, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	for _, result := range repeat {
 		if result.Status != Complete {
@@ -110,7 +111,7 @@ func TestInstallerMixedOutcomesPreservePersonalContent(t *testing.T) {
 	foreign := filepath.Join(codex.SkillsDir, "unrelated", "my-file")
 	writeFile(t, foreign, []byte("unrelated"), 0600)
 
-	results, err := Install(t.Context(), opts)
+	results, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	if len(results) != 2 || results[0].Status != Incomplete || results[1].Status != Unavailable ||
 		results[1].Error == "" {
@@ -184,7 +185,7 @@ func TestEmbeddedBundleUpgradesReviewedVersion(t *testing.T) {
 	writeFile(t, intactPath, old, 0600)
 	writeFile(t, editedPath, edited, 0600)
 
-	issued, err := Install(t.Context(), opts)
+	issued, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	intact, private := bySkill(issued[0])[name], bySkill(issued[1])[name]
 	if issued[0].BundleVersion <= 1 || issued[0].Status != Complete || intact.Status != Updated ||
@@ -195,7 +196,7 @@ func TestEmbeddedBundleUpgradesReviewedVersion(t *testing.T) {
 		!bytes.Equal(readFile(t, editedPath), edited) {
 		t.Fatalf("locally edited v1 was overwritten or adopted: %+v", issued[1])
 	}
-	repeat, err := Install(t.Context(), opts)
+	repeat, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	backups, err := os.ReadDir(opts.BackupDir)
 	requireOK(t, err)
@@ -233,7 +234,7 @@ func TestInstallerRejectsAliasesAndOverlaps(t *testing.T) {
 	for _, backup := range []string{codex.SkillsDir, filepath.Join(codex.LegacyDir, "backup"), filepath.Dir(codex.SkillsDir)} {
 		invalid := opts
 		invalid.BackupDir = backup
-		if _, err := Install(t.Context(), invalid); !errors.Is(err, ErrOptions) {
+		if _, err := installTestBundle(t.Context(), invalid); !errors.Is(err, ErrOptions) {
 			t.Fatalf("accepted overlapping backup directory %s: %v", backup, err)
 		}
 	}
@@ -245,7 +246,7 @@ func TestInstallerRejectsAliasesAndOverlaps(t *testing.T) {
 	writeFile(t, target, []byte("preserve me"), 0600)
 	requireOK(t, os.MkdirAll(codex.SkillsDir, 0700))
 	requireOK(t, os.Symlink(outside, filepath.Join(codex.SkillsDir, "shipit-investigate")))
-	results, err := Install(t.Context(), opts)
+	results, err := installTestBundle(t.Context(), opts)
 	requireOK(t, err)
 	got := bySkill(results[0])["shipit-investigate"]
 	if got.Status != Conflict || string(readFile(t, target)) != "preserve me" {
@@ -330,4 +331,8 @@ func requireOK(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func installTestBundle(ctx context.Context, opts Options) ([]TargetResult, error) {
+	return installBundle(ctx, opts, embedded, defaults())
 }

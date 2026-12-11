@@ -44,6 +44,7 @@ type Resources struct {
 	todoist     *todoist.Backend
 	todoistAuth *todoistAuth
 	dataDir     string
+	configFile  string
 	mu          sync.Mutex
 }
 
@@ -210,6 +211,7 @@ func (m *Resources) prepareWorkspace(ctx context.Context, w workspace) (OwnedRes
 	if err := w.populate(ctx, proof); err != nil {
 		return w.owned, err
 	}
+	m.installWorkspaceSkills(ctx, w)
 	updated, err := m.advanceResources(ctx, w.bundle, tracking.ResourcesReady, proof)
 	if err != nil {
 		return w.owned, err

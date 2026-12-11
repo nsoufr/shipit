@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -80,6 +81,7 @@ type keptChoice struct {
 	Path          string `json:"path"`
 	BundleVersion int    `json:"bundle_version"`
 	SHA256        string `json:"sha256"`
+	SourceDigest  string `json:"source_digest,omitempty"`
 }
 
 type keptRecord struct {
@@ -104,6 +106,14 @@ type personal struct {
 // or with the next conflict reported. An entry is replaced at most once.
 func (p *personal) resolve(ctx context.Context, skill SkillDigest) SkillResult {
 	base := SkillResult{Name: skill.Name, Path: filepath.Join(p.roots.SkillsDir, skill.Name, skillFile)}
+	if project := p.opts.Project; project != nil {
+		if data, err := projectSkillData(p.roots.SkillsDir, skill.Name); err == nil && bytes.Equal(data, p.bundle.files[skill.Name]) {
+			return base.finish(Unchanged, nil) // the authored skill is already in the harness layout
+		}
+		if err := project.exclude(ctx, base.Path); err != nil {
+			return base.fail(Failed, err)
+		}
+	}
 	for {
 		result := base
 		switch path := p.conflicts[skill.Name]; {
@@ -135,6 +145,14 @@ func (p *personal) resolve(ctx context.Context, skill SkillDigest) SkillResult {
 			}
 			return result
 		case Replace:
+			if project := p.opts.Project; project != nil {
+				if project.authoredUnder(c.Path) {
+					return result.fail(Failed, errors.New("conflict contains a flow source"))
+				}
+				if err := project.untracked(ctx, c.Path); err != nil {
+					return result.fail(Failed, err)
+				}
+			}
 			r, err := Replacement{}, sumErr
 			if err == nil {
 				r, err = replaceEntry(ctx, p.opts.BackupDir, c, sum)
@@ -172,7 +190,7 @@ func (p *personal) entry(path string) string {
 
 // decide reports the decision and whether a keep should be remembered.
 func (p *personal) decide(ctx context.Context, c SkillConflict, sum string) (Decision, bool) {
-	choice := keptChoice{c.Target, c.Skill, c.Path, p.bundle.manifest.Version, sum}
+	choice := p.keepChoice(c, sum)
 	switch {
 	case p.opts.Conflicts == ReplaceConflicts:
 		return Replace, false
@@ -187,6 +205,14 @@ func (p *personal) decide(ctx context.Context, c SkillConflict, sum string) (Dec
 	return Undecided, false
 }
 
+func (p *personal) keepChoice(c SkillConflict, sum string) keptChoice {
+	choice := keptChoice{Target: c.Target, Skill: c.Skill, Path: c.Path, BundleVersion: p.bundle.manifest.Version, SHA256: sum}
+	if p.bundle.project {
+		choice.SourceDigest = p.bundle.versions[p.bundle.manifest.Version][c.Skill]
+	}
+	return choice
+}
+
 func (p *personal) remember(remember bool, c SkillConflict, sum string, sumErr error) error {
 	if !remember {
 		return nil
@@ -194,7 +220,7 @@ func (p *personal) remember(remember bool, c SkillConflict, sum string, sumErr e
 	if sumErr != nil {
 		return sumErr
 	}
-	choice := keptChoice{c.Target, c.Skill, c.Path, p.bundle.manifest.Version, sum}
+	choice := p.keepChoice(c, sum)
 	p.kept = append(p.kept, choice)
 	return recordKeep(p.opts.BackupDir, choice)
 }

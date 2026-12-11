@@ -236,7 +236,9 @@ func (m *Model) runActions(o offer) string {
 	var parts []string
 	// The suggestion leads: the phase skill when it can act, then the
 	// decisions the task waits on, which are under a in its details.
-	if o.skill != "" && o.blocked == "" {
+	if o.picker && o.blocked == "" {
+		parts = append(parts, m.keyBlock("s")+" "+paint("choose a phase skill", sgrBold))
+	} else if o.skill != "" && o.blocked == "" {
 		skill := m.keyBlock("s") + " " + paint(o.skill, sgrBold) + m.tint(" in "+o.harness.Name(), toneDim)
 		if o.inline {
 			skill += m.tint(" (inline)", toneDim)

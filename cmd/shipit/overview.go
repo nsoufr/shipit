@@ -33,6 +33,7 @@ type overviewSession struct {
 	watchCurrent bool
 	client       daemon.Client
 	settings     config.Config
+	configFile   string
 	targets      *dispatchTargets
 	codex        *codexKeys
 	runtime      string
@@ -56,7 +57,7 @@ func overviewCommand(ctx context.Context, opts globalOptions) (any, error) {
 	// Without a registered worktree the overview opens the project picker. A
 	// canceled context ends the session as soon as it starts.
 	owner, _ := trackingOptions{}.project(resolveCtx)
-	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings,
+	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings, configFile: paths.ConfigFile,
 		targets: &dispatchTargets{}, codex: &codexKeys{}, runtime: runtime}, nil
 }
 
@@ -72,7 +73,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	model.SetDispatchCheck(session.dispatchCheck)
 	model.SetLaunchNote(session.codex.note)
 	model.SetLaunchProfile(session.launchProfile)
-	model.SetSkillInstalled(skillInstalled)
+	model.SetProjectSkill(session.projectSkill)
 	claude, codex := harnessStores(os.Getenv)
 	model.SetConversations(session.conversationFinder(claude, codex))
 	model.SetUsage(usageReader{client: session.client, sources: []conversations.UsageSource{claude, codex}}.overview,
@@ -94,7 +95,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		ending := sessionhost.Exited
 		switch {
 		case dispatch.TaskID != "":
-			attach, ending, err = runDispatch(ctx, session.client, session.settings, host, session.codex, dispatch)
+			attach, ending, err = runDispatch(ctx, session.client, session.settings, host, session.codex, dispatch, session.configFile)
 			// The next panel resolves the directory and checks Codex again.
 			session.targets.clear()
 			session.codex.clear()
@@ -187,11 +188,7 @@ func launchOptions(settings config.Config, owner project.ID, h overview.Harness,
 // project has no registered repository that Shipit can verify, or the
 // harness is not on PATH. runDispatch re-checks both before it launches.
 func (session overviewSession) dispatchCheck(owner project.ID, h overview.Harness) (string, string) {
-	root, reason := session.targets.get(owner, func() (string, string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		return dispatchWorktree(ctx, session.client, owner)
-	})
+	root, reason := session.dispatchRoot(owner)
 	if reason != "" {
 		return "", reason
 	}
@@ -199,6 +196,14 @@ func (session overviewSession) dispatchCheck(owner project.ID, h overview.Harnes
 		return homeDir(root), h.Name() + " is not on PATH. Install it or add it to PATH, or press h to switch."
 	}
 	return homeDir(root), ""
+}
+
+func (session overviewSession) dispatchRoot(owner project.ID) (string, string) {
+	return session.targets.get(owner, func() (string, string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return dispatchWorktree(ctx, session.client, owner)
+	})
 }
 
 // dispatchTargets remembers where each project's dispatches start for the
@@ -304,14 +309,29 @@ func homeDir(path string) string {
 	return path
 }
 
-// skillInstalled reads, without side effects, whether the harness's
-// personal skills hold the intact current version of a phase skill, as
-// shipit skills sync and shipit init install it. SHIPIT_CLAUDE_SKILLS_DIR and
-// SHIPIT_CODEX_SKILLS_DIR name the root when it was installed with an
-// explicit --claude-skills-dir or --codex-skills-dir. Otherwise the skill is
-// sent inline.
-func skillInstalled(h overview.Harness, skill string) bool {
-	return skills.PersonalSkillCurrent(skills.Target(h), skill, os.Getenv("SHIPIT_"+strings.ToUpper(string(h))+"_SKILLS_DIR"))
+func (session overviewSession) projectSkill(view tracking.FlowView, phase tracking.Phase, h overview.Harness, name string) (skills.Document, bool, error) {
+	root, _ := session.dispatchRoot(view.ProjectID)
+	doc, err := phaseSkillDocument(view, phase, name, session.configFile)
+	return doc, err == nil && root != "" && doc.Current(root, skills.Target(h)), err
+}
+
+func phaseSkillDocument(view tracking.FlowView, phase tracking.Phase, name, configFile string) (skills.Document, error) {
+	var source skills.Source
+	switch view.Source {
+	case "repository":
+		if view.Repository == nil || !filepath.IsAbs(view.RepositoryRoot) || !view.PhaseTrusted(string(phase)) {
+			return skills.Document{}, errors.New("Accept the current repository flow with shipit flow accept.")
+		}
+		source = skills.Source{Directory: view.RepositoryRoot, Digests: view.Repository.Files}
+	case "user":
+		source.Directory = filepath.Dir(configFile)
+	}
+	for _, p := range view.Definition.Phases {
+		if p.Name == string(phase) && p.Skills[name] != "" {
+			return source.Skill(name, p.Skills[name])
+		}
+	}
+	return skills.Document{}, errors.New("The skill is no longer declared for this phase.")
 }
 
 // harnessStores opens the Claude and Codex stores. SHIPIT_CLAUDE_CONFIG_DIR
@@ -364,7 +384,7 @@ func projectDirs(ctx context.Context, client daemon.Client, owner project.ID) ([
 // in this terminal until the person detaches from it or it exits. It
 // resolves the directory again and refuses one that is no longer the
 // reviewed directory. It records nothing and starts no daemon execution.
-func runDispatch(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Dispatch) (sessionhost.Session, sessionhost.Ending, error) {
+func runDispatch(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Dispatch, configFile string) (sessionhost.Session, sessionhost.Ending, error) {
 	name := request.Harness.Name()
 	root, reason := dispatchWorktree(ctx, client, request.ProjectID)
 	if reason != "" {
@@ -372,6 +392,14 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 	}
 	if homeDir(root) != request.Dir {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
+	}
+	if request.SkillDigest != "" {
+		view, err := client.Flow(ctx, request.ProjectID, "")
+		doc, skillErr := phaseSkillDocument(view, request.Phase, request.Skill, configFile)
+		if err != nil || skillErr != nil || doc.Digest() != request.SkillDigest ||
+			!request.Inline && !doc.Current(root, skills.Target(request.Harness)) {
+			return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_skill", "The phase skill changed since review. Review the dispatch again.", 4}
+		}
 	}
 	launch, err := launchOptions(settings, request.ProjectID, request.Harness, request.Phase)
 	if err != nil {

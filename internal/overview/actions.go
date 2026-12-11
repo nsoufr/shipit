@@ -60,7 +60,8 @@ type confirmation struct {
 	// limit is the input size in bytes; zero is the 256-byte default.
 	limit int
 	// background is a dispatch that starts a background session.
-	background bool
+	background  bool
+	skillPicker bool
 }
 
 type actionResult struct {
@@ -240,12 +241,22 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		case "up", "down":
 			c.index = move(c.index, len(c.items), key)
 		case "enter":
+			if c.skillPicker {
+				item := c.items[c.index]
+				if !m.prepareSkill(d, &item.dispatch) {
+					d.confirmation = nil
+					return nil
+				}
+				c.items[c.index] = m.dispatchIntent(item.task, item.dispatch)
+			}
 			if item := c.items[c.index]; item.attach.ID != "" {
 				m.attach, d.confirmation = item.attach, nil
 				return tea.Quit
 			}
 			c.chosen = true
-			c.inputs = c.items[c.index].fields()
+			if !c.skillPicker {
+				c.inputs = c.items[c.index].fields()
+			}
 		}
 		return nil
 	}

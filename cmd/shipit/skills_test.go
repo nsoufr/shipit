@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,22 +14,28 @@ import (
 	"github.com/contribyard/shipit/internal/skills"
 )
 
-// syncSkillArgs installs with the synthetic onboarding harnesses into the
-// fixture roots the overview reads through SHIPIT_*_SKILLS_DIR.
+// syncSkillArgs supplies only isolated synthetic harness executables.
 func syncSkillArgs(t *testing.T, f cliFixture) []string {
 	t.Helper()
 	args := []string{"skills", "sync"}
 	for name, script := range map[string]string{"codex": onboardingCodex, "claude": onboardingClaude} {
 		exe := filepath.Join(f.root, "bin-"+name)
-		if _, err := os.Stat(exe); os.IsNotExist(err) {
-			writeOnboardingFile(t, exe, script)
-			sessionOK(t, os.Chmod(exe, 0700))
-		}
-		args = append(args, "--"+name+"-executable", exe,
-			"--"+name+"-skills-dir", filepath.Join(f.root, "skills", name),
-			"--"+name+"-legacy-dir", filepath.Join(f.root, "legacy", name))
+		writeOnboardingFile(t, exe, script)
+		sessionOK(t, os.Chmod(exe, 0700))
+		args = append(args, "--"+name+"-executable", exe)
 	}
 	return args
+}
+
+func projectReceiptForTest(data []byte) []byte {
+	return fmt.Appendf(append([]byte(nil), data...), "<!-- shipit-project-skill/v1 %x -->\n", sha256.Sum256(data))
+}
+
+func testDefaultSkillCurrent(t *testing.T, repo string, target skills.Target, name string) bool {
+	t.Helper()
+	doc, err := (skills.Source{}).Skill(name, name+"/SKILL.md")
+	sessionOK(t, err)
+	return doc.Current(repo, target)
 }
 
 func TestSkillsSyncCLI(t *testing.T) {
@@ -42,7 +48,7 @@ func TestSkillsSyncCLI(t *testing.T) {
 	if got := f.call(t, "skills", "sync", "--help"); got.code != 0 || !strings.Contains(got.out, "[--target codex|claude ...]") {
 		t.Fatalf("sync help: %#v", got)
 	}
-	if got := f.call(t, "--help"); !strings.Contains(got.out, "skills       Sync Shipit's bundled skills") {
+	if got := f.call(t, "--help"); !strings.Contains(got.out, "skills       Sync the project's flow skills") {
 		t.Fatalf("root help: %#v", got)
 	}
 	for _, args := range [][]string{{"skills", "status"}, {"skills", "--help", "sync"}, {"skills", "sync", "extra"},
@@ -50,9 +56,11 @@ func TestSkillsSyncCLI(t *testing.T) {
 		jsonError(t, f.call(t, append([]string{"--json"}, args...)...), 2, "invalid_arguments")
 	}
 
+	repo, _ := prepareOnboardingRepo(t, f)
+	f.checkout = repo
 	args := syncSkillArgs(t, f)
 	jsonError(t, f.call(t, append([]string{"--json"}, append(args, "--target", "other")...)...), 2, "skills_options")
-	codexRoot := filepath.Join(f.root, "skills", "codex")
+	codexRoot := filepath.Join(repo, ".agents", "skills")
 
 	first := successJSON[skillsSyncResult](t, f, args...)
 	if first.Status != "complete" || len(first.Skills) != 2 || first.Skills[0].Target != skills.Codex || first.Skills[1].Target != skills.Claude {
@@ -63,12 +71,12 @@ func TestSkillsSyncCLI(t *testing.T) {
 			t.Fatalf("first sync target: %+v", target)
 		}
 		for _, skill := range target.Skills {
-			if skill.Status != skills.Installed || !skills.PersonalSkillCurrent(target.Target, skill.Name, target.SkillsDir) {
+			if skill.Status != skills.Installed || !testDefaultSkillCurrent(t, repo, target.Target, skill.Name) {
 				t.Fatalf("first sync skill: %+v", skill)
 			}
 		}
 	}
-	// No repository, configuration, daemon or Shipit data is involved.
+	// Standalone sync registers nothing and creates no Shipit configuration or data.
 	for _, path := range []string{f.config, f.data, f.run} {
 		assertOnboardingAbsent(t, path)
 	}
@@ -103,17 +111,12 @@ func TestSkillsSyncCLI(t *testing.T) {
 		t.Fatalf("single target sync: %+v", only)
 	}
 
-	// An earlier bundle version is updated with a backup in Shipit data.
+	// An intact previous copy is updated, with its prior bytes backed up.
 	sessionOK(t, os.RemoveAll(filepath.Dir(edit)))
-	// shipit-tad is the same in the previous bundle, so only its receipt is older.
 	shape := filepath.Join(codexRoot, "shipit-tad", "SKILL.md")
-	manifest, err := skills.Manifest()
-	sessionOK(t, err)
-	data, err := os.ReadFile(shape)
-	sessionOK(t, err)
-	older := bytes.Replace(data, fmt.Appendf(nil, "shipit-skill/v1 %d ", manifest.Version), fmt.Appendf(nil, "shipit-skill/v1 %d ", manifest.Version-1), 1)
+	older := projectReceiptForTest([]byte("---\nname: shipit-tad\ndescription: Older guide\n---\nReview prior evidence.\n"))
 	writeOnboardingFile(t, shape, string(older))
-	if skills.PersonalSkillCurrent(skills.Codex, "shipit-tad", codexRoot) {
+	if testDefaultSkillCurrent(t, repo, skills.Codex, "shipit-tad") {
 		t.Fatal("an older receipt counted as current")
 	}
 	updated := successJSON[skillsSyncResult](t, f, append(args, "--target", "codex")...)
