@@ -134,6 +134,16 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		run.DecisionVersion > current.DecisionVersion || run.PR.Identity != "" && run.PR.Identity != current.PR.Identity {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
+	if run.Skill != claim.Autopilot.Skill {
+		return runClaimObservation{}, store.ErrCorrupt
+	}
+	if run.Skill != "" {
+		if run.Phase != claim.Autopilot.Phase || run.TAD || run.Build || run.Investigation || run.qaStage() ||
+			run.State == RunLaunchIntended && (run.HarnessAdapter != claim.Autopilot.adapter() || current.Revision <= run.TaskRevision) {
+			return runClaimObservation{}, store.ErrCorrupt
+		}
+		return binding, nil
+	}
 	if run.TAD {
 		return binding, nil
 	}

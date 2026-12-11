@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -32,6 +33,7 @@ const (
 // Run records the exact queued task subject bound to a claim. An intent is
 // durable before launch and carries no process acknowledgement or result.
 type Run struct {
+	Skill                  string            `json:"skill,omitempty"`
 	ID                     RunID             `json:"id"`
 	ProjectID              project.ID        `json:"project_id"`
 	ClaimID                ClaimID           `json:"claim_id"`
@@ -122,6 +124,12 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 			binding.claim.QACorrectness != (qa != nil && qa.correctness()) {
 			return ErrConflict
 		}
+		if a := binding.claim.Autopilot; a.Phase != "" {
+			if investigation != nil || build != nil || qa != nil || binding.task.Phase != a.Phase {
+				return ErrConflict
+			}
+			return checkAutopilot(&observed, owner, a)
+		}
 		_, _, err = readEligibilitySubjects(&observed, binding.task, binding.claim)
 		if err == nil && build != nil {
 			selected := Run{ID: runID, ProjectID: owner, TaskID: binding.task.ID}
@@ -146,7 +154,7 @@ func (l *Local) bindRun(owner project.ID, id ClaimID, claimRevision uint64, inve
 	}
 	task := binding.task
 	run = Run{
-		ID: runID, ProjectID: owner, ClaimID: id,
+		ID: runID, ProjectID: owner, ClaimID: id, Skill: binding.claim.Autopilot.Skill,
 		TaskID: task.ID, TaskRevision: task.Revision, Phase: task.Phase, Plan: task.Plan, PR: task.PR,
 		DecisionVersion: task.DecisionVersion, BuildDecisionVersion: task.BuildDecisionVersion,
 		Revision: 1, State: RunPrepared, CreatedAt: at,
@@ -236,6 +244,16 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		if err != nil {
 			return err
 		}
+		if run.Skill != "" {
+			task, controlTime = binding.task, binding.control.UpdatedAt
+			return checkAutopilotLaunch(&observed, binding, graph, launch)
+		}
+		if run.Investigation || run.Build || run.qaStage() {
+			replaced, err := legacyPhaseReplaced(&observed, flow.Definition{}, owner, binding.task.Phase)
+			if err != nil || replaced {
+				return errors.Join(ErrConflict, err)
+			}
+		}
 		snapshot, _, err := l.Eligibility(proofs).inspectObserved(&observed, binding.control, graph, binding.task, binding.claim, run.qaRunningStage())
 		if err != nil {
 			return err
@@ -299,6 +317,12 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	changes, events, err := l.investigationLaunch(investigation, run, task, launch)
 	if err != nil {
 		return Run{}, false, err
+	}
+	if run.Skill != "" {
+		m := l.cardMutation(task, nil, task.Phase, StatusRunning, "task.run_started", "shipit", run.Skill, run.ID)
+		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), m.Task)
+		audit, _ := json.Marshal(m.Audit)
+		changes, events = append(changes, change), append(events, store.NewEvent{Namespace: auditNamespace, Data: audit})
 	}
 	if run.Build {
 		if launch == nil || build.adapter() != launch.adapter || build.Outcome != "" {

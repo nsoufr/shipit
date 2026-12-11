@@ -16,15 +16,16 @@ import (
 const flowNamespace = "project.flow.acceptance"
 
 type FlowView struct {
-	ProjectID      project.ID      `json:"project_id"`
-	Source         string          `json:"source"`
-	Name           string          `json:"name"`
-	Definition     flow.Definition `json:"definition"`
-	RepositoryRoot string          `json:"repository_root,omitempty"`
-	Repository     *flow.Manifest  `json:"repository,omitempty"`
-	AcceptedDigest string          `json:"accepted_digest,omitempty"`
-	Paused         []string        `json:"paused_phases,omitempty"`
-	Problem        string          `json:"problem,omitempty"`
+	Autopilots     map[string]AutopilotState `json:"autopilots,omitempty"`
+	ProjectID      project.ID                `json:"project_id"`
+	Source         string                    `json:"source"`
+	Name           string                    `json:"name"`
+	Definition     flow.Definition           `json:"definition"`
+	RepositoryRoot string                    `json:"repository_root,omitempty"`
+	Repository     *flow.Manifest            `json:"repository,omitempty"`
+	AcceptedDigest string                    `json:"accepted_digest,omitempty"`
+	Paused         []string                  `json:"paused_phases,omitempty"`
+	Problem        string                    `json:"problem,omitempty"`
 }
 
 // PhaseTrusted is the trust fence for a repository phase. A future

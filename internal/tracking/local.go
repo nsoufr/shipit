@@ -44,9 +44,10 @@ func (l *Local) CreateProject(id project.ID, draft ProjectDraft) (Project, error
 		return Project{}, ErrInvalid
 	}
 	at := l.now().UTC()
-	record := Project{ID: id, Name: draft.Name, Description: draft.Description, Revision: 1, CreatedAt: at, UpdatedAt: at}
+	record := projectRecord{AutopilotDefaults: true, Project: Project{ID: id, Name: draft.Name, Description: draft.Description, Revision: 1, CreatedAt: at, UpdatedAt: at}}
 	event := AuditEvent{Kind: "project.created", ProjectID: id, Revision: record.Revision, At: at}
-	return commit(l.db, projectNamespace, string(id), nil, record, event)
+	created, err := commit(l.db, projectNamespace, string(id), nil, record, event)
+	return created.Project, err
 }
 
 func (l *Local) GetProject(id project.ID) (Project, error) {
@@ -66,10 +67,10 @@ func readProject(db recordGetter, id project.ID) (Project, []byte, error) {
 }
 
 func (l *Local) UpdateProject(id project.ID, expectedRevision uint64, draft ProjectDraft) (Project, error) {
-	if expectedRevision == 0 || !validText(draft.Name, draft.Description) {
+	if !id.Valid() || expectedRevision == 0 || !validText(draft.Name, draft.Description) {
 		return Project{}, ErrInvalid
 	}
-	record, previous, err := l.readProject(id)
+	record, previous, err := read(l.db, projectNamespace, string(id), decodeProjectRecord)
 	if err != nil {
 		return Project{}, err
 	}
@@ -81,7 +82,8 @@ func (l *Local) UpdateProject(id project.ID, expectedRevision uint64, draft Proj
 	record.Revision++
 	record.UpdatedAt = l.updatedAt(record.UpdatedAt)
 	event := AuditEvent{Kind: "project.updated", ProjectID: id, Revision: record.Revision, At: record.UpdatedAt}
-	return commit(l.db, projectNamespace, string(id), previous, record, event)
+	updated, err := commit(l.db, projectNamespace, string(id), previous, record, event)
+	return updated.Project, err
 }
 
 func (l *Local) CreateTask(owner project.ID, draft NewTask) (Task, error) {
@@ -236,10 +238,20 @@ func (t Task) Valid() bool {
 		t.validWorkflow() && t.validSplitOrigin()
 }
 
-func decodeProject(_ string, key string, value []byte) (Project, error) {
-	var record Project
+type projectRecord struct {
+	Project
+	AutopilotDefaults bool `json:"autopilot_defaults,omitempty"`
+}
+
+func decodeProject(namespace, key string, value []byte) (Project, error) {
+	record, err := decodeProjectRecord(namespace, key, value)
+	return record.Project, err
+}
+
+func decodeProjectRecord(_ string, key string, value []byte) (projectRecord, error) {
+	var record projectRecord
 	if !hasCanonicalProjectID(value) || json.Unmarshal(value, &record) != nil || string(record.ID) != key || !record.Valid() {
-		return Project{}, store.ErrCorrupt
+		return projectRecord{}, store.ErrCorrupt
 	}
 	return record, nil
 }

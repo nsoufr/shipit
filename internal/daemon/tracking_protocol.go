@@ -311,6 +311,8 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 	switch req.Method {
 	case cardMove, cardReport:
 		return dispatchCard(ctx, local, configFile, req)
+	case autopilotToggle:
+		return dispatchAutopilot(ctx, local, configFile, req)
 	case flowShow, flowAccept:
 		return dispatchFlow(ctx, local, configFile, req)
 	case overviewMethod:

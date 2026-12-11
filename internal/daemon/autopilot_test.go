@@ -1,0 +1,663 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/harness"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/skills"
+	"github.com/contribyard/shipit/internal/store"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+func TestAutopilotSyntheticRuns(t *testing.T) {
+	f := newResourceFixture(t)
+	tree, err := project.DiscoverWorktree(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(tree.Identity)
+	resourceOK(t, err)
+	root := t.TempDir()
+	configFile := filepath.Join(root, "config.json")
+	skill := "---\nname: inspect\ndescription: Synthetic skill\n---\nRead the synthetic task.\n"
+	resourceOK(t, os.WriteFile(filepath.Join(root, "SKILL.md"), []byte(skill), 0600))
+	resourceOK(t, os.WriteFile(configFile, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[
+		{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},
+		{"name":"main","worktree":"main","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},
+		{"name":"done"}],"done":"done"}},"projects":{%q:{"flow":"fixture","launch":{"codex":{"default":{"model":"test-model","effort":"medium","sandbox":"read-only","approval":"never","add_dirs":[%q]}}}}}}`, f.owner, root)), 0600))
+	settings, err := config.Load(configFile)
+	resourceOK(t, err)
+	f.resources.configFile = configFile
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+
+	prompt, checkout, release := filepath.Join(root, "prompt"), filepath.Join(root, "checkout"), filepath.Join(root, "release")
+	dirty := filepath.Join(root, "edit-workspace")
+	q := codexShellLiteral
+	synthetic := nativeFixturePath(t, investigationCodexProbe+`
+set -eu
+test "$1" = exec
+test "$4" = --sandbox=read-only
+test "$5" = --model=test-model
+test "$6" = -c
+test "$7" = 'model_reasoning_effort="medium"'
+test "$8" = --add-dir
+test "$9" = `+q(root)+`
+test "${10}" = -c
+test "${11}" = 'approval_policy="never"'
+test "${12}" = -
+test "$SHIPIT_CONFIG_DIR" = `+q(root)+`
+test "$(cat payload)" = 'committed payload'
+cat > `+q(prompt)+`
+pwd -P > `+q(checkout)+`.tmp
+mv `+q(checkout)+`.tmp `+q(checkout)+`
+while [ ! -e `+q(release)+` ]; do sleep 0.02; done
+if [ -e `+q(dirty)+` ]; then printf 'fixture edits\n' >> payload; fi
+printf '%s' `+q(investigationCodexOutput("fixture"))+"\n")
+	w := autopilotWorker{Config{ConfigFile: configFile, nativeCodexPath: synthetic}, runner}
+	view, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
+	resourceOK(t, err)
+	newTask := func(title string) tracking.Task {
+		t.Helper()
+		task, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: title})
+		resourceOK(t, err)
+		return task
+	}
+	first := newTask("First card")
+	var pending sync.WaitGroup
+	ctx, cancel := context.WithCancel(t.Context())
+	defer func() { cancel(); pending.Wait() }()
+	resourceOK(t, w.scan(ctx, &pending))
+	waitCheckout := func() string {
+		t.Helper()
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			if data, err := os.ReadFile(checkout); err == nil {
+				return strings.TrimSpace(string(data))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("synthetic harness did not reach the release barrier")
+		return ""
+	}
+	firstPath := waitCheckout()
+	if firstPath == f.repo || !strings.HasPrefix(firstPath, f.data+"/") {
+		t.Fatalf("isolated attempt used %s", firstPath)
+	}
+	text, err := os.ReadFile(prompt)
+	resourceOK(t, err)
+	if !strings.HasPrefix(string(text), "$inspect ") || !strings.Contains(string(text), string(first.ID)) {
+		t.Fatalf("installed skill prompt: %q", text)
+	}
+	running, err := f.local.GetTask(f.owner, first.ID)
+	resourceOK(t, err)
+	if running.Status != tracking.StatusRunning {
+		t.Fatalf("launch did not publish running status: %+v", running)
+	}
+	second := newTask("Second card")
+	resourceOK(t, w.scan(ctx, &pending))
+	queued, err := f.local.GetTask(f.owner, second.ID)
+	resourceOK(t, err)
+	if queued.Status != tracking.StatusQueued {
+		t.Fatalf("phase exceeded capacity: %+v", queued)
+	}
+	view, err = f.local.ObserveAutopilots(ctx, view, "intake", view.Autopilots["intake"].Revision)
+	resourceOK(t, err)
+	claim, err := f.local.Reservations(settings).ActiveForTask(f.owner, first.ID)
+	resourceOK(t, err)
+	run, err := f.local.RunForClaim(f.owner, claim.ID)
+	resourceOK(t, err)
+	_, err = f.local.UpdateCard(view, second.ID, queued.Revision, tracking.CardUpdate{Status: tracking.StatusComplete,
+		RunID: run.ID, Actor: "fixture", Summary: "Wrong card."}, true)
+	resourceError(t, err, tracking.ErrConflict)
+	_, err = f.local.UpdateCard(view, first.ID, running.Revision, tracking.CardUpdate{Phase: "done", Status: tracking.StatusComplete,
+		RunID: run.ID, Actor: "fixture", Summary: "Completed the synthetic task."}, true)
+	resourceOK(t, err)
+	resourceOK(t, os.WriteFile(release, nil, 0600))
+	pending.Wait()
+	done, err := f.local.GetTask(f.owner, first.ID)
+	resourceOK(t, err)
+	if done.Phase != "done" || done.Status != tracking.StatusComplete {
+		t.Fatalf("turning off autopilot interrupted the report: %+v", done)
+	}
+	resourceError(t, w.execute(ctx, settings, view, view.Definition.Phases[0], claim, first), tracking.ErrConflict)
+	resourceOK(t, w.scan(ctx, &pending))
+	pending.Wait()
+	queued, err = f.local.GetTask(f.owner, second.ID)
+	resourceOK(t, err)
+	if queued.Status != tracking.StatusQueued {
+		t.Fatalf("disabled phase consumed another card: %+v", queued)
+	}
+	resourceOK(t, os.Remove(checkout))
+	_, err = f.local.UpdateCard(view, second.ID, queued.Revision, tracking.CardUpdate{Phase: "main", Status: tracking.StatusQueued, Actor: "fixture"}, false)
+	resourceOK(t, err)
+	resourceOK(t, w.scan(ctx, &pending))
+	pending.Wait()
+	if got := waitCheckout(); got != f.repo {
+		t.Fatalf("main attempt used %s, want %s", got, f.repo)
+	}
+	text, err = os.ReadFile(prompt)
+	resourceOK(t, err)
+	if !strings.Contains(string(text), skill) || !strings.Contains(string(text), "inline") {
+		t.Fatalf("missing inline fallback: %q", text)
+	}
+	failed, err := f.local.GetTask(f.owner, second.ID)
+	resourceOK(t, err)
+	if failed.Phase != "main" || failed.Status != tracking.StatusFailed {
+		t.Fatalf("missing report did not fail in place: %+v", failed)
+	}
+	entries, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+	resourceOK(t, err)
+	if len(entries.Items) != 1 || entries.Items[0].TaskID != second.ID {
+		t.Fatalf("missing-run notice: %+v", entries)
+	}
+	_, _, err = f.local.ReleaseInterruptedClaim(f.owner, second.ID, failed.Revision, tracking.ClaimReleaseInput{
+		RunID: tracking.RunID(entries.Items[0].Provenance.Reference), Actor: "fixture", Note: "Inspect stopped run.",
+	}, func(tracking.RunResources) tracking.ProcessCheck {
+		t.Fatal("confirmed exit unexpectedly inspected a workspace")
+		return tracking.ProcessCheck{}
+	})
+	resourceError(t, err, tracking.ErrClaimNotHeld)
+	if got := fixtureGit(t, f.repo, "status", "--porcelain"); got != "" {
+		t.Fatalf("main worktree changed: %s", got)
+	}
+	view, err = f.local.ObserveAutopilots(ctx, view, "intake", view.Autopilots["intake"].Revision)
+	resourceOK(t, err)
+	third := newTask("Preserve isolated edits")
+	resourceOK(t, os.WriteFile(dirty, nil, 0600))
+	resourceOK(t, os.Remove(checkout))
+	resourceOK(t, w.scan(ctx, &pending))
+	pending.Wait()
+	path := waitCheckout()
+	saved, err := os.ReadFile(filepath.Join(path, "payload"))
+	resourceOK(t, err)
+	if !strings.HasSuffix(string(saved), "fixture edits\n") {
+		t.Fatalf("run cleanup did not retain changes for task %s", third.ID)
+	}
+}
+
+func TestAutopilotLaunchTrustAndUnknownRestart(t *testing.T) {
+	f := newResourceFixture(t)
+	tree, err := project.DiscoverWorktree(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(tree.Identity)
+	resourceOK(t, err)
+	configFile := filepath.Join(t.TempDir(), "config.json")
+	skillPath := filepath.Join(f.repo, "SKILL.md")
+	resourceOK(t, os.WriteFile(skillPath, []byte("---\nname: inspect\ndescription: Test\n---\nFirst version.\n"), 0600))
+	definition := `{"phases":[{"name":"backlog","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done"}],"done":"done"}`
+	resourceOK(t, os.WriteFile(filepath.Join(f.repo, "shipit.flow.json"), []byte(definition), 0600))
+	candidate, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
+	resourceOK(t, err)
+	view, err := resolveFlow(t.Context(), f.local, configFile, f.owner, candidate.Repository.Digest)
+	resourceOK(t, err)
+	legacy, err := f.local.CreateTask(f.owner, tracking.NewTask{Title: "Legacy task in a declared phase"})
+	resourceOK(t, err)
+	_, selected, err := f.local.Reservations(f.settings).SelectInvestigation(f.owner, nil, nil)
+	resourceOK(t, err)
+	if selected {
+		t.Fatal("legacy investigation still competed with declared autopilot")
+	}
+	claim, task, err := f.local.SelectAutopilot(view, "backlog")
+	resourceOK(t, err)
+	if task.ID != legacy.ID {
+		t.Fatalf("autopilot did not consider the migrated card: %+v", task)
+	}
+	_, err = f.local.BindInvestigation(claim, tracking.InvestigationSpec{Route: config.Route{Harness: config.Codex},
+		CommonDir: tree.CommonDir, Commit: f.commit})
+	resourceError(t, err, tracking.ErrConflict)
+	run, err := f.local.BindRun(f.owner, claim.ID, claim.Revision)
+	resourceOK(t, err)
+	bundle, err := f.resources.acquireSource(t.Context(), tree.Identity, run.ID, f.commit, nil)
+	resourceOK(t, err)
+	prerequisite, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Late prerequisite"})
+	resourceOK(t, err)
+	resourceOK(t, f.local.AddDependency(f.owner, task.ID, prerequisite.ID))
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	invocation := harness.Invocation{Adapter: "codex", Executable: "/bin/false", Timeout: time.Second, Decode: harness.DecodeJSONEvent}
+	resourceOK(t, os.Chmod(bundle.Directory, 0777))
+	_, err = runner.Execute(t.Context(), f.owner, run.ID, run.Revision, invocation, nil)
+	resourceError(t, err, ErrWorkspaceOwnership)
+	resourceOK(t, os.Chmod(bundle.Directory, 0700))
+	_, err = runner.Execute(t.Context(), f.owner, run.ID, run.Revision, invocation, nil)
+	resourceError(t, err, tracking.ErrConflict)
+	resourceOK(t, f.local.RemoveDependency(f.owner, task.ID, prerequisite.ID))
+	_, err = f.local.UpdateCard(view, prerequisite.ID, prerequisite.Revision, tracking.CardUpdate{Phase: "done", Status: tracking.StatusComplete, Actor: "fixture"}, false)
+	resourceOK(t, err)
+
+	resourceOK(t, os.WriteFile(skillPath, []byte("---\nname: inspect\ndescription: Test\n---\nChanged version.\n"), 0600))
+	changed, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
+	resourceOK(t, err)
+	if changed.AutopilotLabel("backlog") != "paused" {
+		t.Fatalf("changed source did not pause the phase: %+v", changed)
+	}
+	_, _, err = f.local.RecordHarnessLaunch(f.owner, run.ID, run.Revision, 2, "codex", nil)
+	resourceError(t, err, tracking.ErrConflict)
+	_, err = f.local.Reservations(f.settings).Release(f.owner, claim.ID, claim.Revision, "fixture")
+	resourceOK(t, err)
+	_, err = f.resources.Release(t.Context(), f.owner, run.ID)
+	resourceOK(t, err)
+	view, err = resolveFlow(t.Context(), f.local, configFile, f.owner, changed.Repository.Digest)
+	resourceOK(t, err)
+	claim, task, err = f.local.SelectAutopilot(view, "backlog")
+	resourceOK(t, err)
+	run, err = f.local.BindRun(f.owner, claim.ID, claim.Revision)
+	resourceOK(t, err)
+	_, err = f.resources.acquireSource(t.Context(), tree.Identity, run.ID, f.commit, nil)
+	resourceOK(t, err)
+	run, _, err = f.local.RecordHarnessLaunch(f.owner, run.ID, run.Revision, 2, "codex", nil)
+	resourceOK(t, err)
+
+	f.reopen(t)
+	for range 2 {
+		resourceOK(t, f.local.RecoverInterruptedExecutions(t.Context()))
+	}
+	failed, err := f.local.GetTask(f.owner, task.ID)
+	resourceOK(t, err)
+	if failed.Phase != task.Phase || failed.Status != tracking.StatusFailed {
+		t.Fatalf("unknown launch did not fail in place: %+v", failed)
+	}
+	entries, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{Unresolved: true}, tracking.PageRequest{})
+	resourceOK(t, err)
+	if len(entries.Items) != 1 || entries.Items[0].ID != tracking.InboxID(claim.ID) {
+		t.Fatalf("recovery should retain one release notice: %+v", entries)
+	}
+	_, _, err = f.local.SelectAutopilot(view, "backlog")
+	resourceError(t, err, tracking.ErrReservationCapacity)
+	_, _, err = f.local.RecordHarnessLaunch(f.owner, run.ID, run.Revision, 2, "codex", nil)
+	resourceError(t, err, tracking.ErrConflict)
+	other, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Different card"})
+	resourceOK(t, err)
+	_, _, err = f.local.ReleaseInterruptedClaim(f.owner, other.ID, other.Revision, tracking.ClaimReleaseInput{
+		RunID: run.ID, Actor: "fixture", Note: "Wrong card.", ResolveInbox: true,
+	}, func(tracking.RunResources) tracking.ProcessCheck { return tracking.ProcessCheck{} })
+	resourceError(t, err, tracking.ErrClaimNotHeld)
+	_, _, err = f.local.ReleaseInterruptedClaim(f.owner, task.ID, failed.Revision, tracking.ClaimReleaseInput{
+		RunID: run.ID, Actor: "fixture", Note: "The synthetic process never started.", ResolveInbox: true,
+	}, func(b tracking.RunResources) tracking.ProcessCheck {
+		return tracking.ProcessCheck{Directory: bundle.Directory, Outcome: tracking.ProcessCheckClear}
+	})
+	resourceOK(t, err)
+}
+
+func TestAutopilotClaudeProfileAndDiscoveryFailures(t *testing.T) {
+	fixture := nativeFixturePath(t, `#!/bin/sh
+case "$1" in
+--version) printf '2.1.337 (Claude Code)\n'; exit ;;
+--help)
+    cat <<'HELP'
+Usage: claude [options] [command] [prompt]
+  --input-format <format>        Input (choices: "text", "stream-json")
+  --output-format <format>       Output (choices: "text", "json", "stream-json")
+  --permission-mode <mode>        Permission mode (choices: "acceptEdits", "dontAsk", "plan")
+  --permission-prompts <target>   Who answers prompts (choices: "host", "none", default: "host")
+  --model <model>                Model for this session
+  --settings <file-or-json>      Additional settings
+  -p, --print                    Print and exit
+  --verbose                      Verbose output
+HELP
+    exit ;;
+esac
+exit 9
+`)
+	f := newResourceFixture(t)
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	w := autopilotWorker{Config{nativeClaudePath: fixture, nativeCodexPath: filepath.Join(t.TempDir(), "missing-codex")}, runner}
+	profile := config.LaunchProfile{Model: claudeFixtureModel, Effort: "low", Permission: "plan", AddDirs: []string{f.data}}
+	large := strings.Repeat("text ", 14<<10)
+	invocation, err := w.invocation(t.Context(), "claude-code", profile, large)
+	resourceOK(t, err)
+	args := strings.Join(invocation.Args, " ")
+	if invocation.Stdin != large || invocation.Adapter != "claude" || !strings.Contains(args, "--permission-mode=plan") ||
+		!strings.Contains(args, "--effort low") || !strings.Contains(args, "--model="+profile.Model) ||
+		!strings.Contains(args, "--add-dir="+f.data) {
+		t.Fatalf("wrong unattended Claude profile: %+v", invocation.Args)
+	}
+	profile.AddDirs = nil
+	_, err = w.invocation(t.Context(), "codex", profile, "fixture")
+	resourceError(t, err, harness.ErrCodexUnavailable)
+	w.cfg.nativeClaudePath = w.cfg.nativeCodexPath
+	_, err = w.invocation(t.Context(), "claude-code", profile, "fixture")
+	resourceError(t, err, harness.ErrClaudeUnavailable)
+	profile.AddDirs = []string{w.cfg.nativeCodexPath}
+	_, err = w.invocation(t.Context(), "codex", profile, "fixture")
+	resourceError(t, err, tracking.ErrInvalid)
+}
+
+func TestAutopilotFailedPreparationAndLegacyMainRejection(t *testing.T) {
+	f := newResourceFixture(t)
+	tree, err := project.DiscoverWorktree(t.Context(), f.repo)
+	resourceOK(t, err)
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	configFile := filepath.Join(t.TempDir(), "config.json")
+	w := autopilotWorker{Config{ConfigFile: configFile}, runner}
+	resourceOK(t, os.WriteFile(configFile, []byte("invalid config"), 0600))
+	resourceError(t, w.scan(t.Context(), &sync.WaitGroup{}), config.ErrInvalid)
+	legacy := f.run(t, "Legacy cannot borrow main")
+	_, err = f.resources.acquireMain(t.Context(), tree, legacy, f.commit)
+	resourceError(t, err, tracking.ErrConflict)
+
+	resourceOK(t, os.WriteFile(filepath.Join(filepath.Dir(configFile), "SKILL.md"), []byte("---\nname: inspect\ndescription: Test\n---\nInspect.\n"), 0600))
+	resourceOK(t, os.WriteFile(configFile, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}}],"done":"intake"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
+	settings, err := config.Load(configFile)
+	resourceOK(t, err)
+	view, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
+	resourceOK(t, err)
+	task, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "No registered repository"})
+	resourceOK(t, err)
+	var pending sync.WaitGroup
+	resourceOK(t, w.scan(t.Context(), &pending))
+	pending.Wait()
+	failed, err := f.local.GetTask(f.owner, task.ID)
+	resourceOK(t, err)
+	if failed.Status != tracking.StatusFailed {
+		t.Fatalf("failed launch preparation left the card queued: %+v", failed)
+	}
+	_, err = f.local.Reservations(settings).ActiveForTask(f.owner, task.ID)
+	resourceError(t, err, tracking.ErrNotFound)
+}
+
+func TestAutopilotPreparedSourceChangesBeforeLaunch(t *testing.T) {
+	for _, change := range []string{"phase", "skill", "invalid config"} {
+		t.Run(change, func(t *testing.T) {
+			f := newResourceFixture(t)
+			tree, err := project.DiscoverWorktree(t.Context(), f.repo)
+			resourceOK(t, err)
+			_, err = f.local.EnsureProjectRepository(tree.Identity)
+			resourceOK(t, err)
+			root := t.TempDir()
+			file, skill := filepath.Join(root, "config.json"), filepath.Join(root, "SKILL.md")
+			const content = "---\nname: inspect\ndescription: Test\n---\nRead the card.\n"
+			settingsJSON := fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"main","worktree":"main","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}}],"done":"main"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)
+			resourceOK(t, os.WriteFile(file, []byte(settingsJSON), 0600))
+			resourceOK(t, os.WriteFile(skill, []byte(content), 0600))
+			changedFile, next := file, settingsJSON
+			switch change {
+			case "phase":
+				next = strings.Replace(next, `"worktree":"main"`, `"worktree":"isolated"`, 1)
+			case "skill":
+				changedFile, next = skill, content+"Additional instructions.\n"
+			case "invalid config":
+				next = "{broken"
+			}
+			started := filepath.Join(root, "started")
+			synthetic := nativeFixturePath(t, `#!/bin/sh
+if [ "$1" = --version ]; then
+    printf '%s' `+codexShellLiteral(next)+` > `+codexShellLiteral(changedFile)+`
+fi
+`+investigationCodexProbe+`
+printf 'unexpected launch' > `+codexShellLiteral(started)+"\n")
+			runner, err := NewRunner(f.resources)
+			resourceOK(t, err)
+			w := autopilotWorker{Config{ConfigFile: file, nativeCodexPath: synthetic}, runner}
+			settings, err := config.Load(file)
+			resourceOK(t, err)
+			view, err := resolveFlow(t.Context(), f.local, file, f.owner, "")
+			resourceOK(t, err)
+			task, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Prepared card"})
+			resourceOK(t, err)
+			claim, selected, err := f.local.SelectAutopilot(view, "main")
+			resourceOK(t, err)
+			if selected.ID != task.ID {
+				t.Fatalf("selected wrong card: %+v", selected)
+			}
+			resourceOK(t, w.execute(t.Context(), settings, view, view.Definition.Phases[0], claim, task))
+			_, err = os.Stat(started)
+			resourceError(t, err, os.ErrNotExist)
+			card, err := f.local.GetTask(task.ProjectID, task.ID)
+			resourceOK(t, err)
+			if card.Revision != task.Revision || card.Status != tracking.StatusQueued {
+				t.Fatalf("unlaunched claim changed the card: %+v", card)
+			}
+			_, err = f.local.Reservations(settings).ActiveForTask(task.ProjectID, task.ID)
+			resourceError(t, err, tracking.ErrNotFound)
+		})
+	}
+}
+
+func TestAutopilotScannerSurfacesCorruptState(t *testing.T) {
+	f := newResourceFixture(t)
+	root := t.TempDir()
+	file := filepath.Join(root, "config.json")
+	// Page across ordinary projects before encountering the declared flow.
+	for i := range tracking.MaxPageSize + 1 {
+		id := project.ID(fmt.Sprintf("%064x", i+1))
+		_, err := f.local.CreateProject(id, tracking.ProjectDraft{Name: fmt.Sprintf("Fixture project %d", i)})
+		resourceOK(t, err)
+	}
+	resourceOK(t, os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("---\nname: inspect\ndescription: Test\n---\nInspect.\n"), 0600))
+	resourceOK(t, os.WriteFile(file, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"backlog","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}}],"done":"backlog"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	w := autopilotWorker{Config{ConfigFile: file}, runner}
+	var attempts sync.WaitGroup
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	resourceError(t, w.scan(cancelled, &attempts), context.Canceled)
+	resourceError(t, w.schedule(t.Context(), config.Config{}, project.ID(fmt.Sprintf("%064x", 99999)), &attempts), tracking.ErrNotFound)
+	corrupt := func(ns, key string) {
+		t.Helper()
+		resourceOK(t, f.db.Write([]store.Change{{Namespace: ns, Key: key, Value: []byte("corrupt")}}, []store.NewEvent{{Namespace: "fixture"}}))
+	}
+	remove := func(ns, key string) {
+		t.Helper()
+		resourceOK(t, f.db.Write([]store.Change{{Namespace: ns, Key: key, Delete: true}}, []store.NewEvent{{Namespace: "fixture"}}))
+	}
+	taskNS, taskKey := "tracking.tasks."+string(f.owner), "00000000000000000000000000000001"
+	corrupt(taskNS, taskKey)
+	resourceOK(t, w.scan(t.Context(), &attempts))
+	attempts.Wait()
+	remove(taskNS, taskKey)
+	corrupt("project.flow.acceptance", string(f.owner))
+	resourceError(t, w.scan(t.Context(), &attempts), store.ErrCorrupt)
+	remove("project.flow.acceptance", string(f.owner))
+	corrupt("tracking.projects", string(f.owner))
+	resourceError(t, w.scan(t.Context(), &attempts), store.ErrCorrupt)
+}
+
+func TestAutopilotBorrowedMainRejectsChangedIdentityAndRevision(t *testing.T) {
+	f := newResourceFixture(t)
+	tree, err := project.DiscoverWorktree(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(tree.Identity)
+	resourceOK(t, err)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.json")
+	resourceOK(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: inspect\ndescription: Test\n---\nInspect.\n"), 0600))
+	resourceOK(t, os.WriteFile(file, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"main","worktree":"main","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}}],"done":"main"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
+	view, err := resolveFlow(t.Context(), f.local, file, f.owner, "")
+	resourceOK(t, err)
+	_, err = f.local.CreateFlowTask(view, tracking.NewTask{Title: "Borrowed source"})
+	resourceOK(t, err)
+	claim, _, err := f.local.SelectAutopilot(view, "main")
+	resourceOK(t, err)
+	run, err := f.local.BindRun(claim.ProjectID, claim.ID, claim.Revision)
+	resourceOK(t, err)
+	wrong := strings.Repeat("9", 40)
+	_, err = f.resources.acquireMain(t.Context(), tree, run, wrong)
+	resourceError(t, err, ErrWorkspaceDirty)
+	journal, err := f.local.GetRunResources(run.ProjectID, run.ID)
+	resourceOK(t, err)
+	if journal.State != tracking.ResourcesCreating {
+		t.Fatalf("moved HEAD was marked ready: %+v", journal)
+	}
+	journal.Commit = f.commit
+	proof, err := verifyAutopilotMain(t.Context(), journal)
+	resourceOK(t, err)
+	previousCheck := workspaceProcesses
+	workspaceProcesses = func(dir string) ([]tracking.LiveProcess, error) {
+		if dir != f.repo {
+			t.Errorf("process check used %q, want the borrowed checkout %q", dir, f.repo)
+		}
+		return nil, nil
+	}
+	check := inspectWorkspace(journal)
+	workspaceProcesses = previousCheck
+	if check.Directory != f.repo || check.Outcome != tracking.ProcessCheckClear {
+		t.Fatalf("wrong process check: %+v", check)
+	}
+	proof.Checkout.Inode++
+	journal.Worktree = proof
+	_, err = verifyAutopilotMain(t.Context(), journal)
+	resourceError(t, err, ErrWorkspaceOwnership)
+	journal.Main = f.data
+	_, err = verifyAutopilotMain(t.Context(), journal)
+	resourceError(t, err, ErrWorkspaceOwnership)
+	journal.Revision++
+	_, err = f.resources.advanceMain(t.Context(), journal, tracking.ResourcesReady, proof)
+	resourceError(t, err, tracking.ErrConflict)
+	_, err = f.resources.releaseMain(t.Context(), journal)
+	resourceError(t, err, tracking.ErrConflict)
+	tree.Root = filepath.Join(dir, "missing")
+	_, err = autopilotHead(t.Context(), tree)
+	resourceError(t, err, ErrWorkspaceGit)
+}
+
+func TestAutopilotRPCValidatesProjectAndPhase(t *testing.T) {
+	f := newResourceFixture(t)
+	for _, test := range []struct {
+		owner project.ID
+		phase string
+		code  errorCode
+	}{
+		{f.owner, "Invalid phase", codeInvalidInput},
+		{project.ID(strings.Repeat("a", 64)), "backlog", codeNotFound},
+	} {
+		params, err := json.Marshal(autopilotRequest{test.owner, test.phase, 1})
+		resourceOK(t, err)
+		_, code := dispatchAutopilot(t.Context(), f.local, "", request{Method: autopilotToggle, Params: jsontext.Value(params)})
+		if code != test.code {
+			t.Fatalf("toggle %s: %s, want %s", test.phase, code, test.code)
+		}
+	}
+}
+
+func TestAutopilotRefusesUnusablePreparedOffer(t *testing.T) {
+	f := newResourceFixture(t)
+	tree, err := project.DiscoverWorktree(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(tree.Identity)
+	resourceOK(t, err)
+	root := t.TempDir()
+	file, skillFile := filepath.Join(root, "config.json"), filepath.Join(root, "SKILL.md")
+	def := `{"phases":[{"name":"main","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}}],"done":"main"}`
+	skill := "---\nname: inspect\ndescription: Test\n---\nInspect the card.\n"
+	resourceOK(t, os.WriteFile(file, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":%s},"projects":{%q:{"flow":"fixture"}}}`, def, f.owner)), 0600))
+	resourceOK(t, os.WriteFile(skillFile, []byte(skill), 0600))
+	settings, err := config.Load(file)
+	resourceOK(t, err)
+	view, err := resolveFlow(t.Context(), f.local, file, f.owner, "")
+	resourceOK(t, err)
+	phase := view.Definition.Phases[0]
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	w := autopilotWorker{Config{ConfigFile: file, nativeCodexPath: filepath.Join(root, "missing")}, runner}
+	task, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Prepared offer fixture"})
+	resourceOK(t, err)
+	claim, _, err := f.local.SelectAutopilot(view, "main")
+	resourceOK(t, err)
+	run, err := f.local.BindRun(f.owner, claim.ID, claim.Revision)
+	resourceOK(t, err)
+
+	detour := filepath.Join(filepath.Dir(f.repo), "displaced")
+	resourceOK(t, os.Rename(f.repo, detour))
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task), project.ErrNoWorktree)
+	resourceOK(t, os.Rename(detour, f.repo))
+	originalRef := fixtureGit(t, f.repo, "symbolic-ref", "HEAD")
+	fixtureGit(t, f.repo, "symbolic-ref", "HEAD", "refs/heads/no-commit")
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task), ErrWorkspaceGit)
+	fixtureGit(t, f.repo, "symbolic-ref", "HEAD", originalRef)
+	resourceOK(t, os.WriteFile(skillFile, []byte("invalid skill metadata"), 0600))
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task), skills.ErrBundle)
+	resourceOK(t, os.WriteFile(skillFile, []byte(skill), 0600))
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task), harness.ErrCodexUnavailable)
+
+	missing := view
+	missing.Source = "repository"
+	_, err = w.skill(missing, phase)
+	resourceError(t, err, tracking.ErrConflict)
+	resourceOK(t, os.WriteFile(filepath.Join(f.repo, "SKILL.md"), []byte(skill), 0600))
+	resourceOK(t, os.WriteFile(filepath.Join(f.repo, "shipit.flow.json"), []byte(def), 0600))
+	candidate, err := resolveFlow(t.Context(), f.local, file, f.owner, "")
+	resourceOK(t, err)
+	accepted, err := resolveFlow(t.Context(), f.local, file, f.owner, candidate.Repository.Digest)
+	resourceOK(t, err)
+	doc, err := w.skill(accepted, phase)
+	resourceOK(t, err)
+	if doc.Text() != skill {
+		t.Fatal("repository launch did not use the accepted skill")
+	}
+	phase.Autopilot.Harness = "claude-code"
+	if prompt := autopilotPrompt(tree.Root, phase, doc, run, task); !strings.Contains(prompt, "inline") || !strings.Contains(prompt, skill) {
+		t.Fatal("Claude skill fallback lost its authored content")
+	}
+}
+
+func TestAutopilotFailedClaimPublicationKeepsExactOwnership(t *testing.T) {
+	f := newResourceFixture(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.json")
+	resourceOK(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: inspect\ndescription: Test\n---\nInspect.\n"), 0600))
+	resourceOK(t, os.WriteFile(file, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"main","worktree":"main","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on","concurrency":2}}],"done":"main"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
+	settings, err := config.Load(file)
+	resourceOK(t, err)
+	view, err := resolveFlow(t.Context(), f.local, file, f.owner, "")
+	resourceOK(t, err)
+	phase := view.Definition.Phases[0]
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	w := autopilotWorker{Config{ConfigFile: file}, runner}
+	next := func(title string) (tracking.Task, tracking.Reservation) {
+		t.Helper()
+		_, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: title})
+		resourceOK(t, err)
+		claim, task, err := f.local.SelectAutopilot(view, "main")
+		resourceOK(t, err)
+		if task.Title != title {
+			t.Fatalf("Unexpected claim: %+v", task)
+		}
+		return task, claim
+	}
+	task, claim := next("Moved before bind")
+	_, err = f.local.UpdateCard(view, task.ID, task.Revision, tracking.CardUpdate{Phase: "main", Status: tracking.StatusBlocked, Actor: "fixture"}, false)
+	resourceOK(t, err)
+	resourceError(t, w.execute(t.Context(), settings, view, phase, claim, task), tracking.ErrConflict)
+	_, err = f.local.Reservations(settings).ActiveForTask(f.owner, task.ID)
+	resourceError(t, err, tracking.ErrNotFound)
+
+	task, claim = next("Failed card publication")
+	run, err := f.local.BindRun(f.owner, claim.ID, claim.Revision)
+	resourceOK(t, err)
+	ns := "execution.card_runs." + string(run.ProjectID) + "." + string(run.TaskID)
+	resourceOK(t, f.db.Write([]store.Change{{Namespace: ns, Key: string(run.ID), Value: []byte("corrupt")}},
+		[]store.NewEvent{{Namespace: "fixture"}}))
+	resourceError(t, w.execute(t.Context(), settings, view, phase, claim, task), store.ErrCorrupt)
+	stillHeld, err := f.local.Reservations(settings).ActiveForTask(f.owner, task.ID)
+	resourceOK(t, err)
+	if stillHeld.ID != claim.ID {
+		t.Fatal("unpublished failure released the claim")
+	}
+
+	task, claim = next("Cannot persist release")
+	_, err = f.local.BindRun(f.owner, claim.ID, claim.Revision)
+	resourceOK(t, err)
+	resources, err := NewResources(tracking.NewLocal(f.db, func() time.Time { return time.Time{} }), f.data)
+	resourceOK(t, err)
+	w.runner, err = NewRunner(resources)
+	resourceOK(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	resourceError(t, w.execute(ctx, settings, view, phase, claim, task), tracking.ErrInvalid)
+}

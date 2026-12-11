@@ -130,6 +130,9 @@ func (m *Resources) Release(ctx context.Context, owner project.ID, id tracking.R
 		if err := m.local.CheckRunResourceRemoval(owner, id); err != nil {
 			return describeResources(bundle), err
 		}
+		if bundle.Main != "" {
+			return m.releaseMain(ctx, bundle)
+		}
 		return m.withWorkspace(ctx, bundle, m.removeWorkspace)
 	})
 }
@@ -317,9 +320,13 @@ func describeResources(bundle tracking.RunResources) OwnedResources {
 		return OwnedResources{}
 	}
 	dir := resourceRunDirectory(bundle.DataDir, bundle.ProjectID, bundle.RunID)
+	checkout := filepath.Join(dir, "checkout-"+string(bundle.RunID))
+	if bundle.Main != "" {
+		checkout = bundle.Main
+	}
 	return OwnedResources{
 		ProjectID: bundle.ProjectID, RunID: bundle.RunID, State: bundle.State, Commit: bundle.Commit,
-		Directory: dir, Worktree: filepath.Join(dir, "checkout-"+string(bundle.RunID)), Namespace: string(bundle.ProjectID) + "." + string(bundle.RunID),
+		Directory: dir, Worktree: checkout, Namespace: string(bundle.ProjectID) + "." + string(bundle.RunID),
 		Shared: bundle.Shared,
 	}
 }

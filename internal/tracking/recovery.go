@@ -124,7 +124,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		if binding.active.ID != id || claim.TaskID != task {
 			return store.ErrCorrupt
 		}
-		if run.TAD {
+		if run.TAD || run.Skill != "" && run.State == RunLaunchIntended {
 			return nil
 		}
 		// A bound run pins historical subjects. Fence the current task's
@@ -150,6 +150,9 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		}
 		return nil
 	})
+	if err == nil && run.Skill != "" && run.State == RunLaunchIntended {
+		return head, l.FinishAutopilotCard(run, true)
+	}
 	if err != nil || stored.ClaimID != "" || preserveManagedRecovery(run) {
 		return head, err
 	}

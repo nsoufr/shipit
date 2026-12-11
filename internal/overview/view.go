@@ -157,6 +157,9 @@ func (m *Model) projectView() []string {
 
 func (m *Model) boardView() []string {
 	lines := append([]string{m.header("Shipit  /  "+safe(m.saved.board.Name), m.saved.board.Next != "")}, m.tabs()...)
+	if m.autopilotError {
+		lines = append(lines, m.tint("Autopilot toggle failed. Refresh the board and try again.", toneFailure))
+	}
 	if m.searching || m.query != "" {
 		lines = append(lines, m.searchLine())
 	}
@@ -279,6 +282,9 @@ func (m *Model) tabs() []string {
 	total := 0
 	for i, phase := range phaseList {
 		names[i+1] = phaseName(phase)
+		if state := m.saved.flow.AutopilotLabel(phase); state != "" {
+			names[i+1] += " · autopilot " + state
+		}
 		if n, ok := counts[phase]; ok {
 			numbers[i+1] = fmt.Sprint(n)
 			total += n

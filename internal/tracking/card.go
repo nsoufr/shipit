@@ -84,6 +84,13 @@ func (l *Local) UpdateCard(view FlowView, taskID TaskID, revision uint64, input 
 	}
 	var changes []store.Change
 	if input.RunID != "" {
+		run, _, err := readRun(l.db, owner, input.RunID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return CardReceipt{}, err
+		}
+		if run.Skill != "" && (run.TaskID != taskID || run.State != RunLaunchIntended) {
+			return CardReceipt{}, ErrConflict
+		}
 		key := string(input.RunID)
 		namespace := cardRunNamespace(owner, taskID)
 		marker, before, err := read(l.db, namespace, key, decodeCardRun)
@@ -173,52 +180,92 @@ func cardRunChange(namespace, key string, marker cardRun) store.Change {
 // the revision it started at and whether the process crashed. Later operator
 // actions win over a stale exit. A repeated exit cannot create another notice.
 func (l *Local) FinishCardRun(owner project.ID, taskID TaskID, run RunID, startedRevision uint64, crashed bool) error {
+	return l.finishCardRun(owner, taskID, run, startedRevision, crashed, "")
+}
+
+// FinishAutopilotCard handles an attempt that failed before launch or a
+// launch whose process state cannot be recovered after daemon restart.
+func (l *Local) FinishAutopilotCard(run Run, uncertain bool) error {
+	revision, notice := autopilotCompletionSubject(run, uncertain)
+	return l.finishCardRun(run.ProjectID, run.TaskID, run.ID, revision, true, notice)
+}
+
+func autopilotCompletionSubject(run Run, uncertain bool) (uint64, InboxID) {
+	revision := run.TaskRevision
+	if run.State == RunLaunchIntended {
+		revision++
+	}
+	var notice InboxID
+	if uncertain {
+		notice = InboxID(run.ClaimID)
+	}
+	return revision, notice
+}
+
+func (l *Local) finishCardRun(owner project.ID, taskID TaskID, run RunID, startedRevision uint64, crashed bool, uncertain InboxID) error {
 	if !owner.Valid() || !taskID.Valid() || !run.Valid() || startedRevision == 0 {
 		return ErrInvalid
 	}
-	task, previous, err := l.readTask(owner, taskID)
+	return cardWriteError(l.db.WriteFromView(func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
+		return l.cardRunWrites(db, owner, taskID, run, startedRevision, crashed, uncertain)
+	}))
+}
+
+func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, run RunID, started uint64, crashed bool, uncertain InboxID) ([]store.Change, []store.NewEvent, error) {
+	task, _, err := readTask(db, owner, taskID)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if task.Revision < startedRevision {
-		return ErrConflict
+	if task.Revision < started {
+		return nil, nil, ErrConflict
 	}
 	namespace, key := cardRunNamespace(owner, taskID), string(run)
-	marker, raw, err := read(l.db, namespace, key, decodeCardRun)
+	marker, _, err := read(db, namespace, key, decodeCardRun)
 	if err != nil && !errors.Is(err, ErrNotFound) {
-		return err
+		return nil, nil, err
 	}
 	if marker.Finished {
-		return nil
+		return nil, nil, nil
 	}
-	reported := marker.ReportRevision > startedRevision
-	current := max(marker.ReportRevision, startedRevision)
+	reported := marker.ReportRevision > started
+	failCard := (!reported || crashed) && task.Revision == max(marker.ReportRevision, started)
 	marker.Finished = true
-	conditions := []store.Condition{{Namespace: namespace, Key: key, Expected: raw}}
-	changes := []store.Change{cardRunChange(namespace, key, marker)}
-	if reported && !crashed || task.Revision != current {
-		return cardWriteError(l.db.WriteIf(conditions, changes, []store.NewEvent{{Namespace: namespace, Data: changes[0].Value}}))
-	}
-	if task.Revision == ^uint64(0) {
-		return ErrConflict
+	markerWrite, event := deliveryWrite(namespace, key, marker)
+	changes := []store.Change{markerWrite}
+	var audit *store.NewEvent
+	if !failCard && uncertain == "" {
+		return changes, []store.NewEvent{event}, nil
 	}
 	summary := "Skill run ended without a task report."
 	if crashed {
 		summary = "Skill run crashed."
 	}
-	mutation := l.cardMutation(task, previous, task.Phase, StatusFailed, "task.run_failed", "shipit", summary, run)
-	entry := InboxEntry{ID: InboxID(newID()), ProjectID: owner, Revision: 1,
-		CreatedAt: mutation.Task.UpdatedAt, UpdatedAt: mutation.Task.UpdatedAt, InboxDraft: InboxDraft{
-			Kind: InboxInterruptedRun, TaskID: taskID, Message: summary,
+	id, action := uncertain, "Verify that the process has stopped, then use shipit task decision release-claim."
+	if uncertain == "" {
+		id, action = InboxID(newID()), "Inspect the run, then move the card to queued to retry."
+	} else {
+		summary = "Skill run was interrupted; its process may still be running."
+	}
+	at := task.UpdatedAt
+	if failCard {
+		if task.Revision == ^uint64(0) {
+			return nil, nil, ErrConflict
+		}
+		mutation := l.cardMutation(task, nil, task.Phase, StatusFailed, "task.run_failed", "shipit", summary, run)
+		change, _ := deliveryWrite(taskNamespace(owner), string(taskID), mutation.Task)
+		data, _ := json.Marshal(mutation.Audit)
+		changes = append(changes, change)
+		audit = &store.NewEvent{Namespace: auditNamespace, Data: data}
+		at = mutation.Task.UpdatedAt
+	}
+	entry := InboxEntry{ID: id, ProjectID: owner, Revision: 1, CreatedAt: at, UpdatedAt: at,
+		InboxDraft: InboxDraft{Kind: InboxInterruptedRun, TaskID: taskID, Message: summary, ActionHint: action,
 			Provenance: Provenance{Source: SourceUnknown, Author: "shipit", Reference: string(run)},
-			ActionHint: "Inspect the run, then move the card to queued to retry.",
 		}}
 	change, event, err := inboxWrite(entry, "inbox.created")
-	if err != nil {
-		return err
+	events := []store.NewEvent{event}
+	if audit != nil {
+		events = append(events, *audit)
 	}
-	conditions = append(conditions, store.Condition{Namespace: change.Namespace, Key: change.Key})
-	changes = append(changes, change)
-	_, err = l.commitCard(mutation, conditions, changes, []store.NewEvent{event})
-	return err
+	return append(changes, change), events, err
 }

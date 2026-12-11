@@ -179,6 +179,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	requests.Go(func() { loopDailyReports(ctx, resources.local, 15*time.Second) })
 	if worker.runner != nil {
 		requests.Go(func() { worker.loop(ctx) })
+		requests.Go(func() { (autopilotWorker{cfg, worker.runner}).loop(ctx) })
 		requests.Go(func() { buildWorker.loop(ctx) })
 		requests.Go(func() { baselineWorker.loop(ctx) })
 		delivery := deliveryWorker{cfg: cfg, local: resources.local}

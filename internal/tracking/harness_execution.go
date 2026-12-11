@@ -208,6 +208,8 @@ func (l *Local) finishHarnessExecution(launch HarnessLaunch, completion HarnessC
 	var observed eligibilityRecords
 	var row HarnessExecution
 	var binding runClaimObservation
+	var cardChanges []store.Change
+	var cardEvents []store.NewEvent
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		observed.view = view
 		run, current, err := readRun(&observed, launch.run.ProjectID, launch.run.ID)
@@ -234,7 +236,17 @@ func (l *Local) finishHarnessExecution(launch HarnessLaunch, completion HarnessC
 				return errors.Join(store.ErrCorrupt, err)
 			}
 		}
-		return validateHarnessCompletion(&observed, row, completion)
+		if err := validateHarnessCompletion(&observed, row, completion); err != nil {
+			return err
+		}
+		if run.Skill != "" {
+			uncertain := completion.Outcome == HarnessUncertain
+			crashed := completion.ExitCode == nil || *completion.ExitCode != 0 || uncertain ||
+				completion.Outcome == HarnessCanceled || completion.Outcome == HarnessTimedOut
+			revision, notice := autopilotCompletionSubject(run, uncertain)
+			cardChanges, cardEvents, err = l.cardRunWrites(&observed, run.ProjectID, run.TaskID, run.ID, revision, crashed, notice)
+		}
+		return err
 	})
 	if err != nil || row.Completion != nil {
 		return row, err
@@ -247,7 +259,7 @@ func (l *Local) finishHarnessExecution(launch HarnessLaunch, completion HarnessC
 	row.FinishedAt, row.Completion = laterTime(at, row.IntendedAt), &completion
 	row.CapacityReleased = completion.Outcome != HarnessUncertain
 	change, event, err := harnessWrite(row)
-	changes, events := []store.Change{change}, []store.NewEvent{event}
+	changes, events := append(cardChanges, change), append(cardEvents, event)
 	if row.CapacityReleased {
 		head := binding.head
 		if head.Generation == math.MaxUint64 {

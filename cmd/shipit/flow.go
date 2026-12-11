@@ -69,6 +69,11 @@ func formatFlow(view tracking.FlowView) string {
 		encoded, _ := json.MarshalIndent(view.Repository, "", "  ")
 		fmt.Fprintf(&output, "Repository digest: %s\n%s\n", view.Repository.Digest, encoded)
 	}
+	for _, phase := range view.Definition.Phases {
+		if label := view.AutopilotLabel(tracking.Phase(phase.Name)); label != "" {
+			fmt.Fprintf(&output, "Autopilot %s: %s\n", phase.Name, label)
+		}
+	}
 	if view.AcceptedDigest != "" {
 		fmt.Fprintf(&output, "Accepted digest: %s\n", view.AcceptedDigest)
 	}

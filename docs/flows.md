@@ -46,7 +46,7 @@ Define reusable flows in Shipit's `config.json` and select one in the registered
 }
 ```
 
-Flow, phase, and skill names start with a lowercase ASCII letter and use at most 32 letters, digits, underscores, or hyphens. `default` names the built-in flow and `overview` is reserved for the board tab. A definition has one to 32 uniquely named phases. Each phase can name up to 16 skills and 16 watchers. A skill points to a `SKILL.md` file. The worktree mode defaults to `isolated` and can be set to `main`. An autopilot names a skill of its phase and the `codex` or `claude-code` harness. Concurrency defaults to one, initial state defaults to off, and `script` can name a supervised script. A watcher requires a script and a positive Go duration for its interval, and can also specify arguments, a positive timeout, and a status filter.
+Flow, phase, and skill names start with a lowercase ASCII letter and use at most 32 letters, digits, underscores, or hyphens. `default` names the built-in flow and `overview` is reserved for the board tab. A definition has one to 32 uniquely named phases. Each phase can name up to 16 skills and 16 watchers. A skill points to a `SKILL.md` file. The worktree mode defaults to `isolated` and can be set to `main`. An autopilot names a skill of its phase and the `codex` or `claude-code` harness. Concurrency defaults to one, initial state defaults to off, and `script` can name a supervised script. A watcher requires a script and a positive Go duration for its interval, and can also specify arguments, a positive timeout, and a status filter. Script supervision and watcher execution are tracked in Tasks 53 and 54.
 
 Paths use relative names and resolve within their source directory. For user flows this is the directory containing `config.json`. For repository flows it is the verified registered worktree. Each file is limited to 1 MiB and the complete review to 8 MiB. JSON field names are case sensitive. Unknown fields, duplicate JSON members, and explicit nulls are rejected.
 
@@ -101,8 +101,35 @@ legacy workflow and decisions continue for cards it still manages. A held
 investigation claim remains held after a move and can still be released using
 the original run ID. Releasing it preserves the card’s chosen position.
 
-The daemon's flow-run completion hook records a failed status and an inbox notice
-for an unreported exit or a crash, with no duplicate notice on replay. A newer
-card revision takes precedence over an exiting run. Per-phase autopilot will use
-this hook for its managed runs. Interactive skill sessions can report outcomes
-through the CLI.
+Interactive skill sessions can report outcomes through the CLI.
+
+## Run a phase on autopilot
+
+Enable project execution, then press **Shift+A** on a phase tab to toggle
+its declared autopilot. From Overview, the same key toggles the selected
+card's phase. The tabs and `shipit flow show` display each declared setting.
+Turning it off prevents new launches. Runs that already started can finish
+and report normally. A repository trust pause also prevents new launches
+while preserving the stored setting for reacceptance.
+
+For newly registered projects, the first use of a phase declaration records
+its `default` setting. Projects already registered when autopilot was
+introduced initialize off. Shipit selects queued cards by priority, then
+creation time, then task ID. A prerequisite is ready when its card is
+complete in the flow's done phase. Every live claim occupies a slot in its
+original phase until the process stops, even if its card has since moved.
+Declaring an autopilot replaces the phase's corresponding legacy scheduler,
+including when the autopilot is off.
+
+Autopilot uses the declared harness and the project's launch profile.
+Isolated mode uses a Shipit-owned checkout of the current main revision.
+Main mode runs in the verified shared checkout and can see its local
+changes. Use concurrency one when those runs need exclusive access to that
+checkout. If the current project skill is missing, the harness receives its
+text inline. The prompt identifies the run so the skill can associate
+`shipit task report --run-id RUN` with it.
+
+A crash or exit without a report fails the card and creates an inbox item.
+A later explicit card change takes precedence over a stale exit. When a
+restart cannot establish whether a launched process stopped, Shipit holds
+its claim and shows an inbox item for the operator to verify and release it.

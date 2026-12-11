@@ -45,6 +45,11 @@ func (r *Runner) Get(owner project.ID, id tracking.RunID) (tracking.HarnessExecu
 // closing the store. A committed outcome is returned as data. A failed,
 // interrupted or lost call never authorizes another invocation.
 func (r *Runner) Execute(ctx context.Context, owner project.ID, id tracking.RunID, revision uint64, invocation harness.Invocation, proofs tracking.DependencyProofReader) (tracking.HarnessExecution, error) {
+	return r.execute(ctx, owner, id, revision, invocation, proofs, nil)
+}
+
+func (r *Runner) execute(ctx context.Context, owner project.ID, id tracking.RunID, revision uint64,
+	invocation harness.Invocation, proofs tracking.DependencyProofReader, before func(context.Context) error) (tracking.HarnessExecution, error) {
 	if !owner.Valid() || !id.Valid() || revision == 0 || !invocation.Valid() {
 		return tracking.HarnessExecution{}, tracking.ErrInvalid
 	}
@@ -63,21 +68,32 @@ func (r *Runner) Execute(ctx context.Context, owner project.ID, id tracking.RunI
 		if bundle.State != tracking.ResourcesReady {
 			return OwnedResources{}, tracking.ErrConflict
 		}
+		launch := func(ctx context.Context, owned OwnedResources, workspaceErr error) (OwnedResources, error) {
+			if workspaceErr == nil && before != nil {
+				workspaceErr = before(ctx)
+			}
+			if err := errors.Join(workspaceErr, pipes.open(), ctx.Err()); err != nil {
+				return owned, err
+			}
+			process = newHarnessProcess(ctx, owned.Worktree, invocation, &pipes)
+			var err error
+			run, grant, err = m.local.RecordHarnessLaunch(owner, id, revision, bundle.Revision, invocation.Adapter, proofs)
+			if err != nil {
+				return owned, err
+			}
+			started = process.start()
+			return owned, nil
+		}
+		if bundle.Main != "" {
+			owned := describeResources(bundle)
+			_, err := verifyAutopilotMain(ctx, bundle)
+			return launch(ctx, owned, err)
+		}
 		return m.withWorkspace(ctx, bundle, func(ctx context.Context, w workspace) (OwnedResources, error) {
 			if _, err := m.prepareWorkspace(ctx, w); err != nil {
 				return w.owned, err
 			}
-			if err := errors.Join(w.pinned(bundle.Worktree), pipes.open(), ctx.Err()); err != nil {
-				return w.owned, err
-			}
-			process = newHarnessProcess(ctx, w.owned.Worktree, invocation, &pipes)
-			var err error
-			run, grant, err = m.local.RecordHarnessLaunch(owner, id, revision, bundle.Revision, invocation.Adapter, proofs)
-			if err != nil {
-				return w.owned, err
-			}
-			started = process.start()
-			return w.owned, nil
+			return launch(ctx, w.owned, w.pinned(bundle.Worktree))
 		})
 	})
 	if process != nil {

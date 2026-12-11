@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/scm"
 	"github.com/contribyard/shipit/internal/store"
@@ -113,6 +114,11 @@ func (r *Reservations) BeginDelivery(owner project.ID, taskID TaskID, pull scm.P
 		if err != nil {
 			return nil, nil, err
 		}
+		_, definition := r.settings.Flow(owner)
+		replaced, err := legacyPhaseReplaced(view, definition, owner, task.Phase)
+		if err != nil || replaced || task.FlowCard {
+			return nil, nil, err
+		}
 		subject, err := readDeliverySubject(view, task, pull)
 		if err != nil || subject == (DeliverySubject{}) {
 			return nil, nil, err
@@ -199,6 +205,10 @@ func deliveryAuthority(view recordGetter, run DeliveryAttempt) (bool, error) {
 	}
 	task, _, err := readTask(view, owner, run.Subject.Task)
 	if err != nil {
+		return false, err
+	}
+	replaced, err := legacyPhaseReplaced(view, flow.Definition{}, owner, task.Phase)
+	if err != nil || replaced {
 		return false, err
 	}
 	subject, err := readDeliverySubject(view, task, run.Subject.Pull)

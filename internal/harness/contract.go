@@ -44,9 +44,10 @@ type Invocation struct {
 	Args       []string
 	Env        []string
 	// Stdin holds bounded input for this single invocation. The runner does not persist it.
-	Stdin   string
-	Timeout time.Duration
-	Decode  func(line []byte) Event
+	Stdin       string
+	skillPrompt bool
+	Timeout     time.Duration
+	Decode      func(line []byte) Event
 	// Finalize is optional for protocols with more than one provider result.
 	// Decode emits progress for those records. After complete bounded stdout,
 	// Finalize returns the sole normalized result, or false for an invalid stream.
@@ -66,7 +67,7 @@ type Invocation struct {
 func (i Invocation) Valid() bool {
 	if !ValidAdapter(i.Adapter) || !filepath.IsAbs(i.Executable) ||
 		strings.ContainsRune(i.Executable, 0) || i.Timeout <= 0 || i.Decode == nil ||
-		len(i.Stdin) > MaxStdinBytes || len(i.SensitiveValues) > 32 {
+		len(i.Stdin) > promptLimit(i.skillPrompt) || len(i.SensitiveValues) > 32 {
 		return false
 	}
 	for _, arg := range i.Args {

@@ -25,7 +25,7 @@ func (w qaBaselineWorker) observePulls(ctx context.Context) error {
 		for _, owner := range page.Items {
 			selection, _ := settings.Project(owner.ID)
 			if binding, ok := settings.BuildBinding(owner.ID); ok && local.EffectiveTrackingBackend(owner.ID, selection.Backend) != "" {
-				if err := w.observeProjectPulls(ctx, owner.ID, binding); err != nil {
+				if err := w.observeProjectPulls(ctx, owner.ID, binding, settings); err != nil {
 					return err
 				}
 				if err := w.reconcileProjectMerges(ctx, owner.ID, binding); err != nil {
@@ -40,7 +40,7 @@ func (w qaBaselineWorker) observePulls(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (w qaBaselineWorker) observeProjectPulls(ctx context.Context, owner project.ID, binding config.BuildSCM) error {
+func (w qaBaselineWorker) observeProjectPulls(ctx context.Context, owner project.ID, binding config.BuildSCM, settings config.Config) error {
 	local := w.runner.resources.local
 	_, err := local.GetProjectRepository(owner)
 	if errors.Is(err, tracking.ErrNotFound) {
@@ -69,7 +69,7 @@ func (w qaBaselineWorker) observeProjectPulls(ctx context.Context, owner project
 			if connectionErr == nil {
 				next, source = observeTrackedPull(ctx, connection, next, task.ExternalReview)
 			}
-			if err := local.RecordPRObservation(ctx, task, prior, next, source); err != nil && !errors.Is(err, tracking.ErrConflict) {
+			if err := local.Reservations(settings).RecordPRObservation(ctx, task, prior, next, source); err != nil && !errors.Is(err, tracking.ErrConflict) {
 				return err
 			}
 		}

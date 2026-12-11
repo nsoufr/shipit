@@ -34,6 +34,7 @@ const (
 // ResourceSpec is immutable after the run first acquires its logical leases.
 // Shared names are exact host-wide keys, supplied consistently by callers.
 type ResourceSpec struct {
+	Main      string   `json:"main_worktree,omitempty"`
 	DataDir   string   `json:"data_dir"`
 	CommonDir string   `json:"common_dir"`
 	Commit    string   `json:"commit"`
@@ -135,6 +136,9 @@ func (l *Local) BeginRunResources(owner project.ID, id RunID, spec ResourceSpec)
 		if !authority.canPrepare() {
 			return ErrConflict
 		}
+		if spec.Main != "" && authority.run.Skill == "" {
+			return ErrConflict
+		}
 		if probe := authority.probe; probe.ID != "" {
 			repository, _, err := read(&observed, projectRepositoryNamespace, string(owner), decodeProjectRepository)
 			if err != nil || spec.CommonDir != repository.CommonDir || spec.Commit != probe.Commit || len(spec.Shared) != 0 {
@@ -177,7 +181,7 @@ func (l *Local) GetRunResources(owner project.ID, id RunID) (RunResources, error
 		authority, err := readResourceAuthority(view, owner, id)
 		run, binding := authority.run, authority.binding
 		if err == nil && run.State == RunLaunchIntended && bundle.State != ResourcesReady {
-			if !(run.Build || run.qaStage() || run.TAD) || requireRunResourceRemoval(view, run, binding.claim) != nil {
+			if !(run.Build || run.qaStage() || run.TAD || run.Skill != "") || requireRunResourceRemoval(view, run, binding.claim) != nil {
 				return store.ErrCorrupt
 			}
 		}
@@ -307,7 +311,7 @@ func resourceLeaseOwner(owner project.ID, id RunID) []byte {
 }
 
 func sameResourceSpec(a, b ResourceSpec) bool {
-	return a.DataDir == b.DataDir && a.CommonDir == b.CommonDir && a.Commit == b.Commit && slices.Equal(a.Shared, b.Shared)
+	return a.Main == b.Main && a.DataDir == b.DataDir && a.CommonDir == b.CommonDir && a.Commit == b.Commit && slices.Equal(a.Shared, b.Shared)
 }
 
 func sameWorktree(a, b *WorktreeIdentity) bool {
@@ -400,7 +404,7 @@ func decodeRunResources(namespace, key string, raw []byte) (RunResources, error)
 }
 
 func validResourceSpec(spec ResourceSpec) bool {
-	if !validResourcePath(spec.DataDir) || !validResourcePath(spec.CommonDir) || !ValidResourceCommit(spec.Commit) ||
+	if spec.Main != "" && !validResourcePath(spec.Main) || !validResourcePath(spec.DataDir) || !validResourcePath(spec.CommonDir) || !ValidResourceCommit(spec.Commit) ||
 		spec.Shared == nil || len(spec.Shared) > maxSharedResources {
 		return false
 	}

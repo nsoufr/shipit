@@ -173,6 +173,8 @@ const (
 // CodexRequest contains trusted runtime choices for one local attempt.
 // Prompt and sensitive values are private inputs.
 type CodexRequest struct {
+	Options         LaunchOptions
+	SkillPrompt     bool
 	Model           string
 	Access          CodexAccess
 	Prompt          string
@@ -193,17 +195,22 @@ func (c Codex) Invocation(req CodexRequest) (Invocation, error) {
 	if access != CodexReadOnly && access != CodexWorkspaceWrite {
 		return Invocation{}, fmt.Errorf("%w: unsupported access mode", ErrCodexInvocation)
 	}
-	if !validPrompt(req.Prompt) {
+	if !validPrompt(req.Prompt, req.SkillPrompt) {
 		return Invocation{}, fmt.Errorf("%w: prompt must be nonempty UTF-8 text within the stdin limit", ErrCodexInvocation)
 	}
 	args := []string{"exec", "--json", "--color=never", "--sandbox=" + string(access)}
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model)
 	}
+	options, err := req.Options.batchOptions("codex")
+	if err != nil {
+		return Invocation{}, err
+	}
+	args = append(args, options...)
 	decoder := codexDecoder{items: make(map[string]codexItemState)}
 	invocation := Invocation{
 		Adapter: "codex", Executable: c.path, Args: append(args, "-"),
-		Env: slices.Clone(c.env), Stdin: req.Prompt, Timeout: req.Timeout,
+		Env: slices.Clone(c.env), Stdin: req.Prompt, skillPrompt: req.SkillPrompt, Timeout: req.Timeout,
 		Decode: decoder.decode, OversizedProgress: codexOversizedProgress, SensitiveValues: slices.Clone(req.SensitiveValues),
 	}
 	if !invocation.Valid() {
@@ -212,7 +219,14 @@ func (c Codex) Invocation(req CodexRequest) (Invocation, error) {
 	return invocation, nil
 }
 
-func validPrompt(prompt string) bool {
-	return len(prompt) <= MaxStdinBytes && strings.TrimSpace(prompt) != "" &&
+func promptLimit(skill bool) int {
+	if skill {
+		return 2 * MaxStdinBytes
+	}
+	return MaxStdinBytes
+}
+
+func validPrompt(prompt string, skill bool) bool {
+	return len(prompt) <= promptLimit(skill) && strings.TrimSpace(prompt) != "" &&
 		utf8.ValidString(prompt) && !strings.ContainsRune(prompt, 0)
 }

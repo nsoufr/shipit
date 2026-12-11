@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	flowShow   = "flow.show"
-	flowAccept = "flow.accept"
+	autopilotToggle = "flow.autopilot.toggle"
+	flowShow        = "flow.show"
+	flowAccept      = "flow.accept"
 )
 
 type flowRequest struct {
@@ -105,7 +106,10 @@ func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner 
 			result.Problem = err.Error()
 		}
 	}
-	return result, err
+	if err != nil {
+		return result, err
+	}
+	return local.ObserveAutopilots(ctx, result, "", 0)
 }
 
 // Review repository changes even when the board and CLI are closed.
@@ -122,4 +126,30 @@ func loopFlows(ctx context.Context, local *tracking.Local, interval time.Duratio
 			})
 		}
 	}
+}
+
+type autopilotRequest struct {
+	ProjectID project.ID `json:"project_id"`
+	Phase     string     `json:"phase"`
+	Revision  uint64     `json:"revision"`
+}
+
+func (c Client) ToggleAutopilot(ctx context.Context, owner project.ID, phase string, revision uint64) (tracking.AutopilotState, error) {
+	return callTracking(ctx, c, autopilotToggle, autopilotRequest{owner, phase, revision}, func(state tracking.AutopilotState) bool {
+		return state.Revision > revision && state.Revision-revision == 1
+	}, true)
+}
+
+func dispatchAutopilot(ctx context.Context, local *tracking.Local, file string, req request) (any, errorCode) {
+	return track(ctx, req.Params, func(p autopilotRequest) (tracking.AutopilotState, error) {
+		view, err := resolveFlow(ctx, local, file, p.ProjectID, "")
+		if err != nil {
+			return tracking.AutopilotState{}, err
+		}
+		if !flow.ValidName(p.Phase) || p.Revision == 0 {
+			return tracking.AutopilotState{}, tracking.ErrInvalid
+		}
+		view, err = local.ObserveAutopilots(ctx, view, p.Phase, p.Revision)
+		return view.Autopilots[p.Phase], err
+	})
 }

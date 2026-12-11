@@ -115,12 +115,14 @@ type Model struct {
 	profile func(project.ID, Harness, tracking.Phase) string
 	// installed reports whether a harness has the current phase skill
 	// installed; bundled supplies a skill's text to send it inline.
-	installed    func(Harness, string) bool
-	bundled      func(string) (string, string, error)
-	projectSkill ProjectSkillReader
-	resume       tea.Cmd
-	help         bool
-	metricsOpen  bool
+	installed        func(Harness, string) bool
+	bundled          func(string) (string, string, error)
+	projectSkill     ProjectSkillReader
+	resume           tea.Cmd
+	help             bool
+	metricsOpen      bool
+	autopilotPending bool
+	autopilotError   bool
 	// palette is how the board draws colour.
 	palette Palette
 	// query filters the cards of the current tab. It is view state only.
@@ -303,6 +305,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.selection.phase = msg.activePhase
 		m.save(msg)
 		return m, m.loadUsage()
+	case autopilotToggled:
+		return m, m.acceptAutopilot(msg)
 	case usageLoaded:
 		return m, m.acceptUsage(msg)
 	case detailLoaded:
@@ -451,6 +455,8 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		m.metricsOpen = !m.metricsOpen
 	case "ctrl+f":
 		m.searching = true
+	case "A", "shift+a":
+		return m.toggleAutopilot()
 	case "g":
 		if _, ok := m.interactions.(cardMover); ok {
 			return m.boardDispatch(key)

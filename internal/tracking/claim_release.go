@@ -228,13 +228,22 @@ func observeClaimRelease(db *eligibilityRecords, owner project.ID, taskID TaskID
 	if err != nil {
 		return p, inboxReferenceError(err)
 	}
-	row, err := readInvestigation(db, owner, input.RunID)
-	if err != nil || p.run.TaskID != taskID || row.Outcome != InvestigationInterrupted {
-		// A confirmed stop or a run that never launched released its claim.
-		return p, errors.Join(ErrClaimNotHeld, inboxReferenceError(err))
+	if p.run.TaskID != taskID {
+		return p, ErrClaimNotHeld
 	}
-	if _, err := readHarnessExecutionWithResources(db, p.run, p.binding.claim, &p.resources); err != nil {
+	if p.run.Skill == "" {
+		row, err := readInvestigation(db, owner, input.RunID)
+		if err != nil || row.Outcome != InvestigationInterrupted {
+			// A confirmed stop or a run that never launched released its claim.
+			return p, errors.Join(ErrClaimNotHeld, inboxReferenceError(err))
+		}
+	}
+	execution, err := readHarnessExecutionWithResources(db, p.run, p.binding.claim, &p.resources)
+	if err != nil {
 		return p, err
+	}
+	if p.run.Skill != "" && (execution.CapacityReleased || p.binding.claim.Revision != 1) {
+		return p, ErrClaimNotHeld
 	}
 	p.entry, _, err = read(db, inboxNamespace(owner), string(p.run.ClaimID), decodeInboxEntry)
 	if err != nil || p.entry.Kind != InboxInterruptedRun || p.entry.TaskID != taskID ||
