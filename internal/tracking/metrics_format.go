@@ -20,6 +20,28 @@ func FormatMetrics(r MetricsReport) string {
 }
 
 func formatMetricValues(out *strings.Builder, r *MetricsValues) {
+	if r.HistoricalMetrics != nil {
+		formatHistoricalMetrics(out, r.HistoricalMetrics)
+		return
+	}
+	fmt.Fprintf(out, "Lead time to %s: %s.\n", r.DonePhase, FormatMetricDuration(r.LeadTime))
+	for _, phase := range r.Phases {
+		fmt.Fprintf(out, "%s: %.3fs total, %d exits, %d queued at end, %d autopilot runs, %d autopilot failures.\n",
+			phase.Phase, phase.Seconds, phase.Throughput, phase.QueuedAtEnd, phase.AutopilotRuns, phase.AutopilotFailures)
+		fmt.Fprintln(out, "  "+FormatStatusSeconds(phase.StatusSeconds))
+	}
+	fmt.Fprintf(out, "History gaps: %d workflow histories, %d imported task origins.\n", r.HistoryGaps, r.ImportedTasks)
+}
+
+func FormatStatusSeconds(seconds map[Status]float64) string {
+	parts := make([]string, 0, len(metricStatuses))
+	for _, status := range metricStatuses {
+		parts = append(parts, fmt.Sprintf("%s %.3fs", status, seconds[status]))
+	}
+	return strings.Join(parts, "  ")
+}
+
+func formatHistoricalMetrics(out *strings.Builder, r *HistoricalMetrics) {
 	formatFlowMetrics(out, "Implementation", r.Implementation)
 	formatFlowMetrics(out, "Aggregate parents", r.AggregateParents)
 	formatFlowMetrics(out, "External PR reviews", r.ExternalPRReviews)
@@ -43,7 +65,7 @@ func formatMetricValues(out *strings.Builder, r *MetricsValues) {
 func formatFlowMetrics(out *strings.Builder, name string, f FlowMetrics) {
 	fmt.Fprintf(out, "%s: %d delivered (%d actual, %d confirmed). %d WIP at window end, %.3f WIP task-seconds.\n",
 		name, f.Delivered, f.ActualDeliveryTime, f.ConfirmationTime, f.WIPAtEnd, f.WIPTaskSeconds)
-	fmt.Fprintf(out, "  Lead time: %s. Build cycle: %s.\n", formatMetricDuration(f.LeadTime), formatMetricDuration(f.BuildCycle))
+	fmt.Fprintf(out, "  Lead time: %s. Build cycle: %s.\n", FormatMetricDuration(f.LeadTime), FormatMetricDuration(f.BuildCycle))
 	fmt.Fprintf(out, "  Queue %.3fs, user wait %.3fs, blocked %.3fs. Rework: %d repair, %d return to shaping, %d retry QA.\n",
 		f.QueueSeconds, f.UserWaitSeconds, f.BlockedSeconds, f.Rework[Repair], f.Rework[ReturnToShaping], f.Rework[RetryQA])
 	fmt.Fprintf(out, "  Phase seconds: backlog %.3f, shaping %.3f, build %.3f, QA %.3f, ship %.3f, TAD %.3f.\n",
@@ -58,7 +80,7 @@ func formatMonitorMetrics(out *strings.Builder, name string, t MonitorMetrics) {
 	fmt.Fprintf(out, "  Passed %d, defect %d, partial %d, inconclusive %d, historical %d, process uncertain %d.\n",
 		t.Results[TADPassed], t.Results[TADDefect], t.Results[TADPartial],
 		t.Results[TADInconclusive], t.Results[TADHistorical], t.Results[TADUncertain])
-	fmt.Fprintf(out, "Production defects: %d. Verified recovery: %s.\n", t.ProductionDefects, formatMetricDuration(t.VerifiedRecovery))
+	fmt.Fprintf(out, "Production defects: %d. Verified recovery: %s.\n", t.ProductionDefects, FormatMetricDuration(t.VerifiedRecovery))
 }
 
 func formatInterval(out *strings.Builder, name string, i IntervalMetrics) {
@@ -67,7 +89,7 @@ func formatInterval(out *strings.Builder, name string, i IntervalMetrics) {
 		FormatThroughputDuration(i.P95Seconds), FormatThroughputDuration(i.P99Seconds))
 }
 
-func formatMetricDuration(d DurationMetrics) string {
+func FormatMetricDuration(d DurationMetrics) string {
 	if d.Samples == 0 {
 		return fmt.Sprintf("no measured durations (%d unknown)", d.Unknown)
 	}

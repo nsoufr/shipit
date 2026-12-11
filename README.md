@@ -109,6 +109,11 @@ shipit    # open the overview
 shipit report daily --timezone America/Sao_Paulo
 ```
 
+The overview, `shipit metrics`, and daily reports share the same phase figures
+for their reporting windows. They show phase and status time, throughput,
+queues, lead time to the flow’s done phase, and autopilot outcomes.
+See [project metrics](docs/metrics.md) and [daily reports](docs/daily-reports.md).
+
 Use the IDs and revisions from the CLI or `--json` output when editing a task
 or recording an inbox action. `inbox get` reads an entry without acknowledging
 or resolving it. In the board, use Tab for phases, arrow keys for selection,

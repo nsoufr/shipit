@@ -200,3 +200,10 @@ Losing eligibility, changing the watcher, pausing execution, or losing phase
 trust stops the watcher and its process group. A timeout also stops the
 group. In a repository flow, the phase must be trusted before its watcher
 can launch.
+
+
+## Metrics
+
+The flow's `done` phase sets the lead-time endpoint. The board, metrics command
+and daily reports show timing, exits, queue size and autopilot outcomes for
+the configured phases. See [project metrics](metrics.md).

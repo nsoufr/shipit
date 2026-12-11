@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -190,7 +192,7 @@ func nextDailyDue(date time.Time, at time.Duration, loc *time.Location) time.Tim
 
 // TickDailyReports processes one bounded page and returns an exclusive cursor
 // for the next tick. A row failure leaves later rows eligible for processing.
-func (l *Local) TickDailyReports(ctx context.Context, after project.ID) (project.ID, error) {
+func (l *Local) TickDailyReports(ctx context.Context, after project.ID, configured func(project.ID) flow.Definition) (project.ID, error) {
 	rows, err := l.db.Scan(dailySchedules, string(after), dailyPageSize+1)
 	if err != nil {
 		return "", err
@@ -208,7 +210,7 @@ func (l *Local) TickDailyReports(ctx context.Context, after project.ID) (project
 		schedule, err := decodeDailySchedule(project.ID(row.Key), row.Value)
 		if err == nil && schedule.Enabled {
 			work, cancel := context.WithTimeout(ctx, time.Second)
-			err = l.publishDueDailyReport(work, schedule)
+			err = l.publishDueDailyReport(work, schedule, configured)
 			cancel()
 		}
 		failures = errors.Join(failures, err)
@@ -216,13 +218,13 @@ func (l *Local) TickDailyReports(ctx context.Context, after project.ID) (project
 	return next, failures
 }
 
-func (l *Local) publishDueDailyReport(ctx context.Context, schedule DailySchedule) error {
+func (l *Local) publishDueDailyReport(ctx context.Context, schedule DailySchedule, configured func(project.ID) flow.Definition) error {
 	now := l.now().UTC()
 	slot, err := schedule.dueSlot(now)
 	if err != nil || slot.due.IsZero() {
 		return err
 	}
-	report, err := l.dailyMetrics(ctx, schedule.ProjectID, schedule.Timezone, slot.date, slot.interval, now)
+	report, err := l.dailyMetrics(ctx, schedule.ProjectID, schedule.Timezone, slot.date, slot.interval, now, configured(schedule.ProjectID))
 	if err != nil || !report.Metrics.CaughtUp {
 		return err
 	}
@@ -243,8 +245,12 @@ func dailyReportProvenance(id InboxID) Provenance {
 func (l *Local) commitDailyPublication(ctx context.Context, calculated DailySchedule, slot dailySlot, report DailyReport) error {
 	owner := calculated.ProjectID
 	id := dailyReportID(owner, report.Date)
+	message := FormatDailyReport(report)
+	if len(message) > inboxMessageLimit {
+		message = fmt.Sprintf("Daily report for %s (%s) is ready.", report.Date, report.Timezone)
+	}
 	draft := InboxDraft{
-		Kind: InboxNotification, Message: FormatDailyReport(report),
+		Kind: InboxNotification, Message: message,
 		ActionHint: "Run shipit report daily published --inbox-id " + string(id) + " --project-id " + string(owner) + " to view the original report.",
 		Provenance: dailyReportProvenance(id),
 	}

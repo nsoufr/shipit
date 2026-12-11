@@ -38,12 +38,12 @@ func TestDailyReportsCLISmoke(t *testing.T) {
 	defer stop(syscall.SIGTERM)
 	args := []string{"report", "daily", "--repo", repo, "--date", "2025-03-09", "--timezone", "America/New_York"}
 	human := f.call(t, args...)
-	if human.code != 0 || !strings.Contains(human.out, "2025-03-09") || !strings.Contains(human.out, "Queue 82800.000s") {
+	if human.code != 0 || !strings.Contains(human.out, "2025-03-09") || !strings.Contains(human.out, "queued 82800.000s") {
 		t.Fatalf("daily report did not count the 23-hour calendar day: %+v", human)
 	}
 	day := successJSON[tracking.DailyReport](t, f, args...)
 	if !day.CompleteDay || day.DayEnd.Sub(day.DayStart) != 23*time.Hour || !day.Metrics.CaughtUp ||
-		day.Metrics.Implementation.QueueSeconds != 82800 || day.Metrics.ProjectID != owner.ID {
+		day.Metrics.Phases[0].StatusSeconds[tracking.StatusQueued] != 82800 || day.Metrics.ProjectID != owner.ID {
 		t.Fatalf("daily JSON lost its scope or metrics: %+v", day)
 	}
 	state := f.call(t, "report", "daily", "schedule", "show", "--repo", repo)
@@ -129,7 +129,7 @@ func TestDailyReportsCLIScheduled(t *testing.T) {
 	entry := waitDailyCLIInbox(t, list)
 	inboxID := string(entry.ID)
 	if entry.Read != nil || entry.Resolution != nil || entry.Kind != tracking.InboxNotification ||
-		!strings.Contains(entry.Message, "Implementation") || !strings.Contains(entry.ActionHint, inboxID) {
+		!strings.Contains(entry.Message, "Daily report") || !strings.Contains(entry.ActionHint, inboxID) {
 		t.Fatalf("scheduled report did not reach the inbox as an unread notification: %+v", entry)
 	}
 	publishedArgs := []string{"report", "daily", "published", "--inbox-id", inboxID, "--repo", repo}

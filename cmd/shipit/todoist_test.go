@@ -175,8 +175,8 @@ func TestTodoistReconciliationCLIRecovery(t *testing.T) {
 	readMetrics := func() tracking.MetricsReport {
 		t.Helper()
 		value := successJSON[tracking.MetricsReport](t, f, metricsArgs...)
-		if !value.CaughtUp || value.History.ImportedTasks != 1 || value.Implementation.Delivered != 0 ||
-			value.Implementation.QueueSeconds <= 0 || value.ExternalPRReviews.Delivered != 0 {
+		if !value.CaughtUp || value.ImportedTasks != 1 || value.Phases[0].Throughput != 0 ||
+			value.Phases[0].StatusSeconds[tracking.StatusQueued] <= 0 {
 			t.Fatalf("metrics inferred remote workflow or hid local evidence: %+v", value.MetricsValues)
 		}
 		return value
@@ -257,7 +257,7 @@ func TestTodoistReconciliationCLIRecovery(t *testing.T) {
 	}
 	jsonError(t, f.call(t, "--json", "task", "list", "--project-id", string(owner)), 1, "unsupported_backend")
 	offlineMetrics := readMetrics()
-	if offlineMetrics.Implementation.QueueSeconds != verifiedMetrics.Implementation.QueueSeconds {
+	if offlineMetrics.Phases[0].StatusSeconds[tracking.StatusQueued] != verifiedMetrics.Phases[0].StatusSeconds[tracking.StatusQueued] {
 		t.Fatalf("transport setup changed persisted metrics: verified=%+v offline=%+v", verifiedMetrics, offlineMetrics)
 	}
 	boundAgain := successJSON[todoist.SyncStatus](t, f, todoistCall("bind", "--remote-project", "test-project", "--origin", p.server.URL,

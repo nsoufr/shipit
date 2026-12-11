@@ -5,6 +5,7 @@ import (
 	json "encoding/json/v2"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -61,7 +62,7 @@ func (r PublishedDailyReport) Valid() bool {
 
 // QueryDailyReport uses the selected local calendar day to bound an ordinary
 // metrics request. There is no metrics interval at the exact start of today.
-func (l *Local) QueryDailyReport(ctx context.Context, q DailyReportQuery) (DailyReport, error) {
+func (l *Local) QueryDailyReport(ctx context.Context, q DailyReportQuery, configured flow.Definition) (DailyReport, error) {
 	if q.Timezone == "" {
 		schedule, err := l.GetDailySchedule(q.ProjectID)
 		if err != nil {
@@ -91,10 +92,10 @@ func (l *Local) QueryDailyReport(ctx context.Context, q DailyReportQuery) (Daily
 	if day.split || !validTADTime(day.from) || !validTADTime(day.to) {
 		return DailyReport{}, ErrDailyCalendar
 	}
-	return l.dailyMetrics(ctx, q.ProjectID, q.Timezone, date, day, now)
+	return l.dailyMetrics(ctx, q.ProjectID, q.Timezone, date, day, now, configured)
 }
 
-func (l *Local) dailyMetrics(ctx context.Context, owner project.ID, zone string, date time.Time, day dailyInterval, now time.Time) (DailyReport, error) {
+func (l *Local) dailyMetrics(ctx context.Context, owner project.ID, zone string, date time.Time, day dailyInterval, now time.Time, configured flow.Definition) (DailyReport, error) {
 	report := DailyReport{
 		ProjectID: owner, Date: date.Format(reportDateLayout), Timezone: zone,
 		DayStart: day.from, DayEnd: day.to, CompleteDay: !now.Before(day.to),
@@ -103,8 +104,7 @@ func (l *Local) dailyMetrics(ctx context.Context, owner project.ID, zone string,
 	if end.Equal(day.from) {
 		return report, ctx.Err()
 	}
-	// Daily reports keep their figures and omit the throughput intervals.
-	metrics, err := l.queryMetrics(ctx, MetricsQuery{ProjectID: owner, From: day.from, To: end}, nil)
+	metrics, err := l.QueryMetricsWithFlow(ctx, MetricsQuery{ProjectID: owner, From: day.from, To: end}, configured)
 	if err != nil {
 		return DailyReport{}, err
 	}

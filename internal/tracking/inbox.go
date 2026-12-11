@@ -17,6 +17,8 @@ import (
 // MaxInboxArtifactRefs is the maximum number of pinned versions on one entry.
 const MaxInboxArtifactRefs = 16
 
+const inboxMessageLimit = 8192
+
 // InboxID is a stable 128-bit identifier within a project.
 type InboxID string
 
@@ -398,7 +400,7 @@ func unmarshalInboxTime(value []byte, at *time.Time) error {
 
 // Valid reports whether a draft with normalized provenance satisfies the inbox schema.
 func (draft InboxDraft) Valid() bool {
-	if !draft.Kind.valid() || !validInboxText(draft.Message, 8192, true) ||
+	if !draft.Kind.valid() || !validInboxText(draft.Message, inboxMessageLimit, true) ||
 		!validInboxText(draft.ActionHint, 1024, false) || !draft.Provenance.Valid() ||
 		len(draft.Provenance.Reference) > 1024 || len(draft.Provenance.Author) > 256 ||
 		(draft.TaskID == "" && len(draft.Artifacts) != 0) ||

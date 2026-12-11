@@ -291,29 +291,24 @@ func TestBoardWithoutData(t *testing.T) {
 	equal(t, plain[33], "Keys      ⏎ open task   ^F search   i inbox   ? all keys   q quit")
 }
 
-// The collapsed metrics row drops TAD, then WIP, when the terminal is too
-// narrow, and is cut at the edge only after that.
+// The collapsed metrics row drops the queue at narrow widths and keeps gaps visible.
 func TestMetricsRowNarrows(t *testing.T) {
 	m := desktopBoard(t, boardSnapshot())
 	for _, c := range []struct {
 		width int
 		want  string
 	}{
-		{94, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m quota, throughput, tokens"},
-		{93, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   m quota, throughput, tokens"},
-		{84, "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   m quota, throughput, tokens"},
-		{83, "7d Delivered 3 impl · 1 parent · 0 PR   ! gaps   m quota, throughput, tokens"},
-		{40, "7d Delivered 3 impl · 1 parent · 0 PR   "},
+		{48, "7d Phase exits 4   Queued 4   ! gaps   m metrics"},
+		{46, "7d Phase exits 4   ! gaps   m metrics"},
 	} {
 		_, _ = m.Update(tea.WindowSizeMsg{Width: c.width, Height: 24})
 		_, plain := screen(t, m)
 		equal(t, plain[2], c.want)
 	}
-	// The stale marker counts toward the width.
 	m.loadErr = daemon.ErrUnavailable
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 93, Height: 24})
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 48, Height: 24})
 	_, plain := screen(t, m)
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   ! gaps   stale   m quota, throughput, tokens")
+	equal(t, plain[2], "7d Phase exits 4   ! gaps   stale   m metrics")
 }
 
 // Wide titles are cut with … at a cell boundary; the session mark, phase

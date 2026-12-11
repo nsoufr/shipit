@@ -19,11 +19,12 @@ func boardSnapshot() tracking.OverviewSnapshot {
 	report := &tracking.MetricsReport{MetricsQuery: tracking.MetricsQuery{To: boardAt.Truncate(time.Minute)}, CaughtUp: true,
 		MetricsValues: &tracking.MetricsValues{}}
 	v := report.MetricsValues
-	v.Implementation.Delivered, v.AggregateParents.Delivered, v.ExternalPRReviews.Delivered = 3, 1, 0
-	v.Implementation.WIPAtEnd = 4
-	v.Deployments.Actual, v.Deployments.ObservedWithoutActual = 2, 1
-	v.Monitoring.Covered, v.Monitoring.Due = 3, 4
-	v.History.WorkflowGaps = 1
+	v.DonePhase, v.HistoryGaps = tracking.PhaseShip, 1
+	v.Phases = []tracking.PhaseMetrics{
+		{Phase: tracking.PhaseBacklog, Throughput: 3, QueuedAtEnd: 2},
+		{Phase: tracking.PhaseShip, Seconds: 60, Throughput: 1, QueuedAtEnd: 2, AutopilotRuns: 3, AutopilotFailures: 1,
+			StatusSeconds: map[tracking.Status]float64{tracking.StatusComplete: 60}},
+	}
 	return tracking.OverviewSnapshot{
 		OverviewRequest: tracking.OverviewRequest{ProjectID: owner, Phase: tracking.PhaseShip},
 		Name:            "Fixture project", At: boardAt, Metrics: report,
@@ -125,13 +126,11 @@ func TestBoardDesktopLayout(t *testing.T) {
 	contains(t, styled[1], paint(" Ship 6 ", sgrReverse, sgrBold))
 	contains(t, styled[1], paint(" Backlog 1 ", sgrFaint))
 
-	// Collapsed metrics keep populations separate and flag gaps, with dim
-	// labels and bold figures.
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   m quota, throughput, tokens")
-	contains(t, styled[2], paint("7d Delivered ", sgrFaint)+paint("3", sgrBold)+paint(" impl · ", sgrFaint)+paint("1", sgrBold)+
-		paint(" parent · ", sgrFaint)+paint("0", sgrBold)+paint(" PR", sgrFaint)+"   "+paint("WIP ", sgrFaint)+paint("4", sgrBold))
+	// Collapsed metrics show project totals and flag gaps.
+	equal(t, plain[2], "7d Phase exits 4   Queued 4   ! gaps   m metrics")
+	contains(t, styled[2], paint("7d Phase exits ", sgrFaint)+paint("4", sgrBold))
 	contains(t, styled[2], paint("! gaps", sgrYellow))
-	contains(t, styled[2], paint("m", sgrBold)+" "+paint("quota, throughput, tokens", sgrFaint))
+	contains(t, styled[2], paint("m", sgrBold)+" "+paint("metrics", sgrFaint))
 
 	// One full-width list: statuses with cards on this page, who has to act
 	// first, each under a section header. Failed has no cards and is hidden.
@@ -450,12 +449,14 @@ func TestBoardMetricsExpandAndStates(t *testing.T) {
 	m := desktopBoard(t, boardSnapshot())
 	key(m, 'm', 0)
 	styled, plain := screen(t, m)
-	equal(t, plain[2], "7d  Delivered 3 impl · 1 parent · 0 PR   WIP 4   Deploys 2 +1 untimed   TAD 3/4   ! evidence gaps")
+	equal(t, plain[2], "7d Phase exits 4   Queued 4   ! gaps")
 	equal(t, plain[3], "to Dec 09 15:04Z   m less")
-	contains(t, styled[2], paint("! evidence gaps", sgrYellow))
-	contains(t, styled[2], paint("Deploys ", sgrFaint)+paint("2", sgrBold))
-	equal(t, plain[5], heading("◆ Waiting for user 1"))
-	equal(t, plain[6], selectedRow(listed("  ", "Wait one", "task-w1")))
+	contains(t, styled[2], paint("! gaps", sgrYellow))
+	equal(t, plain[4], "Lead time to ship · no measured durations (0 unknown)")
+	equal(t, plain[5], "ship · 60.000s · 1 exits · 2 queued · autopilot 3 runs / 1 failures")
+	contains(t, plain[6], "complete 60.000s")
+	equal(t, plain[8], heading("◆ Waiting for user 1"))
+	equal(t, plain[9], selectedRow(listed("  ", "Wait one", "task-w1")))
 
 	// Stale metrics stay labelled in both forms.
 	m.loadErr = daemon.ErrUnavailable
@@ -464,17 +465,17 @@ func TestBoardMetricsExpandAndStates(t *testing.T) {
 	contains(t, styled[3], paint("stale", sgrYellow))
 	key(m, 'm', 0)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   ! gaps   stale   m quota, throughput, tokens")
+	equal(t, plain[2], "7d Phase exits 4   Queued 4   ! gaps   stale   m metrics")
 
 	snapshot := boardSnapshot()
 	v := snapshot.Metrics.MetricsValues
-	v.History.WorkflowGaps, v.Deployments.ObservedWithoutActual = 0, 0
+	v.HistoryGaps = 0
 	m = desktopBoard(t, snapshot)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "7d Delivered 3 impl · 1 parent · 0 PR   WIP 4   TAD 3/4   m quota, throughput, tokens")
+	equal(t, plain[2], "7d Phase exits 4   Queued 4   m metrics")
 	key(m, 'm', 0)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "7d  Delivered 3 impl · 1 parent · 0 PR   WIP 4   Deploys 2   TAD 3/4")
+	equal(t, plain[2], "7d Phase exits 4   Queued 4")
 
 	snapshot.Metrics = &tracking.MetricsReport{}
 	m = desktopBoard(t, snapshot)

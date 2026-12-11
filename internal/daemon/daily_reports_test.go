@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func TestDailyReportsClientScopeAndReceiptValidation(t *testing.T) {
 	report := tracking.DailyReport{ProjectID: projectOne, Date: query.Date, Timezone: query.Timezone,
 		DayStart: d, DayEnd: e, CompleteDay: true,
 		Metrics: &tracking.MetricsReport{MetricsQuery: tracking.MetricsQuery{ProjectID: projectOne, From: d, To: e},
-			AsOf: e, CaughtUp: true, MetricsValues: &tracking.MetricsValues{}},
+			AsOf: e, CaughtUp: true, MetricsValues: &tracking.MetricsValues{DonePhase: tracking.PhaseShip}},
 	}
 	workflowReply(t, dailyQuery, report, true, false, func(c Client) (tracking.DailyReport, error) {
 		return c.QueryDailyReport(ctx, query)
@@ -82,13 +83,30 @@ func TestDailyReportLoopContinuesTicksAfterStoreFailure(t *testing.T) {
 	check(t, err)
 	check(t, db.Write([]store.Change{{Namespace: "reports.daily.schedules", Key: string(projectOne), Value: []byte("malformed")}},
 		[]store.NewEvent{{Namespace: "fixture"}}))
+	observedError := make(chan struct{}, 1)
+	originalLog := log.Writer()
+	log.SetOutput(bodyWriterFunc(func(line []byte) (int, error) {
+		if strings.Contains(string(line), "shipit: daily report publication pending: corrupt Shipit database") {
+			select {
+			case observedError <- struct{}{}:
+			default:
+			}
+		}
+		return originalLog.Write(line)
+	}))
+	defer log.SetOutput(originalLog)
 	out, stop := context.WithCancel(t.Context())
 	defer stop()
 	done := make(chan struct{})
 	go func() {
-		loopDailyReports(out, local, time.Millisecond)
+		loopDailyReports(out, local, time.Millisecond, "")
 		close(done)
 	}()
+	select {
+	case <-observedError:
+	case <-time.After(time.Second):
+		t.Fatal("daily worker did not report the corrupt schedule")
+	}
 	setup := tracking.NewLocal(db, func() time.Time { return workflowTime.AddDate(0, 0, -1) })
 	_, err = setup.ChangeDailySchedule(t.Context(), tracking.DailyScheduleChange{
 		ProjectID: owner, Action: tracking.DailyScheduleSet, LocalTime: "00:00", Timezone: "UTC",

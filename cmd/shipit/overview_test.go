@@ -41,10 +41,10 @@ func TestOverviewCLISmoke(t *testing.T) {
 	// renderer redraws only changed cells, so the Backlog count is checked
 	// after it changes style below.
 	expect("Shaping 0")
-	expect("7d Delivered")
-	expect(" impl · ")
+	expect("7d Phase exits")
+	expect("Queued ")
 	send("m")
-	expect("Deploys")
+	expect("Lead time to")
 	send("?")
 	expect("Keys · Board")
 	expect("Expand or collapse metrics")
@@ -57,7 +57,7 @@ func TestOverviewCLISmoke(t *testing.T) {
 	send("\x1b")
 	// The detail breadcrumb also names the task, so wait for the expanded
 	// metrics row that only the board draws before sending the next key.
-	expect(" impl · ")
+	expect("ship · ")
 	// The board opens on the Overview tab; Tab moves to Backlog. Whether or
 	// not the frame without counts is drawn, the Overview count before it
 	// changes, so the Backlog label is rewritten in one piece.
@@ -79,7 +79,7 @@ func TestOverviewCLISmoke(t *testing.T) {
 	resize(4, 18)
 	expect("Terminal too small")
 	resize(30, 120)
-	expect(" impl · ")
+	expect("ship · ")
 	expect("A fixture card")
 	// From 30 rows the tabs are outlined and the phases joined by ›.
 	expect("│›│")

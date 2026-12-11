@@ -91,7 +91,7 @@ func TestFlowCustomPlacementsAndLegacyEligibility(t *testing.T) {
 	assertError(t, err, ErrTransition)
 
 	q := OverviewRequest{ProjectID: owner, Phase: "overview"}
-	all, err := local.OverviewWithFlow(t.Context(), q, def.Names())
+	all, err := local.OverviewWithFlow(t.Context(), q, def)
 	require(t, err)
 	assertEqual(t, all.Matches(q), true)
 	assertEqual(t, all.PhaseCounts, map[Phase]int{"overview": 3, "intake": 1, "verify": 0})
@@ -99,12 +99,12 @@ func TestFlowCustomPlacementsAndLegacyEligibility(t *testing.T) {
 		t.Fatal("custom overview lost a historical card")
 	}
 	q.Phase = "intake"
-	tab, err := local.OverviewWithFlow(t.Context(), q, def.Names())
+	tab, err := local.OverviewWithFlow(t.Context(), q, def)
 	require(t, err)
 	assertEqual(t, tab.Matches(q), true)
 	assertEqual(t, len(tab.Cards), 1)
 	q.Phase = "missing"
-	_, err = local.OverviewWithFlow(t.Context(), q, def.Names())
+	_, err = local.OverviewWithFlow(t.Context(), q, def)
 	assertError(t, err, ErrInvalid)
 	tab.Phase, tab.PhaseCounts = "missing", nil
 	assertEqual(t, tab.Matches(q), false)
@@ -182,6 +182,11 @@ func TestFlowAcceptanceUsesOneAtomicPauseEpisode(t *testing.T) {
 	paused, err := local.ReviewFlow(accepted, nil, "")
 	require(t, err)
 	assertEqual(t, paused.Paused, []string{"queue"})
+	window := MetricsQuery{ProjectID: owner, From: fixtureTime.Add(-time.Hour), To: fixtureTime}
+	report, err := local.QueryMetrics(t.Context(), window)
+	require(t, err)
+	assertEqual(t, report.DonePhase, Phase("queue"))
+	assertEqual(t, report.Phases[0].Phase, Phase("queue"))
 	inbox, err := local.ListInboxEntries(owner, InboxFilter{Unresolved: true}, PageRequest{})
 	require(t, err)
 	assertEqual(t, len(inbox.Items), 1)

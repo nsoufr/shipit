@@ -107,8 +107,7 @@ func TestOverviewIndependentDeliveryAndMonitoring(t *testing.T) {
 	if !strings.Contains(mon.Cards[0].Summary, "next intent ") {
 		t.Fatalf("missing future monitoring window: %+v", mon.Cards[0])
 	}
-	assertEqual(t, ship.Metrics.Implementation.Delivered, mon.Metrics.Implementation.Delivered)
-	assertEqual(t, ship.Metrics.Deployments, mon.Metrics.Deployments)
+	assertEqual(t, ship.Metrics.Phases, mon.Metrics.Phases)
 	after, err := f.local.GetTask(owner, id)
 	require(t, err)
 	assertEqual(t, after.Status, StatusWaitingForUser)
@@ -409,6 +408,11 @@ func TestOverviewMonitoringRequiresObservedPass(t *testing.T) {
 	_, err = f.local.Overview(t.Context(), q)
 	assertError(t, err, store.ErrCorrupt)
 	pass.Readings[0] = originalReading
+	pass.Readings[0].Reading.Deployment = "wrong-deployment"
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(pass.RunID), tadRaw(t, pass))
+	_, err = f.local.Overview(t.Context(), q)
+	assertError(t, err, store.ErrCorrupt)
+	pass.Readings[0].Reading.Deployment = schedule.DeploymentID
 	pass.Readings[0].Reading.Value = "Unexpected observation"
 	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(pass.RunID), tadRaw(t, pass))
 	_, err = f.local.Overview(t.Context(), q)
@@ -424,6 +428,12 @@ func TestOverviewMonitoringRequiresObservedPass(t *testing.T) {
 	if s.Cards[0].Status != StatusFailed || !strings.Contains(s.Cards[0].Summary, "latest "+string(TADDefect)) {
 		t.Fatalf("verified defect missing from overview: %+v", s.Cards[0])
 	}
+	originalDefect := defect.Readings[0].DefectTask
+	defect.Readings[0].DefectTask = taskID(999)
+	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(defect.RunID), tadRaw(t, defect))
+	_, err = f.local.Overview(t.Context(), q)
+	assertError(t, err, store.ErrCorrupt)
+	defect.Readings[0].DefectTask = originalDefect
 	defect.Outcome = TADPassed
 	damageDeliveryFixture(t, f.db, tadAttempts(owner), string(defect.RunID), tadRaw(t, defect))
 	_, err = f.local.Overview(t.Context(), q)

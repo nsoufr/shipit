@@ -226,9 +226,9 @@ func TestOverviewSafeUnicodeAndMetricStates(t *testing.T) {
 	m.save(loaded{board: tracking.OverviewSnapshot{Name: "A\u202E漢字", Cards: cards, Metrics: report}})
 	contains(t, m.View().Content, "Metrics catching up")
 	report.CaughtUp, report.MetricsValues = true, &tracking.MetricsValues{}
-	report.History.WorkflowGaps = 1
-	contains(t, plainView(m), "7d Delivered 0 impl · 0 parent · 0 PR")
-	contains(t, plainView(m), "PR   ! gaps   m quota, throughput, tokens")
+	report.HistoryGaps = 1
+	contains(t, plainView(m), "7d Phase exits 0   Queued 0")
+	contains(t, plainView(m), "Queued 0   ! gaps   m metrics")
 	contains(t, m.View().Content, "Monitoring · next")
 	contains(t, plainView(m), "\n▌ ! Esc")
 	contains(t, m.View().Content, "\x1b[7m ! Esc")
