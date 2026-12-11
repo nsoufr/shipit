@@ -102,7 +102,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 	}
 	owner, task := parseReservationActiveKey(row.Key)
 	id := ClaimID(row.Value)
-	if !owner.Valid() || !task.Valid() || !id.Valid() {
+	if !owner.Valid() || !validActiveSubject(task, id) || !id.Valid() {
 		return reservationHead{}, store.ErrCorrupt
 	}
 	var observed eligibilityRecords
@@ -121,16 +121,18 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 			return inboxReferenceError(err)
 		}
 		claim = binding.claim
-		if binding.active.ID != id || claim.TaskID != task {
+		if binding.active.ID != id || claim.activeSubject() != task {
 			return store.ErrCorrupt
 		}
-		if run.TAD || run.Skill != "" && run.State == RunLaunchIntended {
+		if run.TAD || run.TaskID != "" && run.Skill != "" && run.State == RunLaunchIntended {
 			return nil
 		}
 		// A bound run pins historical subjects. Fence the current task's
 		// decision and plan as part of the same recovery observation.
-		if _, _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
-			return inboxReferenceError(err)
+		if claim.Autopilot.Phase == "" {
+			if _, _, err := readEligibilitySubjects(&observed, binding.task, claim); err != nil {
+				return inboxReferenceError(err)
+			}
 		}
 		if preserveManagedRecovery(run) {
 			// The managed stage retains its exact process and evidence.
@@ -150,7 +152,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		}
 		return nil
 	})
-	if err == nil && run.Skill != "" && run.State == RunLaunchIntended {
+	if err == nil && run.TaskID != "" && run.Skill != "" && run.State == RunLaunchIntended {
 		return head, l.FinishAutopilotCard(run, true)
 	}
 	if err != nil || stored.ClaimID != "" || preserveManagedRecovery(run) {
@@ -162,7 +164,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		return reservationHead{}, err
 	}
 	receipt := RecoveryReceipt{
-		ProjectID: owner, TaskID: task, TaskRevision: claim.TaskRevision, ClaimID: id, RunID: run.ID,
+		ProjectID: owner, TaskID: claim.TaskID, TaskRevision: claim.TaskRevision, ClaimID: id, RunID: run.ID,
 		Disposition: RecoveryNoLaunch, ObservedAt: at,
 	}
 	var changes []store.Change
@@ -173,7 +175,7 @@ func (l *Local) recoverExecution(ctx context.Context, head reservationHead, row 
 		entry := InboxEntry{
 			ID: receipt.InboxID, ProjectID: owner,
 			InboxDraft: InboxDraft{
-				Kind: InboxInterruptedRun, TaskID: task,
+				Kind: InboxInterruptedRun, TaskID: claim.TaskID,
 				Message:    fmt.Sprintf("Run %s for claim %s crossed launch intent before startup. Process status is unknown.", run.ID, id),
 				ActionHint: "Inspect the harness session or process for this attempt before deciding how to proceed.",
 				Provenance: Provenance{Source: SourceUnknown, Author: recoveryActor, Reference: string(run.ID)},
@@ -251,7 +253,7 @@ func decodeRecoveryReceipt(_ string, key string, data []byte) (RecoveryReceipt, 
 	}
 	receipt := row.RecoveryReceipt
 	receipt.RunID, receipt.InboxID = *row.RunID, *row.InboxID
-	if !receipt.ProjectID.Valid() || !receipt.TaskID.Valid() || receipt.TaskRevision == 0 ||
+	if !receipt.ProjectID.Valid() || !validRunSubject(receipt.TaskID, receipt.TaskRevision, true) ||
 		!receipt.ClaimID.Valid() || string(receipt.ClaimID) != key ||
 		receipt.RunID != "" && receipt.RunID != runIDForClaim(receipt.ClaimID) {
 		return RecoveryReceipt{}, store.ErrCorrupt

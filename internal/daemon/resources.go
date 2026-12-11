@@ -43,6 +43,7 @@ type Resources struct {
 	local       *tracking.Local
 	todoist     *todoist.Backend
 	todoistAuth *todoistAuth
+	phaseRuns   *phaseRuns
 	dataDir     string
 	configFile  string
 	mu          sync.Mutex

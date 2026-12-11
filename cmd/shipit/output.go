@@ -100,6 +100,8 @@ func diagnose(err error) problem {
 		return problem{"deployment_probe_route", "Configure roles.deployment-probe for the registered project or globally, then retry explicit setup.", 4}
 	case errors.Is(err, daemon.ErrProbeSource):
 		return problem{"deployment_probe_source", "Restore the registered repository and its HEAD, or initialize the intended checkout before setup.", 4}
+	case errors.Is(err, daemon.ErrPhaseCapacity):
+		return problem{"phase_capacity", "The phase has no free execution slot.", 4}
 	case errors.Is(err, tracking.ErrReservationCapacity):
 		return problem{"deployment_probe_capacity", "Project or global execution capacity is occupied. Check active work before requesting setup again.", 4}
 	case errors.Is(err, daemon.ErrPRBinding):
@@ -228,6 +230,8 @@ func humanResult(value any) string {
 		return formatPage(tracking.Page[todoist.Issue]{Items: result.Issues, NextCursor: result.Next}, formatTodoistIssue)
 	case todoist.OperationPage:
 		return formatPage(tracking.Page[todoist.OperationStatus]{Items: result.Operations, NextCursor: result.Next}, formatTodoistOperation)
+	case daemon.PhaseRunReceipt:
+		return fmt.Sprintf("Phase run %s admitted.\n", result.RunID)
 	case tracking.FlowView:
 		return formatFlow(result)
 	case tracking.Project:

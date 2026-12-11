@@ -14,13 +14,16 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-const flowHelp = "Usage: shipit [global options] flow <show|validate|accept> " + scopeHelp + "\nUse --digest SHA256 with accept to consent to the repository snapshot shown by validate.\n"
+const flowHelp = "Usage: shipit [global options] flow <show|validate|accept|run> " + scopeHelp + "\nUse --digest SHA256 with accept to consent to the repository snapshot shown by validate.\n"
 
 func flowCommand(ctx context.Context, global globalOptions, args []string) (any, error) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		return helpText(flowHelp), nil
 	}
 	action := args[0]
+	if action == "run" {
+		return phaseRunCommand(ctx, global, args[1:])
+	}
 	if action != "show" && action != "validate" && action != "accept" {
 		return nil, argumentError
 	}

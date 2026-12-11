@@ -59,7 +59,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 50 | implemented | Skill reports and free card moves through the CLI |
 | 51 | implemented | Flow skills and project-level skills sync; board skill picker |
 | 52 | implemented | Per-phase autopilot loop, concurrency and Shift+A |
-| 53 | pending | Supervised phase scripts and script-initiated skill runs |
+| 53 | implemented | Supervised phase scripts and script-initiated skill runs |
 | 54 | pending | Per-phase watchers |
 | 55 | pending | Generic per-phase metrics and daily reports |
 | 56 | pending | Todoist sections follow the flow |
@@ -1265,6 +1265,21 @@ Test-first: ordering and dependencies, concurrency limits, toggling during runs,
 While a phase's autopilot is on, run its declared script as a long-lived supervised process: start it, restart it with backoff after an unexpected exit, stop it when the autopilot turns off or the flow acceptance lapses. Add the CLI the script uses to run the phase skill with structured input, with or without a card; those runs count against the phase's concurrency. Arguments use an argument vector; the environment is the daemon user's plus scoped `SHIPIT_*` variables, never Shipit's own credentials. Retain bounded logs.
 
 Test-first: crash loops and backoff, stop on toggle, concurrency saturation, input limits, environment scoping, restart of the daemon.
+
+### Evidence
+
+- Suggested commit subject `Supervise phase scripts and admit scripted skill runs`. Raw outputs and exit receipts are in `artifacts/validation/53/codex/`.
+- Red `make smoke-foundation test-cli CLI_TEST_RUN='^TestPhaseScriptCLI$' VALIDATION_DIR=artifacts/validation/53/codex/red` exited 2. Foundation smoke passed and the real CLI rejected the new command with `invalid_arguments`.
+- Green `make smoke-foundation test-cli CLI_TEST_RUN='^TestPhaseScriptCLI$' VALIDATION_DIR=artifacts/validation/53/codex/green-retry` exited 0. The broader `TASK53_FLAGS="-run '^TestPhase(Script|Run)'" make -f Makefile -f artifacts/validation/53/codex/checks.mk -k task53-packages smoke-foundation test-cli CLI_TEST_RUN='^TestPhase(Script|Run)' VALIDATION_DIR=artifacts/validation/53/codex/behavior` also exited 0.
+- First `make security VALIDATION_DIR=artifacts/validation/53/codex/first-security` exited 2 on dynamic file paths and snapshot creation mode. The final launcher confines file opens to its private phase directory. Two local G204 annotations cover direct argv execution of the running Shipit binary and the validated private script snapshot. Both launch paths pass fixed argument vectors.
+- First `make coverage VALIDATION_DIR=artifacts/validation/53/codex/first-coverage` exited 2 after the repository trust fixture expected the wrong exit code for a confirmed conflict. The fixture now checks exit 6 and the same conflict code. The original and corrected test logs are retained.
+- `make lint VALIDATION_DIR=artifacts/validation/53/codex/final`, `make security VALIDATION_DIR=artifacts/validation/53/codex/final` and `make smoke-foundation VALIDATION_DIR=artifacts/validation/53/codex/final` each exited 0. Gosec found zero issues.
+- `make test-cli CLI_TEST_RUN='^Test(Phase(Script|Run)|Autopilot|FlowCLI|CardCommands|Overview|ClaimRelease|ExecutionControl)' VALIDATION_DIR=artifacts/validation/53/codex/final` exited 0 with 26 top-level tests.
+- `make -f Makefile -f artifacts/validation/53/codex/checks.mk task53-darwin-build VALIDATION_DIR=artifacts/validation/53/codex/darwin` exited 0 and produced an arm64 Mach-O binary.
+- `TASK53_FLAGS='-race -count=1' make -f Makefile -f artifacts/validation/53/codex/checks.mk task53-packages VALIDATION_DIR=artifacts/validation/53/codex/final-packages` exited 0 for flow, daemon and tracking.
+- The initial focused `make test-cli-race CLI_TEST_RUN='^Test(Phase(Script|Run)|Autopilot|FlowCLI|CardCommands|Overview|ClaimRelease|ExecutionControl)' VALIDATION_DIR=artifacts/validation/53/codex/final` exited 2. `TestFlowCLISmoke` received `conflict` where it expected `invalid_flow`. All Task 53 CLI fixtures passed in that run. Repeating the same command with `VALIDATION_DIR=artifacts/validation/53/codex/final-cli-race-retry` exited 0 with all 26 top-level tests.
+- `make coverage VALIDATION_DIR=artifacts/validation/53/codex/final-coverage` exited 2 when `TestReleasedBuildCLISmoke/codex_repair` found its workspace in `removing` and could not confirm ownership on retry. The assertions and deadlines were preserved. Repeating `make coverage VALIDATION_DIR=artifacts/validation/53/codex/final-coverage-retry` on the same Go sources exited 0. The merged package and real CLI profile contains **26,735 covered, 0 uncovered, 26,735 total statements across 252 production Go sources**. The independent count is in `final-coverage-retry/exact-statement-count.txt`.
+- A cardless run whose process status is uncertain after restart retains its slot and receives a project inbox entry. The existing explicit release command requires a card. The coordinator owns the full `make validate` gate.
 
 ## Task 54 — Per-phase watchers
 

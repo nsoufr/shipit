@@ -1,0 +1,368 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	PhaseScriptHelper = "__phase-script"
+	scriptLogLimit    = 64 << 10
+	maxScriptBackoff  = time.Minute
+)
+
+type phaseScriptKey struct {
+	project project.ID
+	phase   string
+}
+
+type phaseScript struct {
+	key     phaseScriptKey
+	dir     string
+	source  string
+	content []byte
+}
+
+type scriptGeneration struct {
+	digest   [32]byte
+	revision uint64
+	control  uint64
+	path     string
+	worktree string
+	source   string
+}
+
+type scriptAttempt struct {
+	generation scriptGeneration
+	cancel     context.CancelFunc
+	done       <-chan struct{}
+	started    time.Time
+}
+
+type scriptState struct {
+	attempt *scriptAttempt
+	delay   time.Duration
+	next    time.Time
+}
+
+func (w autopilotWorker) loopScripts(ctx context.Context, host scriptHost) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var processes sync.WaitGroup
+	defer processes.Wait()
+	states := make(map[phaseScriptKey]scriptState)
+	for ctx.Err() == nil {
+		desired := w.desiredScripts(ctx)
+		now := time.Now()
+		reconcileScripts(now, states, desired)
+		for key, spec := range desired {
+			state := states[key]
+			if state.attempt != nil || now.Before(state.next) {
+				continue
+			}
+			child, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			state.attempt = &scriptAttempt{spec.generation, cancel, done, now}
+			states[key] = state
+			processes.Go(func() {
+				defer close(done)
+				defer cancel()
+				if err := w.runScript(child, spec.phaseScript, host); err != nil && child.Err() == nil {
+					log.Printf("shipit: phase script exited for project %s phase %s", key.project, key.phase)
+				}
+			})
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func reconcileScripts(now time.Time, states map[phaseScriptKey]scriptState, desired map[phaseScriptKey]desiredScript) {
+	for key, state := range states {
+		spec, wanted := desired[key]
+		if state.attempt == nil {
+			if !wanted {
+				delete(states, key)
+			}
+			continue
+		}
+		stale := !wanted || state.attempt.generation != spec.generation
+		if stale {
+			state.attempt.cancel()
+		}
+		select {
+		case <-state.attempt.done:
+			switch {
+			case !wanted:
+				delete(states, key)
+			case stale:
+				states[key] = scriptState{}
+			default:
+				if now.Sub(state.attempt.started) >= maxScriptBackoff {
+					state.delay = 0
+				}
+				state.delay = min(maxScriptBackoff, max(time.Second, 2*state.delay))
+				state.next = now.Add(state.delay)
+				state.attempt = nil
+				states[key] = state
+			}
+		default:
+		}
+	}
+}
+
+type desiredScript struct {
+	phaseScript
+	generation scriptGeneration
+}
+
+func (w autopilotWorker) desiredScripts(ctx context.Context) map[phaseScriptKey]desiredScript {
+	local := w.runner.resources.local
+	result := make(map[phaseScriptKey]desiredScript)
+	settings, err := config.Load(w.cfg.ConfigFile)
+	if err != nil {
+		return result
+	}
+	for page := (tracking.PageRequest{}); ctx.Err() == nil; {
+		projects, err := local.ListProjects(page)
+		if err != nil {
+			break
+		}
+		for _, p := range projects.Items {
+			control, err := local.GetProjectExecution(p.ID)
+			if err != nil || control.State != tracking.ExecutionEnabled {
+				continue
+			}
+			name, definition := settings.Flow(p.ID)
+			current, err := local.CurrentFlow(tracking.FlowView{ProjectID: p.ID, Name: name, Definition: definition})
+			if err != nil || !slices.ContainsFunc(current.Definition.Phases, func(phase flow.Phase) bool {
+				return phase.Autopilot != nil && phase.Autopilot.Script != ""
+			}) {
+				continue
+			}
+			view, err := resolveFlow(ctx, local, w.cfg.ConfigFile, p.ID, "")
+			if err != nil {
+				continue
+			}
+			for _, phase := range view.Definition.Phases {
+				if phase.Autopilot == nil || phase.Autopilot.Script == "" || view.AutopilotLabel(tracking.Phase(phase.Name)) != "on" {
+					continue
+				}
+				key := phaseScriptKey{p.ID, phase.Name}
+				if spec, err := w.readScript(ctx, key, view, phase); err == nil {
+					spec.generation.control = control.Revision
+					result[key] = spec
+				}
+			}
+		}
+		if projects.NextCursor == "" {
+			break
+		}
+		page.Cursor = projects.NextCursor
+	}
+	return result
+}
+
+func (w autopilotWorker) readScript(ctx context.Context, key phaseScriptKey, view tracking.FlowView, phase flow.Phase) (desiredScript, error) {
+	repo, err := w.runner.resources.local.GetProjectRepository(key.project)
+	if err != nil {
+		return desiredScript{}, err
+	}
+	tree, err := project.MainWorktree(ctx, project.Identity{ID: key.project, CommonDir: repo.CommonDir})
+	if err != nil {
+		return desiredScript{}, err
+	}
+	source := filepath.Dir(w.cfg.ConfigFile)
+	var expected string
+	if view.Source == "repository" {
+		if view.Repository == nil {
+			return desiredScript{}, tracking.ErrConflict
+		}
+		source = view.RepositoryRoot
+		expected = view.Repository.Files[strings.TrimPrefix(phase.Autopilot.Script, "./")]
+		if !flow.ValidDigest(expected) {
+			return desiredScript{}, tracking.ErrConflict
+		}
+	}
+	content, err := flow.ReadScript(source, phase.Autopilot.Script, expected)
+	if err != nil {
+		return desiredScript{}, err
+	}
+	return desiredScript{
+		phaseScript{key, tree.Root, source, content},
+		scriptGeneration{digest: sha256.Sum256(content), revision: view.Autopilots[key.phase].Revision,
+			path: phase.Autopilot.Script, worktree: tree.Root, source: source},
+	}, nil
+}
+
+type scriptHost struct {
+	openRoot   func(string) (*os.Root, error)
+	executable func() (string, error)
+	pipe       func() (*os.File, *os.File, error)
+	snapshot   func(*os.File, []byte) error
+}
+
+var localScriptHost = scriptHost{os.OpenRoot, os.Executable, os.Pipe, writePhaseSnapshot}
+
+// A private inherited lock keeps a successor daemon from opening the same
+// script's files or starting another copy while the old helper shuts down.
+func (w autopilotWorker) runScript(ctx context.Context, spec phaseScript, host scriptHost) error {
+	data := w.runner.resources.dataDir
+	dir := filepath.Join(data, "phase-scripts", string(spec.key.project), spec.key.phase)
+	if err := ownedDirectory(dir, true, true); err != nil {
+		return err
+	}
+	root, err := host.openRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	lock, err := root.OpenFile("lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return err
+	}
+	snapshot, err := root.OpenFile("script", os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove("script")
+	writeErr := host.snapshot(snapshot, spec.content)
+	if err := errors.Join(writeErr, snapshot.Close()); err != nil {
+		return err
+	}
+	// Launch from the exact bytes read under the flow fence. The working
+	// directory remains the verified main worktree.
+	binary, err := host.executable()
+	if err != nil {
+		return err
+	}
+	reader, writer, err := host.pipe()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	defer writer.Close()
+	output, err := root.OpenFile("latest.log", os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return err
+	}
+	defer output.Close()
+	// #nosec G204 -- Re-exec the daemon binary with a fixed helper subcommand and one private snapshot path. No shell interpolation.
+	cmd := exec.Command(binary, PhaseScriptHelper, filepath.Join(dir, "script"))
+	cmd.Dir = spec.dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.ExtraFiles = []*os.File{reader, lock}
+	cmd.Env = phaseScriptEnv(os.Environ(), w.cfg, data, binary, spec)
+	bounded := &scriptLog{output, scriptLogLimit}
+	cmd.Stdout, cmd.Stderr = bounded, bounded
+	cmd.WaitDelay = harnessPipeWait
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = writer.Close() })
+	defer stop()
+	return cmd.Wait()
+}
+
+func writePhaseSnapshot(file *os.File, content []byte) error {
+	_, err := io.Copy(file, bytes.NewReader(content))
+	return errors.Join(err, file.Chmod(0700))
+}
+
+func phaseScriptEnv(environ []string, cfg Config, data, binary string, spec phaseScript) []string {
+	env := make([]string, 0, len(environ)+7)
+	for _, entry := range environ {
+		if !strings.HasPrefix(entry, "SHIPIT_") {
+			env = append(env, entry)
+		}
+	}
+	return append(env, "SHIPIT_PROJECT_ID="+string(spec.key.project), "SHIPIT_PHASE="+spec.key.phase,
+		"SHIPIT_FLOW_DIR="+spec.source, "SHIPIT_CONFIG_DIR="+filepath.Dir(cfg.ConfigFile), "SHIPIT_DATA_DIR="+data,
+		"SHIPIT_RUNTIME_DIR="+cfg.RuntimeDir, "SHIPIT_BIN="+binary)
+}
+
+type scriptLog struct {
+	dst  io.Writer
+	left int
+}
+
+func (l *scriptLog) Write(p []byte) (int, error) {
+	n := min(l.left, len(p))
+	written, err := l.dst.Write(p[:n])
+	l.left -= written
+	return len(p), err
+}
+
+// RunPhaseScriptHelper is entered only by the real CLI subprocess. The
+// control pipe closes on either requested stop or daemon death. The helper
+// keeps the group ID live while signaling its own group, including children.
+func RunPhaseScriptHelper(path string) int {
+	control := os.NewFile(3, "phase-script-control")
+	defer control.Close()
+	unix.CloseOnExec(3)
+	unix.CloseOnExec(4)
+	group := unix.Getpid()
+	if !filepath.IsAbs(path) || unix.Getpgrp() != group {
+		return 2
+	}
+	return superviseScript(path, control, group, stopScriptGroup)
+}
+
+func superviseScript(path string, control io.Reader, group int, stop func(int)) int {
+	// #nosec G204 -- The daemon supplies a private executable snapshot of the verified script as one path operand.
+	cmd := exec.Command(path)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if cmd.Start() != nil {
+		return 1
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	stopping := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, control)
+		close(stopping)
+	}()
+	select {
+	case <-done:
+	case <-stopping:
+	}
+	stop(group)
+	return 1
+}
+
+func stopScriptGroup(group int) {
+	// The private group includes the helper, so it cannot be recycled
+	// before the signal. Never signal a PID remembered from a prior daemon.
+	_ = unix.Kill(-group, unix.SIGKILL)
+}

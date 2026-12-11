@@ -215,7 +215,7 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		usage, err := readReservationUsage(view, head, owner, claim.TaskID, time.Time{})
+		usage, err := readReservationUsage(view, head, owner, claim.activeSubject(), time.Time{})
 		if err != nil {
 			return err
 		}
@@ -283,7 +283,7 @@ func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Res
 		store.Condition{Namespace: reservationHeadNamespace, Key: reservationFormatKey, Expected: priorFormat},
 		store.Condition{Namespace: reservationNamespace(claim.ProjectID), Key: string(claim.ID), Expected: priorClaim},
 		store.Condition{Namespace: reservationIdentityNamespace, Key: string(claim.ID), Expected: priorIdentity},
-		store.Condition{Namespace: reservationActiveNamespace, Key: reservationActiveKey(claim.ProjectID, claim.TaskID), Expected: priorActive},
+		store.Condition{Namespace: reservationActiveNamespace, Key: reservationActiveKey(claim.ProjectID, claim.activeSubject()), Expected: priorActive},
 	)
 	err = r.local.db.WriteIf(conditions, changes, []store.NewEvent{event})
 	if errors.Is(err, store.ErrConflict) {
@@ -297,7 +297,7 @@ func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Res
 
 func reservationWrite(head reservationHead, claim Reservation, initialize bool) ([]store.Change, store.NewEvent, error) {
 	claimNS := reservationNamespace(claim.ProjectID)
-	activeKey := reservationActiveKey(claim.ProjectID, claim.TaskID)
+	activeKey := reservationActiveKey(claim.ProjectID, claim.activeSubject())
 	activeRow := store.Change{Namespace: reservationActiveNamespace, Key: activeKey, Value: []byte(claim.ID)}
 	kind := "reserved"
 	if claim.Revision == 2 {
@@ -374,13 +374,13 @@ func (r *Reservations) List(owner project.ID, request PageRequest) (Page[Reserva
 				}
 				if claim.Revision == 2 {
 					// Page order follows claim IDs, so either chronological order may fit.
-					previous := releasedByTask[claim.TaskID]
+					previous := releasedByTask[claim.activeSubject()]
 					for _, other := range previous {
 						if !reservationPrecedes(other, claim) && !reservationPrecedes(claim, other) {
 							return Reservation{}, store.ErrCorrupt
 						}
 					}
-					releasedByTask[claim.TaskID] = append(previous, claim)
+					releasedByTask[claim.activeSubject()] = append(previous, claim)
 					seen.released++
 					seen.noteMutation(claim.ReleasedAt)
 				}

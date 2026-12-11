@@ -68,6 +68,23 @@ func reservationActiveKey(owner project.ID, task TaskID) string {
 	return string(owner) + "/" + string(task)
 }
 
+// Cardless work has an independent index subject for each claim. The
+// prefix is outside the valid task ID format, so a card cannot alias it.
+func (claim Reservation) activeSubject() TaskID {
+	if claim.TaskID == "" {
+		return TaskID("script-" + string(claim.ID))
+	}
+	return claim.TaskID
+}
+
+func validActiveSubject(subject TaskID, id ClaimID) bool {
+	return subject.Valid() || subject == (Reservation{ID: id}).activeSubject()
+}
+
+func validRunSubject(task TaskID, revision uint64, cardless bool) bool {
+	return task.Valid() && revision > 0 || task == "" && revision == 0 && cardless
+}
+
 func parseReservationActiveKey(key string) (project.ID, TaskID) {
 	owner, task, _ := strings.Cut(key, "/")
 	return project.ID(owner), TaskID(task)
@@ -118,7 +135,7 @@ func decodeReservation(namespace, key string, data []byte) (Reservation, error) 
 	}
 	claim := raw.Reservation
 	if !claim.ID.Valid() || string(claim.ID) != key || !claim.ProjectID.Valid() ||
-		reservationNamespace(claim.ProjectID) != namespace || !claim.TaskID.Valid() || claim.TaskRevision == 0 ||
+		reservationNamespace(claim.ProjectID) != namespace || !validRunSubject(claim.TaskID, claim.TaskRevision, claim.Autopilot.Skill != "") ||
 		claim.Autopilot != (autopilotClaim{}) && (!claim.Autopilot.valid() || claim.TAD || claim.qaRunningStage()) ||
 		claim.TAD && claim.qaRunningStage() || claim.QASpecialized != "" && (!claim.QASpecialized.valid() || claim.QACorrectness) ||
 		!decodeExecutionTime(raw.ReservedAt, &claim.ReservedAt) {
@@ -180,6 +197,9 @@ func readClaimTask(view recordGetter, head reservationHead, claim Reservation) (
 	if _, _, err := readProject(view, claim.ProjectID); err != nil {
 		return Task{}, store.ErrCorrupt
 	}
+	if claim.TaskID == "" {
+		return Task{ProjectID: claim.ProjectID, Phase: claim.Autopilot.Phase, Status: StatusQueued}, nil
+	}
 	task, _, err := readStoredTask(view, claim.ProjectID, claim.TaskID, decodeReservationTask)
 	if err != nil || task.Revision < claim.TaskRevision || claim.ReservedAt.Before(task.CreatedAt) {
 		return Task{}, store.ErrCorrupt
@@ -197,7 +217,7 @@ func reservationPrecedes(released, next Reservation) bool {
 }
 
 func validateClaimOwnership(view recordGetter, head reservationHead, claim Reservation) (Reservation, error) {
-	active, err := lookupActiveClaim(view, head, claim.ProjectID, claim.TaskID)
+	active, err := lookupActiveClaim(view, head, claim.ProjectID, claim.activeSubject())
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return Reservation{}, err
 	}
@@ -248,7 +268,7 @@ func resolveActiveClaim(view recordGetter, head reservationHead, owner project.I
 		return Reservation{}, store.ErrCorrupt
 	}
 	claim, _, err := readClaim(view, owner, id)
-	if err != nil || claim.TaskID != task || claim.Revision != 1 {
+	if err != nil || claim.activeSubject() != task || claim.Revision != 1 {
 		return Reservation{}, store.ErrCorrupt
 	}
 	if err := validateClaimReferences(view, head, claim); err != nil {
@@ -275,10 +295,11 @@ func readReservationUsage(view store.RecordView, head reservationHead, owner pro
 		}
 		for _, row := range rows {
 			rowOwner, rowTask := parseReservationActiveKey(row.Key)
-			if !rowOwner.Valid() || !rowTask.Valid() {
+			id := ClaimID(row.Value)
+			if !rowOwner.Valid() || !validActiveSubject(rowTask, id) {
 				return reservationUsage{}, store.ErrCorrupt
 			}
-			claim, err := resolveActiveClaim(view, head, rowOwner, rowTask, ClaimID(row.Value))
+			claim, err := resolveActiveClaim(view, head, rowOwner, rowTask, id)
 			if err != nil {
 				return reservationUsage{}, err
 			}

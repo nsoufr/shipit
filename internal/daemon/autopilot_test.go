@@ -573,16 +573,16 @@ func TestAutopilotRefusesUnusablePreparedOffer(t *testing.T) {
 
 	detour := filepath.Join(filepath.Dir(f.repo), "displaced")
 	resourceOK(t, os.Rename(f.repo, detour))
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task), project.ErrNoWorktree)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), project.ErrNoWorktree)
 	resourceOK(t, os.Rename(detour, f.repo))
 	originalRef := fixtureGit(t, f.repo, "symbolic-ref", "HEAD")
 	fixtureGit(t, f.repo, "symbolic-ref", "HEAD", "refs/heads/no-commit")
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task), ErrWorkspaceGit)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), ErrWorkspaceGit)
 	fixtureGit(t, f.repo, "symbolic-ref", "HEAD", originalRef)
 	resourceOK(t, os.WriteFile(skillFile, []byte("invalid skill metadata"), 0600))
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task), skills.ErrBundle)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), skills.ErrBundle)
 	resourceOK(t, os.WriteFile(skillFile, []byte(skill), 0600))
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task), harness.ErrCodexUnavailable)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), harness.ErrCodexUnavailable)
 
 	missing := view
 	missing.Source = "repository"
@@ -600,7 +600,7 @@ func TestAutopilotRefusesUnusablePreparedOffer(t *testing.T) {
 		t.Fatal("repository launch did not use the accepted skill")
 	}
 	phase.Autopilot.Harness = "claude-code"
-	if prompt := autopilotPrompt(tree.Root, phase, doc, run, task); !strings.Contains(prompt, "inline") || !strings.Contains(prompt, skill) {
+	if prompt := autopilotPrompt(tree.Root, phase, doc, run, task, ""); !strings.Contains(prompt, "inline") || !strings.Contains(prompt, skill) {
 		t.Fatal("Claude skill fallback lost its authored content")
 	}
 }

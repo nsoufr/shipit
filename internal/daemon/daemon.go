@@ -179,7 +179,10 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	requests.Go(func() { loopDailyReports(ctx, resources.local, 15*time.Second) })
 	if worker.runner != nil {
 		requests.Go(func() { worker.loop(ctx) })
-		requests.Go(func() { (autopilotWorker{cfg, worker.runner}).loop(ctx) })
+		autopilot := autopilotWorker{cfg, worker.runner}
+		resources.phaseRuns = &phaseRuns{autopilot, ctx, &requests}
+		requests.Go(func() { autopilot.loop(ctx) })
+		requests.Go(func() { autopilot.loopScripts(ctx, localScriptHost) })
 		requests.Go(func() { buildWorker.loop(ctx) })
 		requests.Go(func() { baselineWorker.loop(ctx) })
 		delivery := deliveryWorker{cfg: cfg, local: resources.local}

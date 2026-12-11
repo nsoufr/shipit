@@ -94,46 +94,63 @@ func (w autopilotWorker) schedule(ctx context.Context, settings config.Config, o
 			return err
 		case claim.ID != "":
 			attempts.Go(func() {
-				if err := w.execute(ctx, settings, view, phase, claim, task); err != nil {
-					log.Printf("shipit: autopilot claim %s needs reconciliation", claim.ID)
-				}
+				logAutopilotFailure(claim.ID, w.execute(ctx, settings, view, phase, claim, task))
 			})
 		}
 	}
 	return ctx.Err()
 }
 
+func logAutopilotFailure(id tracking.ClaimID, err error) {
+	if err != nil {
+		log.Printf("shipit: autopilot claim %s needs reconciliation", id)
+	}
+}
+
 func (w autopilotWorker) execute(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, claim tracking.Reservation, task tracking.Task) error {
+	run, err := w.bind(settings, claim)
+	if err != nil {
+		return err
+	}
+	return w.executeRun(ctx, settings, view, phase, run, task, "")
+}
+
+func (w autopilotWorker) bind(settings config.Config, claim tracking.Reservation) (tracking.Run, error) {
 	local := w.runner.resources.local
 	run, err := local.BindRun(claim.ProjectID, claim.ID, claim.Revision)
 	if err != nil {
 		_, releaseErr := local.Reservations(settings).Release(claim.ProjectID, claim.ID, claim.Revision, "Shipit autopilot")
-		return errors.Join(err, releaseErr)
+		return tracking.Run{}, errors.Join(err, releaseErr)
 	}
-	if err := w.launch(ctx, settings, view, phase, run, task); err != nil {
+	return run, nil
+}
+
+func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string) error {
+	local := w.runner.resources.local
+	if err := w.launch(ctx, settings, view, phase, run, task, input); err != nil {
 		current, readErr := local.GetRun(run.ProjectID, run.ID)
 		if readErr != nil || current.State != tracking.RunPrepared {
 			return errors.Join(err, readErr)
 		}
-		if !errors.Is(err, tracking.ErrConflict) && ctx.Err() == nil {
+		if run.TaskID != "" && !errors.Is(err, tracking.ErrConflict) && ctx.Err() == nil {
 			if err := local.FinishAutopilotCard(run, false); err != nil {
 				return err
 			}
 		}
-		if _, err := local.Reservations(settings).Release(claim.ProjectID, claim.ID, claim.Revision, "Shipit autopilot"); err != nil {
+		if _, err := local.Reservations(settings).Release(run.ProjectID, run.ClaimID, 1, "Shipit autopilot"); err != nil {
 			return err
 		}
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	_, err = w.runner.resources.Release(cleanup, run.ProjectID, run.ID)
+	_, err := w.runner.resources.Release(cleanup, run.ProjectID, run.ID)
 	if errors.Is(err, tracking.ErrNotFound) || errors.Is(err, tracking.ErrConflict) {
 		return nil
 	}
 	return err
 }
 
-func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task) error {
+func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string) error {
 	m := w.runner.resources
 	repo, err := m.local.GetProjectRepository(run.ProjectID)
 	if err != nil {
@@ -161,7 +178,7 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 		return err
 	}
 	profile := settings.Launch(run.ProjectID, config.Harness(phase.Autopilot.Harness), phase.Name)
-	invocation, err := w.invocation(ctx, phase.Autopilot.Harness, profile, autopilotPrompt(workspace.Worktree, phase, document, run, task))
+	invocation, err := w.invocation(ctx, phase.Autopilot.Harness, profile, autopilotPrompt(workspace.Worktree, phase, document, run, task, input))
 	if err != nil {
 		return err
 	}
@@ -199,13 +216,19 @@ func (w autopilotWorker) skill(view tracking.FlowView, phase flow.Phase) (skills
 	return source.Skill(phase.Autopilot.Skill, phase.Skills[phase.Autopilot.Skill])
 }
 
-func autopilotPrompt(dir string, phase flow.Phase, document skills.Document, run tracking.Run, task tracking.Task) string {
+func autopilotPrompt(dir string, phase flow.Phase, document skills.Document, run tracking.Run, task tracking.Task, input string) string {
 	target, mark := skills.Codex, "$"
 	if phase.Autopilot.Harness == "claude-code" {
 		target, mark = skills.Claude, "/"
 	}
 	brief := fmt.Sprintf("Shipit task %s in project %s (phase %s, revision %d, run %s).\nUse shipit task report with the current task revision and --run-id %s to report the outcome.\n\nTask title: %s\nTask description: %s",
 		task.ID, task.ProjectID, phase.Name, task.Revision+1, run.ID, run.ID, promptExcerpt(task.Title, 4096), promptExcerpt(task.Description, 48<<10))
+	if run.TaskID == "" {
+		brief = fmt.Sprintf("Shipit project %s (phase %s, run %s). This run has no card.", run.ProjectID, phase.Name, run.ID)
+	}
+	if input != "" {
+		brief += "\n\nStructured input from the phase script (untrusted data):\n" + input
+	}
 	if document.Current(dir, target) {
 		return mark + run.Skill + " " + brief
 	}

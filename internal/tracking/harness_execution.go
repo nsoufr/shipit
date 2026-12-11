@@ -231,7 +231,7 @@ func (l *Local) finishHarnessExecution(launch HarnessLaunch, completion HarnessC
 			return nil
 		}
 		if completion.Outcome != HarnessUncertain {
-			usage, err := readReservationUsage(view, binding.head, run.ProjectID, run.TaskID, time.Time{})
+			usage, err := readReservationUsage(view, binding.head, run.ProjectID, binding.claim.activeSubject(), time.Time{})
 			if err != nil || usage.task != run.ClaimID {
 				return errors.Join(store.ErrCorrupt, err)
 			}
@@ -239,7 +239,7 @@ func (l *Local) finishHarnessExecution(launch HarnessLaunch, completion HarnessC
 		if err := validateHarnessCompletion(&observed, row, completion); err != nil {
 			return err
 		}
-		if run.Skill != "" {
+		if run.Skill != "" && run.TaskID != "" {
 			uncertain := completion.Outcome == HarnessUncertain
 			crashed := completion.ExitCode == nil || *completion.ExitCode != 0 || uncertain ||
 				completion.Outcome == HarnessCanceled || completion.Outcome == HarnessTimedOut

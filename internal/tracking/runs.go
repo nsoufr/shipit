@@ -318,7 +318,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	if err != nil {
 		return Run{}, false, err
 	}
-	if run.Skill != "" {
+	if run.Skill != "" && run.TaskID != "" {
 		m := l.cardMutation(task, nil, task.Phase, StatusRunning, "task.run_started", "shipit", run.Skill, run.ID)
 		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), m.Task)
 		audit, _ := json.Marshal(m.Audit)

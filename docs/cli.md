@@ -16,6 +16,13 @@ flag. For each declared autopilot, `show` displays whether it is on, off,
 or paused for flow trust. Toggle it with **Shift+A** on the board. See
 [project flows](flows.md) for the schema and acceptance lifecycle.
 
+Use `shipit flow run --project-id ID --phase NAME --input JSON [--task-id ID]`
+to admit an invocation of a scripted phase’s autopilot skill. Input is a JSON
+object of up to 16 KiB. The JSON receipt contains `run_id`. A full phase
+returns `phase_capacity`. See
+[phase script supervision](flows.md#supervise-a-phase-script) for the script
+environment and shared phase limits.
+
 ## Daemon and directories
 
 ```sh
