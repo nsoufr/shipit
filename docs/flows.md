@@ -20,7 +20,9 @@ Define reusable flows in Shipit's `config.json` and select one in the registered
           "autopilot": {
             "skill": "inspect",
             "harness": "codex",
-            "default": "off"
+            "default": "off",
+            "retries": 5,
+            "backoff": "1m"
           }
         },
         {
@@ -119,6 +121,12 @@ is satisfied at its first audited entry into the flow's done phase with status
 satisfied after subsequent moves under the same phase order. Shipit evaluates
 historical entries using the current flow's phase order. Reordering or renaming
 phases can change which recorded entries count toward a dependency.
+While project execution is enabled and the phase is trusted, the daemon
+moves a queued card with unmet prerequisites to `blocked` and audits their
+IDs, phases and statuses. It returns its own blocked cards to `queued` once
+all prerequisites are satisfied. This works with the autopilot toggle on or
+off. An explicit card change clears the daemon's marker and a card explicitly
+set to `blocked` stays there until an operator or skill changes it.
 Every live claim occupies a slot in its
 original phase until the process stops, even if its card has since moved.
 Only phases that declare autopilot can schedule queued cards automatically.
@@ -131,10 +139,31 @@ checkout. If the current project skill is missing, the harness receives its
 text inline. The prompt identifies the run so the skill can associate
 `shipit task report --run-id RUN` with it.
 
-A crash or exit without a terminal report fails the card and creates an inbox item.
-A later explicit card change takes precedence over a stale exit. When a
-restart cannot establish whether a launched process stopped, Shipit holds
-its claim and shows an inbox item for the operator to verify and release it.
+After an automatically selected card’s process crashes or exits without a
+terminal task report, Shipit returns the
+card to `queued` in the same phase and waits before launching it again. The
+`retries` field sets the total attempt limit (integer 0–10, default 5, with
+0 disabling retries). The `backoff` field sets the initial delay (duration
+10s–1h, default `"1m"`). Each consecutive process failure doubles the delay.
+The default limit permits waits of 1m, 2m, 4m and 8m, then the fifth failed
+attempt leaves the card `failed` and creates the existing inbox item with
+the attempt count. A limit above five permits the next delay of 16m.
+Both fields follow the strict JSON rules and editing either in a repository
+flow requires reacceptance of that phase's declaration.
+
+The card and audit retain the retry schedule across daemon restarts. An
+explicit card change takes precedence over a stale exit and clears pending
+backoff and the attempt count. A skill's `task report --status failed` ends
+the attempt without automatic retry. A failure preparing the launch or a
+daemon cancellation follows the existing failure path. Explicit `flow run`
+requests carry caller-supplied input and keep their single-invocation behavior.
+When a restart cannot
+establish whether a launched process stopped, Shipit holds its claim and shows
+an inbox item for the operator to verify and release it.
+
+Press `Shift+R` on a failed board card to queue it immediately in the same
+phase. From the CLI, use `task move --phase SAME --status queued` with the
+card's current revision and an actor label, replacing `SAME` with its phase.
 
 ### Supervise a phase script
 

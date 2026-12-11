@@ -65,6 +65,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 56 | implemented | Todoist sections follow the flow |
 | 57 | implemented | Example flow; legacy orchestration leaves the core |
 | 58 | pending | Real runtime cutover to the default flow |
+| 59 | implemented | Autopilot process retries, prerequisite blocking and board retry |
 
 ## Task 01
 
@@ -1482,3 +1483,53 @@ Upgrade the live runtime after checking for running work, with a private snapsho
 ### Correction round (fix 5)
 
 Base `95f4f29`. Unattended Claude can export artifacts only with `--stdout`, and the CLI rejects any accompanying `--output`. The command writes raw bytes and reports verification failure on stderr with a nonzero exit. Delegate, QA and Shaping use stdout in bundle v17. The focused red package and CLI checks exited 2 before the fix and the green checks exited 0. The regressions also verify cross-card IDs and cursors, the credentialed CLI read surface, and Claude's exact allow-list. Lint, security, foundation and flow smokes, exact coverage and full package race checks for CLI, daemon and skills exited 0. Coverage counted **20,387 of 20,387 statements**, including **2,329 of 2,329 CLI statements**. Evidence is under `artifacts/validation/flow/fix5/`. The coordinator owns full validation.
+
+## Task 59 — Autopilot retries and blocked prerequisites
+
+Approved 2026-12-11. Persist the per-card process-failure count and next attempt
+atomically with the card and audit. Default to five total attempts with a
+doubling delay starting at one minute. Accept strict phase-local `retries`
+(0–10) and `backoff` (10s–1h) with existing repository trust semantics.
+Preserve terminal skill outcomes and uncertain claim ownership. An explicit
+card move or report clears retry and daemon-block state.
+
+With project execution enabled and the phase trusted, reconcile prerequisite
+blocking independently of the autopilot toggle. Audit the unmet prerequisites
+and clear only daemon-owned blocks when their prerequisites are satisfied.
+Commit each card independently using current transactional fences. The board
+shows the backoff and prerequisite markers and uses Shift+R for an immediate,
+audited, same-phase move of the selected failed card to queued. The CLI uses
+the existing move command.
+
+The default five-attempt limit yields four relaunches. A confirmed timeout
+counts as a process failure. Explicit `flow run` requests keep their
+single-invocation behavior and their caller-supplied input. The board marker
+shows the first outstanding prerequisite. The first block audit lists them all.
+
+Implementation and validation are in the uncommitted worktree at base
+`612f3d1`. Receipts and commands are under `artifacts/validation/59/`.
+
+- The behavioral red run exited 2. It reproduced immediate process failure,
+  absent prerequisite reconciliation, and missing board actions and markers.
+  The shifted-key regression also exited 2 before the terminal key fix and 0
+  afterward.
+- `TestAutopilotProcessRetries` checks fake-clock delays, exhaustion, terminal
+  reports, explicit moves, persisted restart recovery, and disabled retries.
+  `TestAutopilotRetryConfig` and `TestRepositoryRetryPolicyChangesOnlyItsPhase`
+  check configuration and acceptance drift.
+- `TestAutopilotPrerequisiteTransitions`,
+  `TestAutopilotPrerequisiteWriteFences`, and
+  `TestBackgroundPrerequisitesKeepCardCommandsValid` check marker ownership,
+  transactional gates, and concurrent user commands. The synthetic daemon
+  scan test checks that blocking reaches the board while autopilot is off.
+  `TestBoardManualRetry` and `TestBoardRetryAndPrerequisiteMarkers` cover the
+  board path.
+- Final lint, security, foundation smoke, flow smoke, both overview smokes,
+  and race tests for flow, tracking, overview and daemon exited 0. A focused
+  overview CLI suite also exited 0. Final `make coverage` exited 0 with
+  **20,557 covered, 0 uncovered, 20,557 total statements**, including
+  2,329 of 2,329 CLI statements and 1,412 real CLI entries. Gosec reported zero
+  findings and six existing annotations. See `verified/` and `commands.txt`.
+  Earlier failed coverage and test receipts remain available.
+
+The coordinator owns the full validation gate and integration commit.

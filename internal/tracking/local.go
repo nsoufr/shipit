@@ -203,6 +203,7 @@ func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64,
 		return Task{}, ErrConflict
 	}
 	record, event := l.editTaskContent(record, draft, "task.updated")
+	record.Retry, record.PrerequisiteWait = AutopilotRetry{}, ""
 	if draft.PRURL != nil {
 		event.PreviousPRURL, event.PRURL = record.PRURL, *draft.PRURL
 		record.PRURL = *draft.PRURL
@@ -288,7 +289,7 @@ func (t Task) Valid() bool {
 	}) &&
 		validMetadata(t.Revision, t.CreatedAt, t.UpdatedAt) &&
 		(t.Revision != 1 || t.Description == t.OriginalReport && t.UpdatedAt.Equal(t.CreatedAt)) &&
-		validPRURL(t.PRURL) && t.validWorkflow() && t.validSplitOrigin()
+		validPRURL(t.PRURL) && t.validWorkflow() && t.validSplitOrigin() && t.Retry.valid()
 }
 
 type projectRecord struct {

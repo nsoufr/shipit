@@ -16,7 +16,7 @@ Shipit is a user-scoped Go CLI, TUI, background service, and versioned skill bun
 - Parent tasks aggregate shared plans. Implementation children have independent workflows and PRs; reject dependency cycles. Parents complete when all implementation children are delivered and do not inflate throughput.
 - Store large logs/artifacts outside the database with database references. Never retain credentials in reports/config snapshots/logs.
 
-## Flow framework (approved 2026-12-10, Tasks 49–58)
+## Flow framework (approved 2026-12-10, Tasks 49–59)
 
 Shipit is a framework for user-defined development flows. It orchestrates; skills decide. This section supersedes the fixed workflow, scheduler, deployment, TAD, merge and external-review mechanics described below. Those sections remain the behaviour of the current code until the task named in their note lands, after which the six phases are the shipped example flow.
 
@@ -33,7 +33,6 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 - Each phase carries a group of skills, authored as `SKILL.md` files alongside the flow. The user edits them and adds new ones. The current bundled skills become the files of the example flow, rewritten for this model.
 - A skill instructs its agent to report status and a summary through the CLI and, when the work should leave the phase, to request a move and name the destination it suggests from its context. The skill decides whether to ask the user for approval inside the harness session, whether to send an item to the inbox, and what to publish to a pull request, including third-party ones.
 - Shipit applies and audits what the harness reports: the run, actor, previous and new phase and status, and summary. It does not validate evidence or gate a move behind a plan release, a PR head or a QA verdict. The user can move any card to any phase and status from the board or the CLI at any time.
-- A run that ends without a terminal report, or crashes, leaves its card failed in the same phase with an inbox item. The autopilot does not pick it up again until it returns to queued.
 
 ### Skills installation
 
@@ -46,6 +45,11 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 - A phase declares its autopilot in the project configuration, for example `{"autopilot": {"concurrency": 1, "skill": "delegate", "default": "on"}}`. Phases without a declared autopilot never run automatically. Concurrency defaults to 1 and is a per-phase limit.
 - With the autopilot on, a deterministic loop takes the phase's queued cards, highest priority then oldest creation, respecting dependencies (a prerequisite is satisfied when its audit history first records the done phase with status complete or entry into a phase after done), and runs the declared skill for each card in the declared harness and launch settings, up to the phase's concurrency. Claims and run identities persist and recover without duplicate launches.
 - `default` initializes a phase's autopilot at project creation or on the project's first repository flow acceptance. Existing phase settings persist through acceptance. Later additions start off, and migrated projects initialize every autopilot off. `Shift+A` on the board turns the autopilot of the open phase tab, or of the selected card's phase on the Overview tab, on or off; the state persists in the daemon and the board marks each phase's autopilot state.
+
+- Task 59 (approved 2026-12-11). After an automatically selected card’s process crashes or exits without a terminal task report, autopilot requeues the card in the same phase with persisted backoff. The phase’s optional `retries` is a total attempt limit from 0 to 10 and defaults to 5. Zero disables automatic retry. Optional `backoff` is a duration from 10s to 1h and defaults to 1m. The delay doubles per consecutive process failure, following the default sequence 1m, 2m, 4m, 8m, 16m when the attempt limit permits. With the default limit, the fifth failed attempt ends the series with a failed card and an inbox item naming the count. Repository edits to these fields pause the affected phase until reacceptance.
+- A skill-reported failure ends the series. A process with uncertain ownership after restart keeps its claim and needs operator verification. Launch preparation failures and daemon cancellations follow the existing failure path. Explicit `flow run` invocations carry caller-supplied input and remain single attempts. An explicit later card change takes precedence and clears retry state. The daemon records retry scheduling and exhaustion together with the card and its audit.
+- With project execution enabled and the phase trusted, the daemon moves queued cards with unmet prerequisites to blocked in phases declaring autopilot, including when their toggle is off. The audit names unmet prerequisite IDs and their phases and statuses. The daemon returns its own blocked cards to queued when all prerequisites are satisfied. Explicit card changes clear the daemon's blocking marker. The daemon leaves cards explicitly set to blocked by a person or skill in place.
+- The board shows the next attempt and delay during backoff and the first unmet prerequisite on a daemon-blocked card. Press `Shift+R` on a failed card to immediately move it to queued in the same phase and reset its retry state. The action uses the regular revision-fenced card move and audit. Use `task move --phase SAME --status queued` for the CLI equivalent.
 
 ### Phase scripts
 

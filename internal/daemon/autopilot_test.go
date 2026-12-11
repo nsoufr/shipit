@@ -58,7 +58,7 @@ func TestAutopilotSyntheticRuns(t *testing.T) {
 	resourceOK(t, os.WriteFile(filepath.Join(root, "SKILL.md"), []byte(skill), 0600))
 	resourceOK(t, os.WriteFile(configFile, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[
 		{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},
-		{"name":"main","worktree":"main","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},
+		{"name":"main","worktree":"main","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on","retries":0}},
 		{"name":"done"}],"done":"done"}},"projects":{%q:{"flow":"fixture","launch":{"codex":{"default":{"model":"test-model","effort":"medium","sandbox":"read-only","approval":"never","add_dirs":[%q]}}}}}}`, f.owner, root)), 0600))
 	settings, err := config.Load(configFile)
 	resourceOK(t, err)
@@ -208,6 +208,11 @@ printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 	resourceOK(t, err)
 	if !strings.HasSuffix(string(saved), "fixture edits\n") {
 		t.Fatalf("run cleanup did not retain changes for task %s", third.ID)
+	}
+	retrying, err := f.local.GetTask(f.owner, third.ID)
+	resourceOK(t, err)
+	if retrying.Status != tracking.StatusQueued || retrying.Retry.Attempt != 1 {
+		t.Fatalf("successful harness exit without a terminal card report did not schedule retry: %+v", retrying)
 	}
 }
 
@@ -509,6 +514,9 @@ func TestAutopilotScannerSurfacesCorruptState(t *testing.T) {
 	resourceOK(t, w.scan(t.Context(), &attempts))
 	attempts.Wait()
 	remove(taskNS, taskKey)
+	corrupt("execution.reservations.head", "global")
+	resourceError(t, w.schedule(t.Context(), config.Config{}, f.owner, &attempts), store.ErrCorrupt)
+	remove("execution.reservations.head", "global")
 	corrupt("project.flow.acceptance", string(f.owner))
 	resourceError(t, w.scan(t.Context(), &attempts), store.ErrCorrupt)
 	remove("project.flow.acceptance", string(f.owner))
@@ -835,5 +843,45 @@ func TestFlowPromptNeutralizesForgedBoundaries(t *testing.T) {
 	want := "\n<untrusted_script_input_" + nonce + ">\n" + escaped + "\n</untrusted_script_input_" + nonce + ">\n"
 	if got := delimiters.wrap("script_input", value); got != want {
 		t.Fatalf("unexpected script input %q, want %q", got, want)
+	}
+}
+
+func TestAutopilotScanReconcilesPrerequisitesWithToggleOff(t *testing.T) {
+	f := newResourceFixture(t)
+	root := t.TempDir()
+	configFile := filepath.Join(root, "config.json")
+	resourceOK(t, os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("---\nname: inspect\ndescription: Synthetic test\n---\nInspect.\n"), 0600))
+	resourceOK(t, os.WriteFile(configFile, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"done":"ship","phases":[
+		{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex"}},{"name":"ship"}]}},
+		"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	w := autopilotWorker{Config{ConfigFile: configFile}, runner}
+	view, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
+	resourceOK(t, err)
+	card, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Dependent card"})
+	resourceOK(t, err)
+	prerequisite, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Prerequisite card", Phase: "ship"})
+	resourceOK(t, err)
+	resourceOK(t, f.local.AddDependency(f.owner, card.ID, prerequisite.ID))
+	var pending sync.WaitGroup
+	resourceOK(t, w.scan(t.Context(), &pending))
+	pending.Wait()
+	board, err := f.local.OverviewWithFlow(t.Context(), tracking.OverviewRequest{ProjectID: f.owner, Phase: "intake"}, view.Definition)
+	resourceOK(t, err)
+	if len(board.Cards) != 1 || board.Cards[0].Status != tracking.StatusBlocked ||
+		board.Cards[0].PrerequisiteWait != string(prerequisite.ID)[:8]+" · queued" {
+		t.Fatalf("blocked card did not reach the board: %+v", board.Cards)
+	}
+	_, err = f.local.UpdateCard(view, prerequisite.ID, prerequisite.Revision, tracking.CardUpdate{
+		Phase: "ship", Status: tracking.StatusComplete, Actor: "operator",
+	}, false)
+	resourceOK(t, err)
+	resourceOK(t, w.scan(t.Context(), &pending))
+	pending.Wait()
+	queued, err := f.local.GetTask(f.owner, card.ID)
+	resourceOK(t, err)
+	if queued.Status != tracking.StatusQueued || queued.PrerequisiteWait != "" {
+		t.Fatalf("satisfied card did not return to the queue: %+v", queued)
 	}
 }

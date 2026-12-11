@@ -26,11 +26,25 @@ type Phase struct {
 }
 
 type Autopilot struct {
-	Concurrency *int   `json:"concurrency,omitempty"`
-	Skill       string `json:"skill"`
-	Harness     string `json:"harness"`
-	Default     string `json:"default,omitempty"`
-	Script      string `json:"script,omitempty"`
+	Retries     *int    `json:"retries,omitempty"`
+	Backoff     *string `json:"backoff,omitempty"`
+	Concurrency *int    `json:"concurrency,omitempty"`
+	Skill       string  `json:"skill"`
+	Harness     string  `json:"harness"`
+	Default     string  `json:"default,omitempty"`
+	Script      string  `json:"script,omitempty"`
+}
+
+// RetryPolicy returns the total attempt limit and the initial backoff.
+func (a Autopilot) RetryPolicy() (int, time.Duration) {
+	attempts, delay := 5, time.Minute
+	if a.Retries != nil {
+		attempts = *a.Retries
+	}
+	if a.Backoff != nil {
+		delay, _ = time.ParseDuration(*a.Backoff)
+	}
+	return attempts, delay
 }
 
 type Watcher struct {
@@ -101,6 +115,13 @@ func (p Phase) validate() error {
 		}
 	}
 	if a := p.Autopilot; a != nil {
+		attempts, delay := a.RetryPolicy()
+		if attempts < 0 || attempts > 10 {
+			return fmt.Errorf("autopilot retries must be an integer from 0 to 10")
+		}
+		if delay < 10*time.Second || delay > time.Hour {
+			return fmt.Errorf("autopilot backoff must be a duration from 10s to 1h")
+		}
 		if _, found := p.Skills[a.Skill]; !found {
 			return fmt.Errorf("autopilot skill must name a skill of this phase")
 		}
