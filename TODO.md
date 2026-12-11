@@ -1410,3 +1410,19 @@ Reviewed base `48a1510`. Evidence is retained in `artifacts/validation/flow/fix1
 ## Task 58 — Real runtime cutover to the default flow
 
 Upgrade the live runtime after checking for running work, with a private snapshot and rollback path. Migrate the Kurumin project to the default flow with every autopilot off, preserve its 60 mapped tasks, history and the 30 placement holds, and verify the board and Todoist sections. Enabling any autopilot is the user's decision.
+
+## Flow framework review outcome (PR #2)
+
+- Full `make validate` on a clean clone of `48a1510` (Tasks 49–57): exit 2, only `test-race` `TestFlowCLISmoke` (`flow show` → `conflict`), confirming review suspicion S1; coverage 19,569/19,569 and gosec 0 passed. Evidence: job-local `validate-48a1510/artifacts/validation/flow/final/`.
+- One adversarial review (fresh Claude agent, standing in for Astra), one Codex `gpt-6.2-sol` (medium) correction round (`c571ef1`), and a second review by the same reviewer, as the user directed on 2026-12-10.
+- Full `make validate` on a clean clone of `c571ef1`: exit 0, coverage 19,977/19,977. Evidence: job-local `validate-c571ef1/artifacts/validation/flow/final-fix1/`.
+- Second review: D2–D5, S1–S9, G1–G3 verified fixed or acceptable. Unresolved, recorded rather than reopening the loop (AGENTS.md):
+  - N1 (High): the D2 fix satisfies a dependency at any entry into the done phase, in any status (`internal/tracking/autopilot.go:336-340`); under the example flow a prerequisite at `ship/waiting_for_user`, before merge, admits its dependents. Probe-confirmed. Direction: first audited entry into the done phase with status complete, or any later phase.
+  - N2 (Medium, D1 residual): the run-scoped credential is checked only when present (`internal/daemon/protocol.go:192`); an agent can drop `SHIPIT_FLOW_CREDENTIAL` for full authority, and the TTY confirmation is client-side (a PTY bypasses it). PRODUCT.md's "Scripts and trust" sentence overstates enforcement. Needs a user decision: document the same-user limit honestly, or add an operator-only proof for control methods.
+  - Automated security review: untrusted-data delimiting escapes only the exact lowercase `</untrusted_` prefix (`internal/daemon/autopilot.go`); use a per-prompt nonce or escape all markup.
+  - N3: a repository flow's `default: "on"` never applies, because the project exists before the flow is accepted.
+  - N4: dependency checks rescan the global event log every second per autopilot phase.
+  - N5: a skill at the repository root digests the whole checkout; companion digests come from the main working tree while isolated runs read HEAD.
+  - N6: unreadable repository files count as transient, with no user notice.
+  - N7: real Claude/Codex permission and socket reachability remain untested.
+  - N8: the correction recorded contract rules not yet confirmed by the user: done = first entry into the done phase, watcher interval of at least 10 s, autopilot/scripts/watchers require project execution enabled, `default` only at project creation, the credential guarantee, "terminal report".
