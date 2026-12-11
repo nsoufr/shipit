@@ -14,16 +14,21 @@ func TestBoardRetryAndPrerequisiteMarkers(t *testing.T) {
 	m := New(t.Context(), newInteractionFixture(t), owner, false)
 	m.clock = func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }
 	for _, tc := range []struct{ card, want string }{
-		{`{"task_id":"retrying","title":"Retry candidate","status":"queued","retry":{"attempt":1,"limit":5,"not_before":"2026-12-11T00:03:00Z"}}`, "retry 2/5 · in 3m"},
-		{`{"task_id":"retrying","title":"Retry candidate","status":"queued","retry":{"attempt":3,"limit":10,"not_before":"2026-12-11T01:00:00Z"}}`, "retry 4/10 · in 1h"},
-		{`{"task_id":"retrying","title":"Retry candidate","status":"queued","retry":{"attempt":1,"limit":5,"not_before":"2026-12-11T00:00:09.100Z"}}`, "retry 2/5 · in 10s"},
+		{`{"task_id":"retrying","title":"Retry candidate","status":"queued","retry":{"attempt":1,"limit":5,"not_before":"2026-12-11T00:03:00Z"}}`, "retry 1/5 · in 3m"},
+		{`{"task_id":"retrying","title":"Retry candidate","status":"queued","retry":{"attempt":3,"limit":10,"not_before":"2026-12-11T01:00:00Z"}}`, "retry 3/10 · in 1h"},
+		{`{"task_id":"retrying","title":"Retry candidate","status":"queued","retry":{"attempt":1,"limit":5,"not_before":"2026-12-11T00:00:09.100Z"}}`, "retry 1/5 · in 10s"},
+		{`{"task_id":"retrying","title":"Retry candidate","status":"queued","retry":{"attempt":1,"limit":5,"not_before":"2026-12-11T00:00:59Z"}}`, "retry 1/5 · in 59s"},
 		{`{"task_id":"blocked","title":"Blocked candidate","status":"blocked","prerequisite_wait":"1f4bd914 · failed"}`, "waits 1f4bd914 · failed"},
 	} {
 		var card tracking.OverviewCard
 		if err := json.Unmarshal([]byte(tc.card), &card); err != nil {
 			t.Fatal(err)
 		}
-		contains(t, m.cardLine(boardCard{card, tracking.PhaseBuild}), tc.want)
+		line := m.cardLine(boardCard{card, tracking.PhaseBuild})
+		contains(t, line, tc.want)
+		if strings.Contains(line, "1m0s") {
+			t.Fatalf("inconsistent minute format: %s", line)
+		}
 	}
 }
 
@@ -54,6 +59,15 @@ func TestBoardManualRetry(t *testing.T) {
 	}
 	m.Update(cmd())
 	contains(t, visible(m), "Card queued")
+	m.key("r")
+	if m.retryMessage != "" {
+		t.Fatal("retry message survived refresh")
+	}
+	m.retryMessage = "Card queued"
+	m.focus(stop{status: tracking.StatusQueued})
+	if m.retryMessage != "" {
+		t.Fatal("retry message survived selection change")
+	}
 	if len(f.writes) != 1 {
 		t.Fatalf("retry writes: %+v", f.writes)
 	}
@@ -65,5 +79,25 @@ func TestBoardManualRetry(t *testing.T) {
 	_, help := m.helpKeys()
 	if !strings.Contains(strings.Join(help, " "), "Retry") {
 		t.Fatal("missing board retry help")
+	}
+}
+
+func TestBoardRetryMinuteBoundary(t *testing.T) {
+	m := New(t.Context(), newInteractionFixture(t), owner, false)
+	m.clock = func() time.Time { return time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC) }
+	for _, test := range []struct {
+		delay time.Duration
+		want  string
+	}{
+		{59 * time.Second, "59s"}, {59*time.Second + time.Nanosecond, "1m"}, {time.Minute, "1m"},
+	} {
+		card := boardCard{tracking.OverviewCard{
+			Status: tracking.StatusQueued,
+			Retry:  tracking.AutopilotRetry{Attempt: 1, Limit: 5, NotBefore: m.now().Add(test.delay)},
+		}, tracking.PhaseBuild}
+		got := m.cardSchedulingMark(card)
+		if !strings.HasSuffix(got, "in "+test.want) {
+			t.Fatalf("%s: %q, want %q", test.delay, got, test.want)
+		}
 	}
 }

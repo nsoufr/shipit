@@ -57,10 +57,17 @@ type AutopilotRetry struct {
 }
 
 func (r AutopilotRetry) valid() bool {
-	return r == (AutopilotRetry{}) || r.Attempt > 0 && r.Attempt < r.Limit && r.Limit <= 10 && !r.NotBefore.IsZero()
+	return r == (AutopilotRetry{}) || r.Attempt > 0 && r.Attempt <= r.Limit && r.Limit <= 10 && !r.NotBefore.IsZero()
+}
+
+// runContentEdits proves that only content edits followed a running revision.
+type runContentEdits struct {
+	From    uint64 `json:"from"`
+	Through uint64 `json:"through"`
 }
 
 type Task struct {
+	RunContentEdits        runContentEdits `json:"run_content_edits,omitzero"`
 	Retry                  AutopilotRetry  `json:"retry,omitzero"`
 	PrerequisiteWait       string          `json:"prerequisite_wait,omitempty"`
 	ID                     TaskID          `json:"id"`

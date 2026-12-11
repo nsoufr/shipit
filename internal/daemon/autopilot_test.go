@@ -884,4 +884,106 @@ func TestAutopilotScanReconcilesPrerequisitesWithToggleOff(t *testing.T) {
 	if queued.Status != tracking.StatusQueued || queued.PrerequisiteWait != "" {
 		t.Fatalf("satisfied card did not return to the queue: %+v", queued)
 	}
+	// With the last autopilot removed, the scanner still reaches orphaned blocks.
+	next, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Next prerequisite", Phase: "ship"})
+	resourceOK(t, err)
+	resourceOK(t, f.local.AddDependency(f.owner, card.ID, next.ID))
+	resourceOK(t, w.scan(t.Context(), &pending))
+	blocked, err := f.local.GetTask(f.owner, card.ID)
+	resourceOK(t, err)
+	if blocked.Status != tracking.StatusBlocked {
+		t.Fatalf("card never reblocked: %+v", blocked)
+	}
+	data, err := os.ReadFile(configFile)
+	resourceOK(t, err)
+	data = []byte(strings.Replace(string(data), `,"autopilot":{"skill":"inspect","harness":"codex"}`, "", 1))
+	resourceOK(t, os.WriteFile(configFile, data, 0600))
+	resourceOK(t, w.scan(t.Context(), &pending))
+	orphan, err := f.local.GetTask(f.owner, card.ID)
+	resourceOK(t, err)
+	if orphan.Status != tracking.StatusQueued || orphan.PrerequisiteWait != "" {
+		t.Fatalf("scanner did not clear orphaned daemon block: %+v", orphan)
+	}
+
+}
+
+func TestAutopilotPrerequisiteFaultLeavesOtherPhaseEligible(t *testing.T) {
+	f := newResourceFixture(t)
+	identity, err := project.Discover(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(identity)
+	resourceOK(t, err)
+	root := t.TempDir()
+	file := filepath.Join(root, "config.json")
+	resourceOK(t, os.WriteFile(filepath.Join(root, "SKILL.md"), []byte("---\nname: inspect\ndescription: Synthetic test\n---\nInspect.\n"), 0600))
+	resourceOK(t, os.WriteFile(file, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"done":"ship","phases":[
+		{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},
+		{"name":"review","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on","retries":0}},
+		{"name":"ship"}]}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	marker := filepath.Join(root, "launched")
+	synthetic := nativeFixturePath(t, autopilotCodexProbe+"\ncat >/dev/null\ntouch "+codexShellLiteral(marker)+
+		"\nprintf '%s' "+codexShellLiteral(autopilotCodexOutput("fixture"))+"\n")
+	w := autopilotWorker{Config{ConfigFile: file, nativeCodexPath: synthetic}, runner}
+	view, err := resolveFlow(t.Context(), f.local, file, f.owner, "")
+	resourceOK(t, err)
+	add := func(phase tracking.Phase) tracking.Task {
+		task, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: string(phase), Phase: phase})
+		resourceOK(t, err)
+		return task
+	}
+	intake, review, prerequisite := add("intake"), add("review"), add("ship")
+	resourceOK(t, f.local.AddDependency(f.owner, intake.ID, prerequisite.ID))
+	resourceOK(t, f.db.Write([]store.Change{{Namespace: "tracking.tasks." + string(f.owner),
+		Key: string(prerequisite.ID), Value: []byte("corrupt")}},
+		[]store.NewEvent{{Namespace: "fixture"}}))
+	var attempts sync.WaitGroup
+	resourceOK(t, w.scan(t.Context(), &attempts))
+	attempts.Wait()
+	got, err := f.local.GetTask(f.owner, review.ID)
+	resourceOK(t, err)
+	if got.Status != tracking.StatusFailed {
+		t.Fatalf("healthy phase did not finish the synthetic run: %+v", got)
+	}
+	_, err = os.Stat(marker)
+	resourceOK(t, err)
+	got, err = f.local.GetTask(f.owner, intake.ID)
+	resourceOK(t, err)
+	if got.Revision != intake.Revision {
+		t.Fatalf("damaged prerequisite allowed admission: %+v", got)
+	}
+	// Another pass sees the same fault without duplicating the integration notice.
+	resourceOK(t, w.scan(t.Context(), &attempts))
+	attempts.Wait()
+	entries, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+	resourceOK(t, err)
+	var notices int
+	for _, entry := range entries.Items {
+		if entry.Kind == tracking.InboxIntegrationFailure {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Fatalf("wanted one integration notice, got %d", notices)
+	}
+
+}
+
+func TestAutopilotSchedulingNoticeReportsInboxWriteFailure(t *testing.T) {
+	f := newResourceFixture(t)
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	w := autopilotWorker{runner: runner}
+	original := log.Writer()
+	defer log.SetOutput(original)
+	var diagnostic strings.Builder
+	log.SetOutput(&diagnostic)
+	resourceOK(t, f.db.Write([]store.Change{{Namespace: "tracking.projects", Key: string(f.owner), Value: []byte("bad")}},
+		[]store.NewEvent{{Namespace: "fixture"}}))
+	w.reportScanFault(f.owner, store.ErrCorrupt)
+	w.reportScanFault(f.owner, store.ErrCorrupt)
+	if strings.Count(diagnostic.String(), "could not record autopilot scheduling notice") != 1 {
+		t.Fatalf("unexpected diagnostic: %s", diagnostic.String())
+	}
 }

@@ -339,6 +339,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.width, m.height = clamp(msg.Width, 0, 190), clamp(msg.Height, 0, 70)
 	case refreshTick:
 		if len(m.details) == 0 {
+			m.retryMessage = ""
 			return tea.Batch(m.load(), tick(), m.listSessions())
 		}
 		return tea.Batch(tick(), m.listSessions())
@@ -393,8 +394,8 @@ func (m *Model) open(next location) tea.Cmd {
 		m.flowPhases = nil
 		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false
-		m.retryMessage = ""
 	}
+	m.retryMessage = ""
 	m.selection, m.hasData, m.loadErr = next, false, nil
 	m.heading, m.project, m.saved = "", "", loaded{}
 	m.choose(boardCard{})
@@ -406,6 +407,7 @@ func (m *Model) key(key string) tea.Cmd {
 	case "q", "ctrl+c":
 		return tea.Quit
 	case "r":
+		m.retryMessage = ""
 		return m.load()
 	case "p", "esc":
 		if key == "esc" && m.query != "" {
@@ -660,6 +662,9 @@ func (m *Model) first(s section) stop {
 }
 
 func (m *Model) focus(s stop) {
+	if !m.focused(s) {
+		m.retryMessage = ""
+	}
 	m.card, m.cardPhase, m.heading = s.card, s.phase, ""
 	if s.card == "" {
 		m.heading = s.status
@@ -680,6 +685,9 @@ func (m *Model) selected(card boardCard) bool {
 }
 
 func (m *Model) choose(card boardCard) {
+	if !m.selected(card) {
+		m.retryMessage = ""
+	}
 	m.card, m.cardPhase = card.TaskID, card.phase
 }
 

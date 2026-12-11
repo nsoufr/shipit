@@ -80,7 +80,7 @@ func (r *Reservations) Reserve(owner project.ID, id TaskID, revision uint64) (Re
 	if err != nil {
 		return Reservation{}, err
 	}
-	return r.publishAdmission(admission)
+	return r.publishAdmission(&admission)
 }
 
 type reservationLimits struct {
@@ -134,7 +134,7 @@ func readReservationAdmission(view store.RecordView, control ExecutionControl, t
 	}, nil
 }
 
-func (r *Reservations) publishAdmission(admission reservationAdmission) (Reservation, error) {
+func (r *Reservations) publishAdmission(admission *reservationAdmission) (Reservation, error) {
 	head, task := admission.head, admission.task
 	at, err := r.local.executionMutationTime(head.UpdatedAt, task.UpdatedAt, admission.controlTime)
 	if err != nil {
@@ -143,11 +143,26 @@ func (r *Reservations) publishAdmission(admission reservationAdmission) (Reserva
 	head.Active++
 	head.Generation++
 	head.UpdatedAt = at
+	var reset CardReceipt
+	// Explicit phase invocations carry no retry policy. End a pending
+	// series in the same transaction as its replacement claim.
+	if task.Retry.Attempt > 0 && admission.autopilot.Phase != "" && admission.autopilot.Retry == (retryPolicy{}) {
+		if task.Revision == math.MaxUint64 {
+			return Reservation{}, ErrConflict
+		}
+		reset = cardPosition(task, task.Phase, task.Status, "task.retry_reset", autopilotActor, "Explicit phase run replaced pending retry.", "", at)
+		reset.Task.Retry = AutopilotRetry{}
+		task = reset.Task
+	}
 	claim := Reservation{
 		ID: ClaimID(newID()), ProjectID: task.ProjectID, TaskID: task.ID, TaskRevision: task.Revision, Revision: 1, ReservedAt: at,
 		Autopilot: admission.autopilot,
 	}
-	return r.publish(head, admission.priorHead, claim, nil, admission.conditions)
+	claim, err = r.publish(head, admission.priorHead, claim, nil, admission.conditions, reset)
+	if err == nil {
+		admission.task = task
+	}
+	return claim, err
 }
 
 // Release relinquishes the slot of one exact claim. A repeat at its current
@@ -227,7 +242,7 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 		return Reservation{}, err
 	}
 	head, claim = releaseReservation(head, claim, at, actor)
-	return r.publish(head, priorHead, claim, priorClaim, observed.conditions)
+	return r.publish(head, priorHead, claim, priorClaim, observed.conditions, CardReceipt{})
 }
 
 func releaseReservation(head reservationHead, claim Reservation, at time.Time, actor string) (reservationHead, Reservation) {
@@ -251,7 +266,7 @@ func (l *Local) executionMutationTime(previous ...time.Time) (time.Time, error) 
 	return at, nil
 }
 
-func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Reservation, priorClaim []byte, conditions []store.Condition) (Reservation, error) {
+func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Reservation, priorClaim []byte, conditions []store.Condition, reset CardReceipt) (Reservation, error) {
 	changes, event, err := reservationWrite(head, claim, priorHead == nil)
 	if err != nil {
 		return Reservation{}, err
@@ -273,7 +288,14 @@ func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Res
 		store.Condition{Namespace: reservationIdentityNamespace, Key: string(claim.ID), Expected: priorIdentity},
 		store.Condition{Namespace: reservationActiveNamespace, Key: reservationActiveKey(claim.ProjectID, claim.activeSubject()), Expected: priorActive},
 	)
-	err = r.local.db.WriteIf(conditions, changes, []store.NewEvent{event})
+	events := []store.NewEvent{event}
+	if reset.Task.ID != "" {
+		change, _ := deliveryWrite(taskNamespace(claim.ProjectID), string(claim.TaskID), reset.Task)
+		_, audit := deliveryWrite(auditNamespace, string(claim.TaskID), reset.Audit)
+		changes = append(changes, change)
+		events = append(events, audit)
+	}
+	err = r.local.db.WriteIf(conditions, changes, events)
 	if errors.Is(err, store.ErrConflict) {
 		return Reservation{}, ErrConflict
 	}

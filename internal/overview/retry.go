@@ -43,18 +43,18 @@ func (m *Model) cardSchedulingMark(card boardCard) string {
 	if card.Status == tracking.StatusQueued && card.Retry.Attempt > 0 {
 		if remaining := card.Retry.NotBefore.Sub(m.now()); remaining > 0 {
 			unit := time.Second
-			if remaining >= time.Minute {
+			if remaining > time.Minute {
 				unit = time.Minute
 			}
 			delay := (remaining + unit - 1).Truncate(unit)
 			label := delay.String()
-			if unit == time.Minute {
+			if delay >= time.Minute {
 				label = strings.TrimSuffix(label, "0s")
 				if delay >= time.Hour && delay%time.Hour == 0 {
 					label = strings.TrimSuffix(label, "0m")
 				}
 			}
-			return fmt.Sprintf("retry %d/%d · in %s", card.Retry.Attempt+1, card.Retry.Limit, label)
+			return fmt.Sprintf("retry %d/%d · in %s", card.Retry.Attempt, card.Retry.Limit, label)
 		}
 	}
 	if card.Status == tracking.StatusBlocked && card.PrerequisiteWait != "" {

@@ -115,7 +115,7 @@ func TestOverviewEvidenceLimitLeavesNoPartialCards(t *testing.T) {
 
 	err = db.ReadRecords(func(view store.RecordView) error {
 		s := OverviewSnapshot{OverviewRequest: OverviewRequest{ProjectID: owner, Phase: PhaseBacklog, After: TaskID(strings.Repeat("x", 40000))}}
-		return readOverview(t.Context(), view, &s)
+		return readOverview(t.Context(), view, &s, flow.Default())
 	})
 	assertError(t, err, store.ErrInvalid)
 }

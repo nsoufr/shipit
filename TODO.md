@@ -1487,27 +1487,33 @@ Base `95f4f29`. Unattended Claude can export artifacts only with `--stdout`, and
 ## Task 59 — Autopilot retries and blocked prerequisites
 
 Approved 2026-12-11. Persist the per-card process-failure count and next attempt
-atomically with the card and audit. Default to five total attempts with a
-doubling delay starting at one minute. Accept strict phase-local `retries`
+atomically with the card and audit. Default to five automatic retries after the first run, with a
+doubling delay starting at one minute and capped at 24 hours. Accept strict phase-local `retries`
 (0–10) and `backoff` (10s–1h) with existing repository trust semantics.
 Preserve terminal skill outcomes and uncertain claim ownership. An explicit
 card move or report clears retry and daemon-block state.
 
 With project execution enabled and the phase trusted, reconcile prerequisite
 blocking independently of the autopilot toggle. Audit the unmet prerequisites
-and clear only daemon-owned blocks when their prerequisites are satisfied.
+and clear only daemon-owned blocks when their prerequisites are satisfied
+or their phase no longer declares autopilot. Keep these blocks during an
+execution pause or while the applicable flow is untrusted.
 Commit each card independently using current transactional fences. The board
 shows the backoff and prerequisite markers and uses Shift+R for an immediate,
 audited, same-phase move of the selected failed card to queued. The CLI uses
 the existing move command.
 
-The default five-attempt limit yields four relaunches. A confirmed timeout
-counts as a process failure. Explicit `flow run` requests keep their
-single-invocation behavior and their caller-supplied input. The board marker
-shows the first outstanding prerequisite. The first block audit lists them all.
+The default five retries yield six runs with relaunch delays of 1m, 2m, 4m,
+8m and 16m. The exhaustion notice names the run count. A confirmed timeout
+counts as a process failure. A terminal card report ends the series. Explicit
+`flow run` requests keep their single-invocation behavior and caller-supplied
+input, and can replace a pending retry immediately. Content edits preserve
+retry and prerequisite state. The board reads the current status of the
+first outstanding prerequisite. The first block audit lists them all.
 
-Implementation and validation are in the uncommitted worktree at base
-`612f3d1`. Receipts and commands are under `artifacts/validation/59/`.
+The original implementation at `62672ec` was validated from a worktree
+based on `612f3d1`. Receipts and commands are under
+`artifacts/validation/59/`.
 
 - The behavioral red run exited 2. It reproduced immediate process failure,
   absent prerequisite reconciliation, and missing board actions and markers.
@@ -1533,3 +1539,18 @@ Implementation and validation are in the uncommitted worktree at base
   Earlier failed coverage and test receipts remain available.
 
 The coordinator owns the full validation gate and integration commit.
+
+**Correction round.** Corrected the retry budget, preserved daemon state across
+content edits, and made explicit runs replace delayed retries in the claim
+transaction. The daemon now clears its orphaned blocks under the accepted flow,
+isolates card faults, and leaves paused or unaccepted flows alone. The board
+reads prerequisite status live. Behavioral red runs exited 2 (see `red.log`,
+`red-overlay-2.log`, and `red-scope.log`). Focused regressions, lint, security,
+race tests for flow, tracking, overview and daemon, the foundation and flow
+smokes, and both overview smokes exited 0. The first coverage run found one
+uncovered inbox fence statement. A concurrent label-edit regression exercised
+it and passed under the race detector. Final `make coverage` exited 0 with
+**20,678 covered, 0 uncovered, 20,678 total statements**, including 2,329 of
+2,329 CLI statements and 1,418 real CLI main entries. Gosec reported zero
+findings and six existing annotations. Receipts and source hashes are in
+`artifacts/validation/59/fix/`.

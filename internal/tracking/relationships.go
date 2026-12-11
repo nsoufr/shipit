@@ -217,6 +217,12 @@ func (l *Local) readTaskGraph(owner project.ID) (taskGraph, []byte, error) {
 }
 
 func readTaskGraph(db recordGetter, owner project.ID) (taskGraph, []byte, error) {
+	return readTaskGraphScoped(db, owner, true)
+}
+
+// Autopilot validates the graph structure and reads endpoints for the card
+// under consideration. An unrelated damaged endpoint cannot fence the project.
+func readTaskGraphScoped(db recordGetter, owner project.ID, allEndpoints bool) (taskGraph, []byte, error) {
 	value, err := db.Get(relationshipNamespace, string(owner))
 	if err != nil {
 		return taskGraph{}, nil, err
@@ -252,6 +258,9 @@ func readTaskGraph(db recordGetter, owner project.ID) (taskGraph, []byte, error)
 		if _, exists := edges[id]; !exists {
 			edges[id] = nil
 		}
+	}
+	if !allEndpoints {
+		return graph, value, nil
 	}
 	// Task identities and ownership are immutable. Check that every persisted
 	// endpoint still resolves, including endpoints unrelated to this request.

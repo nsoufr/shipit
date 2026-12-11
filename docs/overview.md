@@ -36,9 +36,10 @@ Press `g` on a selected card to move it, or choose **Move card** under `a` in it
 
 Press `Shift+R` on a failed card to queue it immediately and clear any retry
 state. This records a same-phase move using the displayed revision and the
-`overview` actor label. The shortcut is inactive on other statuses.
-A queued card in backoff displays the upcoming attempt and remaining time,
-for example `retry 2/5 · in 3m`. A daemon-blocked card shows its first unmet
+`overview` actor label. The shortcut is inactive on other statuses. The
+confirmation clears when the selection changes or the board refreshes.
+A queued card in backoff displays the upcoming automatic retry and remaining time,
+for example `retry 2/5 · in 3m`. A daemon-blocked card shows the current status of its first unmet
 prerequisite, for example `waits 1f4bd914 · failed`. The audit includes all
 unmet prerequisite IDs with their phases and statuses.
 

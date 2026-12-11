@@ -245,6 +245,8 @@ func (l *Local) finishHarnessExecution(launch HarnessLaunch, completion HarnessC
 				completion.Outcome == HarnessCanceled || completion.Outcome == HarnessTimedOut
 			revision, notice := autopilotCompletionSubject(run, uncertain)
 			policy := cardExitPolicy{knownExit: !uncertain, phase: run.Phase}
+			// A harness result describes the process. Only task report can
+			// supply the terminal card outcome checked by cardRunWrites.
 			switch completion.Outcome {
 			case HarnessSucceeded, HarnessReportedFailure, HarnessExitFailed, HarnessMissingResult, HarnessInvalidOutput, HarnessTimedOut:
 				policy.retry = binding.claim.Autopilot.Retry

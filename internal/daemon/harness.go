@@ -23,6 +23,8 @@ const harnessPipeWait = 250 * time.Millisecond
 type Runner struct {
 	resources *Resources
 	artifacts *tracking.Artifacts
+	// Only the autopilot scan loop uses this map.
+	autopilotFaults map[project.ID]bool
 }
 
 func NewRunner(resources *Resources) (*Runner, error) {
@@ -33,7 +35,7 @@ func NewRunner(resources *Resources) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runner{resources: resources, artifacts: artifacts}, nil
+	return &Runner{resources: resources, artifacts: artifacts, autopilotFaults: make(map[project.ID]bool)}, nil
 }
 
 func (r *Runner) Get(owner project.ID, id tracking.RunID) (tracking.HarnessExecution, error) {
