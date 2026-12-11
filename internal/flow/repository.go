@@ -197,3 +197,22 @@ func ReadSkill(directory, file, expected string) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// ReadScript returns a confined script snapshot. Repository callers pass the
+// accepted digest so a file changed after inspection cannot be executed.
+func ReadScript(directory, file, expected string) ([]byte, error) {
+	file = strings.TrimPrefix(file, "./")
+	if !validFile(file) {
+		return nil, fs.ErrInvalid
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	content, err := readFile(root, file, maxFile)
+	if err != nil || expected != "" && hash(content) != expected {
+		return nil, fs.ErrInvalid
+	}
+	return content, nil
+}

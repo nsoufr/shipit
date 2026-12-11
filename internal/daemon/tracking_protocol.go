@@ -108,6 +108,7 @@ var remoteErrors = map[errorCode]error{
 	codeProbeRoute:               ErrProbeRoute,
 	codeProbeSource:              ErrProbeSource,
 	codeProbeCapacity:            tracking.ErrReservationCapacity,
+	codePhaseCapacity:            ErrPhaseCapacity,
 	codePRProvider:               ErrPRProvider,
 }
 

@@ -123,7 +123,8 @@ repository flow. Inspect the layout and review changes with `shipit flow show`.
 Use `shipit task move` or the board’s `g` shortcut to place a card, and
 `shipit task report` to record a skill result. See [project flows](docs/flows.md)
 for command arguments and receipts. Press **Shift+A** to toggle a declared
-autopilot on a phase tab or for the selected card’s phase on Overview.
+autopilot on a phase tab or for the selected card’s phase on Overview. A phase
+can also supervise a script that gathers input and calls `shipit flow run`.
 
 ## Optional Todoist tracking
 

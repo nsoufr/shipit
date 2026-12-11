@@ -46,7 +46,7 @@ Define reusable flows in Shipit's `config.json` and select one in the registered
 }
 ```
 
-Flow, phase, and skill names start with a lowercase ASCII letter and use at most 32 letters, digits, underscores, or hyphens. `default` names the built-in flow and `overview` is reserved for the board tab. A definition has one to 32 uniquely named phases. Each phase can name up to 16 skills and 16 watchers. A skill points to a `SKILL.md` file. The worktree mode defaults to `isolated` and can be set to `main`. An autopilot names a skill of its phase and the `codex` or `claude-code` harness. Concurrency defaults to one, initial state defaults to off, and `script` can name a supervised script. A watcher requires a script and a positive Go duration for its interval, and can also specify arguments, a positive timeout, and a status filter. Script supervision and watcher execution are tracked in Tasks 53 and 54.
+Flow, phase, and skill names start with a lowercase ASCII letter and use at most 32 letters, digits, underscores, or hyphens. `default` names the built-in flow and `overview` is reserved for the board tab. A definition has one to 32 uniquely named phases. Each phase can name up to 16 skills and 16 watchers. A skill points to a `SKILL.md` file. The worktree mode defaults to `isolated` and can be set to `main`. An autopilot names a skill of its phase and the `codex` or `claude-code` harness. Concurrency defaults to one, initial state defaults to off, and `script` can name a supervised script. A watcher requires a script and a positive Go duration for its interval, and can also specify arguments, a positive timeout, and a status filter. Watcher execution is tracked in Task 54.
 
 Paths use relative names and resolve within their source directory. For user flows this is the directory containing `config.json`. For repository flows it is the verified registered worktree. Each file is limited to 1 MiB and the complete review to 8 MiB. JSON field names are case sensitive. Unknown fields, duplicate JSON members, and explicit nulls are rejected.
 
@@ -108,8 +108,8 @@ Interactive skill sessions can report outcomes through the CLI.
 Enable project execution, then press **Shift+A** on a phase tab to toggle
 its declared autopilot. From Overview, the same key toggles the selected
 card's phase. The tabs and `shipit flow show` display each declared setting.
-Turning it off prevents new launches. Runs that already started can finish
-and report normally. A repository trust pause also prevents new launches
+Turning it off prevents new launches. Skill runs that already started can
+finish and report normally. A repository trust pause also prevents new launches
 while preserving the stored setting for reacceptance.
 
 For newly registered projects, the first use of a phase declaration records
@@ -133,3 +133,39 @@ A crash or exit without a report fails the card and creates an inbox item.
 A later explicit card change takes precedence over a stale exit. When a
 restart cannot establish whether a launched process stopped, Shipit holds
 its claim and shows an inbox item for the operator to verify and release it.
+
+### Supervise a phase script
+
+Set `autopilot.script` to a path relative to the flow source, for example
+`"./discover.sh"`. Use an executable format such as a script with a shebang.
+Shipit runs a private snapshot of the script in the project's verified main
+worktree. The script owns its polling interval. Shipit restarts it after an
+exit, starting with a one-second delay and doubling up to one minute. Turning
+off that phase's autopilot, pausing project execution, or losing trust in the
+phase stops the script and its process group. Stopping the daemon also stops
+the script. A restarted daemon resumes supervision from the persisted settings.
+
+The script inherits the daemon user's environment. Shipit replaces inherited
+`SHIPIT_*` entries with `SHIPIT_PROJECT_ID`, `SHIPIT_PHASE`, `SHIPIT_FLOW_DIR`,
+`SHIPIT_CONFIG_DIR`, `SHIPIT_DATA_DIR`, `SHIPIT_RUNTIME_DIR` and `SHIPIT_BIN`.
+`SHIPIT_FLOW_DIR` points to the source directory for sibling files.
+`SHIPIT_BIN` points to the running Shipit executable. Scripts run with the
+daemon user's permissions. Keep secrets out of their output. The first 64 KiB
+of combined stdout and stderr are kept in the private data directory at
+`phase-scripts/PROJECT_ID/PHASE/latest.log`, replaced on each launch.
+
+A script can invoke the phase's skill with a JSON object of up to 16 KiB.
+
+```sh
+"$SHIPIT_BIN" --json flow run --project-id "$SHIPIT_PROJECT_ID" \
+  --phase "$SHIPIT_PHASE" --input '{"candidate":"example-17"}'
+```
+
+Add `--task-id ID` to attach the input to a queued card in that phase. The
+normal dependency and claim checks apply. A request without a card uses a
+phase slot without creating a card. Both share concurrency with queued
+autopilot work. The command returns a `run_id` after admission. If the phase
+is full, the caller decides whether and when to retry. On restart, Shipit
+releases a prepared claim that never crossed launch intent. A run whose
+process status is uncertain keeps its slot and appears in the inbox.
+Explicit claim release currently requires a card.

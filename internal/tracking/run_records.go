@@ -49,7 +49,7 @@ func decodeRun(namespace, key string, data []byte) (Run, error) {
 	run := row.Run
 	run.Plan, run.PR = *row.Plan, *row.PR
 	run.DecisionVersion, run.BuildDecisionVersion = *row.DecisionVersion, *row.BuildDecisionVersion
-	if !run.ProjectID.Valid() || !run.ClaimID.Valid() || !run.TaskID.Valid() || run.TaskRevision == 0 ||
+	if !run.ProjectID.Valid() || !run.ClaimID.Valid() || !validRunSubject(run.TaskID, run.TaskRevision, run.Skill != "") ||
 		run.ID != runIDForClaim(run.ClaimID) || string(run.ID) != key || runNamespace(run.ProjectID) != namespace ||
 		row.Kind != run.State || !decodeExecutionTime(row.CreatedAt, &run.CreatedAt) {
 		return Run{}, store.ErrCorrupt
@@ -139,7 +139,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 	}
 	if run.Skill != "" {
 		if run.Phase != claim.Autopilot.Phase || run.TAD || run.Build || run.Investigation || run.qaStage() ||
-			run.State == RunLaunchIntended && (run.HarnessAdapter != claim.Autopilot.adapter() || current.Revision <= run.TaskRevision) {
+			run.State == RunLaunchIntended && (run.HarnessAdapter != claim.Autopilot.adapter() || run.TaskID != "" && current.Revision <= run.TaskRevision) {
 			return runClaimObservation{}, store.ErrCorrupt
 		}
 		return binding, nil

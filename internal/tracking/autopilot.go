@@ -168,8 +168,18 @@ func checkAutopilot(db recordGetter, owner project.ID, a autopilotClaim) error {
 // SelectAutopilot uses the same claim head and task index as the legacy
 // scheduler. The phase slot follows the claim even after a card moves.
 func (l *Local) SelectAutopilot(v FlowView, name string) (Reservation, Task, error) {
+	return l.selectAutopilot(v, name, nil)
+}
+
+// ReserveScriptRun admits an explicit invocation of a scripted phase. An empty
+// task ID reserves a phase slot without creating a card.
+func (l *Local) ReserveScriptRun(v FlowView, name string, task TaskID) (Reservation, Task, error) {
+	return l.selectAutopilot(v, name, &task)
+}
+
+func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Reservation, Task, error) {
 	phase, declared := v.autopilotPhase(name)
-	if !declared || v.AutopilotLabel(Phase(name)) != "on" {
+	if !declared || v.AutopilotLabel(Phase(name)) != "on" || requested != nil && phase.Autopilot.Script == "" {
 		return Reservation{}, Task{}, ErrConflict
 	}
 	limit := 1
@@ -181,8 +191,14 @@ func (l *Local) SelectAutopilot(v FlowView, name string) (Reservation, Task, err
 	var admission reservationAdmission
 	err := l.db.ReadRecords(func(db store.RecordView) error {
 		control, conditions, err := readProjectExecution(db, owner)
-		if err != nil || control.State != ExecutionEnabled {
+		if err != nil {
 			return err
+		}
+		if control.State != ExecutionEnabled {
+			if requested != nil {
+				return ErrConflict
+			}
+			return nil
 		}
 		observed := eligibilityRecords{view: db, conditions: conditions}
 		if err := checkAutopilot(&observed, owner, a); err != nil {
@@ -206,6 +222,12 @@ func (l *Local) SelectAutopilot(v FlowView, name string) (Reservation, Task, err
 		if usage.phases[a.Phase] >= limit {
 			return ErrReservationCapacity
 		}
+		admission = reservationAdmission{head: head, priorHead: raw, controlTime: control.UpdatedAt,
+			conditions: observed.conditions, autopilot: a}
+		if requested != nil && *requested == "" {
+			admission.task = Task{ProjectID: owner, Phase: a.Phase, Status: StatusQueued}
+			return nil
+		}
 		graph, _, err := readTaskGraph(&observed, owner)
 		if err != nil {
 			return err
@@ -224,7 +246,7 @@ func (l *Local) SelectAutopilot(v FlowView, name string) (Reservation, Task, err
 				if err != nil {
 					return err
 				}
-				if task.ID == delivering || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
+				if requested != nil && task.ID != *requested || task.ID == delivering || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
 					admission.task.ID != "" && !precedesForAdmission(task, admission.task) {
 					continue
 				}
@@ -245,8 +267,14 @@ func (l *Local) SelectAutopilot(v FlowView, name string) (Reservation, Task, err
 			after = rows[len(rows)-1].Key
 		}
 	})
-	if err != nil || admission.task.ID == "" {
+	if err != nil {
 		return Reservation{}, Task{}, err
+	}
+	if admission.task.ProjectID == "" {
+		if requested != nil {
+			return Reservation{}, Task{}, ErrConflict
+		}
+		return Reservation{}, Task{}, nil
 	}
 	claim, err := (&Reservations{local: l}).publishAdmission(admission)
 	return claim, admission.task, err
@@ -286,6 +314,9 @@ func checkAutopilotLaunch(db *eligibilityRecords, binding runClaimObservation, g
 	}
 	if err := checkAutopilot(db, task.ProjectID, a); err != nil {
 		return err
+	}
+	if binding.claim.TaskID == "" {
+		return nil
 	}
 	ready, err := flowCardReady(db, task, graph, a.Done, binding.claim.ID)
 	if !ready {

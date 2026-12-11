@@ -17,6 +17,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == daemon.PhaseScriptHelper {
+		os.Exit(daemon.RunPhaseScriptHelper(os.Args[2]))
+	}
 	// Keep stdio EPIPE and cancellation handling active until process exit,
 	// including when a write is still blocked after an interrupt.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
