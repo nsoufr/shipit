@@ -6,6 +6,14 @@ and command options after its action. Quote text containing whitespace.
 Use the `--option=value` form when a value begins with a dash. A dash-leading
 token following an option that takes a value is rejected as ambiguous.
 
+## Project flows
+
+Use `shipit flow show` to inspect the effective definition and repository
+candidate, `shipit flow validate` to check the candidate and its files, and
+`shipit flow accept --digest SHA256` to record acceptance of that review.
+The commands support `--repo DIR`, `--project-id ID`, and the global `--json`
+flag. See [project flows](flows.md) for the schema and acceptance lifecycle.
+
 ## Daemon and directories
 
 ```sh

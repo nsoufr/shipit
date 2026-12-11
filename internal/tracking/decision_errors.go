@@ -51,6 +51,8 @@ func (t Task) halted() bool { return t.Stopped || t.CompletedOutside() }
 // matrix. Stopped and completed tasks only reopen or complete.
 func checkDecisionState(task Task, action DecisionAction) error {
 	switch {
+	case task.FlowCard:
+		return ErrDecisionState
 	case task.Stopped:
 		if action == Complete || action == ReturnToShaping && !task.ExternalReview {
 			return nil

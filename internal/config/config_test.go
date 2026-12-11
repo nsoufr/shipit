@@ -271,3 +271,16 @@ func assertProject(t *testing.T, got Project, backend Backend, limit int, routes
 		t.Fatalf("effective project = %+v, want %+v", got, want)
 	}
 }
+
+func TestNamedFlowValidation(t *testing.T) {
+	for _, raw := range []string{
+		`{"version":1,"flows":{"default":{"phases":[{"name":"done"}],"done":"done"}}}`,
+		`{"version":1,"flows":{"custom":{"phases":[{"name":"done"}],"done":"missing"}}}`,
+		`{"version":1,"projects":{"` + string(fixtureProject) + `":{"flow":"missing"}}}`,
+		`{"version":1,"flows":{"custom":{"phases":[{"name":"done","workTree":"main"}],"done":"done"}}}`,
+	} {
+		if _, err := Load(configFixture(t, raw)); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+}

@@ -316,14 +316,14 @@ func read[T any](db recordGetter, namespace, key string, decode func(string, str
 	return record, value, err
 }
 
-func commit[T any](db *store.Store, namespace, key string, previous []byte, record T, event AuditEvent) (T, error) {
+func commit[T any](db *store.Store, namespace, key string, previous []byte, record T, event AuditEvent, conditions ...store.Condition) (T, error) {
 	var zero T
 	value, recordErr := json.Marshal(record)
 	if recordErr != nil {
 		return zero, ErrInvalid
 	}
 	err := commitTracking(db,
-		[]store.Condition{{Namespace: namespace, Key: key, Expected: previous}},
+		append(conditions, store.Condition{Namespace: namespace, Key: key, Expected: previous}),
 		[]store.Change{{Namespace: namespace, Key: key, Value: value}},
 		event,
 	)

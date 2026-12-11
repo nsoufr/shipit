@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -38,11 +39,12 @@ type OverviewRequest struct {
 
 func (q OverviewRequest) Valid() bool {
 	return q.ProjectID.Valid() &&
-		slices.Contains(overviewPhases, q.Phase) &&
+		flow.ValidName(string(q.Phase)) &&
 		(q.After == "" || q.After.Valid())
 }
 
 type OverviewCard struct {
+	Phase     Phase  `json:"phase,omitempty"`
 	TaskID    TaskID `json:"task_id"`
 	Revision  uint64 `json:"revision"`
 	Title     string `json:"title"`
@@ -65,6 +67,7 @@ type OverviewSnapshot struct {
 	// pages, read in the same transaction as Cards. It is absent from older
 	// daemons and whenever the bounded count read cannot complete.
 	PhaseCounts map[Phase]int `json:"phase_counts,omitempty"`
+	FlowPhases  []string      `json:"flow_phases,omitempty"`
 }
 
 func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
@@ -80,9 +83,12 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 			slices.ContainsFunc(card.Decisions, func(a DecisionAction) bool { return !a.valid() }) {
 			return false
 		}
+		if q.Phase == "overview" && !flow.ValidName(string(card.Phase)) || q.Phase != "overview" && card.Phase != "" {
+			return false
+		}
 		previous = card.TaskID
 	}
-	if !validPhaseCounts(s.PhaseCounts, q.Phase, len(s.Cards)) {
+	if !s.validCounts() {
 		return false
 	}
 	if r := s.Metrics; r != nil {
@@ -96,6 +102,29 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 			r.CaughtUp == (r.EvidenceWatermark == r.SourceWatermark) && r.CaughtUp == (r.MetricsValues != nil)
 	}
 	return true
+}
+
+func (s OverviewSnapshot) validCounts() bool {
+	if len(s.FlowPhases) == 0 {
+		return slices.Contains(overviewPhases, s.Phase) && validPhaseCounts(s.PhaseCounts, s.Phase, len(s.Cards))
+	}
+	if s.Phase != "overview" && !slices.Contains(s.FlowPhases, string(s.Phase)) {
+		return false
+	}
+	if s.PhaseCounts == nil {
+		return true
+	}
+	total := 0
+	for _, name := range s.FlowPhases {
+		count, ok := s.PhaseCounts[Phase(name)]
+		if !ok || count < 0 || count > overviewCountLimit {
+			return false
+		}
+		total += count
+	}
+	all := s.PhaseCounts["overview"]
+	return len(s.PhaseCounts) == len(s.FlowPhases)+1 && total <= all && all <= overviewCountLimit &&
+		s.PhaseCounts[s.Phase] >= len(s.Cards)
 }
 
 // validPhaseCounts accepts absent counts or exactly one bounded count per
@@ -122,17 +151,29 @@ func validPhaseCounts(counts map[Phase]int, phase Phase, cards int) bool {
 }
 
 func (l *Local) Overview(ctx context.Context, q OverviewRequest) (OverviewSnapshot, error) {
-	if !q.Valid() {
+	return l.OverviewWithFlow(ctx, q, nil)
+}
+
+func (l *Local) OverviewWithFlow(ctx context.Context, q OverviewRequest, names []string) (OverviewSnapshot, error) {
+	known := slices.Contains(overviewPhases, q.Phase)
+	if names != nil {
+		known = q.Phase == "overview" || slices.Contains(names, string(q.Phase))
+	}
+	if !q.Valid() || !known {
 		return OverviewSnapshot{}, ErrInvalid
 	}
-	result := OverviewSnapshot{OverviewRequest: q, At: l.now().UTC(), Cards: []OverviewCard{}}
+	result := OverviewSnapshot{OverviewRequest: q, FlowPhases: names, At: l.now().UTC(), Cards: []OverviewCard{}}
 	boardCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		if err := readOverview(boardCtx, view, &result); err != nil {
 			return err
 		}
-		result.PhaseCounts = overviewCounts(boardCtx, view, q.ProjectID, overviewCountLimit)
+		if names == nil {
+			result.PhaseCounts = overviewCounts(boardCtx, view, q.ProjectID, overviewCountLimit)
+		} else {
+			result.PhaseCounts = overviewCountsForFlow(boardCtx, view, q.ProjectID, overviewCountLimit, names)
+		}
 		return nil
 	})
 	if err != nil {
@@ -212,7 +253,7 @@ func readOverview(ctx context.Context, view store.RecordView, result *OverviewSn
 			if err := validateSplitPublication(db, owner.ID, task.ID, task); err != nil {
 				return err
 			}
-			card, err := overviewCard(db, graph, task, result.Phase)
+			card, err := result.card(db, graph, task)
 			if err != nil {
 				// The project already resolved. A missing linked record is
 				// incomplete evidence, not a missing project.
@@ -228,18 +269,43 @@ func readOverview(ctx context.Context, view store.RecordView, result *OverviewSn
 	}
 }
 
+func (s OverviewSnapshot) card(db recordGetter, graph taskGraph, task Task) (OverviewCard, error) {
+	if s.FlowPhases == nil {
+		return overviewCard(db, graph, task, s.Phase)
+	}
+	if s.Phase != "overview" && s.Phase != task.Phase {
+		return OverviewCard{}, nil
+	}
+	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
+	if s.Phase == "overview" {
+		card.Phase = task.Phase
+	}
+	return card, nil
+}
+
 // overviewCounts places every project task with the same rules as the
 // board. It uses its own evidence budget and returns nil, never a partial
 // count, when the scan exceeds limit tasks or any read fails.
 func overviewCounts(ctx context.Context, view store.RecordView, owner project.ID, limit int) map[Phase]int {
+	return overviewCountsForFlow(ctx, view, owner, limit, nil)
+}
+
+func overviewCountsForFlow(ctx context.Context, view store.RecordView, owner project.ID, limit int, names []string) map[Phase]int {
 	db := &overviewReader{Context: ctx, RecordView: view, remaining: 16 << 20}
 	graph, _, err := readTaskGraph(db, owner)
 	if err != nil {
 		return nil
 	}
 	counts := make(map[Phase]int, len(overviewPhases))
-	for _, p := range overviewPhases {
-		counts[p] = 0
+	if names == nil {
+		for _, phase := range overviewPhases {
+			counts[phase] = 0
+		}
+	} else {
+		counts["overview"] = 0
+		for _, name := range names {
+			counts[Phase(name)] = 0
+		}
 	}
 	namespace := taskNamespace(owner)
 	for after, scanned := "", 0; ; {
@@ -255,6 +321,18 @@ func overviewCounts(ctx context.Context, view store.RecordView, owner project.ID
 			task, err := decodeTask(namespace, row.Key, row.Value)
 			if err != nil || validateSplitPublication(db, owner, task.ID, task) != nil {
 				return nil
+			}
+			if names != nil {
+				counts["overview"]++
+				if _, visible := counts[task.Phase]; visible {
+					counts[task.Phase]++
+				}
+				continue
+			}
+			// Generic cards from a previous flow are only shown when the
+			// project has a custom overview.
+			if task.FlowCard && !slices.Contains(overviewPhases, task.Phase) {
+				continue
 			}
 			placed, err := placeOverview(db, graph, task, true)
 			if err != nil {

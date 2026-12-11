@@ -1,0 +1,122 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"time"
+
+	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/tracking"
+)
+
+const (
+	flowShow   = "flow.show"
+	flowAccept = "flow.accept"
+)
+
+type flowRequest struct {
+	ProjectID project.ID `json:"project_id"`
+	Digest    string     `json:"digest,omitempty"`
+}
+
+// Flow inspects the effective definition and any candidate. A digest accepts
+// the exact snapshot that the caller reviewed.
+func (c Client) Flow(ctx context.Context, owner project.ID, digest string) (tracking.FlowView, error) {
+	method := flowShow
+	if digest != "" {
+		method = flowAccept
+	}
+	return callTracking(ctx, c, method, flowRequest{owner, digest}, func(view tracking.FlowView) bool {
+		return view.ProjectID == owner && view.Definition.Validate() == nil &&
+			(view.Source == "default" || view.Source == "user" || view.Source == "repository") &&
+			(view.Repository == nil || view.Repository.Valid()) &&
+			(digest == "" || view.AcceptedDigest == digest)
+	}, digest != "")
+}
+
+func dispatchFlow(ctx context.Context, local *tracking.Local, file string, req request) (any, errorCode) {
+	return track(ctx, req.Params, func(p flowRequest) (tracking.FlowView, error) {
+		if req.Method == flowAccept && !flow.ValidDigest(p.Digest) || req.Method == flowShow && p.Digest != "" {
+			return tracking.FlowView{}, tracking.ErrInvalid
+		}
+		return resolveFlow(ctx, local, file, p.ProjectID, p.Digest)
+	})
+}
+
+func configuredFlow(file string, owner project.ID) (tracking.FlowView, error) {
+	cfg, err := tadSettings(file)
+	name, definition := cfg.Flow(owner)
+	source := "default"
+	if name != "default" {
+		source = "user"
+	}
+	return tracking.FlowView{ProjectID: owner, Name: name, Source: source, Definition: definition}, err
+}
+
+func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner project.ID, digest string) (tracking.FlowView, error) {
+	view, err := configuredFlow(file, owner)
+	if err != nil {
+		return tracking.FlowView{}, tracking.ErrInvalid
+	}
+	current, err := local.CurrentFlow(view)
+	if err != nil {
+		return tracking.FlowView{}, err
+	}
+	view.AcceptedDigest = current.AcceptedDigest
+	var observed *flow.Manifest
+	repository, err := local.GetProjectRepository(owner)
+	switch {
+	case errors.Is(err, tracking.ErrNotFound):
+		// A local-only project has no repository override.
+	case err != nil:
+		return tracking.FlowView{}, err
+	default:
+		tree, err := project.RegisteredWorktree(ctx, project.Identity{ID: owner, CommonDir: repository.CommonDir})
+		if err != nil {
+			view.Problem = "Registered repository worktree is unavailable."
+		} else {
+			observed, err = flow.ReadRepository(tree.Root)
+			if err != nil {
+				view.Problem = err.Error()
+			} else {
+				view.Repository = observed
+				if observed == nil && view.AcceptedDigest != "" {
+					view.Problem = "Accepted repository flow file is missing."
+				}
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return tracking.FlowView{}, ctx.Err()
+	}
+	// Observe even a stale acceptance request, so a changed file closes
+	// the trust fence before the stale request is refused.
+	result, err := local.ReviewFlow(view, observed, "")
+	if err == nil && digest != "" {
+		result, err = local.ReviewFlow(result, observed, digest)
+	}
+	if err == nil && result.Problem == "" && result.Source == "user" {
+		if err := flow.CheckFiles(filepath.Dir(file), result.Definition); err != nil {
+			result.Problem = err.Error()
+		}
+	}
+	return result, err
+}
+
+// Review repository changes even when the board and CLI are closed.
+func loopFlows(ctx context.Context, local *tracking.Local, interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			local.VisitAcceptedFlows(ctx, func(owner project.ID) {
+				_, _ = resolveFlow(ctx, local, "", owner, "")
+			})
+		}
+	}
+}

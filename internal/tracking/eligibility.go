@@ -145,7 +145,7 @@ func eligibilityPosition(control ExecutionControl, task Task, graph taskGraph, r
 		return EligibilityProjectPaused
 	case task.Stopped:
 		return EligibilityTaskStopped
-	case task.Phase != PhaseBacklog && task.Phase != PhaseShaping && task.Phase != PhaseBuild && task.Phase != PhaseQA:
+	case task.FlowCard || task.Phase != PhaseBacklog && task.Phase != PhaseShaping && task.Phase != PhaseBuild && task.Phase != PhaseQA:
 		return EligibilityUnsupportedPhase
 	case !eligibilityStatus(task, correctness):
 		return EligibilityNotQueued
@@ -197,6 +197,9 @@ func validClaimControl(control ExecutionControl, claim Reservation) bool {
 }
 
 func readEligibilitySubjects(db recordGetter, task Task, claim Reservation) (bool, *ImplementationHandoff, error) {
+	if task.FlowCard {
+		return true, nil, nil
+	}
 	if err := validateSplitPublication(db, task.ProjectID, task.ID, task); err != nil {
 		return false, nil, err
 	}
