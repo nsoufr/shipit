@@ -338,7 +338,7 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	contains(t, visible(m), "exact production")
 	key(m, tea.KeyPgUp, 0)
 	key(m, 'a', 0)
-	if got := m.detail().confirmation.items; len(got) != 1 || got[0].decision.Action != tracking.Stop {
+	if got := m.detail().confirmation.items; len(got) != 2 || got[0].decision.Action != tracking.Stop || got[1].move == nil {
 		t.Fatalf("an external review offered implementation: %+v", got)
 	}
 	key(m, tea.KeyEscape, 0)
@@ -349,7 +349,8 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	contains(t, visible(m), "Aggregate delivery")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 3 || items[0].decision.Action != tracking.Repair || items[1].decision.Action != tracking.ReturnToShaping {
+	if len(items) != 4 || items[0].decision.Action != tracking.Repair || items[1].decision.Action != tracking.ReturnToShaping ||
+		items[2].decision.Action != tracking.Stop || items[3].move == nil {
 		t.Fatalf("wrong decision menu: %+v", items)
 	}
 	key(m, tea.KeyEnter, 0)
@@ -371,7 +372,7 @@ func TestDecisionMenuUsesCanonicalSubjects(t *testing.T) {
 	// A stopped task is not a dead end: it can return to shaping. Its
 	// confirmed delivery rules out marking it done outside Shipit.
 	key(m, 'a', 0)
-	if got := m.detail().confirmation.items; len(got) != 1 || got[0].decision.Action != tracking.ReturnToShaping {
+	if got := m.detail().confirmation.items; len(got) != 2 || got[0].decision.Action != tracking.ReturnToShaping || got[1].move == nil {
 		t.Fatalf("stopped task actions = %+v", got)
 	}
 }
@@ -635,8 +636,8 @@ func TestDecisionPRSubjectsEscapeTerminalFormattingAndPreserveAuthority(t *testi
 	f.value.PR.Identity = strings.Repeat("o", 4097)
 	apply(m, key(m, 'r', 0))
 	key(m, 'a', 0)
-	if len(m.detail().confirmation.items) != 0 {
-		t.Fatal("oversized PR subject became actionable without complete review")
+	if items := m.detail().confirmation.items; len(items) != 1 || items[0].move == nil {
+		t.Fatal("oversized PR subject must offer only the position change")
 	}
 	contains(t, visible(m), "inspect it with the task CLI")
 }

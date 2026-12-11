@@ -225,7 +225,11 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 	if pending := d.pending; pending != "" {
 		d.pending = ""
 		if d.taskLoaded() {
-			m.dispatchKey(d, pending)
+			if pending == "g" {
+				d.confirmation = &confirmation{items: []intent{m.moveAction(d)}}
+			} else {
+				m.dispatchKey(d, pending)
+			}
 		}
 	}
 	// A removed selection stays empty until the operator moves the cursor.

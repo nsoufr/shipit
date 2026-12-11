@@ -219,7 +219,7 @@ func trackingPrefix(prefix []byte) bool {
 				return false
 			}
 			switch method.String() {
-			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, projectRepositoryGet, taskCreate, taskGet, taskUpdate, taskList, taskSplit,
+			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, projectRepositoryGet, taskCreate, taskGet, taskUpdate, taskList, taskSplit, cardMove, cardReport,
 				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
 				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
 				externalReviewCreate, workflowStep, prObserve, decisionRecord, decisionGet, decisionList, decisionReleaseClaim:
@@ -309,6 +309,8 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		configFile = configs[0].ConfigFile
 	}
 	switch req.Method {
+	case cardMove, cardReport:
+		return dispatchCard(ctx, local, configFile, req)
 	case flowShow, flowAccept:
 		return dispatchFlow(ctx, local, configFile, req)
 	case overviewMethod:

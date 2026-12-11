@@ -125,6 +125,9 @@ and [daily reports and optional inbox delivery](docs/daily-reports.md).
 
 Projects can choose a named flow in Shipit's configuration or use an accepted
 repository flow. Inspect the layout and review changes with `shipit flow show`.
+Use `shipit task move` or the board’s `g` shortcut to place a card, and
+`shipit task report` to record a skill result. See [project flows](docs/flows.md)
+for command arguments and receipts.
 See [project flows](docs/flows.md).
 
 ## Optional Todoist tracking

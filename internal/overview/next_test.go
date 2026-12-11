@@ -68,7 +68,7 @@ func TestStoppedTaskSuggestsAndRecordsCompletion(t *testing.T) {
 	contains(t, visible(m), "Stopped tasks have no phase skill. Press c for a custom prompt.")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 2 || items[0].decision.Action != tracking.ReturnToShaping || items[1].decision.Action != tracking.Complete {
+	if len(items) != 3 || items[0].decision.Action != tracking.ReturnToShaping || items[1].decision.Action != tracking.Complete || items[2].move == nil {
 		t.Fatalf("stopped actions = %+v", items)
 	}
 	key(m, tea.KeyDown, 0)

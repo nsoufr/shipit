@@ -77,7 +77,8 @@ func trackingCommand(ctx context.Context, global globalOptions, group string, ar
 			"Run shipit " + group + " <action> --help for arguments.\n"
 		if group == "task" {
 			help += "Run shipit task comment --help or shipit task artifact --help for evidence commands.\n" +
-				"Run shipit task relationship, workflow, decision, or split with --help for those commands.\n"
+				"Run shipit task relationship, workflow, decision, or split with --help for those commands.\n" +
+				"Run shipit task move --help or shipit task report --help for free moves and skill reports.\n"
 		} else {
 			help += "Run shipit project execution --help for execution control.\n" +
 				"Run shipit project probe --help for deployment-probe setup.\n" +

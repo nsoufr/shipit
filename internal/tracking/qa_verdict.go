@@ -158,7 +158,7 @@ func (l *Local) QAAttemptForVerdict(task Task) (QAAttempt, error) {
 }
 
 func (l *Local) RecordQAVerdict(task Task, verdict QAVerdict) error {
-	if !verdict.valid() || verdict.Attempt.Baseline.ProjectID != task.ProjectID || verdict.Attempt.Baseline.TaskID != task.ID ||
+	if task.FlowCard || !verdict.valid() || verdict.Attempt.Baseline.ProjectID != task.ProjectID || verdict.Attempt.Baseline.TaskID != task.ID ||
 		!verdict.Attempt.Baseline.matches(task) || !qaVerdictPosition(task, false, verdict.Outcome) {
 		return ErrInvalid
 	}

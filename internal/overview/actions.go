@@ -10,13 +10,19 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
 const detailTimeout = 4 * time.Second
 
+type cardMover interface {
+	MoveCard(context.Context, project.ID, tracking.TaskID, uint64, tracking.CardUpdate) (tracking.CardReceipt, error)
+}
+
 type intent struct {
+	move       *tracking.CardUpdate
 	label      string
 	subject    string
 	at         detailLocation
@@ -60,6 +66,7 @@ type confirmation struct {
 type actionResult struct {
 	generation uint64
 	err        error
+	move       bool
 }
 
 func (m *Model) actions(d *detailState) *confirmation {
@@ -124,16 +131,25 @@ func (m *Model) actions(d *detailState) *confirmation {
 		c.output = "A verified run and available native ownership are required."
 	case summary, preview:
 		pr, complete := prSubject(t.PR)
-		if !complete {
+		if complete {
+			c.items = taskActions(d, base, pr)
+			c.output = "Release requires a reviewed plan preview. QA source/recovery decisions use the QA CLI."
+		} else {
 			c.output = pr
-			break
 		}
-		c.items = taskActions(d, base, pr)
-		c.output = "Release requires a reviewed plan preview. QA source/recovery decisions use the QA CLI."
+		if _, ok := m.interactions.(cardMover); ok {
+			c.items = append(c.items, m.moveAction(d))
+		}
 	default:
 		c.output = "Open the task summary or a specific evidence subject to choose an action."
 	}
 	return c
+}
+
+func (m *Model) moveAction(d *detailState) intent {
+	t := d.data.task
+	return intent{label: "Move card", at: d.detailLocation, revision: t.Revision, move: &tracking.CardUpdate{},
+		subject: fmt.Sprintf("Task %s · revision %d · %s/%s", t.ID, t.Revision, safe(string(t.Phase)), safe(string(t.Status)))}
 }
 
 func taskActions(d *detailState, base intent, pr string) []intent {
@@ -290,7 +306,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, detailTimeout)
 		defer cancel()
-		return actionResult{generation: generation, err: req.submit(ctx, m.interactions)}
+		return actionResult{generation: generation, err: req.submit(ctx, m.interactions), move: req.move != nil}
 	}
 }
 
@@ -303,6 +319,10 @@ func (i intent) fields() []inputField {
 	}
 	fields := []inputField{{"Actor", "Actor (audit label)"}}
 	switch {
+	case i.move != nil:
+		return append(fields, inputField{"Phase", "Destination phase (use its name from the board)"},
+			inputField{"Status", "Status (queued, running, waiting_for_user, blocked, failed, complete)"},
+			inputField{"Summary", "Move summary (optional)"})
 	case i.decision.Action == tracking.Release:
 		return append(fields, inputField{"Commit", "Reviewed source commit (blank only for legacy unbound projects)"})
 	case i.decision.Action == tracking.Complete:
@@ -326,6 +346,12 @@ func (i intent) withInput(values []string) (intent, error) {
 		return intent{}, errors.New("Enter a nonempty actor audit label")
 	}
 	switch {
+	case i.move != nil:
+		update := tracking.CardUpdate{Actor: actor, Phase: tracking.Phase(values[1]), Status: tracking.Status(values[2]), Summary: values[3]}
+		if !update.Valid(false) {
+			return intent{}, errors.New("Enter a phase name and a supported status")
+		}
+		i.move = &update
 	case i.decision.Action != "":
 		i.decision.Actor = actor
 		if i.decision.Action == tracking.Release && values[1] != "" {
@@ -366,6 +392,9 @@ func (i intent) withInput(values []string) (intent, error) {
 
 func (i intent) submit(ctx context.Context, client interactions) error {
 	switch {
+	case i.move != nil:
+		_, err := client.(cardMover).MoveCard(ctx, i.at.owner, i.at.task, i.revision, *i.move)
+		return err
 	case i.decision.Action != "":
 		_, err := client.RecordHumanDecision(ctx, i.at.owner, i.at.task, i.revision, i.decision)
 		return err
@@ -387,7 +416,11 @@ func (m *Model) acceptAction(msg actionResult) tea.Cmd {
 	}
 	d := m.detail()
 	d.busy = false
-	d.output = actionOutcome(msg.err, "Decision recorded")
+	success := "Decision recorded"
+	if msg.move {
+		success = "Card moved"
+	}
+	d.output = actionOutcome(msg.err, success)
 	return m.loadDetail()
 }
 

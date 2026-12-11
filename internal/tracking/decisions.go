@@ -485,10 +485,10 @@ func (task Task) validDecisionSubjects(decision HumanDecision) bool {
 	hasPlan := decision.Plan != (PlanVersion{})
 	latest := decision.Version == task.DecisionVersion
 	switch {
-	case latest && (task.Stopped || decision.Action == Stop):
+	case !task.FlowCard && latest && (task.Stopped || decision.Action == Stop):
 		// Only a later decision reopens or completes a stopped task.
 		return task.Stopped && decision.Action == Stop && decision.Plan == task.Plan && decision.PR == task.PR
-	case latest && (task.CompletedOutside() || decision.Action == Complete):
+	case !task.FlowCard && latest && (task.CompletedOutside() || decision.Action == Complete):
 		return task.CompletedOutside() && decision.Action == Complete && decision.Plan == task.Plan && decision.PR == task.PR
 	case decision.Action == Stop || decision.Action == Complete:
 		// Both reference the subjects selected when they were recorded,

@@ -66,8 +66,9 @@ type OverviewSnapshot struct {
 	// PhaseCounts holds the number of cards each phase displays across all
 	// pages, read in the same transaction as Cards. It is absent from older
 	// daemons and whenever the bounded count read cannot complete.
-	PhaseCounts map[Phase]int `json:"phase_counts,omitempty"`
-	FlowPhases  []string      `json:"flow_phases,omitempty"`
+	PhaseCounts  map[Phase]int `json:"phase_counts,omitempty"`
+	FlowPhases   []string      `json:"flow_phases,omitempty"`
+	FlowTADCount int           `json:"flow_tad_count,omitempty"`
 }
 
 func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
@@ -106,7 +107,7 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 
 func (s OverviewSnapshot) validCounts() bool {
 	if len(s.FlowPhases) == 0 {
-		return slices.Contains(overviewPhases, s.Phase) && validPhaseCounts(s.PhaseCounts, s.Phase, len(s.Cards))
+		return slices.Contains(overviewPhases, s.Phase) && validPhaseCounts(s.PhaseCounts, s.Phase, len(s.Cards), s.FlowTADCount)
 	}
 	if s.Phase != "overview" && !slices.Contains(s.FlowPhases, string(s.Phase)) {
 		return false
@@ -130,7 +131,7 @@ func (s OverviewSnapshot) validCounts() bool {
 // validPhaseCounts accepts absent counts or exactly one bounded count per
 // phase. Every task has one placement before TAD, and a TAD card always
 // belongs to a task displayed as delivered in Ship.
-func validPhaseCounts(counts map[Phase]int, phase Phase, cards int) bool {
+func validPhaseCounts(counts map[Phase]int, phase Phase, cards, flowTAD int) bool {
 	if counts == nil {
 		return true
 	}
@@ -147,7 +148,8 @@ func validPhaseCounts(counts map[Phase]int, phase Phase, cards int) bool {
 			tasks += n
 		}
 	}
-	return tasks <= overviewCountLimit && counts[PhaseTAD] <= counts[PhaseShip] && counts[phase] >= cards
+	return flowTAD >= 0 && flowTAD <= counts[PhaseTAD] && tasks+flowTAD <= overviewCountLimit &&
+		counts[PhaseTAD]-flowTAD <= counts[PhaseShip] && counts[phase] >= cards
 }
 
 func (l *Local) Overview(ctx context.Context, q OverviewRequest) (OverviewSnapshot, error) {
@@ -170,7 +172,7 @@ func (l *Local) OverviewWithFlow(ctx context.Context, q OverviewRequest, names [
 			return err
 		}
 		if names == nil {
-			result.PhaseCounts = overviewCounts(boardCtx, view, q.ProjectID, overviewCountLimit)
+			result.PhaseCounts = overviewCounts(boardCtx, view, q.ProjectID, overviewCountLimit, &result.FlowTADCount)
 		} else {
 			result.PhaseCounts = overviewCountsForFlow(boardCtx, view, q.ProjectID, overviewCountLimit, names)
 		}
@@ -286,17 +288,18 @@ func (s OverviewSnapshot) card(db recordGetter, graph taskGraph, task Task) (Ove
 // overviewCounts places every project task with the same rules as the
 // board. It uses its own evidence budget and returns nil, never a partial
 // count, when the scan exceeds limit tasks or any read fails.
-func overviewCounts(ctx context.Context, view store.RecordView, owner project.ID, limit int) map[Phase]int {
-	return overviewCountsForFlow(ctx, view, owner, limit, nil)
+func overviewCounts(ctx context.Context, view store.RecordView, owner project.ID, limit int, flowTAD ...*int) map[Phase]int {
+	return overviewCountsForFlow(ctx, view, owner, limit, nil, flowTAD...)
 }
 
-func overviewCountsForFlow(ctx context.Context, view store.RecordView, owner project.ID, limit int, names []string) map[Phase]int {
+func overviewCountsForFlow(ctx context.Context, view store.RecordView, owner project.ID, limit int, names []string, flowTAD ...*int) map[Phase]int {
 	db := &overviewReader{Context: ctx, RecordView: view, remaining: 16 << 20}
 	graph, _, err := readTaskGraph(db, owner)
 	if err != nil {
 		return nil
 	}
 	counts := make(map[Phase]int, len(overviewPhases))
+	flowTADCount := 0
 	if names == nil {
 		for _, phase := range overviewPhases {
 			counts[phase] = 0
@@ -339,11 +342,17 @@ func overviewCountsForFlow(ctx context.Context, view store.RecordView, owner pro
 				return nil
 			}
 			counts[placed.phase]++
+			if placed.phase == PhaseTAD {
+				flowTADCount++
+			}
 			if placed.monitoring.TaskID != "" {
 				counts[PhaseTAD]++
 			}
 		}
 		if len(records) < 8 {
+			if len(flowTAD) != 0 {
+				*flowTAD[0] = flowTADCount
+			}
 			return counts
 		}
 	}
@@ -368,7 +377,7 @@ func overviewCard(db recordGetter, graph taskGraph, task Task, phase Phase) (Ove
 	switch {
 	case err != nil:
 		return OverviewCard{}, err
-	case phase == PhaseTAD:
+	case phase == PhaseTAD && !task.FlowCard:
 		return placed.monitoring, nil
 	case phase != placed.phase:
 		return OverviewCard{}, nil
@@ -385,12 +394,15 @@ type overviewPlacement struct {
 }
 
 func placeOverview(db recordGetter, graph taskGraph, task Task, monitoring bool) (overviewPlacement, error) {
+	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
+	placed := overviewPlacement{phase: task.Phase, card: card}
+	if task.FlowCard {
+		return placed, nil
+	}
 	delivery, err := inspectDeliveryGraph(db, task, graph)
 	if err != nil {
 		return overviewPlacement{}, err
 	}
-	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status}
-	placed := overviewPlacement{phase: task.Phase, card: card}
 	if delivery.State != DeliveryDeployed {
 		placed.card.Decisions = AllowedDecisions(task)
 		if task.CompletedOutside() {
