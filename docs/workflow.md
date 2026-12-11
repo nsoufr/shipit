@@ -139,3 +139,6 @@ Earlier decisions can retain obsolete plan versions and PR heads, including
 an empty PR subject before linking. A QA retry requires a PR and carries a
 plan only for internal tasks. The final row of a stopped task must be a
 Stop with its exact plan and PR. Stop can appear only in that position.
+
+For the delegated credential scopes and operator confirmations, see
+[project flows](flows.md).

@@ -229,3 +229,21 @@ func TestCardUpdateRejectsMissingIdentityAndCorruptLegacySubjects(t *testing.T) 
 		})
 	}
 }
+
+func TestCorrectionRunningReportIsNotTerminal(t *testing.T) {
+	local, _ := backendFixture(t)
+	owner := createProject(t, local, projectID(93)).ID
+	view := FlowView{ProjectID: owner, Definition: flow.Default()}
+	task, err := local.CreateFlowTask(view, NewTask{Title: "Run reports progress"})
+	require(t, err)
+	run := RunID("run_" + strings.Repeat("c", 32))
+	_, err = local.UpdateCard(view, task.ID, task.Revision, CardUpdate{Status: StatusRunning, Actor: "fixture", RunID: run, Summary: "Still running."}, true)
+	require(t, err)
+	require(t, local.FinishCardRun(owner, task.ID, run, task.Revision, false))
+	task, err = local.GetTask(owner, task.ID)
+	require(t, err)
+	assertEqual(t, task.Status, StatusFailed)
+	inbox, err := local.ListInboxEntries(owner, InboxFilter{}, PageRequest{})
+	require(t, err)
+	assertEqual(t, len(inbox.Items), 1)
+}

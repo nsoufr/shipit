@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -41,14 +42,41 @@ func NewLocal(db *store.Store, clock func() time.Time) *Local {
 }
 
 func (l *Local) CreateProject(id project.ID, draft ProjectDraft) (Project, error) {
+	return l.createProject(id, draft, nil)
+}
+
+// CreateProjectWithFlow fixes the initial autopilot choices at creation.
+func (l *Local) CreateProjectWithFlow(id project.ID, draft ProjectDraft, definition flow.Definition) (Project, error) {
+	return l.createProject(id, draft, &definition)
+}
+
+func (l *Local) createProject(id project.ID, draft ProjectDraft, definition *flow.Definition) (Project, error) {
 	if !id.Valid() || !draft.Valid() {
 		return Project{}, ErrInvalid
 	}
 	at := l.now().UTC()
-	record := projectRecord{AutopilotDefaults: true, Project: Project{ID: id, Name: draft.Name, Description: draft.Description, Revision: 1, CreatedAt: at, UpdatedAt: at}}
+	record := projectRecord{AutopilotDefaults: definition == nil, Project: Project{ID: id, Name: draft.Name, Description: draft.Description, Revision: 1, CreatedAt: at, UpdatedAt: at}}
 	event := AuditEvent{Kind: "project.created", ProjectID: id, Revision: record.Revision, At: at}
-	created, err := commit(l.db, projectNamespace, string(id), nil, record, event)
-	return created.Project, err
+	if definition == nil {
+		created, err := commit(l.db, projectNamespace, string(id), nil, record, event)
+		return created.Project, err
+	}
+	projectWrite, _ := deliveryWrite(projectNamespace, string(id), record)
+	audit, _ := json.Marshal(event)
+	changes := []store.Change{projectWrite}
+	events := []store.NewEvent{{Namespace: auditNamespace, Data: audit}}
+	for _, phase := range definition.Phases {
+		if phase.Autopilot != nil {
+			change, event := deliveryWrite(autopilotNamespace, autopilotKey(id, phase.Name), AutopilotState{
+				Enabled: phase.Autopilot.Default == "on", Revision: 1,
+			})
+			changes, events = append(changes, change), append(events, event)
+		}
+	}
+	if err := l.db.WriteIf([]store.Condition{{Namespace: projectNamespace, Key: string(id)}}, changes, events); err != nil {
+		return Project{}, cardWriteError(err)
+	}
+	return record.Project, nil
 }
 
 func (l *Local) GetProject(id project.ID) (Project, error) {
@@ -257,7 +285,7 @@ func (t Task) Valid() bool {
 
 type projectRecord struct {
 	Project
-	AutopilotDefaults bool `json:"autopilot_defaults,omitempty"`
+	AutopilotDefaults bool `json:"initialize_autopilot_defaults,omitempty"`
 }
 
 func decodeProject(namespace, key string, value []byte) (Project, error) {

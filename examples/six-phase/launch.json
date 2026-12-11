@@ -1,0 +1,15 @@
+{
+  "launch": {
+    "codex": {
+      "default": {"sandbox": "read-only", "approval": "never"},
+      "phases": {
+        "backlog": {"sandbox": "read-only"},
+        "shaping": {"sandbox": "read-only"},
+        "build": {"sandbox": "workspace-write"},
+        "qa": {"sandbox": "read-only"},
+        "ship": {"sandbox": "read-only"},
+        "tad": {"sandbox": "read-only"}
+      }
+    }
+  }
+}

@@ -263,3 +263,109 @@ func TestAutopilotRunRejectsDriftedBindings(t *testing.T) {
 		assertError(t, err, store.ErrCorrupt)
 	}
 }
+
+func TestCorrectionDependencyAfterDone(t *testing.T) {
+	local, _ := backendFixture(t)
+	owner := projectID(55)
+	enableReservations(t, local, owner)
+	def := flow.Definition{Phases: []flow.Phase{
+		{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on"}},
+		{Name: "ship"}, {Name: "tad"},
+	}, Done: "ship"}
+	view, err := local.ObserveAutopilots(t.Context(), FlowView{ProjectID: owner, Source: "user", Definition: def}, "", 0)
+	require(t, err)
+	task, err := local.CreateFlowTask(view, NewTask{Title: "Dependent"})
+	require(t, err)
+	dependency, err := local.CreateFlowTask(view, NewTask{Title: "Prerequisite"})
+	require(t, err)
+	require(t, local.AddDependency(owner, task.ID, dependency.ID))
+	report, err := local.UpdateCard(view, dependency.ID, dependency.Revision, CardUpdate{Phase: "ship", Status: StatusQueued, Actor: "fixture"}, false)
+	require(t, err)
+	_, err = local.UpdateCard(view, dependency.ID, report.Task.Revision, CardUpdate{Phase: "tad", Status: StatusQueued, Actor: "fixture"}, false)
+	require(t, err)
+	claim, _, err := local.SelectAutopilot(view, "intake")
+	require(t, err)
+	assertEqual(t, claim.TaskID, task.ID)
+}
+
+func TestCorrectionDefaultOnlyAtCreation(t *testing.T) {
+	local, _ := backendFixture(t)
+	owner := projectID(55)
+	a := &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on"}
+	def := flow.Definition{Phases: []flow.Phase{{Name: "first", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: a}}, Done: "first"}
+	_, err := local.CreateProjectWithFlow(owner, ProjectDraft{Name: "Configured on creation"}, def)
+	require(t, err)
+	_, err = local.EnableProjectExecution(owner, 0, "fixture")
+	require(t, err)
+	view, err := local.ObserveAutopilots(t.Context(), FlowView{ProjectID: owner, Source: "user", Definition: def}, "", 0)
+	require(t, err)
+	assertEqual(t, view.AutopilotLabel("first"), "on")
+	view.Definition.Phases = append(view.Definition.Phases, flow.Phase{Name: "later", Skills: map[string]string{"inspect": "later/SKILL.md"}, Autopilot: a})
+	view, err = local.ObserveAutopilots(t.Context(), view, "", 0)
+	require(t, err)
+	assertEqual(t, view.AutopilotLabel("later"), "off")
+}
+
+func TestCorrectionProjectPausedLabel(t *testing.T) {
+	local, _ := backendFixture(t)
+	owner := projectID(55)
+	createProject(t, local, owner)
+	def := flow.Definition{Phases: []flow.Phase{
+		{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on"}},
+	}, Done: "intake"}
+	view, err := local.ObserveAutopilots(t.Context(), FlowView{ProjectID: owner, Source: "user", Definition: def}, "", 0)
+	require(t, err)
+	assertEqual(t, view.AutopilotLabel("intake"), "paused")
+}
+
+func TestCorrectionDependencyReadsAuditedHistory(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := createProject(t, local, projectID(93)).ID
+	view := FlowView{ProjectID: owner, Definition: flow.Default()}
+	task, err := local.CreateFlowTask(view, NewTask{Title: "Historical prerequisite"})
+	require(t, err)
+	require(t, db.ReadRecords(func(view store.RecordView) error {
+		graph := taskGraph{Dependencies: map[TaskID][]TaskID{task.ID: {taskID(99)}}}
+		ready, err := flowCardReady(&eligibilityRecords{view: view}, task, graph, PhaseShip, "")
+		assertError(t, err, ErrNotFound)
+		assertEqual(t, ready, false)
+		return nil
+	}))
+
+	events := make([]store.NewEvent, MaxPageSize)
+	for i := range events {
+		events[i].Namespace = "fixture"
+	}
+	require(t, db.Write(nil, events))
+	_, err = local.UpdateCard(view, task.ID, task.Revision, CardUpdate{Phase: PhaseShip, Status: StatusQueued, Actor: "fixture"}, false)
+	require(t, err)
+	check := func(done Phase, want bool, wantErr error) {
+		t.Helper()
+		require(t, db.ReadRecords(func(view store.RecordView) error {
+			got, err := enteredDone(view, task, done)
+			assertError(t, err, wantErr)
+			assertEqual(t, got, want)
+			return nil
+		}))
+	}
+	check(PhaseShip, true, nil)
+	require(t, db.Write(nil, []store.NewEvent{{Namespace: auditNamespace, Data: []byte("invalid")}}))
+	check(PhaseTAD, false, store.ErrCorrupt)
+}
+
+func TestCorrectionExistingAutopilotClosesInitialization(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := createProject(t, local, projectID(93)).ID
+	view := FlowView{ProjectID: owner, Definition: flow.Definition{Done: "intake", Phases: []flow.Phase{
+		{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on"}},
+	}}}
+	change, event := deliveryWrite(autopilotNamespace, autopilotKey(owner, "intake"), AutopilotState{Revision: 1})
+	require(t, db.Write([]store.Change{change}, []store.NewEvent{event}))
+	got, err := local.ObserveAutopilots(t.Context(), view, "", 0)
+	require(t, err)
+	assertEqual(t, got.AutopilotLabel("intake"), "off")
+	corrupt := store.Change{Namespace: executionNamespace, Key: string(owner), Value: []byte("broken")}
+	require(t, db.Write([]store.Change{corrupt}, []store.NewEvent{{Namespace: "fixture"}}))
+	_, err = local.ObserveAutopilots(t.Context(), view, "", 0)
+	assertError(t, err, store.ErrCorrupt)
+}

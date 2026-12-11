@@ -72,6 +72,7 @@ func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner 
 	}
 	view.AcceptedDigest = current.AcceptedDigest
 	var observed *flow.Manifest
+	var unavailable bool
 	repository, err := local.GetProjectRepository(owner)
 	switch {
 	case errors.Is(err, tracking.ErrNotFound):
@@ -82,14 +83,17 @@ func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner 
 		tree, err := project.RegisteredWorktree(ctx, project.Identity{ID: owner, CommonDir: repository.CommonDir})
 		if err != nil {
 			view.Problem = "Registered repository worktree is unavailable."
+			unavailable = true
 		} else {
+			view.RepositoryRoot = tree.Root
 			observed, err = flow.ReadRepository(tree.Root)
 			if err != nil {
 				view.Problem = err.Error()
+				unavailable = errors.Is(err, flow.ErrObservationUnavailable)
 			} else {
 				view.Repository = observed
-				if observed != nil {
-					view.RepositoryRoot = tree.Root
+				if observed == nil && view.AcceptedDigest == "" {
+					view.RepositoryRoot = ""
 				}
 				if observed == nil && view.AcceptedDigest != "" {
 					view.Problem = "Accepted repository flow file is missing."
@@ -102,9 +106,14 @@ func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner 
 	}
 	// Observe even a stale acceptance request, so a changed file closes
 	// the trust fence before the stale request is refused.
-	result, err := local.ReviewFlow(view, observed, "")
-	if err == nil && digest != "" {
-		result, err = local.ReviewFlow(result, observed, digest)
+	result := current
+	if unavailable {
+		result.Problem, result.ObservationUnavailable = view.Problem, true
+		if digest != "" {
+			return result, tracking.ErrConflict
+		}
+	} else {
+		result, err = local.ReviewObservedFlow(ctx, view, observed, digest)
 	}
 	if err == nil && result.Problem == "" && result.Source == "user" {
 		if err := flow.CheckFiles(filepath.Dir(file), result.Definition); err != nil {

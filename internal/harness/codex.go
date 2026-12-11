@@ -173,13 +173,14 @@ const (
 // CodexRequest contains trusted runtime choices for one local attempt.
 // Prompt and sensitive values are private inputs.
 type CodexRequest struct {
-	Options         LaunchOptions
-	SkillPrompt     bool
-	Model           string
-	Access          CodexAccess
-	Prompt          string
-	Timeout         time.Duration
-	SensitiveValues []string
+	Options          LaunchOptions
+	SkillPrompt      bool
+	UseDefaultAccess bool
+	Model            string
+	Access           CodexAccess
+	Prompt           string
+	Timeout          time.Duration
+	SensitiveValues  []string
 }
 
 // Invocation prepares a fresh, single-use decoder and a prompt on stdin.
@@ -189,16 +190,19 @@ func (c Codex) Invocation(req CodexRequest) (Invocation, error) {
 		return Invocation{}, ErrCodexUnavailable
 	}
 	access := req.Access
-	if access == "" {
+	if access == "" && !req.UseDefaultAccess {
 		access = CodexReadOnly
 	}
-	if access != CodexReadOnly && access != CodexWorkspaceWrite {
+	if access != "" && access != CodexReadOnly && access != CodexWorkspaceWrite {
 		return Invocation{}, fmt.Errorf("%w: unsupported access mode", ErrCodexInvocation)
 	}
 	if !validPrompt(req.Prompt, req.SkillPrompt) {
 		return Invocation{}, fmt.Errorf("%w: prompt must be nonempty UTF-8 text within the stdin limit", ErrCodexInvocation)
 	}
-	args := []string{"exec", "--json", "--color=never", "--sandbox=" + string(access)}
+	args := []string{"exec", "--json", "--color=never"}
+	if access != "" {
+		args = append(args, "--sandbox="+string(access))
+	}
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model)
 	}

@@ -227,7 +227,7 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 	if marker.Finished {
 		return nil, nil, nil
 	}
-	reported := marker.ReportRevision > started
+	reported := marker.ReportRevision > started && task.Status != StatusRunning
 	failCard := (!reported || crashed) && task.Revision == max(marker.ReportRevision, started)
 	marker.Finished = true
 	markerWrite, event := deliveryWrite(namespace, key, marker)
@@ -236,7 +236,7 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 	if !failCard && uncertain == "" {
 		return changes, []store.NewEvent{event}, nil
 	}
-	summary := "Skill run ended without a task report."
+	summary := "Skill run ended without a terminal task report."
 	if crashed {
 		summary = "Skill run crashed."
 	}

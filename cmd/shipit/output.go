@@ -96,6 +96,8 @@ func diagnose(err error) problem {
 		return problem{"artifact_content", "The daemon could not store or verify the artifact content.", 1}
 	case errors.Is(err, daemon.ErrResponseTooLarge):
 		return problem{"response_too_large", "The result exceeds the local daemon's size limit. For a list, use a smaller --limit.", 1}
+	case errors.Is(err, daemon.ErrFlowCredential):
+		return problem{"flow_credential_denied", err.Error(), 4}
 	case errors.Is(err, daemon.ErrPhaseCapacity):
 		return problem{"phase_capacity", "The phase has no free execution slot.", 4}
 	case errors.Is(err, tracking.ErrMetricsEvidenceLimit):
@@ -218,6 +220,11 @@ func humanResult(value any) string {
 		return formatPage(tracking.Page[todoist.OperationStatus]{Items: result.Operations, NextCursor: result.Next}, formatTodoistOperation)
 	case daemon.PhaseRunReceipt:
 		return fmt.Sprintf("Phase run %s admitted.\n", result.RunID)
+	case tracking.AutopilotState:
+		if result.Enabled {
+			return "Autopilot is on.\n"
+		}
+		return "Autopilot is off.\n"
 	case tracking.FlowView:
 		return formatFlow(result)
 	case tracking.Project:
@@ -271,6 +278,9 @@ func humanResult(value any) string {
 	case tracking.SplitReceipt:
 		return formatTask(result.Task) + fmt.Sprintf("  Current parent: %s\n", result.ParentID)
 	case daemon.ClaimReleaseReceipt:
+		if result.Task.ID == "" {
+			return formatClaimRelease(result.Release)
+		}
 		return formatTask(result.Task) + formatClaimRelease(result.Release)
 	case tracking.HumanDecision:
 		return formatDecision(result)

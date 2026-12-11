@@ -195,6 +195,9 @@ func TestExecutionControlCLITransport(t *testing.T) {
 			cmd := proxy.command(t, tc.args...)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if flowControlArgs(tc.args) {
+				controlTestTTY(t, cmd)
+			}
 			wait := startPipeCommand(t, cmd)
 			select {
 			case <-received:
@@ -204,21 +207,26 @@ func TestExecutionControlCLITransport(t *testing.T) {
 			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatal(err)
 			}
-			jsonError(t, cliResult{code: wait(), out: stdout.String(), errOut: stderr.String()}, tc.code, tc.problem)
+			code := wait()
+			diagnostic := stderr.String()
+			if _, rest, found := strings.Cut(diagnostic, "Type yes to confirm: "); found {
+				diagnostic = rest
+			}
+			jsonError(t, cliResult{code: code, out: stdout.String(), errOut: diagnostic}, tc.code, tc.problem)
 			waitPeer()
 		})
 	}
-	t.Run("closed output after commit", func(t *testing.T) {
+	t.Run("non-interactive closed output cannot commit", func(t *testing.T) {
 		stop := f.startDaemon(t, "daemon")
 		defer stop(syscall.SIGTERM)
 		successJSON[tracking.Project](t, f, "project", "create", "--project-id", owner, "--name", "Execution output")
 		cmd := f.command(t, mutation...)
 		var stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = closedReaderPipe(t), &stderr
-		jsonError(t, cliResult{code: startPipeCommand(t, cmd)(), errOut: stderr.String()}, 1, "output_error")
+		jsonError(t, cliResult{code: startPipeCommand(t, cmd)(), errOut: stderr.String()}, 4, "interactive_confirmation_required")
 		current := successJSON[tracking.ExecutionControl](t, f, get[1:]...)
-		if current.State != tracking.ExecutionEnabled || current.Revision != 1 || current.Actor != "author" {
-			t.Fatalf("closed result output changed committed control: %+v", current)
+		if current.State != tracking.ExecutionPaused || current.Revision != 0 || current.Actor != "" {
+			t.Fatalf("closed result output bypassed confirmation: %+v", current)
 		}
 	})
 }

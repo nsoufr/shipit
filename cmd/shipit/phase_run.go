@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/contribyard/shipit/internal/config"
@@ -44,6 +46,11 @@ func phaseRunCommand(ctx context.Context, global globalOptions, args []string) (
 	owner, err := opts.project(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if os.Getenv(daemon.FlowLeaseEnv) == "" {
+		if err := confirmFlowControl(ctx, fmt.Sprintf("Request a run for project %s, phase %s.", owner, phase)); err != nil {
+			return nil, err
+		}
 	}
 	return (daemon.Client{RuntimeDir: settings.RuntimeDir}).RunPhase(ctx, owner, phase, task, input)
 }

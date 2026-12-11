@@ -87,7 +87,7 @@ func establishAutopilot(t *testing.T, local *tracking.Local, owner project.ID, l
 	definition.Phases[0].Autopilot = &flow.Autopilot{Concurrency: &limit, Skill: "shipit-investigate", Harness: "codex", Default: "on"}
 	view, err := local.ObserveAutopilots(context.Background(), tracking.FlowView{ProjectID: owner, Definition: definition}, "", 0)
 	check(t, err)
-	if view.AutopilotLabel(tracking.PhaseBacklog) != "on" {
+	if !view.Autopilots[string(tracking.PhaseBacklog)].Enabled {
 		t.Fatalf("new project did not initialize the declared autopilot: %+v", view.Autopilots)
 	}
 	return view

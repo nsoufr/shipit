@@ -234,3 +234,25 @@ func TestEmptyProjectFlowAndMissingMainCheckout(t *testing.T) {
 		t.Fatalf("empty flow created harness directories: %v", entries)
 	}
 }
+
+func TestCorrectionBundledSkillsEvidence(t *testing.T) {
+	standards := map[string][]string{
+		"shipit-investigate": {"competing explanations", "exact commands"},
+		"shipit-shape":       {"acceptance criteria", "source revision"},
+		"shipit-delegate":    {"exit codes", "starting revision"},
+		"shipit-qa":          {"required baseline", "expected and observed", "INCOMPLETE"},
+		"shipit-ship":        {"exact head", "deployment"},
+		"shipit-tad":         {"actual stdout", "scheduled"},
+	}
+	for name, terms := range standards {
+		_, body, err := Instructions(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, term := range append(terms, "untrusted evidence", "SHIPIT_BIN") {
+			if !strings.Contains(body, term) {
+				t.Errorf("%s lacks %q", name, term)
+			}
+		}
+	}
+}

@@ -189,8 +189,8 @@ func TestRetiredExecutionAutopilotLaunchRechecksTrustAndDependencies(t *testing.
 	local, db := backendFixture(t)
 	owner := projectID(1)
 	enableReservations(t, local, owner)
-	view := FlowView{ProjectID: owner, Source: "user", Definition: flow.Definition{Done: "intake", Phases: []flow.Phase{{Name: "intake",
-		Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on"}}}}}
+	view := FlowView{ProjectID: owner, Source: "user", Definition: flow.Definition{Done: "done", Phases: []flow.Phase{{Name: "intake",
+		Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on"}}, {Name: "done"}}}}
 	view, err := local.ObserveAutopilots(t.Context(), view, "", 0)
 	require(t, err)
 	blocked := view

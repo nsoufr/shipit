@@ -29,7 +29,7 @@ func TestExecutionEligibilitySmoke(t *testing.T) {
 	view := establishAutopilot(t, local, owner, 1)
 	_, err = local.EnableProjectExecution(owner, 0, "operator")
 	check(t, err)
-	move := tracking.CardUpdate{Actor: "fixture", Phase: tracking.PhaseShip, Status: tracking.StatusQueued}
+	move := tracking.CardUpdate{Actor: "fixture", Phase: tracking.PhaseTAD, Status: tracking.StatusQueued}
 	pending, err := local.UpdateCard(view, prerequisite.ID, prerequisite.Revision, move, false)
 	check(t, err)
 	check(t, db.Close())
@@ -44,7 +44,7 @@ func TestExecutionEligibilitySmoke(t *testing.T) {
 	claim, selected, err := noClock.SelectAutopilot(view, "backlog")
 	check(t, err)
 	if claim.ID != "" || selected.ID != "" {
-		t.Fatalf("admitted a task whose prerequisite is still queued in the done phase: %+v and %+v", claim, selected)
+		t.Fatalf("admitted a task whose prerequisite has never entered the done phase: %+v and %+v", claim, selected)
 	}
 	after, err := db.Events(0, 20)
 	check(t, err)
@@ -52,13 +52,13 @@ func TestExecutionEligibilitySmoke(t *testing.T) {
 		t.Fatalf("inspection changed the persistent event log: before=%d after=%d", len(before), len(after))
 	}
 	local = tracking.NewLocal(db, clock)
-	move.Status = tracking.StatusComplete
+	move.Phase = tracking.PhaseShip
 	_, err = local.UpdateCard(view, prerequisite.ID, pending.Task.Revision, move, false)
 	check(t, err)
 	claim, selected, err = local.SelectAutopilot(view, "backlog")
 	check(t, err)
 	if claim.TaskID != subject.ID || selected.ID != subject.ID || selected.Revision != subject.Revision {
-		t.Fatalf("completed dependency did not make the waiting card eligible: %+v and %+v", claim, selected)
+		t.Fatalf("audited entry into the done phase did not make the waiting card eligible: %+v and %+v", claim, selected)
 	}
-	t.Log("reopened local dependencies in bbolt and admitted the subject only after its prerequisite completed in the done phase")
+	t.Log("reopened local dependencies in bbolt and admitted the subject only after its prerequisite entered the done phase")
 }

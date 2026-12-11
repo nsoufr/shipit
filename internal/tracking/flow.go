@@ -16,16 +16,19 @@ import (
 const flowNamespace = "project.flow.acceptance"
 
 type FlowView struct {
-	Autopilots     map[string]AutopilotState `json:"autopilots,omitempty"`
-	ProjectID      project.ID                `json:"project_id"`
-	Source         string                    `json:"source"`
-	Name           string                    `json:"name"`
-	Definition     flow.Definition           `json:"definition"`
-	RepositoryRoot string                    `json:"repository_root,omitempty"`
-	Repository     *flow.Manifest            `json:"repository,omitempty"`
-	AcceptedDigest string                    `json:"accepted_digest,omitempty"`
-	Paused         []string                  `json:"paused_phases,omitempty"`
-	Problem        string                    `json:"problem,omitempty"`
+	AcceptedRepository     *flow.Manifest            `json:"-"`
+	ObservationUnavailable bool                      `json:"-"`
+	ExecutionPaused        bool                      `json:"execution_paused,omitempty"`
+	Autopilots             map[string]AutopilotState `json:"autopilots,omitempty"`
+	ProjectID              project.ID                `json:"project_id"`
+	Source                 string                    `json:"source"`
+	Name                   string                    `json:"name"`
+	Definition             flow.Definition           `json:"definition"`
+	RepositoryRoot         string                    `json:"repository_root,omitempty"`
+	Repository             *flow.Manifest            `json:"repository,omitempty"`
+	AcceptedDigest         string                    `json:"accepted_digest,omitempty"`
+	Paused                 []string                  `json:"paused_phases,omitempty"`
+	Problem                string                    `json:"problem,omitempty"`
 }
 
 // PhaseTrusted is the trust fence for a repository phase. A future
@@ -44,40 +47,70 @@ type flowAcceptance struct {
 // ReviewFlow compares the current observation with persisted acceptance. An
 // empty digest observes. A nonempty digest consents to exactly that snapshot.
 func (l *Local) ReviewFlow(view FlowView, observed *flow.Manifest, digest string) (FlowView, error) {
-	owner := view.ProjectID
-	_, projectRow, err := l.readProject(owner)
-	if err != nil {
-		return FlowView{}, err
-	}
-	key := string(owner)
-	current, raw, err := read(l.db, flowNamespace, key, decodeFlowAcceptance)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return FlowView{}, err
-	}
-	if view.AcceptedDigest != current.Manifest.Digest {
-		return FlowView{}, ErrConflict
-	}
-	next := current
-	if digest != "" {
-		if view.Repository == nil || digest != view.Repository.Digest {
-			return FlowView{}, ErrConflict
+	return l.reviewFlow(context.Background(), view, observed, digest)
+}
+
+// ReviewObservedFlow compares the observation under the write transaction
+// when it would change acceptance. An unchanged read needs no writer.
+func (l *Local) ReviewObservedFlow(ctx context.Context, view FlowView, observed *flow.Manifest, digest string) (FlowView, error) {
+	return l.reviewFlow(ctx, view, observed, digest)
+}
+
+func (l *Local) reviewFlow(ctx context.Context, view FlowView, observed *flow.Manifest, digest string) (FlowView, error) {
+	var result FlowView
+	var refusal error
+	key := string(view.ProjectID)
+	prepare := func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
+		if _, _, err := readProject(db, view.ProjectID); err != nil {
+			return nil, nil, err
 		}
-		next = flowAcceptance{Manifest: *view.Repository}
-	} else if raw != nil {
-		next.Paused = make([]string, 0, len(current.Manifest.Definition.Phases))
-		changed := current.Manifest.ChangedPhases(observed)
-		for _, phase := range current.Manifest.Definition.Names() {
-			if slices.Contains(current.Paused, phase) || slices.Contains(changed, phase) {
-				next.Paused = append(next.Paused, phase)
+		current, _, err := read(db, flowNamespace, key, decodeFlowAcceptance)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, nil, err
+		}
+		next := current
+		refusal = nil
+		sameAcceptance := view.AcceptedDigest == current.Manifest.Digest
+		candidateIsCurrent := observed != nil && observed.Digest == current.Manifest.Digest
+		accept := digest != "" && view.Repository != nil && observed != nil && digest == observed.Digest && digest == view.Repository.Digest &&
+			(sameAcceptance || candidateIsCurrent)
+		if digest != "" && !accept {
+			refusal = ErrConflict
+		}
+		switch {
+		case accept:
+			next = flowAcceptance{Manifest: *view.Repository}
+		case sameAcceptance && current.Manifest.Digest != "":
+			next.Paused = make([]string, 0, len(current.Manifest.Definition.Phases))
+			changed := current.Manifest.ChangedPhases(observed)
+			for _, phase := range current.Manifest.Definition.Names() {
+				if slices.Contains(current.Paused, phase) || slices.Contains(changed, phase) {
+					next.Paused = append(next.Paused, phase)
+				}
 			}
 		}
-	}
-	if next.Manifest.Digest != current.Manifest.Digest || !slices.Equal(next.Paused, current.Paused) {
-		if err := l.writeFlowAcceptance(owner, projectRow, raw, current, &next); err != nil {
-			return FlowView{}, err
+		result = view.withAcceptance(next)
+		if !sameAcceptance && !candidateIsCurrent {
+			result.ObservationUnavailable = true
 		}
+		if next.Manifest.Digest == current.Manifest.Digest && slices.Equal(next.Paused, current.Paused) {
+			return nil, nil, nil
+		}
+		return l.flowAcceptanceWrites(db, view.ProjectID, current, &next)
 	}
-	return view.withAcceptance(next), nil
+	var changing bool
+	err := l.db.ReadRecords(func(db store.RecordView) error {
+		changes, _, err := prepare(db)
+		changing = len(changes) != 0
+		return err
+	})
+	if err == nil && changing {
+		err = l.db.WriteFromViewContext(ctx, prepare)
+	}
+	if err == nil {
+		err = refusal
+	}
+	return result, err
 }
 
 func decodeFlowAcceptance(_, _ string, raw []byte) (flowAcceptance, error) {
@@ -90,12 +123,8 @@ func decodeFlowAcceptance(_, _ string, raw []byte) (flowAcceptance, error) {
 	return record, nil
 }
 
-func (l *Local) writeFlowAcceptance(owner project.ID, projectRow, old []byte, current flowAcceptance, next *flowAcceptance) error {
+func (l *Local) flowAcceptanceWrites(db store.RecordView, owner project.ID, current flowAcceptance, next *flowAcceptance) ([]store.Change, []store.NewEvent, error) {
 	at, key := l.now().UTC(), string(owner)
-	conditions := []store.Condition{
-		{Namespace: projectNamespace, Key: key, Expected: projectRow},
-		{Namespace: flowNamespace, Key: key, Expected: old},
-	}
 	var changes []store.Change
 	var events []store.NewEvent
 	audit := struct {
@@ -121,14 +150,13 @@ func (l *Local) writeFlowAcceptance(owner project.ID, projectRow, old []byte, cu
 		}
 		change, event, err := inboxWrite(entry, "inbox.created")
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		conditions = append(conditions, store.Condition{Namespace: change.Namespace, Key: change.Key})
 		changes, events = append(changes, change), append(events, event)
 	case len(next.Paused) == 0 && current.Notice != "":
-		entry, checks, err := l.readInboxEntry(owner, current.Notice)
+		entry, _, err := read(db, inboxNamespace(owner), string(current.Notice), decodeInboxEntry)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if entry.Resolution == nil {
 			entry.Revision++
@@ -139,25 +167,19 @@ func (l *Local) writeFlowAcceptance(owner project.ID, projectRow, old []byte, cu
 			}
 			change, event, err := inboxWrite(entry, "inbox.resolved")
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
-			// The project precondition is already present.
-			conditions = append(conditions, checks[len(checks)-1])
 			changes, events = append(changes, change), append(events, event)
 		}
 	}
 	value, valueErr := json.Marshal(next)
 	event, eventErr := json.Marshal(audit)
 	if valueErr != nil || eventErr != nil {
-		return ErrInvalid
+		return nil, nil, ErrInvalid
 	}
 	changes = append(changes, store.Change{Namespace: flowNamespace, Key: key, Value: value})
 	events = append(events, store.NewEvent{Namespace: flowNamespace, Data: event})
-	if err := l.db.WriteIf(conditions, changes, events); errors.Is(err, store.ErrConflict) {
-		return ErrConflict
-	} else {
-		return err
-	}
+	return changes, events, nil
 }
 
 // CurrentFlow applies the last accepted declaration without consulting
@@ -181,6 +203,7 @@ func (view FlowView) withAcceptance(record flowAcceptance) FlowView {
 	if record.Manifest.Digest != "" {
 		view.Source, view.Name, view.Definition = "repository", "repository", record.Manifest.Definition
 		view.AcceptedDigest, view.Paused = record.Manifest.Digest, record.Paused
+		view.AcceptedRepository = &record.Manifest
 	}
 	return view
 }

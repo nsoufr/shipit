@@ -148,6 +148,9 @@ func (m *todoistAuth) serveCallback(listener net.Listener, host string, f *oauth
 			m.callback(w, r, host, f, clientID)
 		}),
 	}
+	// OAuth callbacks are one-shot. An accepted HTTP socket from an old
+	// flow can outlive its listener while the next flow binds the same port.
+	server.SetKeepAlivesEnabled(false)
 	m.workers.Go(func() {
 		stop := context.AfterFunc(f.ctx, func() { _ = listener.Close() })
 		defer stop()

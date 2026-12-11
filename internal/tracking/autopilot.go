@@ -27,6 +27,8 @@ func (v FlowView) AutopilotLabel(phase Phase) string {
 		return ""
 	case !v.PhaseTrusted(string(phase)) || v.Source == "user" && v.Problem != "":
 		return "paused"
+	case state.Enabled && (v.ExecutionPaused || v.ObservationUnavailable):
+		return "paused"
 	case state.Enabled:
 		return "on"
 	default:
@@ -69,16 +71,33 @@ func (l *Local) ObserveAutopilots(ctx context.Context, v FlowView, phase string,
 		return v, nil
 	}
 	v.Autopilots = make(map[string]AutopilotState)
-	err := l.db.WriteFromViewContext(ctx, func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
+	prepare := func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
 		p, _, err := read(db, projectNamespace, string(v.ProjectID), decodeProjectRecord)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := checkFlowDigest(db, v.ProjectID, v.AcceptedDigest, ""); err != nil {
+		record, _, err := read(db, flowNamespace, string(v.ProjectID), decodeFlowAcceptance)
+		if err != nil && !errors.Is(err, ErrNotFound) {
 			return nil, nil, err
 		}
+		if v.AcceptedDigest != record.Manifest.Digest && record.Manifest.Digest == "" {
+			return nil, nil, ErrConflict
+		}
+		v = v.withAcceptance(record)
+		control, _, err := readProjectExecution(db, v.ProjectID)
+		if err != nil {
+			return nil, nil, err
+		}
+		v.ExecutionPaused = control.State != ExecutionEnabled
+		clear(v.Autopilots)
 		var changes []store.Change
 		var events []store.NewEvent
+		defaults := p.AutopilotDefaults
+		if defaults {
+			p.AutopilotDefaults = false
+			change, _ := deliveryWrite(projectNamespace, string(v.ProjectID), p)
+			changes = append(changes, change)
+		}
 		for _, declared := range v.Definition.Phases {
 			if declared.Autopilot == nil {
 				continue
@@ -89,7 +108,7 @@ func (l *Local) ObserveAutopilots(ctx context.Context, v FlowView, phase string,
 			}
 			previous := state
 			if state.Revision == 0 {
-				state = AutopilotState{Enabled: p.AutopilotDefaults && declared.Autopilot.Default == "on", Revision: 1}
+				state = AutopilotState{Enabled: defaults && declared.Autopilot.Default == "on", Revision: 1}
 			}
 			if phase == declared.Name {
 				if previous.Revision != revision || revision == math.MaxUint64 {
@@ -103,8 +122,21 @@ func (l *Local) ObserveAutopilots(ctx context.Context, v FlowView, phase string,
 				changes, events = append(changes, change), append(events, event)
 			}
 		}
+		if len(changes) != 0 && len(events) == 0 {
+			_, event := deliveryWrite(projectNamespace, string(v.ProjectID), p)
+			events = append(events, event)
+		}
 		return changes, events, nil
+	}
+	var changing bool
+	err := l.db.ReadRecords(func(db store.RecordView) error {
+		changes, _, err := prepare(db)
+		changing = len(changes) != 0
+		return err
 	})
+	if err == nil && changing {
+		err = l.db.WriteFromViewContext(ctx, prepare)
+	}
 	return v, err
 }
 
@@ -162,6 +194,9 @@ func (l *Local) ReserveScriptRun(v FlowView, name string, task TaskID) (Reservat
 
 func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Reservation, Task, error) {
 	phase, declared := v.autopilotPhase(name)
+	// The snapshot label is for display. Admission reads the current
+	// execution control again in the same transaction as its claim fences.
+	v.ExecutionPaused = false
 	if !declared || v.AutopilotLabel(Phase(name)) != "on" || requested != nil && phase.Autopilot.Script == "" {
 		return Reservation{}, Task{}, ErrConflict
 	}
@@ -274,11 +309,42 @@ func flowCardReady(db *eligibilityRecords, task Task, graph taskGraph, done Phas
 	}
 	for _, id := range graph.Dependencies[task.ID] {
 		p, _, err := readStoredTask(db, task.ProjectID, id, decodeReservationTask)
-		if err != nil || p.Phase != done || p.Status != StatusComplete {
+		if err != nil {
+			return false, err
+		}
+		reached, err := enteredDone(db.view, p, done)
+		if err != nil || !reached {
 			return false, err
 		}
 	}
 	return true, nil
+}
+
+// Only placement audit records establish an entry; current status and
+// later exits do not undo it. Use the canonical ledger, which can be ahead
+// of the derived metrics facts.
+func enteredDone(db store.RecordView, task Task, done Phase) (bool, error) {
+	for after := uint64(0); ; {
+		events := db.Events(after, MaxPageSize)
+		for _, event := range events {
+			if event.Namespace != auditNamespace {
+				continue
+			}
+			var audit AuditEvent
+			if json.Unmarshal(event.Data, &audit) != nil {
+				return false, store.ErrCorrupt
+			}
+			if audit.ProjectID == task.ProjectID && audit.TaskID == task.ID &&
+				audit.Phase == done && audit.PreviousPhase != done &&
+				(audit.PreviousPhase != "" || metricCreation(audit.Kind)) {
+				return true, nil
+			}
+		}
+		if len(events) < MaxPageSize {
+			return false, nil
+		}
+		after = events[len(events)-1].ID
+	}
 }
 
 func (a autopilotClaim) adapter() string {

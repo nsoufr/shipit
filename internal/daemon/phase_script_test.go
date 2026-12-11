@@ -204,6 +204,9 @@ func TestPhaseScriptDiscoveryAndRetry(t *testing.T) {
 			t.Fatalf("script without accepted digest: %v", err)
 		}
 	}
+	if _, err := w.readScript(t.Context(), key, tracking.FlowView{Source: "repository", AcceptedRepository: &flow.Manifest{}}, phase); !errors.Is(err, tracking.ErrConflict) {
+		t.Fatalf("script without exact accepted bytes: %v", err)
+	}
 	moved := f.repo + "-moved"
 	resourceOK(t, os.Rename(f.repo, moved))
 	if _, err := w.readScript(t.Context(), key, tracking.FlowView{}, phase); err == nil {

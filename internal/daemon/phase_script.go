@@ -69,8 +69,9 @@ func (w autopilotWorker) loopScripts(ctx context.Context, host scriptHost) {
 	var processes sync.WaitGroup
 	defer processes.Wait()
 	states := make(map[phaseScriptKey]scriptState)
+	var desired map[phaseScriptKey]desiredScript
 	for ctx.Err() == nil {
-		desired := w.desiredScripts(ctx)
+		desired = w.desiredScripts(ctx, desired)
 		now := time.Now()
 		reconcileScripts(now, states, desired)
 		for key, spec := range desired {
@@ -138,41 +139,65 @@ type desiredScript struct {
 	generation scriptGeneration
 }
 
-func (w autopilotWorker) desiredScripts(ctx context.Context) map[phaseScriptKey]desiredScript {
+func (w autopilotWorker) desiredScripts(ctx context.Context, prior ...map[phaseScriptKey]desiredScript) map[phaseScriptKey]desiredScript {
 	local := w.runner.resources.local
+	var previous map[phaseScriptKey]desiredScript
+	if len(prior) != 0 {
+		previous = prior[0]
+	}
 	result := make(map[phaseScriptKey]desiredScript)
 	settings, err := config.Load(w.cfg.ConfigFile)
 	if err != nil {
-		return result
+		return previous
+	}
+	keepProject := func(owner project.ID) {
+		for key, spec := range previous {
+			if key.project == owner {
+				result[key] = spec
+			}
+		}
 	}
 	for page := (tracking.PageRequest{}); ctx.Err() == nil; {
 		projects, err := local.ListProjects(page)
 		if err != nil {
-			break
+			return previous
 		}
 		for _, p := range projects.Items {
 			control, err := local.GetProjectExecution(p.ID)
-			if err != nil || control.State != tracking.ExecutionEnabled {
+			if err != nil {
+				keepProject(p.ID)
+				continue
+			}
+			if control.State != tracking.ExecutionEnabled {
 				continue
 			}
 			name, definition := settings.Flow(p.ID)
 			current, err := local.CurrentFlow(tracking.FlowView{ProjectID: p.ID, Name: name, Definition: definition})
-			if err != nil || !slices.ContainsFunc(current.Definition.Phases, func(phase flow.Phase) bool {
+			if err != nil {
+				keepProject(p.ID)
+				continue
+			}
+			if !slices.ContainsFunc(current.Definition.Phases, func(phase flow.Phase) bool {
 				return phase.Autopilot != nil && phase.Autopilot.Script != ""
 			}) {
 				continue
 			}
 			view, err := resolveFlow(ctx, local, w.cfg.ConfigFile, p.ID, "")
-			if err != nil {
+			if err != nil || view.ObservationUnavailable {
+				keepProject(p.ID)
 				continue
 			}
 			for _, phase := range view.Definition.Phases {
-				if phase.Autopilot == nil || phase.Autopilot.Script == "" || view.AutopilotLabel(tracking.Phase(phase.Name)) != "on" {
+				if phase.Autopilot == nil || phase.Autopilot.Script == "" || !view.PhaseTrusted(phase.Name) ||
+					!view.Autopilots[phase.Name].Enabled {
 					continue
 				}
 				key := phaseScriptKey{p.ID, phase.Name}
-				if spec, err := w.readScript(ctx, key, view, phase); err == nil {
+				spec, err := w.readScript(ctx, key, view, phase)
+				if err == nil {
 					spec.generation.control = control.Revision
+					result[key] = spec
+				} else if spec, found := previous[key]; found {
 					result[key] = spec
 				}
 			}
@@ -209,11 +234,11 @@ func (w autopilotWorker) readPhaseExecutable(view tracking.FlowView, path string
 	source := filepath.Dir(w.cfg.ConfigFile)
 	var expected string
 	if view.Source == "repository" {
-		if view.Repository == nil {
+		if view.AcceptedRepository == nil {
 			return "", nil, tracking.ErrConflict
 		}
 		source = view.RepositoryRoot
-		expected = view.Repository.Files[strings.TrimPrefix(path, "./")]
+		expected = view.AcceptedRepository.Files[strings.TrimPrefix(path, "./")]
 		if !flow.ValidDigest(expected) {
 			return "", nil, tracking.ErrConflict
 		}
@@ -235,10 +260,10 @@ var localScriptHost = scriptHost{os.OpenRoot, os.Executable, os.Pipe, writePhase
 // script's files or starting another copy while the old helper shuts down.
 func (w autopilotWorker) runScript(ctx context.Context, spec phaseScript, host scriptHost) error {
 	dir := filepath.Join(w.runner.resources.dataDir, "phase-scripts", string(spec.key.project), spec.key.phase)
-	return w.runPhaseProcess(ctx, spec, host, dir, "", nil)
+	return w.runPhaseProcess(ctx, spec, host, dir, "", nil, nil)
 }
 
-func (w autopilotWorker) runPhaseProcess(ctx context.Context, spec phaseScript, host scriptHost, dir string, task tracking.TaskID, args []string) error {
+func (w autopilotWorker) runPhaseProcess(ctx context.Context, spec phaseScript, host scriptHost, dir string, task tracking.TaskID, args []string, capture io.Writer) error {
 	if err := ownedDirectory(dir, true, true); err != nil {
 		return err
 	}
@@ -293,10 +318,21 @@ func (w autopilotWorker) runPhaseProcess(ctx context.Context, spec phaseScript, 
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.ExtraFiles = []*os.File{reader, lock, receipt}
 	cmd.Env = phaseScriptEnv(os.Environ(), w.cfg, w.runner.resources.dataDir, binary, spec)
+	role := flowScript
+	if task != "" {
+		role = flowWatcher
+	}
+	credential, revoke := w.runner.resources.flowCredentials.issue(flowGrant{role: role, owner: spec.key.project, phase: spec.key.phase, task: task})
+	defer revoke()
+	cmd.Env = append(cmd.Env, FlowLeaseEnv+"="+credential)
 	if task != "" {
 		cmd.Env = append(cmd.Env, "SHIPIT_TASK_ID="+string(task))
 	}
-	bounded := &scriptLog{output, scriptLogLimit}
+	var sink io.Writer = output
+	if capture != nil {
+		sink = io.MultiWriter(output, capture)
+	}
+	bounded := &scriptLog{sink, scriptLogLimit}
 	cmd.Stdout, cmd.Stderr = bounded, bounded
 	cmd.WaitDelay = harnessPipeWait
 	if err := ctx.Err(); err != nil {
@@ -351,6 +387,11 @@ func (l *scriptLog) Write(p []byte) (int, error) {
 // control pipe closes on either requested stop or daemon death. The helper
 // keeps the group ID live while signaling its own group, including children.
 func RunPhaseScriptHelper(path string, args ...string) int {
+	var controlStat, receiptStat unix.Stat_t
+	if unix.Fstat(3, &controlStat) != nil || controlStat.Mode&unix.S_IFMT != unix.S_IFIFO ||
+		unix.Fstat(5, &receiptStat) != nil || receiptStat.Mode&unix.S_IFMT != unix.S_IFIFO {
+		return 2
+	}
 	control := os.NewFile(3, "phase-script-control")
 	defer control.Close()
 	unix.CloseOnExec(3)

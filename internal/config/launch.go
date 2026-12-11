@@ -19,12 +19,13 @@ import (
 // mode; Sandbox and Approval are Codex's sandbox and approval policy. Each
 // is valid only for its harness.
 type LaunchProfile struct {
-	Model      string   `json:"model,omitempty"`
-	Effort     string   `json:"effort,omitempty"`
-	Permission string   `json:"permission,omitempty"`
-	Sandbox    string   `json:"sandbox,omitempty"`
-	Approval   string   `json:"approval,omitempty"`
-	AddDirs    []string `json:"add_dirs,omitempty"`
+	AllowShipitCLI bool     `json:"allow_shipit_cli,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Effort         string   `json:"effort,omitempty"`
+	Permission     string   `json:"permission,omitempty"`
+	Sandbox        string   `json:"sandbox,omitempty"`
+	Approval       string   `json:"approval,omitempty"`
+	AddDirs        []string `json:"add_dirs,omitempty"`
 }
 
 // HarnessLaunch is one harness's project default and per-phase overrides.
@@ -70,6 +71,8 @@ func (p LaunchProfile) Problem(h Harness) string {
 		return fmt.Sprintf("effort must be one of %s", strings.Join(efforts, ", "))
 	case slices.Contains(unsafeModes, p.Permission) || slices.Contains(unsafeModes, p.Sandbox):
 		return "Shipit refuses bypassPermissions and danger-full-access"
+	case h == Codex && p.AllowShipitCLI:
+		return "allow_shipit_cli applies only to Claude Code"
 	case h == Codex && p.Permission != "":
 		return "permission is a Claude Code setting; use sandbox and approval for Codex"
 	case h == ClaudeCode && (p.Sandbox != "" || p.Approval != ""):
@@ -97,13 +100,13 @@ func (p LaunchProfile) Problem(h Harness) string {
 }
 
 func (p LaunchProfile) equal(other LaunchProfile) bool {
-	return p.Model == other.Model && p.Effort == other.Effort && p.Permission == other.Permission &&
+	return p.AllowShipitCLI == other.AllowShipitCLI && p.Model == other.Model && p.Effort == other.Effort && p.Permission == other.Permission &&
 		p.Sandbox == other.Sandbox && p.Approval == other.Approval && slices.Equal(p.AddDirs, other.AddDirs)
 }
 
 // Empty reports whether the profile sets nothing.
 func (p LaunchProfile) Empty() bool {
-	return p.Model == "" && p.Effort == "" && p.Permission == "" && p.Sandbox == "" && p.Approval == "" && len(p.AddDirs) == 0
+	return !p.AllowShipitCLI && p.Model == "" && p.Effort == "" && p.Permission == "" && p.Sandbox == "" && p.Approval == "" && len(p.AddDirs) == 0
 }
 
 // over fills each field p leaves empty from base.
@@ -118,7 +121,7 @@ func (p LaunchProfile) over(base LaunchProfile) LaunchProfile {
 	if len(dirs) == 0 {
 		dirs = base.AddDirs
 	}
-	return LaunchProfile{Model: pick(p.Model, base.Model), Effort: pick(p.Effort, base.Effort),
+	return LaunchProfile{AllowShipitCLI: p.AllowShipitCLI || base.AllowShipitCLI, Model: pick(p.Model, base.Model), Effort: pick(p.Effort, base.Effort),
 		Permission: pick(p.Permission, base.Permission), Sandbox: pick(p.Sandbox, base.Sandbox),
 		Approval: pick(p.Approval, base.Approval), AddDirs: slices.Clone(dirs)}
 }

@@ -4,6 +4,12 @@ set -eu
 example=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 jq -e '[.phases[].name] == ["backlog", "shaping", "build", "qa", "ship", "tad"] and .done == "ship"
     and all(.phases[] | .autopilot? | select(. != null); .default == "off")' "$example/shipit.flow.json" >/dev/null
+jq -e '
+    .launch.codex as $profile |
+    $profile.default.approval == "never" and
+    ($profile.phases | keys | length) == 6 and
+    ([$profile.phases | to_entries[] | select(.value.sandbox == "workspace-write") | .key] == ["build"]) and
+    all($profile.phases[]; .sandbox == "workspace-write" or .sandbox == "read-only")' "$example/launch.json" >/dev/null
 for path in $(jq -r '.phases[].skills[]' "$example/shipit.flow.json"); do
     test -f "$example/../../internal/skills/bundle/$path"
 done
@@ -91,6 +97,13 @@ printf '{"sha":"%s","statuses":[{"context":"production/smoke","state":"success",
 watch verify
 test ! -e "$fixture/report"
 printf '{"sha":"%s","statuses":[{"context":"production/smoke","state":"success","updated_at":"2026-01-02T04:00:00Z"}]}\n' "$FIXTURE_SHA" > "$fixture/checks"
+watch verify
+test ! -e "$fixture/report"
+printf '{"sha":"%s","statuses":[{"context":"production/smoke","state":"success","updated_at":"2026-01-02T03:01:00Z"},{"context":"production/smoke/1h","state":"success","updated_at":"2026-01-02T03:59:00Z"},{"context":"production/smoke/1d","state":"success","updated_at":"2026-01-03T03:00:00Z"}]}\n' "$FIXTURE_SHA" > "$fixture/checks"
+watch verify
+test ! -e "$fixture/report"
+sed 's/03:59:00/04:00:00/' "$fixture/checks" > "$fixture/checks.next"
+mv "$fixture/checks.next" "$fixture/checks"
 watch verify
 expect_report complete
 

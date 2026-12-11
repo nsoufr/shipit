@@ -14,7 +14,7 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-const flowHelp = "Usage: shipit [global options] flow <show|validate|accept|run> " + scopeHelp + "\nUse --digest SHA256 with accept to consent to the repository snapshot shown by validate.\n"
+const flowHelp = "Usage: shipit [global options] flow <show|validate|accept|run|autopilot|release-claim> " + scopeHelp + "\nUse --digest SHA256 with accept to consent to the repository snapshot shown by validate.\n"
 
 func flowCommand(ctx context.Context, global globalOptions, args []string) (any, error) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
@@ -23,6 +23,12 @@ func flowCommand(ctx context.Context, global globalOptions, args []string) (any,
 	action := args[0]
 	if action == "run" {
 		return phaseRunCommand(ctx, global, args[1:])
+	}
+	if action == "autopilot" {
+		return autopilotCommand(ctx, global, args[1:])
+	}
+	if action == "release-claim" {
+		return releasePhaseClaimCommand(ctx, global, args[1:])
 	}
 	if action != "show" && action != "validate" && action != "accept" {
 		return nil, argumentError
@@ -52,7 +58,24 @@ func flowCommand(ctx context.Context, global globalOptions, args []string) (any,
 	if err != nil {
 		return nil, err
 	}
-	view, err := (daemon.Client{RuntimeDir: settings.RuntimeDir}).Flow(ctx, owner, digest)
+	client := daemon.Client{RuntimeDir: settings.RuntimeDir}
+	if digest != "" {
+		if err := requireFlowTerminal(); err != nil {
+			return nil, err
+		}
+		review, err := client.Flow(ctx, owner, "")
+		if err != nil {
+			return nil, err
+		}
+		if review.Repository == nil || digest != review.Repository.Digest {
+			return nil, tracking.ErrConflict
+		}
+		manifest, _ := json.MarshalIndent(review.Repository, "", "  ")
+		if err := confirmFlowControl(ctx, fmt.Sprintf("Accept this repository flow for project %s?\n%s", owner, manifest)); err != nil {
+			return nil, err
+		}
+	}
+	view, err := client.Flow(ctx, owner, digest)
 	if err != nil {
 		return nil, err
 	}
