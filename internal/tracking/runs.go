@@ -214,7 +214,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	var changes []store.Change
 	var events []store.NewEvent
 	if run.Skill != "" && run.TaskID != "" {
-		m := l.cardMutation(task, nil, task.Phase, StatusRunning, "task.run_started", "shipit", run.Skill, run.ID)
+		m := cardPosition(task, task.Phase, StatusRunning, "task.run_started", "shipit", run.Skill, run.ID, l.now().UTC())
 		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), m.Task)
 		audit, _ := json.Marshal(m.Audit)
 		changes, events = append(changes, change), append(events, store.NewEvent{Namespace: auditNamespace, Data: audit})

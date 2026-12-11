@@ -287,8 +287,17 @@ func TestAutopilotLaunchTrustAndUnknownRestart(t *testing.T) {
 	}
 	entries, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{Unresolved: true}, tracking.PageRequest{})
 	resourceOK(t, err)
-	if len(entries.Items) != 1 || entries.Items[0].ID != tracking.InboxID(claim.ID) {
-		t.Fatalf("recovery should retain one release notice: %+v", entries)
+	releases, skillMismatches := 0, 0
+	for _, entry := range entries.Items {
+		switch {
+		case entry.Kind == tracking.InboxInterruptedRun && entry.ID == tracking.InboxID(claim.ID):
+			releases++
+		case entry.Provenance.Author == "shipit-worktree-skills":
+			skillMismatches++
+		}
+	}
+	if len(entries.Items) != 3 || releases != 1 || skillMismatches != 2 {
+		t.Fatalf("recovery should retain one release notice and the two worktree setup notices: %+v", entries)
 	}
 	_, _, err = f.local.SelectAutopilot(view, "backlog")
 	resourceError(t, err, tracking.ErrReservationCapacity)

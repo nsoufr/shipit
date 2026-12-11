@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 
 	"github.com/contribyard/shipit/internal/flow"
@@ -45,6 +47,9 @@ func (m *Resources) installWorkspaceSkills(ctx context.Context, w workspace) {
 			}
 		}
 		if err := manifest.CheckSkillTrees(w.owned.Worktree, files...); err != nil {
+			if saveErr := m.recordWorktreeSkillMismatch(w, err); saveErr != nil {
+				log.Printf("Shipit could not record the worktree skill mismatch for run %s: %q", w.bundle.RunID, err)
+			}
 			return
 		}
 		p.Source = skills.Source{Directory: w.owned.Worktree, Digests: manifest.Files}
@@ -63,4 +68,31 @@ func (m *Resources) installWorkspaceSkills(ctx context.Context, w workspace) {
 			log.Printf("Shipit could not prepare all %s worktree skills for run %s", target.Target, w.bundle.RunID)
 		}
 	}
+}
+
+// Publish the log before recording the inbox reference. Reconciliation of the
+// same run keeps the original log and notice.
+func (m *Resources) recordWorktreeSkillMismatch(w workspace, mismatch error) error {
+	const directory = "run-logs"
+	absolute := filepath.Join(m.dataDir, directory)
+	if err := ownedDirectory(absolute, true, true); err != nil {
+		return err
+	}
+	file, err := createDiagnosticLog(absolute, string(w.bundle.RunID)+"-skills-*.log")
+	if err != nil {
+		return err
+	}
+	retain := false
+	defer func() {
+		if !retain {
+			_ = os.Remove(file.Name())
+		}
+	}()
+	line := fmt.Sprintf("Run %s skipped worktree skill installation: %q.\n", w.bundle.RunID, mismatch)
+	if err := persistDiagnosticLog(file, []byte(line)); err != nil {
+		return err
+	}
+	reference := filepath.Join(directory, filepath.Base(file.Name()))
+	retain, err = m.local.EnsureWorktreeSkillMismatch(w.bundle.ProjectID, w.bundle.RunID, reference)
+	return err
 }

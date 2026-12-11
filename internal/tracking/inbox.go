@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -331,14 +332,40 @@ func (l *Local) commitInbox(entry InboxEntry, conditions []store.Condition, kind
 	if err != nil {
 		return InboxEntry{}, err
 	}
-	err = l.db.WriteIf(conditions, []store.Change{change}, []store.NewEvent{event})
-	if errors.Is(err, store.ErrConflict) {
-		return InboxEntry{}, ErrConflict
-	}
+	err = l.db.WriteFromView(func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
+		for _, condition := range conditions {
+			err := db.CheckConditions([]store.Condition{condition})
+			if err == nil {
+				continue
+			}
+			if condition.Namespace != taskNamespace(entry.ProjectID) || !inboxTaskRunChanged(db, entry, condition) {
+				return nil, nil, err
+			}
+		}
+		return []store.Change{change}, []store.NewEvent{event}, nil
+	})
 	if err != nil {
-		return InboxEntry{}, err
+		return InboxEntry{}, cardWriteError(err)
 	}
 	return entry, nil
+}
+
+// A skill starting or exiting in place preserves the task an inbox entry
+// refers to. Keep the exact fences for edits to the subject or its evidence.
+func inboxTaskRunChanged(db store.RecordView, entry InboxEntry, condition store.Condition) bool {
+	// inboxTaskConditions only records successfully decoded task rows.
+	before, _ := decodeTask(condition.Namespace, condition.Key, condition.Expected)
+	current, _, err := readTask(db, entry.ProjectID, entry.TaskID)
+	if err != nil || current.Revision <= before.Revision ||
+		(current.Status != StatusRunning && current.Status != StatusFailed) ||
+		!slices.Equal(current.Labels, before.Labels) {
+		return false
+	}
+	expected := cardPosition(before, before.Phase, current.Status, "", "", "", "", current.UpdatedAt).Task
+	expected.Revision = current.Revision
+	// The workflow writer can encode an absent label list as an empty array.
+	expected.Labels = current.Labels
+	return reflect.DeepEqual(current, expected)
 }
 
 func inboxWrite(entry InboxEntry, kind string) (store.Change, store.NewEvent, error) {

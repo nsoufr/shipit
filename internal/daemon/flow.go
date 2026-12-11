@@ -62,6 +62,14 @@ func configuredFlow(file string, owner project.ID) (tracking.FlowView, error) {
 }
 
 func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner project.ID, digest string) (tracking.FlowView, error) {
+	return resolveFlowObservation(ctx, local, file, owner, digest, false)
+}
+
+func observeRepositoryFlow(ctx context.Context, local *tracking.Local, owner project.ID) (tracking.FlowView, error) {
+	return resolveFlowObservation(ctx, local, "", owner, "", true)
+}
+
+func resolveFlowObservation(ctx context.Context, local *tracking.Local, file string, owner project.ID, digest string, background bool) (tracking.FlowView, error) {
 	view, err := configuredFlow(file, owner)
 	if err != nil {
 		return tracking.FlowView{}, tracking.ErrInvalid
@@ -107,14 +115,14 @@ func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner 
 	if ctx.Err() != nil {
 		return tracking.FlowView{}, ctx.Err()
 	}
-	var unreadable string
-	if fileReadError != nil {
-		unreadable = filepath.Join(view.RepositoryRoot, fileReadError.Path)
-	}
-	if fileReadError != nil || repositoryObserved && !unavailable {
-		if err := local.ObserveFlowReadability(ctx, owner, unreadable); err != nil {
-			return tracking.FlowView{}, err
+	// Only the periodic repository observer counts. Multiple workers and
+	// user commands can resolve the same flow within one observation period.
+	if background && (fileReadError != nil || repositoryObserved && !unavailable) {
+		var unreadable string
+		if fileReadError != nil {
+			unreadable = filepath.Join(view.RepositoryRoot, fileReadError.Path)
 		}
+		_ = local.ObserveFlowReadability(ctx, owner, unreadable)
 	}
 	// Observe even a stale acceptance request, so a changed file closes
 	// the trust fence before the stale request is refused.
@@ -148,7 +156,7 @@ func loopFlows(ctx context.Context, local *tracking.Local, interval time.Duratio
 			return
 		case <-tick.C:
 			local.VisitAcceptedFlows(ctx, func(owner project.ID) {
-				_, _ = resolveFlow(ctx, local, "", owner, "")
+				_, _ = observeRepositoryFlow(ctx, local, owner)
 			})
 		}
 	}

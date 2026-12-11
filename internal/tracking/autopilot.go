@@ -14,7 +14,10 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 )
 
-const autopilotNamespace = "execution.autopilot"
+const (
+	autopilotNamespace         = "execution.autopilot"
+	autopilotDefaultsNamespace = "execution.autopilot_defaults"
+)
 
 type AutopilotState struct {
 	Enabled  bool   `json:"enabled"`
@@ -93,11 +96,18 @@ func (l *Local) ObserveAutopilots(ctx context.Context, v FlowView, phase string,
 		clear(v.Autopilots)
 		var changes []store.Change
 		var events []store.NewEvent
-		defaults := p.AutopilotDefaults && record.Manifest.Digest == ""
+		var defaults bool
 		if p.AutopilotDefaults {
-			p.AutopilotDefaults = false
-			change, _ := deliveryWrite(projectNamespace, string(v.ProjectID), p)
-			changes = append(changes, change)
+			// Older registrations can initialize once when first observed.
+			// Record consumption separately from the project metadata.
+			key := string(v.ProjectID)
+			// The project read already validated the key.
+			initialized, _ := db.Get(autopilotDefaultsNamespace, key)
+			if initialized == nil {
+				defaults = record.Manifest.Digest == ""
+				change, _ := deliveryWrite(autopilotDefaultsNamespace, key, true)
+				changes = append(changes, change)
+			}
 		}
 		for _, declared := range v.Definition.Phases {
 			if declared.Autopilot == nil {
@@ -124,7 +134,7 @@ func (l *Local) ObserveAutopilots(ctx context.Context, v FlowView, phase string,
 			}
 		}
 		if len(changes) != 0 && len(events) == 0 {
-			_, event := deliveryWrite(projectNamespace, string(v.ProjectID), p)
+			_, event := deliveryWrite(autopilotDefaultsNamespace, string(v.ProjectID), true)
 			events = append(events, event)
 		}
 		return changes, events, nil

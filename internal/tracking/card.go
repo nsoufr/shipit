@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/flow"
@@ -57,62 +58,76 @@ func (l *Local) UpdateCard(view FlowView, taskID TaskID, revision uint64, input 
 	if !input.Valid(report) {
 		return CardReceipt{}, ErrInvalid
 	}
-	owner := view.ProjectID
-	task, previous, err := l.readWorkflowTask(owner, taskID, revision)
+	at := l.now().UTC()
+	var result CardReceipt
+	err := l.db.WriteFromView(func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
+		var changes []store.Change
+		var err error
+		result, changes, err = prepareCardUpdate(db, view, taskID, revision, input, report, at)
+		if err != nil {
+			return nil, nil, err
+		}
+		change, encodeErr := trackingChange(taskNamespace(result.Task.ProjectID), string(result.Task.ID), result.Task)
+		changes, events, auditErr := trackingBatch(append(changes, change), result.Audit)
+		return changes, events, errors.Join(encodeErr, auditErr)
+	})
 	if err != nil {
-		return CardReceipt{}, err
+		return CardReceipt{}, cardWriteError(err)
 	}
-	record, raw, err := read(l.db, flowNamespace, string(owner), decodeFlowAcceptance)
+	return result, nil
+}
+
+func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revision uint64,
+	input CardUpdate, report bool, at time.Time) (CardReceipt, []store.Change, error) {
+	owner := view.ProjectID
+	task, err := readWorkflowTask(db, owner, taskID, revision)
+	if err != nil {
+		return CardReceipt{}, nil, err
+	}
+	record, _, err := read(db, flowNamespace, string(owner), decodeFlowAcceptance)
 	if err != nil && !errors.Is(err, ErrNotFound) {
-		return CardReceipt{}, err
+		return CardReceipt{}, nil, err
 	}
 	view = view.withAcceptance(record)
 	phase := input.Phase
 	if phase == "" {
 		phase = task.Phase
 	} else if !slices.Contains(view.Definition.Names(), string(phase)) {
-		return CardReceipt{}, ErrInvalid
+		return CardReceipt{}, nil, ErrInvalid
 	}
-	conditions := []store.Condition{{Namespace: flowNamespace, Key: string(owner), Expected: raw}}
 	kind := CardMoved
 	if report {
 		kind = CardReported
 	}
-	mutation := l.cardMutation(task, previous, phase, input.TargetStatus(), kind, input.Actor, input.Summary, input.RunID)
+	mutation := cardPosition(task, phase, input.TargetStatus(), kind, input.Actor, input.Summary, input.RunID, at)
 	if report {
 		mutation.Audit.ReportedStatus = input.Status
 	}
 	var changes []store.Change
 	if input.RunID != "" {
-		run, _, err := readRun(l.db, owner, input.RunID)
+		run, _, err := readRun(db, owner, input.RunID)
 		if err != nil && !errors.Is(err, ErrNotFound) {
-			return CardReceipt{}, err
+			return CardReceipt{}, nil, err
 		}
 		if run.Skill != "" && (run.TaskID != taskID || run.State != RunLaunchIntended) {
-			return CardReceipt{}, ErrConflict
+			return CardReceipt{}, nil, ErrConflict
 		}
 		key := string(input.RunID)
 		namespace := cardRunNamespace(owner, taskID)
-		marker, before, err := read(l.db, namespace, key, decodeCardRun)
+		marker, _, err := read(db, namespace, key, decodeCardRun)
 		if err != nil && !errors.Is(err, ErrNotFound) {
-			return CardReceipt{}, err
+			return CardReceipt{}, nil, err
 		}
 		if marker.Finished {
-			return CardReceipt{}, ErrConflict
+			return CardReceipt{}, nil, ErrConflict
 		}
 		marker.ReportRevision = mutation.Task.Revision
-		conditions = append(conditions, store.Condition{Namespace: namespace, Key: key, Expected: before})
 		changes = append(changes, cardRunChange(namespace, key, marker))
 	}
-	return l.commitCard(mutation, conditions, changes, nil)
+	return mutation, changes, nil
 }
 
-type cardMutation struct {
-	CardReceipt
-	previous []byte
-}
-
-func (l *Local) cardMutation(task Task, previous []byte, phase Phase, status Status, kind, actor, summary string, run RunID) cardMutation {
+func cardPosition(task Task, phase Phase, status Status, kind, actor, summary string, run RunID, at time.Time) CardReceipt {
 	event := workflowAudit(task, kind)
 	event.Actor, event.Summary, event.RunID = actor, summary, run
 	if task.Phase != phase || task.Status != status {
@@ -123,29 +138,12 @@ func (l *Local) cardMutation(task Task, previous []byte, phase Phase, status Sta
 	}
 	task.Phase, task.Status = phase, status
 	task.Revision++
-	task.UpdatedAt = l.updatedAt(task.UpdatedAt)
+	if !at.Before(task.UpdatedAt) {
+		task.UpdatedAt = at
+	}
 	event.Phase, event.Status, event.PR = phase, status, task.PR
 	event.Revision, event.At = task.Revision, task.UpdatedAt
-	return cardMutation{CardReceipt{task, event}, previous}
-}
-
-func (l *Local) commitCard(m cardMutation, conditions []store.Condition, changes []store.Change, events []store.NewEvent) (CardReceipt, error) {
-	task := m.Task
-	namespace, key := taskNamespace(task.ProjectID), string(task.ID)
-	data, err := json.Marshal(task)
-	if err != nil {
-		return CardReceipt{}, ErrInvalid
-	}
-	// The audit time is the same already-encoded time as the task's update.
-	audit, _ := json.Marshal(m.Audit)
-	conditions = append(conditions, store.Condition{Namespace: namespace, Key: key, Expected: m.previous})
-	changes = append(changes, store.Change{Namespace: namespace, Key: key, Value: data})
-	changes = dependencyPlacementWrites(changes, m.Audit)
-	events = append(events, store.NewEvent{Namespace: auditNamespace, Data: audit})
-	if err := l.db.WriteIf(conditions, changes, events); err != nil {
-		return CardReceipt{}, cardWriteError(err)
-	}
-	return m.CardReceipt, nil
+	return CardReceipt{task, event}
 }
 
 func cardWriteError(err error) error {
@@ -252,7 +250,7 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 		if task.Revision == ^uint64(0) {
 			return nil, nil, ErrConflict
 		}
-		mutation := l.cardMutation(task, nil, task.Phase, StatusFailed, "task.run_failed", "shipit", summary, run)
+		mutation := cardPosition(task, task.Phase, StatusFailed, "task.run_failed", "shipit", summary, run, l.now().UTC())
 		change, _ := deliveryWrite(taskNamespace(owner), string(taskID), mutation.Task)
 		data, _ := json.Marshal(mutation.Audit)
 		changes = append(changes, change)

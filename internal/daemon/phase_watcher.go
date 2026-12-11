@@ -265,7 +265,7 @@ func (w autopilotWorker) recordWatcherFailure(key watcherKey, dir, absolute, mes
 	if err := ownedDirectory(absolute, true, true); err != nil {
 		return err
 	}
-	file, err := createWatcherLog(absolute, "failure-*.log")
+	file, err := createDiagnosticLog(absolute, "failure-*.log")
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,7 @@ func (w autopilotWorker) recordWatcherFailure(key watcherKey, dir, absolute, mes
 	if len(output) == 0 {
 		output = []byte(message + "\n")
 	}
-	if err := persistWatcherLog(file, output); err != nil {
+	if err := persistDiagnosticLog(file, output); err != nil {
 		return err
 	}
 	retain, err = w.runner.resources.local.EnsureWatcherFailure(key.project, key.task, dir, message, filepath.Base(file.Name()))
@@ -286,9 +286,9 @@ func (w autopilotWorker) recordWatcherFailure(key watcherKey, dir, absolute, mes
 }
 
 // The log is written before its reference can be published to the inbox.
-func persistWatcherLog(file *os.File, output []byte) error {
+func persistDiagnosticLog(file *os.File, output []byte) error {
 	_, err := file.Write(output)
 	return errors.Join(err, file.Sync(), file.Close())
 }
 
-var createWatcherLog = os.CreateTemp
+var createDiagnosticLog = os.CreateTemp

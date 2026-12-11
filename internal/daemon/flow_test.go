@@ -251,7 +251,7 @@ func TestCorrectionUnreadableFlowNoticeEpisode(t *testing.T) {
 	resourceOK(t, err)
 	observe := func(unavailable bool, noticeCount int, filename string) {
 		t.Helper()
-		got, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+		got, err := observeRepositoryFlow(t.Context(), f.local, f.owner)
 		resourceOK(t, err)
 		if got.ObservationUnavailable != unavailable || len(got.Paused) != 0 {
 			t.Fatalf("unexpected trust state: unavailable=%v, paused=%v", got.ObservationUnavailable, got.Paused)
@@ -297,8 +297,8 @@ func TestCorrectionUnreadableFlowNoticeEpisode(t *testing.T) {
 	// An unpublishable inbox entry must leave the episode at observation two.
 	local := f.local
 	f.local = tracking.NewLocal(f.db, func() time.Time { return time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) })
-	_, err = resolveFlow(t.Context(), f.local, "", f.owner, "")
-	resourceError(t, err, tracking.ErrInvalid)
+	_, err = observeRepositoryFlow(t.Context(), f.local, f.owner)
+	resourceOK(t, err)
 	f.local = local
 	observe(true, 3, watcher)
 	page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
@@ -318,6 +318,42 @@ func TestCorrectionUnreadableFlowNoticeEpisode(t *testing.T) {
 	resourceOK(t, f.db.WriteIf(nil,
 		[]store.Change{{Namespace: "project.flow.readability", Key: string(f.owner), Value: []byte("9")}},
 		[]store.NewEvent{{Namespace: "fixture", Data: []byte("injected state")}}))
-	_, err = resolveFlow(t.Context(), f.local, "", f.owner, "")
-	resourceError(t, err, store.ErrCorrupt)
+	_, err = observeRepositoryFlow(t.Context(), f.local, f.owner)
+	resourceOK(t, err)
+}
+
+func TestFlowCommandsIgnoreReadabilityAccounting(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(strconv.FormatBool(corrupt), func(t *testing.T) {
+			f := newResourceFixture(t)
+			identity, err := project.Discover(t.Context(), f.repo)
+			resourceOK(t, err)
+			_, err = f.local.EnsureProjectRepository(identity)
+			resourceOK(t, err)
+			path := filepath.Join(f.repo, flow.RepositoryFile)
+			resourceOK(t, os.WriteFile(path, []byte(`{"phases":[{"name":"backlog"}],"done":"backlog"}`), 0600))
+			view, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+			resourceOK(t, err)
+			_, err = resolveFlow(t.Context(), f.local, "", f.owner, view.Repository.Digest)
+			resourceOK(t, err)
+			resourceOK(t, os.Chmod(path, 0))
+			if corrupt {
+				resourceOK(t, f.db.WriteIf(nil,
+					[]store.Change{{Namespace: "project.flow.readability", Key: string(f.owner), Value: []byte("9")}},
+					[]store.NewEvent{{Namespace: "fixture", Data: []byte("injected state")}}))
+			}
+			for range 3 {
+				current, err := resolveFlow(t.Context(), f.local, "", f.owner, "")
+				resourceOK(t, err)
+				if !current.ObservationUnavailable || current.AcceptedDigest != view.Repository.Digest {
+					t.Fatalf("flow lost the accepted layout or unavailable status: %+v", current)
+				}
+			}
+			page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+			resourceOK(t, err)
+			if len(page.Items) != 0 {
+				t.Fatalf("interactive flow reads created a notice: %+v", page.Items)
+			}
+		})
+	}
 }

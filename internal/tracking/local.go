@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
-	"errors"
 	"math"
 	"net/url"
 	"slices"
@@ -387,13 +386,13 @@ func read[T any](db recordGetter, namespace, key string, decode func(string, str
 
 func commit[T any](db *store.Store, namespace, key string, previous []byte, record T, event AuditEvent, conditions ...store.Condition) (T, error) {
 	var zero T
-	value, recordErr := json.Marshal(record)
-	if recordErr != nil {
-		return zero, ErrInvalid
+	change, err := trackingChange(namespace, key, record)
+	if err != nil {
+		return zero, err
 	}
-	err := commitTracking(db,
+	err = commitTracking(db,
 		append(conditions, store.Condition{Namespace: namespace, Key: key, Expected: previous}),
-		[]store.Change{{Namespace: namespace, Key: key, Value: value}},
+		[]store.Change{change},
 		event,
 	)
 	if err != nil {
@@ -402,19 +401,31 @@ func commit[T any](db *store.Store, namespace, key string, previous []byte, reco
 	return record, nil
 }
 
+func trackingChange(namespace, key string, record any) (store.Change, error) {
+	value, err := json.Marshal(record)
+	if err != nil {
+		return store.Change{}, ErrInvalid
+	}
+	return store.Change{Namespace: namespace, Key: key, Value: value}, nil
+}
+
 func commitTracking(db *store.Store, conditions []store.Condition, changes []store.Change, audit ...AuditEvent) error {
+	changes, events, err := trackingBatch(changes, audit...)
+	if err != nil {
+		return err
+	}
+	return cardWriteError(db.WriteIf(conditions, changes, events))
+}
+
+func trackingBatch(changes []store.Change, audit ...AuditEvent) ([]store.Change, []store.NewEvent, error) {
 	events := make([]store.NewEvent, 0, len(audit))
 	for _, event := range audit {
 		data, err := json.Marshal(event)
 		if event.At.IsZero() || err != nil {
-			return ErrInvalid
+			return nil, nil, ErrInvalid
 		}
 		changes = dependencyPlacementWrites(changes, event)
 		events = append(events, store.NewEvent{Namespace: auditNamespace, Data: data})
 	}
-	err := db.WriteIf(conditions, changes, events)
-	if errors.Is(err, store.ErrConflict) {
-		return ErrConflict
-	}
-	return err
+	return changes, events, nil
 }

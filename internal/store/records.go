@@ -41,6 +41,20 @@ func (v RecordView) get(namespace, key string) []byte {
 	return bytes.Clone(recordValue(v.records, namespace, key))
 }
 
+// CheckConditions verifies exact record values inside this snapshot.
+func (v RecordView) CheckConditions(conditions []Condition) error {
+	for _, condition := range conditions {
+		if !validKey(condition.Namespace) || !validKey(condition.Key) {
+			return ErrInvalid
+		}
+		value := recordValue(v.records, condition.Namespace, condition.Key)
+		if (value == nil) != (condition.Expected == nil) || !bytes.Equal(value, condition.Expected) {
+			return ErrConflict
+		}
+	}
+	return nil
+}
+
 // Scan returns up to limit records in ascending bytewise key order, starting
 // strictly after after. An empty after starts at the first key. Results own
 // their values independently of the database.
