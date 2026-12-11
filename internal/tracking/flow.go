@@ -258,26 +258,38 @@ func (l *Local) CreateFlowTask(view FlowView, draft NewTask) (Task, error) {
 	if view.Definition.Validate() != nil || !validTaskDraft(TaskDraft{Title: draft.Title, Description: draft.OriginalReport, Priority: draft.Priority, Labels: draft.Labels}) {
 		return Task{}, ErrInvalid
 	}
-	_, projectRow, err := l.readProject(owner)
-	if err != nil {
-		return Task{}, err
-	}
-	record, raw, err := read(l.db, flowNamespace, string(owner), decodeFlowAcceptance)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return Task{}, err
-	}
-	view = view.withAcceptance(record)
-	phase := draft.Phase
-	if phase == "" {
-		phase = Phase(view.Definition.Phases[0].Name)
-	}
-	if !slices.Contains(view.Definition.Names(), string(phase)) || !validPRURL(draft.PRURL) {
+	if !validPRURL(draft.PRURL) {
 		return Task{}, ErrInvalid
 	}
-	initial := Task{Phase: phase, Status: StatusQueued, FlowCard: true, PRURL: draft.PRURL}
-	task, event := newTaskRecord(owner, draft, initial, "task.created", l.now().UTC())
-	return commit(l.db, taskNamespace(owner), string(task.ID), nil, task, event,
-		store.Condition{Namespace: projectNamespace, Key: string(owner), Expected: projectRow},
-		store.Condition{Namespace: flowNamespace, Key: string(owner), Expected: raw},
-	)
+	at := l.now().UTC()
+	var task Task
+	err := l.db.WriteFromView(func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
+		if _, _, err := readProject(db, owner); err != nil {
+			return nil, nil, err
+		}
+		record, _, err := read(db, flowNamespace, string(owner), decodeFlowAcceptance)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, nil, err
+		}
+		current := view.withAcceptance(record)
+		phase := draft.Phase
+		if phase == "" {
+			phase = Phase(current.Definition.Phases[0].Name)
+		}
+		if !slices.Contains(current.Definition.Names(), string(phase)) {
+			return nil, nil, ErrInvalid
+		}
+		initial := Task{Phase: phase, Status: StatusQueued, FlowCard: true, PRURL: draft.PRURL}
+		var event AuditEvent
+		task, event = newTaskRecord(owner, draft, initial, "task.created", at)
+		namespace, key := taskNamespace(owner), string(task.ID)
+		unique := db.CheckConditions([]store.Condition{{Namespace: namespace, Key: key}})
+		change, encodeErr := trackingChange(namespace, key, task)
+		changes, events, err := trackingBatch([]store.Change{change}, event)
+		return changes, events, errors.Join(unique, encodeErr, err)
+	})
+	if err != nil {
+		return Task{}, cardWriteError(err)
+	}
+	return task, nil
 }

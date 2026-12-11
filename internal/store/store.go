@@ -2,7 +2,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -151,14 +150,8 @@ func (s *Store) WriteIf(conditions []Condition, changes []Change, events []NewEv
 	}
 	return transactionError(s.write(context.Background(), func(tx *bolt.Tx) error {
 		records := tx.Bucket([]byte(recordBucket))
-		for _, condition := range conditions {
-			if !validKey(condition.Namespace) || !validKey(condition.Key) {
-				return ErrInvalid
-			}
-			value := recordValue(records, condition.Namespace, condition.Key)
-			if (value == nil) != (condition.Expected == nil) || !bytes.Equal(value, condition.Expected) {
-				return ErrConflict
-			}
+		if err := (RecordView{records: records}).CheckConditions(conditions); err != nil {
+			return err
 		}
 		return applyBatch(tx, records, changes, events)
 	}))

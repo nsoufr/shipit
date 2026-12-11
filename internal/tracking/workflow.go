@@ -45,18 +45,18 @@ type PRRevision struct {
 	Revision string `json:"revision"`
 }
 
-func (l *Local) readWorkflowTask(owner project.ID, taskID TaskID, expectedRevision uint64) (Task, []byte, error) {
+func readWorkflowTask(db recordGetter, owner project.ID, taskID TaskID, expectedRevision uint64) (Task, error) {
 	if expectedRevision == 0 {
-		return Task{}, nil, ErrInvalid
+		return Task{}, ErrInvalid
 	}
-	task, previous, err := l.readTask(owner, taskID)
+	task, _, err := readTask(db, owner, taskID)
 	if err != nil {
-		return Task{}, nil, err
+		return Task{}, err
 	}
 	if task.Revision != expectedRevision || task.Revision == math.MaxUint64 {
-		return Task{}, nil, ErrConflict
+		return Task{}, ErrConflict
 	}
-	return task, previous, nil
+	return task, nil
 }
 
 func workflowAudit(task Task, kind string) AuditEvent {

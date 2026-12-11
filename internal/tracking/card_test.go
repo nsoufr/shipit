@@ -151,12 +151,11 @@ func TestCardUpdateChecksFlowAndAtomicWrite(t *testing.T) {
 	run := RunID("run_" + strings.Repeat("d", 32))
 	assertError(t, local.FinishCardRun(owner, task.ID, run, result.Task.Revision+1, false), ErrConflict)
 
-	before, raw, err := local.readTask(owner, task.ID)
+	before, err := local.GetTask(owner, task.ID)
 	require(t, err)
-	mutation := local.cardMutation(before, raw, "verify", StatusComplete, CardMoved, "operator", "", "")
 	_, err = local.UpdateCard(view, task.ID, before.Revision, CardUpdate{Phase: "verify", Status: StatusQueued, Actor: "operator"}, false)
 	require(t, err)
-	_, err = local.commitCard(mutation, nil, nil, nil)
+	_, err = local.UpdateCard(view, task.ID, before.Revision, CardUpdate{Phase: "verify", Status: StatusComplete, Actor: "operator"}, false)
 	assertError(t, err, ErrConflict)
 
 	local.now = func() time.Time { return time.Date(11000, 1, 1, 0, 0, 0, 0, time.UTC) }

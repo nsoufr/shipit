@@ -281,11 +281,11 @@ func TestCorrectionWatcherLogPublishFailureDoesNotCreateNotice(t *testing.T) {
 		t.Fatal("recorded a log in a regular file")
 	}
 
-	create := createWatcherLog
-	defer func() { createWatcherLog = create }()
-	createWatcherLog = func(string, string) (*os.File, error) { return nil, os.ErrPermission }
+	create := createDiagnosticLog
+	defer func() { createDiagnosticLog = create }()
+	createDiagnosticLog = func(string, string) (*os.File, error) { return nil, os.ErrPermission }
 	resourceError(t, w.recordWatcherFailure(key, dir, absolute, "failure", nil), os.ErrPermission)
-	createWatcherLog = func(path, pattern string) (*os.File, error) {
+	createDiagnosticLog = func(path, pattern string) (*os.File, error) {
 		file, err := create(path, pattern)
 		if err == nil {
 			err = file.Close()

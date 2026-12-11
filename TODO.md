@@ -1430,6 +1430,29 @@ Base `f2b4678`. The changes are left in the working tree. Each ID has receipts u
 - Focused `make test-cli` and `make test-cli-race` each passed 45 tests and exited 0. `git diff --check` exited 0. The Go and build file hashes are recorded and verified in `verified/`.
 - N7 remains unverified against real Claude and Codex installations. Round 2 leaves the remaining N8 questions about watcher cadence, the project execution gate, and terminal reports open. The coordinator owns the full `make validate` gate.
 
+### Correction round 3
+
+Base `8d33186`. The coordinator's full gate exited 2 in `smoke-flow` at `TestClaimReleaseCLISmoke` after exact coverage of 20,150 of 20,150 statements. The first background autopilot observation consumed an initialization flag by rewriting the project row even though its user-visible revision stayed the same. Task creation and several project and inbox mutations used a byte-for-byte condition on that row. Separately, a background trust pause changed the raw acceptance row without changing the accepted phase layout.
+
+Receipts and the command audit are under `artifacts/validation/flow/fix3/`. The clock-driven regressions interleave writes over real bbolt without sleeps.
+
+| Item | Regression | Red | Green |
+| --- | --- | ---: | ---: |
+| Conflict | `TestBackgroundAutopilotInitializationKeepsCommandsValid/create` | 2 | 0 |
+| Audit | `TestBackgroundAutopilotInitializationKeepsCommandsValid`, `TestBackgroundAutopilotInitializationKeepsRepositoryBindingValid`, `TestBackgroundFlowPauseKeepsPlacementCommandsValid`, `TestBackgroundRunExitKeepsInboxCommandsValid` | 2 | 0 |
+| R2 | `TestFlowCommandsIgnoreReadabilityAccounting` and `TestCorrectionUnreadableFlowNoticeEpisode` | 2 | 0 |
+| R3 | `TestOwnedWorktreeUsesOnlyEffectiveFlowSkills` and `TestWorktreeSkillMismatchPublicationFailures` | 2 | 0 |
+| R1 | `R1/contract.py` documentation assertion | 1 | 0 |
+
+- Consume the legacy autopilot initialization flag in a separate record. Create, move and report read placement and write the task and audit in one transaction. An inbox mutation can proceed across an in-place run state change if the subject content and evidence still match.
+- Only periodic observations of accepted repository flows contribute to the unreadability episode. Counter failures do not escape flow resolution.
+- A run's worktree setup mismatch is one episode. Replaying setup keeps the original run log and notice, including after acknowledgement or resolution.
+- See `audit/read-write-audit.md` for the audited command and writer paths. The initial integrated pass and failed encoding preflight are retained. The corrected replay passed the targeted regressions and foundation, admission, eligibility and reservation smokes.
+- The final `make lint`, `make security`, `make coverage` and `make test-race-packages` each exited 0. Exact coverage was **20,220 covered, 0 uncovered, 20,220 total across 226 sources**, including 2,318 of 2,318 CLI statements and 1,379 entries into the actual CLI. Gosec reported zero findings and six inherited annotations. See `exact/` for commands, logs, source hashes and the independent count.
+- Three consecutive `make smoke-flow` runs exited **0, 0, 0**. Each passed `TestClaimReleaseCLISmoke`. `make smoke-foundation`, `make test-cli`, and `make test-cli-race` also exited 0. The focused normal and race runs passed 52 top-level tests each. See `final/` for the commands and receipts.
+- The earlier exact-coverage run in `final/` exited 2 with 20,219 of 20,220 statements covered. The added fault case exercises a failed diagnostic write through worktree setup and proves the workspace remains ready. Production sources did not change for the exact-coverage rerun.
+- The working tree is uncommitted. The full `make validate` remains the coordinator's gate.
+
 ## Task 58 — Real runtime cutover to the default flow
 
 Upgrade the live runtime after checking for running work, with a private snapshot and rollback path. Migrate the Kurumin project to the default flow with every autopilot off, preserve its 60 mapped tasks, history and the 30 placement holds, and verify the board and Todoist sections. Enabling any autopilot is the user's decision.

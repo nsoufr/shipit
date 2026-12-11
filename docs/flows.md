@@ -116,7 +116,10 @@ additions and migrated projects initialize autopilots off. Shipit selects
 queued cards by priority, then creation time, then task ID. A prerequisite
 is satisfied at its first audited entry into the flow's done phase with status
 `complete`, or at its first audited entry into a later phase. It remains
-satisfied after subsequent moves. Every live claim occupies a slot in its
+satisfied after subsequent moves under the same phase order. Shipit evaluates
+historical entries using the current flow's phase order. Reordering or renaming
+phases can change which recorded entries count toward a dependency.
+Every live claim occupies a slot in its
 original phase until the process stops, even if its card has since moved.
 Only phases that declare autopilot can schedule queued cards automatically.
 

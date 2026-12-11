@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/contribyard/shipit/internal/flow"
@@ -103,6 +106,41 @@ func TestOwnedWorktreeUsesOnlyEffectiveFlowSkills(t *testing.T) {
 				_, err := os.Stat(installed)
 				resourceError(t, err, os.ErrNotExist)
 			}
+			if mode == "uncommitted skill" || mode == "uncommitted companion" {
+				// Replaying worktree preparation for the same run does not open another episode.
+				bundle, err := f.local.GetRunResources(f.owner, run.ID)
+				resourceOK(t, err)
+				f.resources.installWorkspaceSkills(ctx, workspace{bundle: bundle, owned: owned})
+				page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+				resourceOK(t, err)
+				page.Items = slices.DeleteFunc(page.Items, func(entry tracking.InboxEntry) bool {
+					return entry.Provenance.Author != "shipit-worktree-skills"
+				})
+				if len(page.Items) != 1 || page.Items[0].Kind != tracking.InboxIntegrationFailure {
+					t.Fatalf("expected one worktree skill mismatch notice: %+v", page.Items)
+				}
+				path := filepath.Join(f.data, page.Items[0].Provenance.Reference)
+				body, err := os.ReadFile(path)
+				resourceOK(t, err)
+				if !strings.Contains(string(body), string(run.ID)) || !strings.Contains(string(body), "does not match") {
+					t.Fatalf("run log does not describe the rejected skill tree: %q", body)
+				}
+				logs, err := os.ReadDir(filepath.Dir(path))
+				resourceOK(t, err)
+				if len(logs) != 1 {
+					t.Fatalf("preparation replay retained %d run logs, want 1", len(logs))
+				}
+				// A failed diagnostic write leaves the owned checkout usable.
+				create := createDiagnosticLog
+				t.Cleanup(func() { createDiagnosticLog = create })
+				createDiagnosticLog = func(string, string) (*os.File, error) { return nil, os.ErrPermission }
+				f.resources.installWorkspaceSkills(ctx, workspace{bundle: bundle, owned: owned})
+				stillReady, err := f.resources.Get(f.owner, run.ID)
+				resourceOK(t, err)
+				if stillReady.State != tracking.ResourcesReady {
+					t.Fatalf("diagnostic failure changed worktree readiness: %+v", stillReady)
+				}
+			}
 			_, err = os.Stat(filepath.Join(owned.Worktree, ".agents", "skills", "shipit-shape", "SKILL.md"))
 			resourceError(t, err, os.ErrNotExist)
 			_, err = f.resources.Release(ctx, f.owner, run.ID)
@@ -118,4 +156,44 @@ func TestOwnedWorktreeDoesNotResolveSkillsThroughMissingMainCheckout(t *testing.
 	f.resources.installWorkspaceSkills(t.Context(), w)
 	_, err := os.Stat(w.owned.Worktree)
 	resourceError(t, err, os.ErrNotExist)
+}
+
+func TestWorktreeSkillMismatchPublicationFailures(t *testing.T) {
+	for _, mode := range []string{"unsafe directory", "cannot create log", "cannot write log", "missing project"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newResourceFixture(t)
+			w := f.journal(t, f.run(t, "failed worktree diagnostic"))
+			injected := errors.New("synthetic diagnostic failure")
+			want := injected
+			switch mode {
+			case "unsafe directory":
+				resourceOK(t, os.WriteFile(filepath.Join(f.data, "run-logs"), nil, 0600))
+				want = ErrUnsafePath
+			case "cannot create log", "cannot write log":
+				create := createDiagnosticLog
+				t.Cleanup(func() { createDiagnosticLog = create })
+				createDiagnosticLog = func(dir, pattern string) (*os.File, error) {
+					if mode == "cannot create log" {
+						return nil, injected
+					}
+					f, err := create(dir, pattern)
+					resourceOK(t, err)
+					resourceOK(t, f.Close())
+					return f, nil
+				}
+				if mode == "cannot write log" {
+					want = os.ErrClosed
+				}
+			case "missing project":
+				w.bundle.ProjectID = project.ID(strings.Repeat("f", 64))
+				want = tracking.ErrNotFound
+			}
+			resourceError(t, f.resources.recordWorktreeSkillMismatch(w, injected), want)
+			page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+			resourceOK(t, err)
+			if len(page.Items) != 0 {
+				t.Fatalf("publication failure left an inbox notice: %+v", page.Items)
+			}
+		})
+	}
 }
