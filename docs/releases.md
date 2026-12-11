@@ -1,0 +1,115 @@
+# Releases
+
+Shipit releases are pre-built executables published as GitHub Releases of
+the private `nsoufr/shipit` repository. Installing needs the user's own
+GitHub access to that repository; there is no public mirror. The
+[README](../README.md#install) has the install one-liners.
+
+## Versions
+
+`make release` builds the four executables in the pinned development
+container. A clean checkout whose commit has exactly one annotated tag of
+the form `vX.Y.Z` builds version `X.Y.Z`: `shipit version` reports
+`shipit X.Y.Z` and `RELEASE.txt` records `version=X.Y.Z` and
+`tag=vX.Y.Z` with the commit. The output directory is
+`bin/releases/X.Y.Z-COMMIT`. Any other commit builds the development
+version `0.1.0-dev` in `bin/releases/0.1.0-dev-COMMIT`, without a `tag`
+line. Tags that are not `vX.Y.Z`, such as `v1.2` or `v1.2.3-rc1`, are
+ignored. The build refuses a lightweight `vX.Y.Z` tag, two version tags
+on one commit, and a tag that moves while it builds. The version is set
+with the linker (`-X main.version=X.Y.Z`); the build stays reproducible.
+
+`make release-test` checks this contract in a scratch clone: untagged and
+tagged builds, the refusals and a reproducible rebuild.
+
+## Publish
+
+Publishing is outward-facing and runs on the host, because the build
+container has no network:
+
+```sh
+git tag -a v1.2.3 -m 'Shipit 1.2.3'
+make release                      # builds bin/releases/1.2.3-COMMIT
+git push origin v1.2.3
+make publish VERSION=v1.2.3       # draft release
+make publish VERSION=v1.2.3 PUBLISH=1
+```
+
+`make publish` (`scripts/publish.sh`) requires:
+
+- `VERSION=vX.Y.Z`, an annotated tag at `HEAD`, and a clean checkout;
+- `bin/releases/X.Y.Z-COMMIT` holding exactly the four executables,
+  `RELEASE.txt` and `SHA256SUMS`, with exactly one checksum entry per
+  subject, checksums that verify, a manifest recording the tag and
+  commit, and a host-native executable that reports `shipit X.Y.Z`;
+- `gh`, authenticated for github.com.
+
+It uploads the four executables, `SHA256SUMS`, `RELEASE.txt` and the
+tagged `scripts/install.sh` with `gh release create --verify-tag`, so the
+tag must already be pushed. The release is a draft unless `PUBLISH=1`.
+`REPO=OWNER/NAME` selects another repository. If the tag already has a
+release, publish downloads its assets and compares them byte for byte. An
+identical set is left unchanged, and `PUBLISH=1` publishes it when it is a
+draft. A different set, including a missing or extra asset, is refused
+without changes; delete or fix that release on GitHub explicitly.
+
+## Installer
+
+`scripts/install.sh` is POSIX sh and is published as a release asset.
+
+| Option | Meaning |
+| --- | --- |
+| `--version vX.Y.Z` | Install this release instead of the latest. `X.Y.Z` and `latest` are accepted. |
+| `--repo OWNER/NAME` | Download from another repository. Default `nsoufr/shipit`. |
+| `--prefix DIR` | Install `DIR/shipit` instead of `~/.local/bin/shipit`. |
+| `--force` | Upgrade while Shipit's background harness sessions are running. |
+| `--config-dir`, `--data-dir`, `--runtime-dir DIR` | The directories to snapshot and check when no service definition records them. They must match a readable definition. |
+| `--unit-dir DIR` | The alternate unit or LaunchAgents directory of the installed service. |
+| `--backup-dir DIR` | Where upgrade snapshots go. Default `~/.local/share/shipit-backups`. |
+
+Downloads use gh when it is installed and authenticated
+(`gh release download TAG --repo OWNER/NAME`). Otherwise the installer
+uses `GITHUB_TOKEN`, or `GH_TOKEN`, with the REST API: it reads the
+release, takes the numeric asset IDs, and requests
+`/repos/OWNER/NAME/releases/assets/ID` with `Accept: application/octet-stream`.
+curl receives the token on standard input, never in its arguments, sends
+it only to `api.github.com` over HTTPS and does not follow redirects with
+it. The asset redirect is fetched without credentials. The token is never
+printed, logged or stored. `SHIPIT_INSTALL_API_URL` exists only for the
+tests and accepts nothing but a `http://127.0.0.1:PORT` fake.
+
+The installer verifies the executable and `RELEASE.txt` against exactly
+one `SHA256SUMS` entry each (with `sha256sum` or `shasum -a 256`), checks
+that `RELEASE.txt` records the tag, version and platform, and runs the
+executable's `version`. A failure installs nothing. Installing the same
+executable again changes nothing.
+
+An upgrade follows the README's update contract. It asks the installed
+executable for `service status`. A status failure other than "not
+installed" stops the upgrade. With a service, it reads the executable and
+directories from `shipit.service` or `com.contribyard.shipit.plist` and
+refuses when that executable is not the target or the definition uses
+escapes it cannot read. Without one, it resolves the directories the way
+Shipit does (option, `SHIPIT_*_DIR`, XDG, home default) and refuses while
+`shipit health` answers there. Running background sessions on
+`RUNTIME/tmux.sock` stop the upgrade unless `--force`. Daemon-managed runs
+have no cross-project listing command; check them before upgrading as the
+README describes. The installer then stops a running service and confirms
+it stopped, takes the snapshot, stages and renames the executable,
+restarts the service if it was running, and waits for health. A failure
+before the rename restarts the previous service. A failure after it
+prints the rollback steps.
+
+Each snapshot is a new mode 700 directory `shipit-TIMESTAMP-PID` holding
+`shipit`, `config/`, `data/`, `service/` and `SNAPSHOT.txt` (versions,
+commit, paths and the previous service state). The backup directory may
+not be inside the configuration or data directory.
+
+## Tests
+
+`make install-test` runs `internal/distribution` against a fake gh, a
+loopback fake of the GitHub API with a separate redirect host, and stub
+Shipit executables in temporary directories. It never calls GitHub or
+touches the real `~/.local`, `~/.config` or user service. The package
+tests also run in `make test` and `make coverage`. `make lint` runs
+shellcheck on the installer and the publish script.

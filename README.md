@@ -5,13 +5,69 @@ orchestrating user-defined development flows in Git repositories. Its default tr
 backend is local. The daemon owns the bbolt database, and the CLI talks to
 it over a private Unix socket.
 
-## Build and install
+## Install
+
+### From a release
+
+Shipit publishes pre-built executables as GitHub Releases of the private
+`nsoufr/shipit` repository. Downloads need your own GitHub access to that
+repository: an authenticated [gh](https://cli.github.com) or a token with
+read access to its contents. There is no public mirror and no Docker or Go
+needed. With gh, run the release's installer:
+
+```sh
+gh release download --repo nsoufr/shipit --pattern install.sh --output - | sh
+```
+
+To pin a version, name it twice:
+`gh release download v1.2.3 --repo nsoufr/shipit --pattern install.sh --output - | sh -s -- --version v1.2.3`.
+Without gh, export `GITHUB_TOKEN` (or `GH_TOKEN`), for example a
+fine-grained token with read-only Contents access to the repository, and
+fetch the installer from the tagged source through the GitHub API:
+
+```sh
+printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" |
+  curl -fsSL --proto '=https' --config - -H 'Accept: application/vnd.github.raw' \
+    'https://api.github.com/repos/nsoufr/shipit/contents/scripts/install.sh?ref=v1.2.3' |
+  sh -s -- --version v1.2.3
+```
+
+The `printf` keeps the token out of the process list. The installer
+detects Linux or macOS on amd64 or arm64 and downloads the matching
+executable, `SHA256SUMS` and `RELEASE.txt` from the latest release, or
+from `--version vX.Y.Z`. It uses gh when gh is installed and
+authenticated. Otherwise it uses the GitHub REST API with `GITHUB_TOKEN`
+or `GH_TOKEN`, which it sends only to `api.github.com` and never prints
+or stores. It refuses a missing or mismatched checksum, a `RELEASE.txt`
+for another tag or platform, and an executable that reports another
+version, and installs nothing in those cases. It stages the executable
+in the target directory and renames it to `~/.local/bin/shipit`, or to
+`shipit` in `--prefix DIR`. Draft releases are not installable until
+they are published.
+
+A first installation prints the next steps: `shipit service install`,
+`shipit service start` and `shipit init` in your repository. The
+installer never runs init, installs skills or touches harness
+directories. When Shipit is already installed at the target, it upgrades
+as described in [Update and roll back](#update-and-roll-back).
+`--repo OWNER/NAME` selects another repository. See
+[releases](docs/releases.md) for all options and for publishing.
+
+curl and gh downloads are not quarantined on macOS. If you download an
+executable with a browser instead, verify it against `SHA256SUMS`, then
+clear the quarantine attribute before running it:
+`xattr -d com.apple.quarantine shipit-darwin-arm64`. Shipit executables
+are not signed or notarized.
+
+### Build from source
 
 From a clean checkout, run `make release` with Docker and Docker Compose.
 The pinned development container builds with its local Go toolchain and
 cached modules. You do not need Go on the host. The build prints a directory
-under `bin/releases/0.1.0-dev-COMMIT`, where `COMMIT` is the full Git commit.
-This is a local development release. `RELEASE.txt` records its CLI version,
+under `bin/releases/VERSION-COMMIT`, where `COMMIT` is the full Git commit.
+A checkout at an annotated `vX.Y.Z` tag builds version `X.Y.Z`. Any other
+commit builds the development version `0.1.0-dev`.
+`RELEASE.txt` records its CLI version, the tag when there is one,
 commit, Git tree, compiler, pinned build base, and executable targets.
 `SHA256SUMS` covers that file and all four executables. Keep both files
 with the artifacts and compare the recorded commit with the checkout you
@@ -42,8 +98,9 @@ export PATH="$HOME/.local/bin:$PATH"
 shipit version
 ```
 
-The CLI reports `shipit 0.1.0-dev`. Use the full commit in the release
-directory and manifest to distinguish builds with the same version. Add
+The CLI reports `shipit VERSION`, for example `shipit 1.2.3` or
+`shipit 0.1.0-dev`. Use the full commit in the release directory and
+manifest to distinguish development builds with the same version. Add
 `$HOME/.local/bin` to your shell's PATH for later sessions. Use the installed
 regular file's stable absolute path for service setup.
 
@@ -156,6 +213,25 @@ Use `shipit todoist disconnect` to clear local authorization.
 
 ## Update and roll back
 
+The release installer automates steps 2 to 5 when Shipit is already
+installed at its target. It reads the service definition for the
+executable and the configuration, data and runtime directories, and
+refuses when the service runs another executable or the definition cannot
+be read; pass `--config-dir`, `--data-dir` and `--runtime-dir` (and
+`--unit-dir` for an alternate unit directory) in that case, or when no
+service is installed. It refuses while a foreground daemon answers on the
+runtime directory. It also refuses while Shipit's background harness
+sessions are running on its own tmux server, unless you pass `--force`.
+Shipit has no command that lists daemon-managed runs across projects, so
+before upgrading check `shipit session status TASK` for in-progress work or
+pause execution with `shipit project execution pause`. A running service is
+stopped, a stopped one stays stopped. The installer copies the previous
+executable, the configuration and data directories and the service
+definition into a new private (mode 700) snapshot under
+`~/.local/share/shipit-backups` (`--backup-dir DIR`), replaces the
+executable atomically, restarts a service that was running, waits for
+`shipit health` and prints the snapshot path with rollback commands.
+
 1. Build or select the desired full-commit artifact. Verify its checksum
    and `RELEASE.txt`. Keep the previous executable and its manifest.
 2. Record the active service definition and effective config, data and
@@ -197,7 +273,8 @@ use its reported backup and check for edits made since that update.
 
 Run `make validate` on the host for the Docker-based development gate.
 Use `make test-race-packages` to run the package race suite on its own.
-Run `make release-test` for the artifact contract. With a verified release
+Run `make release-test` for the artifact contract, including tagged
+versions, and `make install-test` for the installer and publish scripts. With a verified release
 for the current commit, run `make release-journey` to exercise the packaged
 Linux executable with isolated daemons, real bbolt stores, synthetic harness
 fixtures, terminal handoff and restoration, and interrupted-claim recovery.

@@ -2,7 +2,8 @@ FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a
 
 ENV GOTOOLCHAIN=local
 # The tmux session host tests run a real tmux on a temporary dedicated socket.
-RUN apt-get update && apt-get install -y --no-install-recommends tmux=3.3a-3 && rm -rf /var/lib/apt/lists/*
+# The lint gate runs shellcheck on the installer and publish scripts.
+RUN apt-get update && apt-get install -y --no-install-recommends tmux=3.3a-3 shellcheck=0.9.0-1 && rm -rf /var/lib/apt/lists/*
 RUN GOBIN=/usr/local/bin go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
 
 WORKDIR /opt/shipit/modules

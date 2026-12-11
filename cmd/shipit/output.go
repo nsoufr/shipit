@@ -21,7 +21,9 @@ import (
 	"github.com/contribyard/shipit/internal/tracking/todoist"
 )
 
-const version = "0.1.0-dev"
+// version is the development version. A release build at an annotated
+// vX.Y.Z tag sets it to X.Y.Z with -ldflags "-X main.version=X.Y.Z".
+var version = "0.1.0-dev"
 
 type helpText string
 

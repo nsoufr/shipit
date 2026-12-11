@@ -14,9 +14,33 @@ require_clean() {
     [[ -z "$status" ]] || fail 'Release requires a clean checkout.'
 }
 
+# An annotated vX.Y.Z tag at the commit selects version X.Y.Z. Other tags
+# keep the development version.
+version_tag() {
+    local tags=() tag
+    while IFS= read -r tag; do
+        if [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            tags+=("$tag")
+        fi
+    done < <(git tag --points-at "$commit" --list 'v*')
+    if (( ${#tags[@]} > 1 )); then
+        fail "Release commit has more than one version tag: ${tags[*]}."
+    fi
+    if (( ${#tags[@]} == 1 )); then
+        [[ "$(git cat-file -t "refs/tags/${tags[0]}")" == tag ]] ||
+            fail "Release tag ${tags[0]} must be annotated."
+        printf '%s\n' "${tags[0]}"
+    fi
+}
+
 require_clean
 commit=$(git rev-parse --verify 'HEAD^{commit}')
 tree=$(git rev-parse --verify "$commit^{tree}")
+tag=$(version_tag)
+ldflags=()
+if [[ -n "$tag" ]]; then
+    ldflags=(-ldflags "-X main.version=${tag#v}")
+fi
 out=bin/releases
 [[ ! -L bin && ! -L "$out" ]] || fail 'Release output directory must not be a symbolic link.'
 mkdir -p -- "$out"
@@ -52,7 +76,7 @@ for platform in "${platforms[@]}"; do
     (
         cd -- "$stage/source"
         GOOS="${platform%-*}" GOARCH="${platform#*-}" \
-            go build -mod=readonly -trimpath -buildvcs=false -o "../artifacts/$binary" ./cmd/shipit
+            go build -mod=readonly -trimpath -buildvcs=false "${ldflags[@]}" -o "../artifacts/$binary" ./cmd/shipit
     )
     binaries+=("$binary")
 done
@@ -62,11 +86,18 @@ release_version=$("$native" version)
 [[ "$release_version" =~ ^shipit\ ([0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+-]*)$ ]] ||
     fail 'Release binary returned an unexpected version.'
 version=${BASH_REMATCH[1]}
+if [[ -n "$tag" && "$version" != "${tag#v}" ]]; then
+    fail "Release binary reports $version, not the tagged ${tag#v}."
+fi
 go_version=$(go env GOVERSION)
 base_image=$(sed -n '1s/^FROM //p' "$stage/source/.devcontainer/Dockerfile")
 [[ "$base_image" =~ @sha256:[a-f0-9]{64}$ ]] || fail 'Release requires a pinned container base image.'
 {
-    printf 'version=%s\ncommit=%s\ntree=%s\ngo=%s\nbuild_base=%s\n' "$version" "$commit" "$tree" "$go_version" "$base_image"
+    printf 'version=%s\n' "$version"
+    if [[ -n "$tag" ]]; then
+        printf 'tag=%s\n' "$tag"
+    fi
+    printf 'commit=%s\ntree=%s\ngo=%s\nbuild_base=%s\n' "$commit" "$tree" "$go_version" "$base_image"
     printf 'platform=%s\n' "${platforms[@]}"
 } > "$stage/artifacts/RELEASE.txt"
 (
@@ -78,6 +109,7 @@ base_image=$(sed -n '1s/^FROM //p' "$stage/source/.devcontainer/Dockerfile")
 require_clean
 [[ "$(git rev-parse --verify 'HEAD^{commit}')" == "$commit" ]] ||
     fail 'Source commit changed while building the release.'
+[[ "$(version_tag)" == "$tag" ]] || fail 'Release tag changed while building the release.'
 target="$out/$version-$commit"
 # Publish the whole set at once. Never replace an existing directory or file.
 chmod 0755 -- "$stage/artifacts"

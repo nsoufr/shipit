@@ -12,7 +12,7 @@ export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
 smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-scm-observation smoke-scm-publication smoke-tad-history smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions smoke-todoist-auth smoke-flow
 isolated := test test-race coverage smoke smoke-service-macos smoke-overview-interactions smoke-todoist-auth validate test-cli test-cli-race release-journey smoke-flow
-checks := build $(filter-out $(isolated),$(smokes)) security lint clean test-race-packages
+checks := build $(filter-out $(isolated),$(smokes)) security lint clean test-race-packages install-test
 .PHONY: dev shell $(checks) $(isolated)
 .NOTPARALLEL:
 
@@ -28,12 +28,22 @@ build:
 	mkdir -p bin
 	go build -trimpath -buildvcs=false -o bin/shipit ./cmd/shipit
 
-.PHONY: release release-test
+.PHONY: release release-test publish
 release:
 	bash scripts/release.sh
 
 release-test:
 	bash scripts/release-test.sh
+
+# The installer and publish scripts against a fake gh, a local fake GitHub
+# API and stub Shipit executables.
+install-test:
+	mkdir -p "$$VALIDATION_DIR"
+	bash -o pipefail -c 'go test -count=1 -v ./internal/distribution | tee "$$VALIDATION_DIR/install-test.txt"'
+
+publish:
+	@printf 'Run make publish on the host: it needs gh and the network.\n' >&2
+	@exit 2
 
 $(isolated):
 	@printf 'Run make %s on the host to start fresh Docker PID namespaces for the CLI tests.\n' "$@" >&2
@@ -201,6 +211,7 @@ security:
 	exit "$$status"
 
 lint:
+	shellcheck scripts/install.sh scripts/publish.sh
 	@files=$$(find . \( -name .git -o -path ./.shipit-dev -o -path ./artifacts \) -prune \
 		-o -type f -name '*.go' -exec gofmt -l {} +) || exit; \
 	if [ -n "$$files" ]; then \
@@ -266,6 +277,12 @@ smoke-service-macos smoke-overview-interactions smoke-todoist-auth smoke-flow te
 
 release-journey: dev-image
 	$(cli-tests)
+
+# Publishing is outward-facing and runs on the host with the user's gh.
+# make publish VERSION=vX.Y.Z [PUBLISH=1] [REPO=owner/name]
+.PHONY: publish
+publish:
+	bash scripts/publish.sh
 
 smoke:
 	$(MAKE) --no-print-directory -k $(smokes)

@@ -8,6 +8,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 git clone --quiet --shared --no-checkout . "$scratch/source"
 cd "$scratch/source"
 git checkout --quiet --detach HEAD
+# Start untagged: version tags in the source repository must not leak in.
+git tag --list | xargs -r git tag --delete > /dev/null
 source_commit=$(git rev-parse HEAD)
 source_tree=$(git rev-parse 'HEAD^{tree}')
 
@@ -108,4 +110,42 @@ cp -- "$second/RELEASE.txt" "$scratch/tampered"
 fail_with "Release conflicts with existing output: $second"
 cmp -- "$scratch/tampered" "$second/RELEASE.txt"
 test -z "$(find bin/releases -maxdepth 1 -name '.stage.*' -print)"
-printf 'Release source, executables, reproducibility and conflict preservation verified.\n'
+rm -rf -- "$second"
+
+# A clean checkout at an annotated vX.Y.Z tag builds version X.Y.Z. Other
+# tags keep the development version.
+git_tag() {
+    git -c user.name='Shipit release test' -c user.email=release-test@example.invalid \
+        -c tag.gpgSign=false tag "$@"
+}
+git_tag --annotate v1.2 --message 'Not a release version'
+git_tag --annotate release-1 --message 'Not a version tag'
+dev=$(bash "$release_script")
+test "$dev" = "bin/releases/0.1.0-dev-$source_commit"
+if grep -q '^tag=' "$dev/RELEASE.txt"; then
+    printf 'An untagged release recorded a tag.\n' >&2
+    exit 1
+fi
+git_tag v9.8.7
+fail_with 'Release tag v9.8.7 must be annotated.'
+git tag --delete v9.8.7 > /dev/null
+git_tag --annotate v9.8.7 --message 'Release 9.8.7'
+git_tag --annotate v9.8.8 --message 'Another release'
+fail_with 'Release commit has more than one version tag: v9.8.7 v9.8.8.'
+git tag --delete v9.8.8 > /dev/null
+tagged=$(bash "$release_script")
+test "$tagged" = "bin/releases/9.8.7-$source_commit"
+test "$(bash "$release_script")" = "$tagged"
+(
+    cd "$tagged"
+    sha256sum --strict --check SHA256SUMS
+    grep -Fx 'version=9.8.7' RELEASE.txt
+    grep -Fx 'tag=v9.8.7' RELEASE.txt
+    grep -Fx "commit=$source_commit" RELEASE.txt
+    grep -Fx "tree=$source_tree" RELEASE.txt
+    native_arch=$(go env GOHOSTARCH)
+    test "$(./shipit-linux-"$native_arch" version)" = 'shipit 9.8.7'
+    test "$(./shipit-linux-"$native_arch" --json version)" = '{"version":"9.8.7"}'
+)
+test "$("$dev/shipit-linux-$(go env GOHOSTARCH)" version)" = 'shipit 0.1.0-dev'
+printf 'Release source, executables, reproducibility, tagged versions and conflict preservation verified.\n'
