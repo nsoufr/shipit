@@ -3,6 +3,7 @@ package tracking
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 	"unicode/utf8"
@@ -13,8 +14,9 @@ import (
 )
 
 const (
-	CardMoved    = "task.moved"
-	CardReported = "task.reported"
+	CardMoved      = "task.moved"
+	CardReported   = "task.reported"
+	autopilotActor = "shipit-autopilot"
 )
 
 // CardUpdate describes a requested position and its audit context. A report
@@ -100,6 +102,7 @@ func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revisi
 		kind = CardReported
 	}
 	mutation := cardPosition(task, phase, input.TargetStatus(), kind, input.Actor, input.Summary, input.RunID, at)
+	mutation.Task.Retry, mutation.Task.PrerequisiteWait = AutopilotRetry{}, ""
 	if report {
 		mutation.Audit.ReportedStatus = input.Status
 	}
@@ -122,6 +125,7 @@ func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revisi
 			return CardReceipt{}, nil, ErrConflict
 		}
 		marker.ReportRevision = mutation.Task.Revision
+		marker.ReportedFailure = input.Status == StatusFailed
 		changes = append(changes, cardRunChange(namespace, key, marker))
 	}
 	return mutation, changes, nil
@@ -154,8 +158,9 @@ func cardWriteError(err error) error {
 }
 
 type cardRun struct {
-	ReportRevision uint64 `json:"report_revision,omitempty"`
-	Finished       bool   `json:"finished,omitempty"`
+	ReportedFailure bool   `json:"reported_failure,omitempty"`
+	ReportRevision  uint64 `json:"report_revision,omitempty"`
+	Finished        bool   `json:"finished,omitempty"`
 }
 
 func cardRunNamespace(owner project.ID, task TaskID) string {
@@ -206,11 +211,18 @@ func (l *Local) finishCardRun(owner project.ID, taskID TaskID, run RunID, starte
 		return ErrInvalid
 	}
 	return cardWriteError(l.db.WriteFromView(func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
-		return l.cardRunWrites(db, owner, taskID, run, startedRevision, crashed, uncertain)
+		return l.cardRunWrites(db, owner, taskID, run, startedRevision, crashed, uncertain, cardExitPolicy{})
 	}))
 }
 
-func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, run RunID, started uint64, crashed bool, uncertain InboxID) ([]store.Change, []store.NewEvent, error) {
+type cardExitPolicy struct {
+	// Known process exits honor terminal skill reports even if the process later crashes.
+	knownExit bool
+	phase     Phase
+	retry     retryPolicy
+}
+
+func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, run RunID, started uint64, crashed bool, uncertain InboxID, policy cardExitPolicy) ([]store.Change, []store.NewEvent, error) {
 	task, _, err := readTask(db, owner, taskID)
 	if err != nil {
 		return nil, nil, err
@@ -226,8 +238,9 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 	if marker.Finished {
 		return nil, nil, nil
 	}
-	reported := marker.ReportRevision > started && task.Status != StatusRunning
-	failCard := (!reported || crashed) && task.Revision == max(marker.ReportRevision, started)
+	reported := marker.ReportRevision > started && (task.Status != StatusRunning || marker.ReportedFailure)
+	failCard := (!reported || crashed && !policy.knownExit) && task.Revision == max(marker.ReportRevision, started) &&
+		(policy.phase == "" || task.Phase == policy.phase)
 	marker.Finished = true
 	markerWrite, event := deliveryWrite(namespace, key, marker)
 	changes := []store.Change{markerWrite}
@@ -239,18 +252,34 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 	if crashed {
 		summary = "Skill run crashed."
 	}
+	if failCard && task.Revision == ^uint64(0) {
+		return nil, nil, ErrConflict
+	}
+	at := task.UpdatedAt
+	actor := "shipit"
+	if failCard && policy.retry.Attempts > 0 {
+		attempt := task.Retry.Attempt + 1
+		actor = autopilotActor
+		if attempt < policy.retry.Attempts {
+			now := l.now().UTC()
+			next := now.Add(time.Duration(policy.retry.BackoffNanos) * (1 << (attempt - 1)))
+			mutation := cardPosition(task, task.Phase, StatusQueued, "task.retry_scheduled", actor,
+				fmt.Sprintf("%s Attempt %d of %d failed. Retry at %s.", summary, attempt, policy.retry.Attempts, next.Format(time.RFC3339)), run, now)
+			mutation.Task.Retry = AutopilotRetry{Attempt: attempt, Limit: policy.retry.Attempts, NotBefore: next}
+			change, _ := deliveryWrite(taskNamespace(owner), string(taskID), mutation.Task)
+			return trackingBatch(append(changes, change), mutation.Audit)
+		}
+		summary += fmt.Sprintf(" Autopilot stopped after %d attempts.", attempt)
+	}
 	id, action := uncertain, "Verify that the process has stopped, then use shipit task decision release-claim."
 	if uncertain == "" {
 		id, action = InboxID(newID()), "Inspect the run, then move the card to queued to retry."
 	} else {
 		summary = "Skill run was interrupted; its process may still be running."
 	}
-	at := task.UpdatedAt
 	if failCard {
-		if task.Revision == ^uint64(0) {
-			return nil, nil, ErrConflict
-		}
-		mutation := cardPosition(task, task.Phase, StatusFailed, "task.run_failed", "shipit", summary, run, l.now().UTC())
+		mutation := cardPosition(task, task.Phase, StatusFailed, "task.run_failed", actor, summary, run, l.now().UTC())
+		mutation.Task.Retry = AutopilotRetry{}
 		change, _ := deliveryWrite(taskNamespace(owner), string(taskID), mutation.Task)
 		data, _ := json.Marshal(mutation.Audit)
 		changes = append(changes, change)

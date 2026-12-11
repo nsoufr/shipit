@@ -244,7 +244,12 @@ func (l *Local) finishHarnessExecution(launch HarnessLaunch, completion HarnessC
 			crashed := completion.ExitCode == nil || *completion.ExitCode != 0 || uncertain ||
 				completion.Outcome == HarnessCanceled || completion.Outcome == HarnessTimedOut
 			revision, notice := autopilotCompletionSubject(run, uncertain)
-			cardChanges, cardEvents, err = l.cardRunWrites(&observed, run.ProjectID, run.TaskID, run.ID, revision, crashed, notice)
+			policy := cardExitPolicy{knownExit: !uncertain, phase: run.Phase}
+			switch completion.Outcome {
+			case HarnessSucceeded, HarnessReportedFailure, HarnessExitFailed, HarnessMissingResult, HarnessInvalidOutput, HarnessTimedOut:
+				policy.retry = binding.claim.Autopilot.Retry
+			}
+			cardChanges, cardEvents, err = l.cardRunWrites(&observed, run.ProjectID, run.TaskID, run.ID, revision, crashed, notice, policy)
 		}
 		return err
 	})

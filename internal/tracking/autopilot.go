@@ -162,18 +162,26 @@ func checkFlowDigest(db recordGetter, owner project.ID, digest, trustedPhase str
 	return nil
 }
 
+type retryPolicy struct {
+	Attempts     int   `json:"attempts"`
+	BackoffNanos int64 `json:"backoff_nanos"`
+}
+
 type autopilotClaim struct {
-	Phase     Phase  `json:"phase"`
-	Skill     string `json:"skill"`
-	Harness   string `json:"harness"`
-	Digest    string `json:"digest,omitempty"`
-	Done      Phase  `json:"done"`
-	AfterDone string `json:"after_done,omitempty"`
-	Revision  uint64 `json:"revision"`
+	Retry     retryPolicy `json:"retry,omitzero"`
+	Phase     Phase       `json:"phase"`
+	Skill     string      `json:"skill"`
+	Harness   string      `json:"harness"`
+	Digest    string      `json:"digest,omitempty"`
+	Done      Phase       `json:"done"`
+	AfterDone string      `json:"after_done,omitempty"`
+	Revision  uint64      `json:"revision"`
 }
 
 func (a autopilotClaim) valid() bool {
-	return flow.ValidName(string(a.Done)) && flow.ValidName(string(a.Phase)) && flow.ValidName(a.Skill) &&
+	return (a.Retry == (retryPolicy{}) || a.Retry.Attempts >= 0 && a.Retry.Attempts <= 10 &&
+		a.Retry.BackoffNanos >= int64(10*time.Second) && a.Retry.BackoffNanos <= int64(time.Hour)) &&
+		flow.ValidName(string(a.Done)) && flow.ValidName(string(a.Phase)) && flow.ValidName(a.Skill) &&
 		(a.Harness == "codex" || a.Harness == "claude-code") &&
 		(a.Digest == "" || flow.ValidDigest(a.Digest)) && a.Revision > 0 && a.validLaterPhases()
 }
@@ -248,6 +256,12 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 	a := autopilotClaim{Phase: Phase(phase.Name), Skill: phase.Autopilot.Skill, Harness: phase.Autopilot.Harness,
 		Digest: v.AcceptedDigest, Done: Phase(v.Definition.Done), AfterDone: strings.Join(names[doneAt+1:], "/"),
 		Revision: v.Autopilots[phase.Name].Revision}
+	// Explicit script invocations carry caller-supplied input. The queue
+	// worker retries its own admissions, which can be reconstructed from the card.
+	if requested == nil {
+		attempts, delay := phase.Autopilot.RetryPolicy()
+		a.Retry = retryPolicy{attempts, int64(delay)}
+	}
 	var admission reservationAdmission
 	err := l.db.ReadRecords(func(db store.RecordView) error {
 		control, conditions, err := readProjectExecution(db, owner)
@@ -305,7 +319,7 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 				if err := validateSplitPublication(&observed, owner, task.ID, task); err != nil {
 					return err
 				}
-				if requested != nil && task.ID != *requested || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
+				if task.Retry.Attempt > 0 && l.now().Before(task.Retry.NotBefore) || requested != nil && task.ID != *requested || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
 					admission.task.ID != "" && !precedesForAdmission(task, admission.task) {
 					continue
 				}
@@ -350,11 +364,7 @@ func flowCardReady(db *eligibilityRecords, task Task, graph taskGraph, a autopil
 		return false, err
 	}
 	for _, id := range graph.Dependencies[task.ID] {
-		p, _, err := readStoredTask(db, task.ProjectID, id, decodeReservationTask)
-		if err != nil {
-			return false, err
-		}
-		reached, err := enteredDone(db, p, a)
+		_, reached, err := autopilotPrerequisite(db, task, id, a)
 		if err != nil || !reached {
 			return false, err
 		}

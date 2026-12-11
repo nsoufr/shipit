@@ -20,6 +20,7 @@ Run `shipit` with no command in a foreground terminal. Shipit opens the register
 | Esc | Clear an active search, otherwise choose another project |
 | p | Choose another project |
 | r | Refresh immediately |
+| Shift+R | Retry the selected failed card in its current phase |
 | ? | Show or hide the keys for the current view |
 | q / Ctrl-C | Exit |
 
@@ -32,6 +33,14 @@ Overview counts and displays every card at its recorded phase and status,
 including cards in phases from previous layouts.
 
 Press `g` on a selected card to move it, or choose **Move card** under `a` in its summary. Enter a phase from the project flow, a status and an actor label. Press `y` to confirm against the displayed revision.
+
+Press `Shift+R` on a failed card to queue it immediately and clear any retry
+state. This records a same-phase move using the displayed revision and the
+`overview` actor label. The shortcut is inactive on other statuses.
+A queued card in backoff displays the upcoming attempt and remaining time,
+for example `retry 2/5 · in 3m`. A daemon-blocked card shows its first unmet
+prerequisite, for example `waits 1f4bd914 · failed`. The audit includes all
+unmet prerequisite IDs with their phases and statuses.
 
 The board opens on the Overview tab, before the phase tabs. It shows the cards of every phase for the same range of task IDs in the same status sections, and each row names its phase before the short task ID in the phase’s colour, padded to the widest name among the flow’s phases and the page’s cards (seven cells for the default flow). The phase column is at most 12 cells: a longer name ends in `…` on the row, while its tab and the strip show it in full. At narrow widths the title is shortened before the phase word and the ID.
 

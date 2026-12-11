@@ -49,7 +49,20 @@ type ProjectDraft struct {
 // Valid reports whether the project name and description are acceptable.
 func (draft ProjectDraft) Valid() bool { return validText(draft.Name, draft.Description) }
 
+// AutopilotRetry is the consecutive process-failure count and next eligibility time.
+type AutopilotRetry struct {
+	Attempt   int       `json:"attempt"`
+	Limit     int       `json:"limit"`
+	NotBefore time.Time `json:"not_before"`
+}
+
+func (r AutopilotRetry) valid() bool {
+	return r == (AutopilotRetry{}) || r.Attempt > 0 && r.Attempt < r.Limit && r.Limit <= 10 && !r.NotBefore.IsZero()
+}
+
 type Task struct {
+	Retry                  AutopilotRetry  `json:"retry,omitzero"`
+	PrerequisiteWait       string          `json:"prerequisite_wait,omitempty"`
 	ID                     TaskID          `json:"id"`
 	ProjectID              project.ID      `json:"project_id"`
 	Title                  string          `json:"title"`

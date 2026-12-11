@@ -39,14 +39,16 @@ func (q OverviewRequest) Valid() bool {
 }
 
 type OverviewCard struct {
-	Phase     Phase  `json:"phase,omitempty"`
-	TaskID    TaskID `json:"task_id"`
-	Revision  uint64 `json:"revision"`
-	Title     string `json:"title"`
-	Status    Status `json:"status"`
-	Summary   string `json:"summary,omitempty"`
-	Attention bool   `json:"attention,omitempty"`
-	FlowCard  bool   `json:"flow_card,omitempty"`
+	Retry            AutopilotRetry `json:"retry,omitzero"`
+	PrerequisiteWait string         `json:"prerequisite_wait,omitempty"`
+	Phase            Phase          `json:"phase,omitempty"`
+	TaskID           TaskID         `json:"task_id"`
+	Revision         uint64         `json:"revision"`
+	Title            string         `json:"title"`
+	Status           Status         `json:"status"`
+	Summary          string         `json:"summary,omitempty"`
+	Attention        bool           `json:"attention,omitempty"`
+	FlowCard         bool           `json:"flow_card,omitempty"`
 }
 
 type OverviewSnapshot struct {
@@ -71,7 +73,7 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 	previous := q.After
 	for _, card := range s.Cards {
 		if !card.TaskID.Valid() || card.TaskID <= previous || s.Next != "" && card.TaskID > s.Next ||
-			card.Title == "" || len(card.Title) > overviewTitleBytes || len(card.Summary) > overviewTitleBytes || card.Revision == 0 || !slices.Contains([]Status{
+			card.Title == "" || len(card.Title) > overviewTitleBytes || len(card.Summary) > overviewTitleBytes || card.Revision == 0 || !card.Retry.valid() || len(card.PrerequisiteWait) > overviewTitleBytes || !slices.Contains([]Status{
 			StatusQueued, StatusRunning, StatusWaitingForUser, StatusBlocked, StatusFailed, StatusComplete}, card.Status) {
 			return false
 		}
@@ -221,7 +223,7 @@ func (s OverviewSnapshot) card(task Task) OverviewCard {
 	if s.Phase != "overview" && s.Phase != task.Phase {
 		return OverviewCard{}
 	}
-	card := OverviewCard{TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard}
+	card := OverviewCard{Retry: task.Retry, PrerequisiteWait: task.PrerequisiteWait, TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard}
 	if s.Phase == "overview" {
 		card.Phase = task.Phase
 	}

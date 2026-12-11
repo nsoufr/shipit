@@ -160,6 +160,9 @@ func (m *Model) boardView() []string {
 	if m.autopilotError {
 		lines = append(lines, m.tint("Autopilot toggle failed. Refresh the board and try again.", toneFailure))
 	}
+	if m.retryMessage != "" {
+		lines = append(lines, m.retryMessage)
+	}
 	if m.searching || m.query != "" {
 		lines = append(lines, m.searchLine())
 	}
@@ -460,7 +463,12 @@ func (m *Model) cardLine(card boardCard) string {
 		w := m.phaseWidth()
 		phase, room = phaseWord(card.phase, w)+"  ", room-w-2
 	}
-	// A running harness session shows before the ID.
+	// Scheduling and session markers share the title's space.
+	scheduling := ansi.Truncate(m.cardSchedulingMark(card), max(0, room-12), "…")
+	if scheduling != "" {
+		scheduling += "  "
+		room -= ansi.StringWidth(scheduling)
+	}
 	mark := m.boardSession(card.TaskID)
 	if mark != "" {
 		mark += "  "
@@ -470,9 +478,9 @@ func (m *Model) cardLine(card boardCard) string {
 	if card.Attention {
 		gutter = "! "
 	}
-	pad := strings.Repeat(" ", max(0, m.width-4-ansi.StringWidth(title)-ansi.StringWidth(mark+phase+id)))
+	pad := strings.Repeat(" ", max(0, m.width-4-ansi.StringWidth(title)-ansi.StringWidth(scheduling+mark+phase+id)))
 	if m.selected(card) {
-		return m.marker() + m.onBand(" "+gutter+title+pad+mark+phase+id)
+		return m.marker() + m.onBand(" "+gutter+title+pad+scheduling+mark+phase+id)
 	}
 	if card.Attention {
 		gutter = m.tint("!", toneWarning, sgrBold) + " "
@@ -483,7 +491,7 @@ func (m *Model) cardLine(card boardCard) string {
 	if phase != "" {
 		phase = m.tint(strings.TrimSuffix(phase, "  "), phaseTone(card.phase)) + "  "
 	}
-	return "  " + gutter + title + pad + mark + phase + m.tint(id, toneDim)
+	return "  " + gutter + title + pad + m.tint(scheduling, toneWarning) + mark + phase + m.tint(id, toneDim)
 }
 
 // phaseWordCap is the most cells a card row's phase word takes; longer

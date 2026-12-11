@@ -86,6 +86,9 @@ func (w autopilotWorker) schedule(ctx context.Context, settings config.Config, o
 	if err != nil {
 		return err
 	}
+	if err := local.ReconcileAutopilotPrerequisites(ctx, view); err != nil {
+		return err
+	}
 	for _, phase := range view.Definition.Phases {
 		if view.AutopilotLabel(tracking.Phase(phase.Name)) != "on" {
 			continue

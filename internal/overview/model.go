@@ -120,6 +120,8 @@ type Model struct {
 	resume           tea.Cmd
 	help             bool
 	metricsOpen      bool
+	retrying         bool
+	retryMessage     string
 	autopilotPending bool
 	autopilotError   bool
 	// palette is how the board draws colour.
@@ -313,6 +315,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.selection.phase = msg.activePhase
 		m.save(msg)
 		return m.loadUsage()
+	case boardRetryResult:
+		m.retrying = false
+		if msg.owner == m.selection.owner {
+			m.retryMessage = actionOutcome(msg.err, "Card queued")
+		}
+		return m.load()
 	case autopilotToggled:
 		return m.acceptAutopilot(msg)
 	case usageLoaded:
@@ -385,6 +393,7 @@ func (m *Model) open(next location) tea.Cmd {
 		m.flowPhases = nil
 		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false
+		m.retryMessage = ""
 	}
 	m.selection, m.hasData, m.loadErr = next, false, nil
 	m.heading, m.project, m.saved = "", "", loaded{}
@@ -465,6 +474,8 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		m.searching = true
 	case "A", "shift+a":
 		return m.toggleAutopilot()
+	case "R", "shift+r", "shift+R":
+		return m.retryCard()
 	case "g":
 		if _, ok := m.interactions.(cardMover); ok {
 			return m.boardDispatch(key)
