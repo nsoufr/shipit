@@ -128,6 +128,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return sessionLaunch(rest[0]), nil
 	case "init":
 		return initCommand(ctx, *opts, host, rest)
+	case "flow":
+		return flowCommand(ctx, *opts, rest)
 	case "skills":
 		return skillsCommand(ctx, *opts, rest)
 	case "daemon", "health":

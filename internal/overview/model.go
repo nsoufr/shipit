@@ -71,9 +71,11 @@ type loaded struct {
 	location
 	board tracking.OverviewSnapshot
 	// all holds the merged cards of every phase for the Overview tab.
-	all      []boardCard
-	projects tracking.Page[tracking.Project]
-	err      error
+	all         []boardCard
+	projects    tracking.Page[tracking.Project]
+	flowPhases  []tracking.Phase
+	activePhase int
+	err         error
 }
 
 type refreshTick struct{}
@@ -130,7 +132,8 @@ type Model struct {
 	collapsed map[tracking.Status]bool
 	// counts are the latest whole-project phase counts of the open project.
 	// They stay visible while another phase of the same project loads.
-	counts map[tracking.Phase]int
+	counts     map[tracking.Phase]int
+	flowPhases []tracking.Phase
 	// folds keeps collapsed and expanded Summary sections per task for the
 	// session. It is view state only.
 	folds map[foldKey]bool
@@ -184,19 +187,68 @@ func (m *Model) load() tea.Cmd {
 	}
 	m.inFlight = true
 	request := m.selection
+	phaseList := m.tabPhases()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, 1900*time.Millisecond)
 		defer cancel()
 		result := loaded{location: request}
-		switch {
-		case request.owner == "":
+		if request.owner == "" {
 			result.projects, result.err = m.reader.ListProjects(ctx, tracking.PageRequest{Cursor: request.cursor})
-		case request.phase == 0:
-			result.board, result.all, result.err = m.readAll(ctx, request)
-		default:
-			result.board, result.err = m.reader.Overview(ctx, tracking.OverviewRequest{ProjectID: request.owner, Phase: phases[request.phase-1], After: tracking.TaskID(request.cursor)})
+		} else {
+			m.loadBoard(ctx, &result, phaseList)
 		}
 		return result
+	}
+}
+
+type flowReader interface {
+	Flow(context.Context, project.ID, string) (tracking.FlowView, error)
+}
+
+func (m *Model) tabPhases() []tracking.Phase {
+	if m.flowPhases == nil {
+		return phases
+	}
+	return m.flowPhases
+}
+
+func (m *Model) loadBoard(ctx context.Context, result *loaded, previous []tracking.Phase) {
+	result.activePhase = result.phase
+	if reader, ok := m.reader.(flowReader); ok {
+		view, err := reader.Flow(ctx, result.owner, "")
+		if err != nil {
+			result.err = err
+			return
+		}
+		if view.Source != "default" {
+			for _, phase := range view.Definition.Phases {
+				result.flowPhases = append(result.flowPhases, tracking.Phase(phase.Name))
+			}
+		}
+		current := result.flowPhases
+		if current == nil {
+			current = phases
+		}
+		if result.phase != 0 {
+			result.activePhase = slices.Index(current, previous[result.phase-1]) + 1
+		}
+	}
+	switch {
+	case result.flowPhases == nil && result.activePhase == 0:
+		result.board, result.all, result.err = m.readAll(ctx, result.location)
+	case result.activePhase == 0:
+		result.board, result.err = m.reader.Overview(ctx, tracking.OverviewRequest{
+			ProjectID: result.owner, Phase: "overview", After: tracking.TaskID(result.cursor)})
+		for _, card := range result.board.Cards {
+			result.all = append(result.all, boardCard{card, card.Phase})
+		}
+	default:
+		current := result.flowPhases
+		if current == nil {
+			current = phases
+		}
+		result.board, result.err = m.reader.Overview(ctx, tracking.OverviewRequest{
+			ProjectID: result.owner, Phase: current[result.activePhase-1], After: tracking.TaskID(result.cursor)})
 	}
 }
 
@@ -244,6 +296,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.automatic = false
+		m.flowPhases = msg.flowPhases
+		m.selection.phase = msg.activePhase
 		m.save(msg)
 		return m, m.loadUsage()
 	case usageLoaded:
@@ -313,6 +367,7 @@ func (m *Model) save(msg loaded) {
 func (m *Model) open(next location) tea.Cmd {
 	if next.owner != m.selection.owner {
 		m.counts = nil
+		m.flowPhases = nil
 		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false
 	}
@@ -396,7 +451,7 @@ func (m *Model) boardKey(key string) tea.Cmd {
 	case "s", "c", "h":
 		return m.boardDispatch(key)
 	case "tab", "shift+tab":
-		step, tabs := 1, len(phases)+1
+		step, tabs := 1, len(m.tabPhases())+1
 		if key == "shift+tab" {
 			step = -1
 		}
@@ -494,7 +549,7 @@ func (m *Model) cards() []boardCard {
 	}
 	cards := make([]boardCard, len(m.saved.board.Cards))
 	for i, card := range m.saved.board.Cards {
-		cards[i] = boardCard{card, phases[m.selection.phase-1]}
+		cards[i] = boardCard{card, m.tabPhases()[m.selection.phase-1]}
 	}
 	return cards
 }

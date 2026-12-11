@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 )
 
@@ -63,11 +64,13 @@ type configDocument struct {
 	GlobalConcurrency  int                            `json:"global_concurrency"`
 	Roles              map[string]Route               `json:"roles"`
 	Projects           map[project.ID]projectOverride `json:"projects"`
+	Flows              map[string]flow.Definition     `json:"flows,omitempty"`
 	// QuotaWarningPercent is the account quota use the overview warns at.
 	QuotaWarningPercent *int `json:"quota_warning_percent,omitempty"`
 }
 
 type projectOverride struct {
+	Flow        string           `json:"flow,omitempty"`
 	Backend     *Backend         `json:"backend,omitempty"`
 	Concurrency *int             `json:"concurrency,omitempty"`
 	BuildSCM    *BuildSCM        `json:"build_scm,omitempty"`
@@ -201,6 +204,15 @@ func (cfg Config) Project(id project.ID) (Project, bool) {
 	return result, registered
 }
 
+// Flow returns the named user flow or the built-in definition for old configurations.
+func (cfg Config) Flow(id project.ID) (string, flow.Definition) {
+	name := cfg.document.Projects[id].Flow
+	if name == "" || name == "default" {
+		return "default", flow.Default()
+	}
+	return name, cfg.document.Flows[name]
+}
+
 func (doc configDocument) validate() error {
 	switch {
 	case doc.Version != configVersion:
@@ -217,8 +229,18 @@ func (doc configDocument) validate() error {
 	if problem := routeProblem(doc.Roles); problem != "" {
 		return fmt.Errorf("%w: roles: %s", ErrInvalid, problem)
 	}
+	for _, name := range slices.Sorted(maps.Keys(doc.Flows)) {
+		if !flow.ValidName(name) || name == "default" {
+			return fmt.Errorf("%w: invalid or reserved flow name", ErrInvalid)
+		}
+		if err := doc.Flows[name].Validate(); err != nil {
+			return fmt.Errorf("%w: flow %s: %v", ErrInvalid, name, err)
+		}
+	}
 	for id, override := range doc.Projects {
 		switch {
+		case override.Flow != "" && override.Flow != "default" && len(doc.Flows[override.Flow].Phases) == 0:
+			return fmt.Errorf("%w: project flow must name a configured flow", ErrInvalid)
 		case !id.Valid():
 			return fmt.Errorf("%w: invalid project identity key", ErrInvalid)
 		case override.Backend != nil && !validBackend(*override.Backend):

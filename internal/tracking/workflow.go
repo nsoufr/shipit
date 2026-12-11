@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -155,7 +156,7 @@ func (l *Local) transitionTask(owner project.ID, taskID TaskID, expectedRevision
 	if err != nil {
 		return Task{}, err
 	}
-	if task.halted() || (workflowPosition{task.Phase, task.Status}) != rule.from {
+	if task.FlowCard || task.halted() || (workflowPosition{task.Phase, task.Status}) != rule.from {
 		return Task{}, ErrTransition
 	}
 	if plan != nil && (*plan != task.Plan || (pr == (PRRevision{}) && task.PR != (PRRevision{}))) {
@@ -355,6 +356,12 @@ func validPRIdentifier(value string) bool {
 }
 
 func (t Task) validWorkflow() bool {
+	if t.FlowCard {
+		return flow.ValidName(string(t.Phase)) && t.Phase != "overview" && flow.ValidStatus(string(t.Status)) &&
+			t.Plan == (PlanVersion{}) && t.PR == (PRRevision{}) && t.PRHeadRevision == 0 && !t.ExternalReview &&
+			!t.Stopped && t.DecisionVersion == 0 && t.BuildDecisionVersion == 0 && t.InvestigationFailure == "" &&
+			t.LastInvestigationRetry == "" && t.Split == (SplitOrigin{})
+	}
 	if t.Split != (SplitOrigin{}) && (t.ExternalReview || t.Phase == PhaseBacklog ||
 		t.Revision == 1 && (t.Phase != PhaseShaping || t.Status != StatusWaitingForUser || t.PR != (PRRevision{}))) {
 		return false

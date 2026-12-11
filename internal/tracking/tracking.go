@@ -57,6 +57,7 @@ type Task struct {
 	OriginalReport         string          `json:"original_report"`
 	Priority               Priority        `json:"priority"`
 	Labels                 []string        `json:"labels"`
+	FlowCard               bool            `json:"flow_card,omitempty"`
 	Phase                  Phase           `json:"phase"`
 	Status                 Status          `json:"status"`
 	Plan                   PlanVersion     `json:"plan,omitzero"`

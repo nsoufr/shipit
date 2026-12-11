@@ -55,7 +55,7 @@ Native validation: Linux user-systemd passed in Task44. The user explicitly defe
 | 43a | accepted | User-requested Todoist OAuth2 browser login, secure credential lifecycle and renewal |
 | 44 | accepted | Packaging, native-platform validation and full workflow recovery |
 | 45 | accepted | One-time Kurumin Todoist cutover and reconciliation |
-| 49 | pending | Flow definition, repository trust and default-flow migration |
+| 49 | implemented | Flow definition, repository trust and default-flow migration |
 | 50 | pending | Skill reports and free card moves through the CLI |
 | 51 | pending | Flow skills and project-level skills sync; board skill picker |
 | 52 | pending | Per-phase autopilot loop, concurrency and Shift+A |
@@ -1179,7 +1179,7 @@ Test-first: malformed, oversized and duplicate records, session files that rotat
 
 ## Flow framework (Tasks 49–58)
 
-Approved with the user on 2026-12-10; the contract is the "Flow framework" section of PRODUCT.md. Shipit orchestrates and skills decide. Each task lands usable on its own; the legacy daemon orchestration keeps working for the default flow until Task 57 removes it. Process for these tasks is not yet decided: confirm with the user before Task 49 starts (the Task 46–48 fast mode was decided for those tasks only).
+Approved with the user on 2026-12-10; the contract is the "Flow framework" section of PRODUCT.md. Shipit orchestrates and skills decide. Each task lands usable on its own; the legacy daemon orchestration keeps working for the default flow until Task 57 removes it. The user approved task-level lint, security, exact coverage, package and focused CLI checks for this series. The coordinator runs the full validation gate after integration.
 
 ## Task 49 — Flow definition, repository trust and default-flow migration
 
@@ -1190,6 +1190,17 @@ A repository flow is used only after `shipit flow accept` records the exact dige
 Generalize the phase from a fixed enum to a name validated against the project's flow, keeping the status set. Migrate existing projects and tasks to a default flow identical to the six current phases, with every autopilot off. Existing decisions, delivery, deployment and monitoring history stays readable; nothing is rewritten or fabricated. The board draws the flow's phases as tabs.
 
 Test-first: malformed and ambiguous flows, repository precedence, acceptance and change detection (flow, script and skill), migration of a real bbolt fixture with legacy history, and the board with a custom flow.
+
+### Evidence
+
+- Commit message `Define project flows and persist repository trust`. Raw receipts are in `artifacts/validation/49/codex/`.
+- Red `make test-cli smoke-foundation CLI_TEST_RUN='^TestFlowCLISmoke$' VALIDATION_DIR=artifacts/validation/49/codex/red` exited 2. The fixture reached the new command and received `invalid_arguments` before implementation.
+- `make lint VALIDATION_DIR=artifacts/validation/49/codex/verified`, `make security VALIDATION_DIR=artifacts/validation/49/codex/verified`, and `make smoke-foundation VALIDATION_DIR=artifacts/validation/49/codex/verified` each exited 0. Gosec reported zero issues.
+- `make coverage VALIDATION_DIR=artifacts/validation/49/codex/coverage-verified` exited 0. All package and instrumented CLI tests passed. The merged profile contains **25,379 covered, 0 uncovered, 25,379 total statements**, including the real CLI.
+- `make test-cli CLI_TEST_RUN='^Test(FlowCLI(Smoke|Arguments)|CoreCLISmoke|TaskWorkflowCLISmoke|StoppedTaskDecisionsCLI|RepositoryOnboardingCLISmoke|OverviewCLI(Smoke|RecoveryAndInterrupt|Arguments))$' VALIDATION_DIR=artifacts/validation/49/codex/final` and the same invocation with `test-cli-race` each exited 0. After the fixture shutdown fix, `make test-cli-race CLI_TEST_RUN='^TestFlowCLI(Smoke|Arguments)$' VALIDATION_DIR=artifacts/validation/49/codex/final` also exited 0.
+- `TASK49_TEST_FLAGS=-race make -f Makefile -f artifacts/validation/49/codex/checks.mk task49-packages VALIDATION_DIR=artifacts/validation/49/codex/final` exited 0. The same invocation with `TASK49_TEST_FLAGS="-race -run '^Test(Flow|CustomFlow|RepositoryManifest|RepositoryConfinement|InvalidRepositoryFlows|NamedFlow|AcceptedFlows)'"` exited 0 on the final fixtures.
+- Earlier `make coverage VALIDATION_DIR=artifacts/validation/49/codex/coverage-first` exited 2 after local task intake failed the invalid-config recovery fixture. `make coverage VALIDATION_DIR=artifacts/validation/49/codex/coverage-final` also exited 2, with two uncovered inbox-resolution statements. Local recovery now preserves intake and the restarted CLI fixture flushes coverage through normal shutdown.
+- Task 49 stores phase declarations and the repository trust fence. Skill installation, card moves, phase autopilot, phase scripts and watchers remain in their scheduled tasks. The coordinator owns the full validation gate.
 
 ## Task 50 — Skill reports and free card moves through the CLI
 

@@ -182,7 +182,7 @@ func (m *Model) searchLine() string {
 	if m.hasData {
 		scope := "Overview"
 		if m.selection.phase > 0 {
-			scope = phaseNames[m.selection.phase-1]
+			scope = phaseName(m.tabPhases()[m.selection.phase-1])
 		}
 		line += "  " + paint(fmt.Sprintf("%d of %d in %s", len(m.sequence()), len(m.cards()), scope), sgrFaint)
 	}
@@ -270,16 +270,22 @@ func (m *Model) tabs() []string {
 	if !m.hasData {
 		counts = nil
 	}
-	names := append([]string{"Overview"}, phaseNames...)
+	phaseList := m.tabPhases()
+	names := make([]string, len(phaseList)+1)
+	names[0] = "Overview"
 	numbers := make([]string, len(names))
 	total := 0
-	for i := range phaseNames {
-		if n, ok := counts[phases[i]]; ok {
+	for i, phase := range phaseList {
+		names[i+1] = phaseName(phase)
+		if n, ok := counts[phase]; ok {
 			numbers[i+1] = fmt.Sprint(n)
 			total += n
 		}
 	}
 	if len(counts) != 0 {
+		if all, ok := counts["overview"]; ok {
+			total = all
+		}
 		numbers[0] = fmt.Sprint(total)
 	}
 	if m.height < outlinedTabsHeight {

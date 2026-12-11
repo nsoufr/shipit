@@ -13,6 +13,11 @@ Shipit resolves the configuration directory and data directory independently.
 
 Explicit directories and Shipit environment overrides can be relative to the working directory. Relative XDG values are ignored. Symbolic links and `..` components are resolved in filesystem order. Shipit reads `config.json` in the configuration directory and follows a symbolic link to its target. Path resolution and loading are read-only. Repository onboarding publishes configuration through the daemon. The writer serializes Shipit updates, stages the complete versioned document, and refuses to replace a symlink or foreign file. Initializing an existing project preserves unspecified routes and settings.
 
+The optional top-level `flows` object contains reusable named definitions. A
+project can select one with `projects.<project ID>.flow`. The built-in
+`default` selection and repository precedence are documented in
+[project flows](flows.md).
+
 A missing configuration uses the local tracking backend, 20 executing tasks per project, and no global execution limit. A broken symbolic link in the configuration path causes a read error. A configuration file is a regular file up to 1 MiB and must declare `"version": 1`. A `global_concurrency` of zero means unlimited. Project concurrency values must be positive integers.
 
 ```json

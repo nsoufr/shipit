@@ -228,6 +228,8 @@ func humanResult(value any) string {
 		return formatPage(tracking.Page[todoist.Issue]{Items: result.Issues, NextCursor: result.Next}, formatTodoistIssue)
 	case todoist.OperationPage:
 		return formatPage(tracking.Page[todoist.OperationStatus]{Items: result.Operations, NextCursor: result.Next}, formatTodoistOperation)
+	case tracking.FlowView:
+		return formatFlow(result)
 	case tracking.Project:
 		return formatProject(result)
 	case tracking.Task:

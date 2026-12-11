@@ -304,10 +304,24 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 	if isProjectExecutionMethod(req.Method) {
 		return dispatchProjectExecution(ctx, local, req)
 	}
+	var configFile string
+	if len(configs) != 0 {
+		configFile = configs[0].ConfigFile
+	}
 	switch req.Method {
+	case flowShow, flowAccept:
+		return dispatchFlow(ctx, local, configFile, req)
 	case overviewMethod:
 		return track(ctx, req.Params, func(q tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
-			return local.Overview(ctx, q)
+			base, _ := configuredFlow(configFile, q.ProjectID)
+			current, err := local.CurrentFlow(base)
+			if err != nil {
+				return tracking.OverviewSnapshot{}, err
+			}
+			if current.Source == "default" {
+				return local.Overview(ctx, q)
+			}
+			return local.OverviewWithFlow(ctx, q, current.Definition.Names())
 		})
 	case metricsQueryMethod:
 		return dispatchMetrics(ctx, local, req)
@@ -359,7 +373,10 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		})
 	case taskCreate:
 		return track(ctx, req.Params, func(p newTaskDraft) (tracking.Task, error) {
-			return local.CreateTask(p.ProjectID, p.NewTask)
+			// A broken user config must not prevent local recovery and
+			// intake on the default or last accepted repository flow.
+			view, _ := configuredFlow(configFile, p.ProjectID)
+			return local.CreateFlowTask(view, p.NewTask)
 		})
 	case taskSplit:
 		return track(ctx, req.Params, func(p splitParams) (tracking.SplitReceipt, error) {
