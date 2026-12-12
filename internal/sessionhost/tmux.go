@@ -106,9 +106,8 @@ func (t *Tmux) Start(ctx context.Context, spec Spec) (Session, error) {
 	return Session{ID: name, Labels: spec.Labels, Dir: spec.Dir, Started: time.Now().Truncate(time.Second)}, nil
 }
 
-// startArgs creates the detached session and sets its labels and status
-// line in one tmux command sequence, so the session never exists without
-// them.
+// startArgs creates the detached session and configures it in one tmux
+// command sequence, so the session is ready to attach when Start returns.
 func startArgs(name string, spec Spec, command []string) []string {
 	// set-option takes a pane target: the session's current pane.
 	target := "=" + name + ":"
@@ -126,6 +125,7 @@ func startArgs(name string, spec Spec, command []string) []string {
 		{"set-option", "-t", target, "@shipit-kind", spec.Labels.Kind},
 		{"set-option", "-t", target, "@shipit-conversation", spec.Labels.Conversation},
 		{"set-option", "-t", target, "@shipit-dir", spec.Dir},
+		{"set-option", "-t", target, "mouse", "on"},
 		{"set-option", "-t", target, "status-style", "bg=cyan,fg=black"},
 		{"set-option", "-t", target, "status-left", " Shipit · " + title + " · " + ReturnKeys + " returns to Shipit "},
 		{"set-option", "-t", target, "status-left-length", "200"},
