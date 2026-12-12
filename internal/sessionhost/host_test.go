@@ -528,7 +528,7 @@ func TestTmuxArgumentsStayWhole(t *testing.T) {
 	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Ctrl+Shift+← or Ctrl-b d returns to Shipit ") {
 		t.Fatalf("options %q", args)
 	}
-	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 14 {
+	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 15 {
 		t.Fatalf("%d separators in %q", n, args)
 	}
 }
