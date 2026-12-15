@@ -1554,3 +1554,90 @@ it and passed under the race detector. Final `make coverage` exited 0 with
 2,329 CLI statements and 1,418 real CLI main entries. Gosec reported zero
 findings and six existing annotations. Receipts and source hashes are in
 `artifacts/validation/59/fix/`.
+
+## Task details, names and references (Tasks 60–63)
+
+Approved with the user on 2026-12-15 as product direction: sections 9–11 of `docs/design/overview-redesign-handoff.md`. The contract is the "Task details, names and references" section of PRODUCT.md and the "Task details layout" section of docs/overview.md. Each task lands usable on its own, in order. Viewing, focusing and opening never change a record; dispatch, resume and every workflow action keep their reviews and confirmations.
+
+Settled by the code or the existing docs:
+
+- A session or run belongs to the phase recorded when its work started. Daemon run records already store `Phase` (`internal/tracking/runs.go`). Shipit dispatch prompts carry the phase in their first line (`Shipit task <id> in project <id> (<phase>, revision N): …`, `internal/overview/dispatch.go`). Running tmux sessions need a new `@shipit-phase` option, set at launch and resume. Nothing records where a session last ran, so that is never shown. A row without a recorded phase goes under Past phases as `phase unknown`.
+- `r` stays alongside the session numbers. It also reloads the task and retries a failed read (docs/overview.md, Background sessions), so it cannot be dropped.
+- Artifact titles come from the recorded `Title` on every artifact version (`internal/tracking/artifacts.go`), never from the document's first heading.
+- A PR opens with the same opener as `shipit todoist login` (`cmd/shipit/todoist_auth.go`): `/usr/bin/open` on macOS, and `/usr/bin/xdg-open` on Linux only when `DISPLAY` or `WAYLAND_DISPLAY` is set, bounded to 3 seconds. Only the validated `https` URL is passed. Without an opener, or when it fails, the screen shows the full URL to copy.
+- A running Codex session has no conversation title, because Codex takes no conversation ID at launch (docs/overview.md, Conversations).
+- The launch profile goes under the sidebar's directory line, where the Dispatch panel shows it today. The sent-inline note becomes ` · sent inline` after the skill's name in the footer. Both stay visible before launch.
+- The single-column fallback starts below 100 columns.
+
+Open decisions, to settle before the task that needs them (recommendation first):
+
+1. **Keys for further skills** (Task 60). Recommended: keep `s` as it is. One skill opens its review; with several, `s` opens today's picker, default first. In the picker, a digit chooses a skill directly. The footer labels the default `s` and the others `s2`, `s3`…, meaning `s` then that digit. No new top-level keys.
+2. **Footer actions and the `a` menu** (Task 60). Recommended: same scheme. `a` still opens the full menu, the footer labels its entries `a`, `a2`… in menu order, and a digit in the menu chooses one. When they do not fit, the footer shows those that do and `a More workflow actions`. Actions get no single-letter keys, because the offered set changes with the task's state.
+3. **Up and Down in the sidebar** (Tasks 60 and 63). Recommended: they stay in the main column. The sidebar is reached by its keys (`1`–`9`, `v`, `x`). Ended sessions and daemon runs become focusable references in Conversations, which meets section 11 there.
+4. **A sidebar taller than the screen** (Task 60). Recommended: no separate scrolling. Running sessions always show, because they carry keys. Past phases fold first to `▸ Past phases · N`, then the current phase's ended sessions and runs fold to one count row.
+5. **More than nine running sessions** (Task 60). Recommended: `1`–`9` for the first nine, then `+N more · r lists all`. `r` opens today's list of every running session.
+6. **A key for daemon runs in the sidebar** (Task 60). Recommended: none. `v` opens Conversations, where Enter opens a run.
+7. **Conversation titles** (Tasks 60 and 62). Today the summary of a dispatched conversation is its dispatch line, not a title. Recommended: first a read-only check, with synthetic fixtures as in Task 48, of whether Claude and Codex record a conversation title in their own stores. Use that title when it is present and inside the existing read bounds. Otherwise use the first user message with the Shipit dispatch line replaced by the skill name, or by the custom prompt's first line. Never generate a title with a model.
+8. **PR title and state** (Tasks 62 and 63). Since Task 57 the core does not observe PRs, and only the URL is recorded. Recommended: add an optional `--pr-title` to `shipit task create` and `update`, recorded with the URL. It is untrusted and bounded, and the skill or person who links the PR supplies it. The number comes from the URL. Do not show a PR state. Without a title the row reads `pull request #482`. The overview never reads GitHub.
+9. **Commit subjects** (Task 62). Recommended: no new source. A commit reads `commit · <short hash>`. The commit field Release shows is the person's own text.
+10. **Reaching a full ID** (Task 62). Recommended: the Details tab's Task block shows the full task and project IDs, and confirmation boxes keep the full subject ID. Everything else is in the CLI's JSON. No copy key.
+11. **Which rows become references** (Task 63). Recommended references: related tasks (parent, children, dependencies, dependents, split from, an inbox entry's task), the project, artifact versions (the Release plan, inbox evidence, the QA report), conversations, daemon runs, the PR and inbox entries. Recommended plain text: graph revisions, run and attempt IDs inside their own rows, commit hashes, monitoring schedule and attempt IDs, decision numbers and head generations.
+
+## Task 60 — Task details: agent sidebar and footer
+
+Replace the pinned Dispatch panel with the agent sidebar and the three-row footer of docs/overview.md "Agent sidebar and footer", on every task tab and the views that share its frame. The sidebar lists running sessions (numbered), ended sessions and daemon runs, grouped into current and past phases. The footer has Skills (with the harness toggle), Actions and Keys rows. Number keys return to a running session. `r`, `x`, `v`, `s`, `c`, `h` and `a` keep their meanings, and no key appears on two rows. The cannot-dispatch reason, the launch profile, the sent-inline note, the empty current phase and phases without skills or actions behave as documented. Summary's main column gains the session status line. The tab set does not change in this task; the Native tab stays until Task 61.
+
+Data it needs:
+
+- Session phase: a new `@shipit-phase` tmux user option, set at launch and resume and read by `List`; for ended sessions, the phase parsed from the dispatch line already inside the bounded first-message read; for daemon runs, the recorded run phase.
+- Daemon runs: the native status read returns each listed run's harness (the execution's adapter), recorded phase and start time, as optional reply members. Current clients accept replies without them. As with `phase_counts`, upgrade the CLI and daemon together.
+- Conversation titles: decision 7. Until it lands, the existing summary is used.
+- Already available: the phase's skills with default and installation status, the offered workflow actions, running sessions and their start times, and the conversation list.
+
+Needs decisions 1–7.
+
+Test-first: render tests for the sidebar with running, ended and no sessions, past-phase and `phase unknown` rows, a running Codex session without a title, the sidebar taller than the screen, more than nine sessions, below and at 100 columns, every palette mode, a phase with no skill, several skills, a phase with no action, a terminal that cannot dispatch, launch profile and sent-inline lines, and the Artifacts tab without the `v` key. Key tests for numbers, `r`, `x` and the `s`/`a` digit choices. A tmux fixture checks that `@shipit-phase` is set and read, plus an actual PTY check. Synthetic harness stores and tmux only.
+
+Process as in Task 46, with the focused checks on OrbStack (since 2026-12-10). Update docs/overview.md, replacing the Dispatch panel text with the landed behaviour.
+
+## Task 61 — Task tabs: Details tab, no Native tab, daemon runs in Conversations
+
+Change the task tabs to Summary, Details, Comments, Artifacts, Decisions, Monitoring and Conversations. Move Relationships from Summary into Details, after the Task block. Remove the Native tab. Conversations lists the conversations, then Daemon runs: the Attempt row, then each verified run with harness, state, recorded time and short ID. Enter on a run opens the **Open daemon run** review. It runs the same daemon checks and native handoff as today's **Open native session**, and offers nothing while ownership is held or uncertain. **Open native session** leaves the `a` menu. Remove "Native handoff" from docs/overview.md and replace it with the landed behaviour.
+
+Data it needs: the per-run harness, phase and start time from Task 60, plus each run's verification state and the last attempt's state, which the native status read already returns. Relationships use the same graph read as today.
+
+Needs Task 60.
+
+Test-first: tab order and wrapping, Details with and without relationships, Summary without Relationships, the Daemon runs block with verified runs, the held and uncertain Attempt row, the **Open daemon run** review against the same ownership fixtures as the current native handoff tests, and a real native handoff and return through the synthetic harness. Keep every existing native-ownership regression; adapt only how it is reached. Process as in Task 46.
+
+## Task 62 — Names before IDs on every screen
+
+Apply the rule of docs/overview.md "Names before IDs" to every overview screen: task tabs, the artifact list, versions and preview, the inbox and its entries, the harness status line and every confirmation box. A name comes first and the short ID sits beside it, dim. A related task's ID row carries its phase and status. Without a title, the recorded description is used, else the kind word. Confirmation boxes keep the full ID on the dim row. Untrusted text is sanitised and truncated like card titles. Board cards and the board strip stay as they are.
+
+Data it needs:
+
+- Related task titles, phases and statuses: the relationship read returns them for each related task as bounded, optional reply members in the same graph read. The inbox entry read does the same for its task.
+- Artifact titles for referenced versions (the Release plan, inbox evidence, QA reports, decision subjects): each version's recorded `Title`, looked up by artifact ID and version in the same detail read.
+- PR title: decision 8 (`--pr-title` and its storage, if accepted).
+- Commit subjects: decision 9.
+- Daemon run and attempt harness and time: from Task 60.
+- Conversation titles: decision 7.
+- Already recorded: project board names, comment author, source and time, inbox messages, and monitoring plan and deployment identities (check that `TADView` carries them; otherwise use the kind word).
+
+Needs decisions 7–10. Independent of Task 61.
+
+Test-first: a render test per entity in the handoff's section 10 table, one-row and two-row layouts, the no-title fallbacks, hostile titles (controls, bidirectional formatting, overlong), a related task from a phase the flow no longer declares, confirmation boxes keeping the exact full ID that the daemon re-checks, and older daemons without the new reply members. Process as in Task 46.
+
+## Task 63 — Interactive references
+
+Make every reference chosen by decision 11 focusable and openable, as in docs/overview.md "References". It is underlined; Up and Down walk references and foldable sections together in reading order; the focused one is on the selection colour; and the Keys row names the Enter action. Enter opens a task's details, a project's board, an artifact version's preview, a conversation's resume review (or returns to it when live), a daemon run's review, or a PR in the browser. Move the browser opener from `cmd/shipit/todoist_auth.go` to an internal package shared by both callers, keeping its paths, conditions and bound. Opening anything changes no record.
+
+Data it needs:
+
+- PR URL: already recorded (`PRURL`). PR title: from Task 62 (decision 8).
+- Each reference's target identity: already present in the read model. A reference to another project's task opens through the existing project switch.
+- Names: from Task 62.
+
+Needs Tasks 61 and 62 and decisions 3 and 11.
+
+Test-first: focus order through mixed sections and references, folding while a reference has focus, every Enter target, a reference to a task or project that disappeared after a reload, the opener on macOS, on Linux with and without a display, on failure and on timeout (with an injected runner, never a real browser), and the URL fallback message. Process as in Task 46.

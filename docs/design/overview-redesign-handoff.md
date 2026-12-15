@@ -14,6 +14,15 @@ three-row tabs from 30 rows, an 80% configurable quota threshold, and the throug
 endpoints in docs/metrics.md. Token sources start with a read-only check of what each
 harness actually reports (Task 48).
 
+**Addenda, 2026-12-11 to 2026-12-15:** sections 9 to 11 were added after that
+approval. Section 9 redraws task details: an agent sidebar on every task tab, a
+Details tab, skills and actions in the footer, and no Native tab. Sections 10 and 11
+are rules for every screen: never show an entity ID alone, and every reference can
+be focused and opened. The product owner approved all three as product direction on
+2026-12-15. PRODUCT.md and docs/overview.md state the contract, TODO.md Tasks 60–63
+split the work, and each task lists the decisions still open before it starts. The canvas's other board frames now carry the tab menu too; section 5
+says how a selected phase tab and a stale board look.
+
 Base the work on `origin/main` (`8b07abb` when this was written). The local `main`
 checkout was at `24cedc5`, 19 commits behind, and lacks the dispatch keys, search and
 the Overview tab that the design assumes.
@@ -145,6 +154,11 @@ All in `internal/overview/view.go` unless noted.
   so it joins the board. Other tabs: outline in the tab-outline colour, closed by the
   baseline that runs the full width.
 - Phase name colour per section 4. The Overview name uses the text colour.
+- A selected phase tab (the Build tab frame) is drawn like the selected Overview tab:
+  active outline, purple top edge, open at the bottom. Its name keeps its phase colour
+  and Overview becomes an ordinary tab in the text colour.
+- Disconnected board: every tab name, the selected tab's outline and its top edge are
+  dim. No phase colours and no purple, so the stale state reads at a glance.
 - Narrow terminals: keep today's behaviour of scrolling the row so the selected tab is
   visible. Below the height from decision 5, draw today's one-row tabs.
 
@@ -251,5 +265,332 @@ Formats:
 - What does each harness actually report about its limits, and is it enough to show a
   percentage without estimating?
 - Should phase colours also appear in task details and the other board tabs?
-- The canvas's other frames still show the earlier tab and strip design. They have not
-  been redrawn.
+- The Build tab, search and disconnected board frames now show the tab menu. Their
+  cards, metrics rows and strips still show the earlier design, as do the project
+  picker. Task frames follow sections 9 and 10 only where those sections say so.
+
+## 9. Addendum: task details (approved 2026-12-15, Tasks 60 and 61)
+
+Drawn from 2026-12-10 to 2026-12-15, after Tasks 46–48 were planned and while the flow
+framework landed. No task covers it. All seven task tabs on the canvas follow it:
+
+- Summary with running sessions: https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-Summary
+- Summary with no session: https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-SummaryIdle
+- Details: https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-Details
+- Conversations: https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-Conversations
+- Monitoring, a delivered task in Ship: https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-Monitoring
+
+Comments, Artifacts and Decisions follow the same frame. Not redrawn yet: Versions and
+Preview, and the dialogs that open over the tabs (Run skill, Custom prompt, End session,
+Resume, Workflow actions, Open daemon run). They still sit on the old layout, apart from
+the tab bar.
+
+### What changes
+
+| Area | Today (`origin/main`) | Design |
+|---|---|---|
+| Dispatch panel | Framed panel pinned between the breadcrumb and the tabs on every task tab | Gone. The agent sidebar takes the sessions; the footer takes skills, prompt, harness and workflow actions |
+| Running sessions | Listed in the Dispatch panel; `r` returns to the latest, `x` ends | One row each in the agent sidebar, grouped by phase, reached by its number: `1`, `2`, … |
+| Ended sessions | Only in the Conversations tab | Also in the sidebar, under their phase, hollow and without a key |
+| Daemon runs | A Native tab: the latest attempt and the verified runs | No Native tab. Listed in Conversations under "Daemon runs", and in the sidebar under their phase |
+| Skills | `s` runs the phase's only skill or opens a picker when there are several | Every skill of the phase in the footer, each with its own key |
+| Harness | `h` switches; the panel heading names the harness | A two-state toggle at the right end of the Skills row |
+| Workflow actions | `a` opens a menu | Listed in the footer on their own row |
+| Task metadata | Rows in Summary | Still in Summary's main column, above Release, Delivery and the report |
+| Relationships | A section of Summary | A Details tab, second in the tab bar |
+| Tabs | Summary, Comments, Artifacts, Decisions, Monitoring, Native, Conversations | Summary, Details, Comments, Artifacts, Decisions, Monitoring, Conversations |
+
+### Decision needed first
+
+This addendum changes four things that PRODUCT.md and docs/overview.md state today:
+
+- Task details have "a Dispatch panel pinned at the top".
+- `s` opens a picker when a phase declares several skills.
+- Decisions stay grouped under `a` Workflow actions.
+- Daemon runs are opened from the Native tab ("Select a verified run under Native").
+
+Approved on 2026-12-15. PRODUCT.md and docs/overview.md now state all four changes, and
+TODO.md Tasks 60 and 61 carry the work.
+
+Placeholders on the canvas, not decisions:
+
+- The keys `s2`, `a` and `a2`, standing for "second skill", "first action" and "second
+  action".
+- The skill name `[second build skill]`, standing for whatever the flow declares.
+
+### Target screen: Summary with running sessions
+
+About 113 columns by 34 rows. Alignment is approximate.
+
+```
+Shipit / kurumin / Preparar compatibilidade para hash no Doorkeeper
+
+ Summary   Details   Comments   Artifacts   Decisions   Monitoring   Conversations
+
+2 sessions running · ⏎ or r returns to Claude, the latest       │ Agents · 2 running
+                                                                │ In ~/dev/contribyard/kurumin
+Task        Preparar compatibilidade para hash no Doorkeeper    │
+            d7a93600 · revision 2                               │ Current phase · Build · 1 session, 2 runs
+Phase       build                                               │ [1]  ● Claude · running · started 7m ago
+Status      queued                                              │      “Implementing the Doorkeeper hash
+Project     kurumin · f8d9de08                                  │      compatibility plan”
+                                                                │      ◇ Claude · daemon run · 32m ago
+▾ Release                                                       │      ◇ Claude · daemon run · 1h ago
+PR          No linked PR                                        │ ──────────────────────────────────────────
+Head        generation 0                                        │ Past phases · 1 session
+Plan        Plano: compatibilidade para hash no Doorkeeper      │ [2]  ● Codex · Shaping · started 2h ago
+            3cf80018/1                                          │      “Shaping: split storage check from
+Decision    1 · Build decision 1                                │      the token migration”
+▾ Delivery                                                      │ ──────────────────────────────────────────
+No recorded delivery evidence                                   │ [v]  2 conversations, 2 daemon runs
+▾ Original report                                               │ [x]  End a session
+Ajustar cadastro e administração OAuth, testes e Inspector.     │
+Implantar checagem de armazenamento no web e worker,            │
+mantendo armazenamento plain.                                   │
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Skills     s  shipit-delegate · default    s2  [second build skill]   c custom prompt     h  Claude  Codex
+Actions    a  Return to shaping    a2  Stop                                           each asks to confirm
+Keys      1 2 session  x end  ? keys  tab view  ↑↓ section  space fold  esc back
+```
+
+### Target screen: the sidebar with no running session
+
+Summary with no session (Build) and Monitoring (Ship, delivered):
+
+```
+Agents · none running                   Agents · none running
+In ~/dev/contribyard/kurumin            In ~/dev/contribyard/kurumin
+
+Current phase · Build · 1 ended, 2 runs Current phase · Ship · no session
+     ○ Claude · ended 5m ago                 None yet · c starts one
+     “Implementing the Doorkeeper hash  ─────────────────────────────────
+     compatibility plan”                Past phases · 2 ended
+     ◇ Claude · daemon run · 32m ago         ○ Claude · Build · ended 3d ago
+     ◇ Claude · daemon run · 1h ago          “Export the Ágata usage report
+─────────────────────────────────            as CSV”
+Past phases · 1 ended                        ○ Codex · Shaping · ended 4d ago
+     ○ Codex · Shaping · ended 2h ago        “Shaping: Ágata usage CSV export”
+     “Shaping: split storage check from ─────────────────────────────────
+     the token migration”               [v]  2 conversations · view and resume
+─────────────────────────────────
+[v]  2 conversations, 2 daemon runs
+```
+
+### Target screen: Conversations, main column
+
+```
+Conversations in this project's worktrees
+› ● Claude · 7m ago · live
+  “Implementing the Doorkeeper hash compatibility plan”
+  ~/dev/contribyard/kurumin · f067e9c8-2477-456d-ad88-a57d288b46df
+  Codex · 2h ago
+  “Shaping: split storage check from the token migration”
+  ~/dev/contribyard/kurumin · 019b3c7e-5a12-7d40-9e8f-2c61b0a4d7f3
+Daemon runs · runs Shipit itself executed for this task
+  Attempt     Claude · released · a3f1c07e
+  ◇ Claude · daemon run · verified · 2026-12-10 14:20:11Z (32m ago) · 6f20b9d3
+  ◇ Claude · daemon run · verified · 2026-12-10 13:41:56Z (1h ago) · 1d84e7a2
+```
+
+Enter on a conversation resumes it; Enter on a daemon run opens the review that the
+Native tab's `a` › Open native session opens today, with the same ownership checks. The
+review box is titled **Open daemon run**. When native ownership is held, the Attempt row
+says so, as the Native tab does today.
+
+### Layout, every task tab
+
+- Breadcrumb, then the tab bar directly under it.
+- Two columns from the row after the tabs to the row above the footer. The sidebar is
+  44 cells: a vertical rule in the rule colour, one blank cell, 42 cells of content.
+  The main column takes the rest and holds the tab's own content.
+- Rows in the main column wrap to its width. A labelled row wraps under its value
+  column (12 cells in, 14 for an indented row); any other row wraps 2 cells in.
+- A rule across the full width, then the footer.
+
+### Agent sidebar
+
+The sidebar holds agents only: dispatched sessions, ended sessions and daemon runs.
+
+- Heading: `Agents` in accent bold, then ` · N running` or ` · none running` in dim.
+  Then the working directory in dim, then a blank row.
+- **Current phase** group: bold `Current phase`, then in dim the phase name and counts,
+  such as ` · Build · 1 session, 2 runs`. Sessions and daemon runs that belong to the
+  task's current phase follow.
+- A rule, then the **Past phases** group: bold `Past phases` and a count, then sessions
+  and runs from earlier phases. Each of these rows names its phase.
+- A rule, then `[v]  N conversations, M daemon runs` and, when a session is running,
+  `[x]  End a session`.
+- A current phase with nothing in it shows `None yet · c starts one` in dim, or names
+  the phase's skill key when there is one.
+
+Rows by kind:
+
+| Kind | Marker | Row | Second row | Key |
+|---|---|---|---|---|
+| Running session, current phase | success `●` | `Claude · running · started 7m ago` | Its conversation title, dim, wrapped to two rows | Its number, `[1]` in accent bold |
+| Running session, past phase | success `●` | `Codex · Shaping · started 2h ago`, all dim but the dot | Title | Its number |
+| Ended session | dim `○` | `Claude · ended 5m ago`, all dim | Title | None; reached through `[v]` |
+| Daemon run | dim `◇` | `Claude · daemon run · 32m ago`, all dim | None | None; opened from Conversations |
+
+- Numbers count running sessions only, current phase first.
+- On the Artifacts tab `v` means versions, so the conversations row there has no key.
+
+### Main column by tab
+
+| Tab | Main column |
+|---|---|
+| Summary | The session status line when sessions run; Task, Phase, Status, Project; Release (PR, Head, Plan, Decision); Delivery; Original report |
+| Details | Task, then Relationships (graph, parent, children, depends on, dependents, split from, shared plan) |
+| Comments, Artifacts, Decisions, Monitoring | Their content as today |
+| Conversations | Conversations, then Daemon runs |
+
+### Footer
+
+- Skills row: each skill of the task's phase as a key block (accent fill, black bold
+  text), then its name in bold; the flow's default is marked ` · default` in dim.
+  `c custom prompt` follows as a bold key and dim label. This is the featured row.
+- A phase with no skill shows `Ship has no phase skill` in dim instead, then
+  `c custom prompt`.
+- Harness toggle, right-aligned on the Skills row: `h`, then the two harness names side
+  by side. The active one is a selection-colour block with white bold text, the other a
+  rule-colour block. `h` flips it.
+- Actions row: each workflow action the task offers as a key block in the rule colour,
+  then its name in bold; a stopping action's name is in the failure colour. Dim
+  `each asks to confirm` is right-aligned. Actions are drawn quieter than skills. On
+  Monitoring the row reads `e Record a monitoring report` and `a More workflow actions`.
+- Keys row: `1 2 session` and `x end` when sessions run, then the tab's own keys
+  (`⏎ preview  v versions` on Artifacts, `⏎ resume or open` on Conversations,
+  `↑↓ move  ⏎ open  space fold` on Summary), then `? keys  tab view  esc back`. No key
+  appears on two rows.
+
+### States and edge cases
+
+| Case | Behaviour |
+|---|---|
+| Width under about 100 columns | Fall back to a single column, sidebar above the tab's content |
+| Sidebar taller than the screen | The sidebar scrolls on its own, or past phases start folded; decide which |
+| More skills than fit on the Skills row | Show as many as fit and a count of the rest, with the picker `s` opens today as the way to the others |
+| Phase with no skill | The Skills row says so, then `c custom prompt` and the harness toggle |
+| No workflow action available | The Actions row is omitted |
+| Terminal that cannot dispatch | The reason replaces the Skills row's keys, as the strip does today |
+| Launch profile applies | It must still be shown before launch; the canvas does not draw it |
+| Skill not installed in the harness | The note that Shipit sends the skill inline must stay visible; the canvas does not draw it |
+| More than nine running sessions | Number keys run out; decide the fallback |
+| A session or run whose phase is unknown | Show it under Past phases with `phase unknown`; never guess |
+| Native ownership held | The Attempt row in Conversations says so; the run's review offers nothing, as today |
+
+### Open questions for this addendum
+
+- Which phase does a session belong to: the phase when it was dispatched, or when it
+  last ran? The canvas assumes when it was dispatched.
+- Do Up and Down walk the sidebar too, or only the main column?
+- Which keys do the second and later skills and the actions get?
+- Does listing actions in the footer replace the `a` menu or sit beside it?
+- `r` still returns to the latest session in Summary's status line while `1` and `2`
+  pick one. Keep both?
+- Daemon runs have no key in the sidebar. Should they get one, or is Conversations the
+  only way in?
+
+## 10. Rule for every screen: never show an entity ID alone
+
+Stated by the product owner on 2026-12-11. It applies to every screen, existing and
+future. Approved on 2026-12-15; PRODUCT.md records it and Task 62 carries it.
+
+**The rule.** A person is reading. Wherever a screen refers to an entity, it shows the
+entity's title or description when one exists, and the ID only beside it. `Task
+d7a93600` on its own is never acceptable.
+
+### How to write a reference
+
+- One row when it fits: the name in the text colour, then ` · <short ID>` in dim.
+  `Task        Preparar compatibilidade para hash no Doorkeeper · d7a93600 · revision 2`
+- Two rows when it does not: the name on the first row, the ID on a dim row under it,
+  aligned with the value column.
+- A related task's second row also carries its phase and status:
+  `bb7e9606 · Shaping · Waiting for user`.
+- Confirmation boxes: the Subject opens with the name; the full ID stays on the dim row
+  under it, because that is what the daemon re-checks.
+- The short ID is the first eight characters, as `shortID` gives today. Plan and
+  artifact revisions keep their `/N` suffix.
+
+### What to show for each entity
+
+| Entity | Shown first | Then, in dim |
+|---|---|---|
+| Task | Its title | Short ID, revision |
+| Project | Its board name | Short ID |
+| Plan or other artifact | Kind and the document's title | Short ID and revision, size |
+| Artifact version | Kind, title and `version N` | Short ID and revision, size |
+| Comment | Author, source and time | Short ID |
+| Commit | Its subject line | Short hash |
+| Daemon run | Harness and time | Short ID |
+| Attempt | Harness and state | Short ID |
+| Monitoring schedule | Monitoring plan and deployment | Short ID |
+| Monitoring attempt | Window, outcome and time | Run ID |
+| Inbox entry | Its message | Short ID, revision |
+| Conversation | Its first message, as today | Path and conversation ID |
+| Session | Harness and start time | Session name |
+| Relationship graph | `N relationships` | `revision` and short ID |
+
+### When there is no title
+
+Never invent one. Use the recorded description (author, harness, time, state, count).
+If there is none either, show the entity's kind as a word before the short ID, for
+example `relationship graph · revision edae35d8`. Titles and messages are untrusted
+text: pass them through the same sanitising and truncation (`…`) as card titles.
+
+### Where the canvas applies it
+
+Twenty-two frames were redrawn on 2026-12-11: every task tab, the artifact list,
+versions and preview, the inbox entry, the harness status line and all confirmation
+boxes. Left as they were:
+
+- Board cards, which already show the title beside the ID.
+- The board's bottom strip, where the ID is followed by the summary and the card's
+  title is on the selected row directly above.
+- Text the person typed (the commit field in Release) and the prompt shown inside a
+  harness session.
+
+Several names on the canvas are sample data made up to show the layout: the commit
+subject, the investigation notes' title, the shared and release plan titles, the
+monitoring inbox messages and the run times.
+
+### What this needs from the data
+
+- Related tasks need their title, phase and status where only their ID is read today.
+- An artifact needs a title. Decide where it comes from: a recorded field, or the
+  document's first heading.
+- A commit subject needs a source. When Shipit has none, show `commit` and the short
+  hash.
+- A full ID must still be reachable when someone needs to copy it. Decide the key or
+  view.
+
+## 11. Rule for every screen: references are interactive
+
+Stated by the product owner on 2026-12-15 and approved the same day; PRODUCT.md records it
+and Task 63 carries it.
+
+**The rule.** Every reference to another entity can be reached with the arrow keys and
+opened with Enter. That includes the PR link.
+
+- A reference is drawn underlined. The one that has focus is drawn on the selection
+  colour (white text), and the key row names what Enter does there: `⏎ open project`.
+- Up and Down move through references and foldable sections in reading order. Only one
+  thing has focus at a time, so a section's fold marker is dim while a reference has it.
+- Enter opens the entity: a task opens its details, a project its board, a plan or
+  other artifact its preview, a conversation resumes, a daemon run opens its review, and
+  a PR opens its page in the browser.
+- References follow section 10 too: the name is what is underlined, the short ID stays
+  dim beside it.
+
+On the canvas only the idle Summary's Project row is drawn this way
+(https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-SummaryIdle). No sample task
+has a linked PR yet, so the PR row is not drawn; when one exists it reads like
+`PR  #482 <title> · open`, underlined, and Enter opens it in the browser.
+
+Open questions:
+
+- A PR has to open outside the terminal. Decide the command (`open` on macOS,
+  `xdg-open` on Linux) and what the screen says when neither works.
+- Which of today's ID-only rows become references, and which stay plain text (graph
+  revisions, run IDs)?
