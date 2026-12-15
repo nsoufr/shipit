@@ -12,22 +12,40 @@ import (
 )
 
 var (
-	dispatchLine = regexp.MustCompile(`^(?:[/$]([^ \t]+) )?Shipit task ([^ \t]+) in project [^ \t]+ \(([^, ]+), revision [0-9]+\):(?: |$)`)
-	inlineSkill  = regexp.MustCompile(`^Shipit sent the ([^ \t]+) skill inline because it is not installed in (?:Claude|Codex)\.`)
+	dispatchLine   = regexp.MustCompile(`^(?:[/$]([^ \t]+) )?Shipit task ([^ \t]+) in project [^ \t]+ \(([^, ]+), revision [0-9]+(?:, session (` + sessionUUIDPattern + `))?\):(?: |$)`)
+	daemonDispatch = regexp.MustCompile(`(?m)^(?:[/$][^ \t]+ )?Shipit task ([^ \t]+) in project [^ \t]+ \(phase [^, ]+, revision [0-9]+, run (run_[0-9a-f]{32})\)\.\nUse the executable in SHIPIT_BIN with task report and --run-id (run_[0-9a-f]{32}) to report the outcome\.$`)
+	daemonInline   = regexp.MustCompile(`^Shipit sent the [^ \t]+ skill inline because the harness lacks its current version\. Follow its instructions for the task below\.\n\n`)
+	inlineSkill    = regexp.MustCompile(`^Shipit sent the ([^ \t]+) skill inline because it is not installed in (?:Claude|Codex)\.`)
 )
 
-// dispatchTitle interprets only the dispatch envelope Shipit sends. A task
-// marker quoted elsewhere in a conversation can match the task but carries
-// no dispatch phase.
-func dispatchTitle(first, task string) (string, string) {
+func promptText(first string) string {
 	text := strings.TrimSpace(first)
 	if strings.HasPrefix(text, "<command-") {
 		name, args := commandName.FindStringSubmatch(text), commandArgs.FindStringSubmatch(text)
 		if name != nil && args != nil {
-			text = name[1] + " " + args[1]
+			return name[1] + " " + args[1]
 		}
 	}
+	return text
+}
 
+// daemonPrompt recognizes Shipit's batch envelope for runs that borrowed
+// a main checkout. These transcripts belong to daemon runs too.
+func daemonPrompt(text, task string) bool {
+	inline := daemonInline.MatchString(text)
+	for _, match := range daemonDispatch.FindAllStringSubmatchIndex(text, -1) {
+		if (match[0] == 0 || inline) && text[match[2]:match[3]] == task &&
+			text[match[4]:match[5]] == text[match[6]:match[7]] {
+			return true
+		}
+	}
+	return false
+}
+
+// dispatchTitle interprets only the dispatch envelope Shipit sends. A task
+// marker quoted elsewhere in a conversation can match the task but carries
+// no dispatch phase.
+func dispatchTitle(first, text, task string) (title, phase, token string) {
 	var skill string
 	if inline := inlineSkill.FindStringSubmatch(text); inline != nil && flow.ValidName(inline[1]) {
 		const ending = "\n</shipit-skill>\n\n"
@@ -39,14 +57,14 @@ func dispatchTitle(first, task string) (string, string) {
 	line, rest, _ := strings.Cut(text, "\n")
 	dispatch := dispatchLine.FindStringSubmatch(line)
 	if dispatch == nil || dispatch[2] != task || dispatch[1] != "" && !flow.ValidName(dispatch[1]) {
-		return summarize(first), ""
+		return summarize(first), "", ""
 	}
 
-	phase := dispatch[3]
+	phase = dispatch[3]
 	if !flow.ValidName(phase) {
 		phase = ""
 	}
-	return firstTitle(skill, dispatch[1], firstDisplayLine(rest)), phase
+	return firstTitle(skill, dispatch[1], firstDisplayLine(rest)), phase, dispatch[4]
 }
 
 func firstTitle(titles ...string) string {

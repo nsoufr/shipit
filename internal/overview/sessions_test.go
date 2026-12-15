@@ -262,7 +262,7 @@ func TestBackgroundSessionsNeedAHost(t *testing.T) {
 		t.Fatal("x without sessions opened a review")
 	}
 	m.help = true
-	contains(t, visible(m), "Return to the running session, or reload without one")
+	contains(t, visible(m), "Return or reload")
 }
 
 func TestSessionAges(t *testing.T) {

@@ -119,3 +119,26 @@ func TestConversationFallbackUsesOnlyDispatchPhaseAndUserContent(t *testing.T) {
 		}
 	}
 }
+
+func TestTask60OnlyMatchingClaudeHeadsReadTitles(t *testing.T) {
+	root, work := t.TempDir(), "/work/repo"
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	claudeFile(t, root, work, idA, now, claudeUser(t, work, "Shipit task "+other, nil)+
+		jsonLine(t, map[string]any{"type": "custom-title", "customTitle": "Another task's recorded title"}))
+	source := NewClaude(root)
+	first, err := source.Find(t.Context(), Query{Task: task, Dirs: []string{work}})
+	ok(t, err)
+	if len(first) != 0 || len(source.store.cache) != 1 {
+		t.Fatalf("expected one cached head and no matches: %+v", first)
+	}
+	for _, cached := range source.store.cache {
+		if cached.head.title != "" {
+			t.Fatalf("task mismatch still read the title: %q", cached.head.title)
+		}
+	}
+	found, err := source.Find(t.Context(), Query{Task: other, Dirs: []string{work}})
+	ok(t, err)
+	if len(found) != 1 || found[0].Title != "Another task's recorded title" {
+		t.Fatalf("could not read a title after a previously cached nonmatch: %+v", found)
+	}
+}

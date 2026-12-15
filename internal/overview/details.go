@@ -105,7 +105,8 @@ type detailState struct {
 	// now is the display clock for relative ages; tests inject a fake.
 	now func() time.Time
 	// talks is the task's latest conversation list, nil until read.
-	talks *conversationsListed
+	talks  *conversationsListed
+	skills skillPreview
 }
 
 const previewLimit = 32 * 1024
@@ -241,6 +242,7 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 	d := m.detail()
 	old := d.selectedID()
 	d.data, d.loading = msg.detailPage, false
+	d.skills = skillPreview{}
 	if pending := d.pending; pending != "" {
 		d.pending = ""
 		if d.taskLoaded() {
@@ -355,13 +357,10 @@ func (m *Model) detailKey(key string) tea.Cmd {
 			m.attach = sessions[i]
 			return tea.Quit
 		}
-		if key == "r" && len(sessions) > sessionNumbers {
-			return m.returnKey(d, sessions)
-		}
 		if key != "x" && d.panel == talks && d.taskLoaded() && d.selectedID() != "" {
 			return m.talkKey(d)
 		}
-		if key == "r" && len(sessions) > 0 {
+		if key == "r" && d.panel != talks && len(sessions) > 0 {
 			return m.returnKey(d, sessions)
 		}
 		if key == "x" && len(sessions) > 0 {

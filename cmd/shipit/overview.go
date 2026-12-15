@@ -34,6 +34,7 @@ type overviewSession struct {
 	client       daemon.Client
 	settings     config.Config
 	configFile   string
+	dataDir      string
 	targets      *dispatchTargets
 	codex        *codexKeys
 	runtime      string
@@ -57,7 +58,7 @@ func overviewCommand(ctx context.Context, opts globalOptions) (any, error) {
 	// Without a registered worktree the overview opens the project picker. A
 	// canceled context ends the session as soon as it starts.
 	owner, _ := trackingOptions{}.project(resolveCtx)
-	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings, configFile: paths.ConfigFile,
+	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings, configFile: paths.ConfigFile, dataDir: paths.DataDir,
 		targets: &dispatchTargets{}, codex: &codexKeys{}, runtime: runtime}, nil
 }
 
@@ -354,6 +355,10 @@ func (session overviewSession) conversationFinder(claude *conversations.Claude, 
 		if err != nil {
 			return nil, err
 		}
+		physical, _ := filepath.EvalSymlinks(session.dataDir)
+		dirs = slices.DeleteFunc(dirs, func(dir string) bool {
+			return daemon.IsRunCheckout(session.dataDir, owner, dir) || daemon.IsRunCheckout(physical, owner, dir)
+		})
 		return conversations.Find(ctx, sources, conversations.Query{Task: string(task), Dirs: dirs})
 	}
 }
@@ -423,7 +428,7 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 	}
 	return startSession(ctx, host, name, sessionhost.Spec{Dir: root, Argv: cmd.Args, Env: cmd.Env,
 		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: string(request.TaskID), Harness: string(request.Harness), Kind: kind,
-			Phase: string(request.Phase), Conversation: conversation}})
+			Phase: string(request.Phase), Conversation: conversation, DispatchToken: request.Token}})
 }
 
 // runReopen resumes one of a task's harness conversations in a new

@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -82,4 +83,39 @@ func TestFlowSkillPickerAndReviewHandleUnavailableSource(t *testing.T) {
 	equal(t, strings.Join(phaseChoices(d.flow, tracking.PhaseShip), ","), "shipit-ship")
 	d.data.task.Stopped = true
 	equal(t, d.skillGap(), "")
+}
+
+func TestTask60SkillStatusReusedAcrossRenders(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	m.width = 180
+	d := m.detail()
+	d.flow.Definition = flow.Definition{Phases: []flow.Phase{{Name: string(f.value.Phase), Skills: map[string]string{
+		"alpha": "alpha/SKILL.md", "beta": "beta/SKILL.md",
+	}}}}
+	dir := "/work/first"
+	m.SetDispatchCheck(func(project.ID, Harness) (string, string) { return dir, "" })
+	var checked []string
+	m.SetProjectSkill(func(_ tracking.FlowView, _ tracking.Phase, h Harness, name string) (skills.Document, bool, error) {
+		checked = append(checked, h.Name()+"/"+name)
+		return skills.Document{}, h == Codex, nil
+	})
+	contains(t, visible(m), "alpha · sent inline")
+	visible(m)
+	equal(t, strings.Join(checked, ","), "Claude/alpha,Claude/beta")
+	key(m, 'h', 0)
+	if strings.Contains(visible(m), "sent inline") {
+		t.Fatal("switching harness kept Claude installation status")
+	}
+	equal(t, len(checked), 4)
+	dir = "/work/second"
+	visible(m)
+	equal(t, len(checked), 6)
+	d.flow.AcceptedDigest = "new-source"
+	visible(m)
+	equal(t, len(checked), 8)
+	key(m, 's', 0)
+	heading, keys := m.helpKeys()
+	equal(t, heading, "Phase skills")
+	contains(t, strings.Join(keys, "\n"), "1–9 / ⏎")
 }

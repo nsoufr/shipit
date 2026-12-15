@@ -140,6 +140,8 @@ func TestAgentSidebarFoldsNonRunningRowsAndKeepsNineKeys(t *testing.T) {
 		t.Fatal("r did not open the complete session chooser")
 	}
 	equal(t, len(m.detail().confirmation.items), len(sessions))
+	_, help := m.helpKeys()
+	contains(t, strings.Join(help, "\n"), "Choose a session")
 	key(m, tea.KeyEscape, 0)
 	key(m, 'x', 0)
 	equal(t, len(m.detail().confirmation.items), len(sessions))
@@ -149,7 +151,7 @@ func TestAgentSidebarFoldsNonRunningRowsAndKeepsNineKeys(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 	drain(m, m.showTab(m.detail(), talks))
 	key(m, 'r', 0)
-	equal(t, len(m.detail().confirmation.items), len(sessions))
+	equal(t, m.detail().confirmation.items[0].reopen.Conversation.ID, items[0].ID)
 }
 
 func TestWorkflowFooterFitsAvailableChoices(t *testing.T) {
@@ -388,4 +390,92 @@ func TestAgentSidebarMarksFoldedPartialCounts(t *testing.T) {
 	m, _ := talking(t, f, items, nil)
 	contains(t, visible(m), "▸ 14 ended sessions, 0 runs listed")
 	contains(t, visible(m), "▸ Past phases · 1+")
+}
+
+func TestTask60StackedSidebarReservesMainRows(t *testing.T) {
+	f := newInteractionFixture(t)
+	var items []conversations.Conversation
+	for i := range 30 {
+		phase := string(f.value.Phase)
+		if i%2 == 0 {
+			phase = "build"
+		}
+		items = append(items, conversations.Conversation{ID: fmt.Sprint(i), Harness: "codex", Phase: phase, Title: "A recorded title"})
+	}
+	session := running(f.value.ID, Codex, "active", time.Minute)
+	session.Labels.Phase = string(f.value.Phase)
+	m, _ := talking(t, f, items, nil, session)
+	m.width = 99
+	for _, size := range []struct{ height, main int }{{30, 12}, {24, 9}} {
+		m.height = size.height
+		frame := m.detailLayout(m.detail(), len(m.detailHeader(m.detail())))
+		if frame.height < size.main {
+			t.Errorf("99×%d left %d main rows, want at least %d", size.height, frame.height, size.main)
+		}
+		contains(t, ansi.Strip(strings.Join(frame.side, "\n")), "[1] ●")
+	}
+}
+
+func TestTask60HelpDescribesFooterShortcuts(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
+	check := func(wants ...string) {
+		_, keys := m.helpKeys()
+		for _, want := range wants {
+			contains(t, strings.Join(keys, "\n"), want)
+		}
+	}
+	check("1–9", "+N more · r lists all", "every running session", "digit in the skill picker", "digit in the action menu", "except Artifacts")
+	drain(m, m.showTab(m.detail(), artifacts))
+	check("Browse versions")
+	drain(m, m.showTab(m.detail(), talks))
+	check("selected conversation")
+}
+
+func TestTask60PartialConversationCounts(t *testing.T) {
+	for _, items := range [][]conversations.Conversation{nil, {{ID: "found", Phase: "build"}}} {
+		f := newInteractionFixture(t)
+		m, _ := talking(t, f, items, context.DeadlineExceeded)
+		view := visible(m)
+		contains(t, view, fmt.Sprintf("%d+ conversations", len(items)))
+		if strings.Contains(view, "None yet") {
+			t.Fatal("partial discovery displayed a definitive empty state")
+		}
+		drain(m, m.showTab(m.detail(), talks))
+		contains(t, visibleMain(m), "partial")
+	}
+}
+
+func TestTask60SidebarRunsFollowStartTime(t *testing.T) {
+	f := newInteractionFixture(t)
+	f.status.Candidates = []tracking.RunID{"a", "b", "c"}
+	f.status.CandidateDetails = map[tracking.RunID]tracking.NativeCandidateDetails{
+		"a": {Phase: f.value.Phase, Adapter: "claude"},
+		"b": {Phase: f.value.Phase, Adapter: "claude", StartedAt: fakeNow.Add(-time.Hour)},
+		"c": {Phase: f.value.Phase, Adapter: "codex", StartedAt: fakeNow.Add(-time.Minute)},
+	}
+	m, _ := talking(t, f, nil, nil)
+	m.height = 40
+	view := visible(m)
+	newest, older, unknown := strings.Index(view, "Codex · daemon run · 1m ago"), strings.Index(view, "Claude · daemon run · 1h ago"), strings.Index(view, "Claude · daemon run · time unknown")
+	if newest < 0 || older <= newest || unknown <= older {
+		t.Fatalf("runs were not newest first with unknown last: %s", view)
+	}
+}
+
+func TestTask60ConversationReturnWithElevenSessions(t *testing.T) {
+	f := newInteractionFixture(t)
+	items := taskTalks()
+	var sessions []sessionhost.Session
+	for i := range 11 {
+		sessions = append(sessions, running(f.value.ID, Claude, fmt.Sprintf("session-%d", i), time.Duration(i)*time.Minute))
+	}
+	sessions[10].Labels.Conversation = items[0].ID
+	m, _ := talking(t, f, items, nil, sessions...)
+	drain(m, m.showTab(m.detail(), talks))
+	quits(t, key(m, 'r', 0))
+	equal(t, m.Reattach().ID, sessions[10].ID)
+	key(m, tea.KeyDown, 0)
+	key(m, 'r', 0)
+	equal(t, m.detail().confirmation.items[0].reopen.Conversation.ID, items[1].ID)
 }

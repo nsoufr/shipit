@@ -272,8 +272,8 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	brief := "Shipit task task-1 in project " + string(owner) + " (shaping, revision 4): " + f.value.Title
 	got := m.Dispatch()
+	brief := "Shipit task task-1 in project " + string(owner) + " (shaping, revision 4, session " + got.Token + "): " + f.value.Title
 	equal(t, got.Inline, true)
 	equal(t, got.Prompt, "Shipit sent the shipit-shape skill inline because it is not installed in Claude. "+
 		"Follow its instructions for the Shipit task named after them.\n\n<shipit-skill name=\"shipit-shape\">\n"+

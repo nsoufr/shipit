@@ -156,7 +156,11 @@ func (m *Model) acceptEnded(msg sessionEnded) tea.Cmd {
 // ReturnDetached reopens the task after the person left its session
 // running, and offers to return to it.
 func (m *Model) ReturnDetached(s sessionhost.Session) {
-	m.ReturnFromNative(nil, sessionHarness(s)+" is still running · ⏎ or r to return")
+	shortcut := "⏎ or r to return"
+	if m.detail().panel == talks {
+		shortcut = "⏎ to return to this session"
+	}
+	m.ReturnFromNative(nil, sessionHarness(s)+" is still running · "+shortcut)
 	if !slices.ContainsFunc(m.live, func(l sessionhost.Session) bool { return l.ID == s.ID }) {
 		m.live = append([]sessionhost.Session{s}, m.live...)
 	}

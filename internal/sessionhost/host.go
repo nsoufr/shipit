@@ -48,6 +48,8 @@ type Labels struct {
 	// Conversation is the harness conversation's UUID when Shipit knows
 	// it: a Claude dispatch names it, and a resume reopens it. Optional.
 	Conversation string
+	// DispatchToken identifies a fresh launch independently of the harness.
+	DispatchToken string
 }
 
 // Spec is one session to start: the exact argument vector, environment and
@@ -116,7 +118,8 @@ func validLabel(s string) bool {
 
 func (l Labels) valid() bool {
 	return validLabel(l.Project) && validLabel(l.Task) && validLabel(l.Harness) && validLabel(l.Kind) &&
-		(l.Conversation == "" || validLabel(l.Conversation)) && (l.Phase == "" || flow.ValidName(l.Phase))
+		(l.Conversation == "" || validLabel(l.Conversation)) &&
+		(l.DispatchToken == "" || validLabel(l.DispatchToken)) && (l.Phase == "" || flow.ValidName(l.Phase))
 }
 
 func (s Spec) validate() error {

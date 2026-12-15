@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -450,4 +451,36 @@ func TestNativeSelectionFencesActiveRunDespiteOlderContinuation(t *testing.T) {
 	overwriteHistory(t, db, runBindingNamespace(task.ProjectID), string(another.ClaimID), []byte("broken"))
 	_, _, err = local.FindNativeTarget(task.ProjectID, task.ID, target.RunID)
 	assertError(t, err, store.ErrCorrupt)
+}
+
+func TestTask60NativeStatusKeepsNewestCandidates(t *testing.T) {
+	l, _, ledger, task, claim := runFixture(t)
+	var targets []NativeTarget
+	for i := range MaxNativeCandidates + 1 {
+		if i > 0 {
+			claim = takeReservation(t, ledger, task)
+		}
+		targets = append(targets, finishNativeBatchFixture(t, l, claim))
+	}
+	slices.SortFunc(targets, func(a, b NativeTarget) int { return strings.Compare(string(a.RunID), string(b.RunID)) })
+	// Give the last ID the latest valid start while the rest have equal times.
+	newest := targets[len(targets)-1]
+	row, err := readHarnessRow(l.db, task.ProjectID, newest.RunID)
+	require(t, err)
+	run, _, err := readRun(l.db, task.ProjectID, newest.RunID)
+	require(t, err)
+	row.IntendedAt = row.IntendedAt.Add(time.Second)
+	row.FinishedAt = row.IntendedAt
+	run.LaunchIntentAt = row.IntendedAt
+	batch, err := json.Marshal(row)
+	require(t, err)
+	runBytes, err := json.Marshal(runRecord{Kind: run.State, Run: run})
+	require(t, err)
+	overwriteHistory(t, l.db, harnessNamespace(task.ProjectID), string(newest.RunID), batch)
+	overwriteHistory(t, l.db, runNamespace(task.ProjectID), string(newest.RunID), runBytes)
+	status, err := l.GetNativeStatus(task.ProjectID, task.ID)
+	require(t, err)
+	if !status.Valid() || !status.MoreCandidates || !slices.Contains(status.Candidates, newest.RunID) {
+		t.Fatalf("candidate window excluded the newest run %s: %v", newest.RunID, status.Candidates)
+	}
 }

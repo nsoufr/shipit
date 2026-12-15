@@ -69,7 +69,7 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 	contains(t, screen, "  Codex · 2d ago")
 	contains(t, screen, "Daemon-recorded native runs")
 	contains(t, screen, "No verified continuation with a ready workspace")
-	contains(t, screen, "⏎ resume")
+	contains(t, screen, "⏎ / r resume")
 	assertOnlyStyles(t, m.View().Content)
 	// Enter on a live conversation returns to its session at once.
 	quits(t, key(m, tea.KeyEnter, 0))
@@ -184,4 +184,40 @@ func TestConversationsHelp(t *testing.T) {
 	if m.detail().panel != versions {
 		t.Fatalf("v on artifacts opened %v", m.detail().panel)
 	}
+}
+
+func TestTask60ExpiredConversationReadReportsPartial(t *testing.T) {
+	f := newInteractionFixture(t)
+	m, _ := talking(t, f, nil, nil)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
+	defer cancel()
+	m.ctx = ctx
+	m.SetConversations(func(ctx context.Context, _ project.ID, _ tracking.TaskID) ([]conversations.Conversation, error) {
+		if ctx.Err() != context.DeadlineExceeded {
+			t.Fatal("fixture did not supply an expired read context")
+		}
+		return nil, errors.New("finder stopped")
+	})
+	drain(m, m.listConversations(m.detail()))
+	contains(t, visible(m), "0+ conversations")
+}
+
+func TestTask60TokenMatchesRunningClaudeWithoutConversationLabel(t *testing.T) {
+	f := newInteractionFixture(t)
+	items := taskTalks()
+	items[0].DispatchToken, items[0].Title, items[0].Phase = "fresh-token", "Token-matched title", string(f.value.Phase)
+	items[1].Updated, items[1].Dir = items[0].Updated, items[0].Dir
+	live := running(f.value.ID, Claude, "new-claude", time.Minute)
+	live.Labels.DispatchToken, live.Labels.Phase = "fresh-token", string(f.value.Phase)
+	m, _ := talking(t, f, items, nil, live)
+	view := visible(m)
+	contains(t, view, "1 session, 0 runs")
+	contains(t, view, "Token-matched title")
+	if strings.Contains(view, "○ Claude") || strings.Count(view, "Token-matched title") != 1 {
+		t.Fatalf("live title was duplicated in the sidebar: %s", view)
+	}
+	drain(m, m.showTab(m.detail(), talks))
+	contains(t, visible(m), "● Claude")
+	quits(t, key(m, tea.KeyEnter, 0))
+	equal(t, m.Reattach().ID, live.ID)
 }

@@ -210,6 +210,38 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	if sessions := listed(); sessions != "" {
 		t.Fatalf("ended Claude session still listed: %q", sessions)
 	}
+	// Codex starts without a conversation label. The launch token in the
+	// real prompt must bind the first stored message to the tmux session.
+	send("h")
+	expect("Codex")
+	send("s")
+	expect("Run shipit-investigate in Codex")
+	send("\r")
+	expect("FIXTURE HARNESS codex on a terminal")
+	codexLaunch := launched("codex")
+	prompt := codexLaunch[len(codexLaunch)-1]
+	match := regexp.MustCompile(`, session ([0-9a-f-]{36})\):`).FindStringSubmatch(prompt)
+	if match == nil {
+		t.Fatalf("fresh dispatch prompt had no session token: %q", prompt)
+	}
+	token, err := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{@shipit-dispatch-token}").Output()
+	sessionOK(t, err)
+	if strings.TrimSpace(string(token)) != match[1] {
+		t.Fatalf("tmux token %q did not match prompt %q", token, match[1])
+	}
+	const freshID = "55555555-5555-4555-8555-555555555555"
+	freshRollout := filepath.Join(f.root, "stores", "codex", "sessions", "2026", "12", "10", "rollout-fresh.jsonl")
+	storeFile(t, freshRollout,
+		storeLine(t, map[string]any{"type": "session_meta", "payload": map[string]string{"id": freshID, "cwd": root}})+
+			storeLine(t, map[string]any{"type": "event_msg", "payload": map[string]string{"type": "user_message", "message": prompt}}), now.Add(time.Minute))
+	detach()
+	expect("Codex is still running")
+	expect("\x1b[32mlive\x1b[m")
+	send("r")
+	expect("Ctrl-b d returns to Shipit")
+	send("done\r")
+	expect("Codex session ended")
+	sessionOK(t, os.Remove(freshRollout))
 	send("q")
 	wait(0)
 

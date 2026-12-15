@@ -13,10 +13,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"syscall"
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/conversations"
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
@@ -65,6 +67,8 @@ func TestSessionCLIInteractive(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	local := tracking.NewLocal(db, func() time.Time { return time.Date(2026, 9, 10, 11, 12, 0, 0, time.UTC) })
 	_, err = local.CreateProject(identity.ID, tracking.ProjectDraft{Name: "native session project"})
+	sessionOK(t, err)
+	_, err = local.EnsureProjectRepository(identity)
 	sessionOK(t, err)
 	_, err = local.EnableProjectExecution(identity.ID, 0, "tester")
 	sessionOK(t, err)
@@ -138,6 +142,28 @@ printf 'ACK %s %s\n' "$answer" "$(stty size)" >&2
 	daemonCmd := f.command(t, "daemon")
 	daemonCmd.Env = append(daemonCmd.Env, "PATH="+bin+":"+os.Getenv("PATH"), "OPENAI_API_KEY=unforwardable-synthetic-key")
 	stop := startCLIDaemon(t, daemonCmd, f.run)
+	t.Run("Task60OwnedWorkspaceConversation", func(t *testing.T) {
+		listed, err := project.ListedWorktrees(t.Context(), identity)
+		sessionOK(t, err)
+		if !slices.Contains(listed, owned.Worktree) {
+			t.Fatalf("Git did not list the daemon-owned worktree %s among %v", owned.Worktree, listed)
+		}
+		t.Logf("Git lists the daemon-owned checkout: %s", owned.Worktree)
+		codec := filepath.Join(f.root, "stores", "codex")
+		for _, entry := range []struct{ id, dir string }{{cliNativeUUID, owned.Worktree}, {"11111111-1111-4111-8111-111111111111", repo}} {
+			storeFile(t, filepath.Join(codec, "sessions", "2026", "09", "10", "rollout-"+entry.id+".jsonl"),
+				storeLine(t, map[string]any{"type": "session_meta", "payload": map[string]string{"id": entry.id, "cwd": entry.dir}})+
+					storeLine(t, map[string]any{"type": "event_msg", "payload": map[string]string{"type": "user_message", "message": "Shipit task " + string(task.ID)}}),
+				time.Date(2026, 9, 10, 11, 12, 0, 0, time.UTC))
+		}
+		overview, err := overviewCommand(t.Context(), globalOptions{configDir: f.config, dataDir: f.data, runtimeDir: f.run})
+		sessionOK(t, err)
+		found, err := overview.(overviewSession).conversationFinder(conversations.NewClaude(""), conversations.NewCodex(codec))(t.Context(), identity.ID, task.ID)
+		sessionOK(t, err)
+		if len(found) != 1 || found[0].Dir != repo {
+			t.Errorf("conversation scan included the daemon-owned worktree: %+v", found)
+		}
+	})
 	subject := []string{"--project-id", string(identity.ID), string(task.ID)}
 	statusCmd := append([]string{"session", "status"}, subject...)
 	openCmd := append([]string{"session", "open", "--run-id", string(prior.ID)}, subject...)

@@ -2,6 +2,7 @@ package overview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -55,6 +56,9 @@ func (m *Model) listConversations(d *detailState) tea.Cmd {
 		ctx, cancel := context.WithTimeout(m.ctx, conversationTimeout)
 		defer cancel()
 		items, err := m.finder(ctx, owner, task)
+		if ctx.Err() == context.DeadlineExceeded {
+			err = conversations.ErrPartial
+		}
 		return conversationsListed{owner, task, items, err}
 	}
 }
@@ -73,12 +77,22 @@ func (m *Model) acceptConversations(msg conversationsListed) {
 func (m *Model) liveSession(d *detailState, c conversations.Conversation) (sessionhost.Session, bool) {
 	sessions := m.taskSessions(d.owner, d.task)
 	i := slices.IndexFunc(sessions, func(s sessionhost.Session) bool {
-		return s.Labels.Conversation == c.ID && s.Labels.Harness == c.Harness
+		return matchesConversation(s, c)
 	})
 	if i < 0 {
 		return sessionhost.Session{}, false
 	}
 	return sessions[i], true
+}
+
+func matchesConversation(s sessionhost.Session, c conversations.Conversation) bool {
+	return s.Labels.Harness == c.Harness &&
+		(s.Labels.Conversation != "" && s.Labels.Conversation == c.ID ||
+			s.Labels.DispatchToken != "" && s.Labels.DispatchToken == c.DispatchToken)
+}
+
+func (c conversationsListed) partial() bool {
+	return errors.Is(c.err, conversations.ErrPartial) || errors.Is(c.err, context.DeadlineExceeded)
 }
 
 func conversationTitle(c conversations.Conversation) string {
@@ -97,6 +111,8 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 		rows = append(rows, textRow("Conversation discovery is unavailable here."))
 	case d.talks == nil:
 		rows = append(rows, textRow("Looking for conversations…"))
+	case d.talks.partial():
+		rows = append(rows, textRow("Conversation results are partial. Press r to reload without a selection."))
 	case d.talks.err != nil:
 		rows = append(rows, textRow("Conversations could not be read. Press r to reload."))
 	case len(d.talks.items) == 0:

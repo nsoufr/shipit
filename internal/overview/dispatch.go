@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -48,6 +49,8 @@ type Dispatch struct {
 	// again and refuses when it changed.
 	Dir    string
 	Prompt string
+	// Token links the first transcript message to this fresh session.
+	Token string
 	// Phase is the task's canonical phase, whose launch settings apply.
 	Phase tracking.Phase
 }
@@ -145,13 +148,25 @@ func (m *Model) launchProfile(owner project.ID, h Harness, phase tracking.Phase)
 // has the intact current version of a phase skill in its personal skills.
 // Shipit sends a skill that is not installed inline, as its full bundled
 // text. Without the check every skill is assumed installed.
-func (m *Model) SetSkillInstalled(installed func(Harness, string) bool) { m.installed = installed }
+func (m *Model) SetSkillInstalled(installed func(Harness, string) bool) {
+	m.installed = installed
+	m.clearSkillPreviews()
+}
 
 // ProjectSkillReader resolves the reviewed skill and whether the current
 // worktree has its exact installation for the selected harness.
 type ProjectSkillReader func(tracking.FlowView, tracking.Phase, Harness, string) (skills.Document, bool, error)
 
-func (m *Model) SetProjectSkill(reader ProjectSkillReader) { m.projectSkill = reader }
+func (m *Model) SetProjectSkill(reader ProjectSkillReader) {
+	m.projectSkill = reader
+	m.clearSkillPreviews()
+}
+
+func (m *Model) clearSkillPreviews() {
+	for i := range m.details {
+		m.details[i].skills = skillPreview{}
+	}
+}
 
 func phaseChoices(view tracking.FlowView, phase tracking.Phase) []string {
 	for _, p := range view.Definition.Phases {
@@ -337,7 +352,7 @@ var errInline = errors.New("skill cannot be sent inline")
 // full bundled text when it is sent inline, or the custom prompt, with one
 // line of task context. It never starts with a dash.
 func (m *Model) dispatchPrompt(request Dispatch, t tracking.Task, custom string) (string, error) {
-	brief := fmt.Sprintf("Shipit task %s in project %s (%s, revision %d): %s", t.ID, request.ProjectID, safe(string(t.Phase)), t.Revision, safe(t.Title))
+	brief := fmt.Sprintf("Shipit task %s in project %s (%s, revision %d, session %s): %s", t.ID, request.ProjectID, safe(string(t.Phase)), t.Revision, request.Token, safe(t.Title))
 	switch {
 	case request.Skill == "":
 		return brief + "\n\n" + custom, nil
@@ -380,6 +395,7 @@ func (m *Model) launchKey(d *detailState, c *confirmation, key string) tea.Cmd {
 		c.items[c.index] = m.dispatchIntent(item.task, item.dispatch)
 	case "enter", "y":
 		request := item.dispatch
+		request.Token = harness.NewSessionID()
 		prompt, err := m.dispatchPrompt(request, item.task, strings.Join(c.values, ""))
 		d.confirmation = nil
 		if err != nil {

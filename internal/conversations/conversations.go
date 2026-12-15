@@ -44,6 +44,8 @@ type Conversation struct {
 	Title string
 	// Phase is the canonical phase from the initial dispatch, or empty if unknown.
 	Phase string
+	// DispatchToken correlates a fresh session with its initial prompt.
+	DispatchToken string
 }
 
 // Query names a task and the directories its conversations may run in:
@@ -67,23 +69,38 @@ const (
 	summaryLimit = 120
 )
 
-var sessionUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+const sessionUUIDPattern = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+
+var sessionUUID = regexp.MustCompile("^" + sessionUUIDPattern + "$")
+
+// ErrPartial reports that discovery stopped at a read or time bound. Any
+// conversations already found are still usable.
+var ErrPartial = errors.New("conversation discovery is partial")
 
 // Find merges the conversations every source finds, most recently updated
-// first. A source that cannot be read is skipped; Find reports its error
+// first. A source that cannot be read is skipped; hard errors are reported
 // only when every source failed.
 func Find(ctx context.Context, sources []Source, q Query) ([]Conversation, error) {
 	var all []Conversation
 	var errs []error
+	var partial error
 	for _, s := range sources {
+		if ctx.Err() != nil {
+			break
+		}
 		found, err := s.Find(ctx, q)
-		if err != nil {
+		if errors.Is(err, ErrPartial) {
+			partial = ErrPartial
+		} else if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		all = append(all, found...)
 	}
-	if len(sources) > 0 && len(errs) == len(sources) {
+	if ctx.Err() != nil {
+		partial = ErrPartial
+	}
+	if partial == nil && len(sources) > 0 && len(errs) == len(sources) {
 		return nil, errors.Join(errs...)
 	}
 	slices.SortFunc(all, func(a, b Conversation) int {
@@ -92,7 +109,7 @@ func Find(ctx context.Context, sources []Source, q Query) ([]Conversation, error
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return all, nil
+	return all, partial
 }
 
 // StoreRoot is a harness's store directory: the explicit Shipit override,
@@ -195,10 +212,10 @@ type store struct {
 }
 
 type cached struct {
-	size    int64
-	mod     time.Time
-	head    header
-	matched bool
+	size   int64
+	mod    time.Time
+	head   header
+	titled bool
 }
 
 // header is what a transcript's head says about its conversation.
@@ -207,6 +224,7 @@ type header struct {
 	started time.Time
 	first   string
 	title   string
+	bounded bool
 }
 
 // file is one transcript a source chose to read.
@@ -250,7 +268,7 @@ func entries(root *os.Root, dir string) (files, dirs []fs.DirEntry) {
 // read returns the conversations among files that the query matches,
 // parsing each file's head with parse unless it is unchanged since the
 // last find.
-func (s *store) read(ctx context.Context, root *os.Root, harness string, files []file, q Query, parse func(string, io.Reader) header) []Conversation {
+func (s *store) read(ctx context.Context, root *os.Root, harness string, files []file, q Query, parse func(string, io.Reader) header, bounded bool) ([]Conversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := map[string]cached{}
@@ -266,21 +284,32 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 		c, ok := s.cache[f.path]
 		if !ok || c.size != f.info.Size() || !c.mod.Equal(f.info.ModTime()) {
 			c = cached{size: f.info.Size(), mod: f.info.ModTime(), head: readHead(root, f.path, parse)}
-			if harness == "claude" && c.head.first != "" {
-				c.head.title = readClaudeTitle(root, f)
-			}
 		}
 		seen[f.path] = c
 		h := c.head
-		if h.id == "" || !slices.Contains(q.Dirs, h.dir) || !mentions(h.first, q.Task) {
+		inWorktree := slices.Contains(q.Dirs, h.dir)
+		bounded = bounded || h.bounded && (h.dir == "" || inWorktree)
+		if h.id == "" || !inWorktree || !mentions(h.first, q.Task) {
 			continue
 		}
-		title, phase := dispatchTitle(h.first, q.Task)
+		text := promptText(h.first)
+		if daemonPrompt(text, q.Task) {
+			continue
+		}
+		if harness == "claude" && !c.titled {
+			c.head.title, c.titled = readClaudeTitle(root, f), true
+			seen[f.path] = c
+		}
+		title, phase, token := dispatchTitle(h.first, text, q.Task)
 		found = append(found, Conversation{Harness: harness, ID: h.id, Dir: h.dir, Started: h.started,
-			Updated: f.info.ModTime(), Summary: summarize(h.first), Title: firstTitle(h.title, titles[h.id], title), Phase: phase})
+			Updated: f.info.ModTime(), Summary: summarize(h.first), Title: firstTitle(c.head.title, titles[h.id], title),
+			Phase: phase, DispatchToken: token})
 	}
 	s.cache = seen
-	return found
+	if bounded || ctx.Err() != nil {
+		return found, ErrPartial
+	}
+	return found, nil
 }
 
 // readHead parses the first headLimit bytes of a regular file beneath the
@@ -292,7 +321,10 @@ func readHead(root *os.Root, path string, parse func(string, io.Reader) header) 
 		return header{}
 	}
 	defer f.Close()
-	return parse(path, io.LimitReader(f, headLimit))
+	window := &io.LimitedReader{R: f, N: headLimit}
+	h := parse(path, window)
+	h.bounded = h.first == "" && window.N == 0
+	return h
 }
 
 func openRegular(root *os.Root, path string) *os.File {

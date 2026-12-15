@@ -145,7 +145,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		g.ended = append(g.ended, titleLines(conversationTitle(c))...)
 	}
 	status := d.data.native
-	for _, id := range status.Candidates {
+	for _, id := range status.CandidatesByStart() {
 		run := status.CandidateDetails[id]
 		g := group(string(run.Phase))
 		g.runs++
@@ -194,7 +194,10 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 	}
 	more := ""
 	if extra := len(sessions) - sessionNumbers; extra > 0 {
-		more = fmt.Sprintf("+%d more · r lists all", extra)
+		more = fmt.Sprintf("+%d more", extra)
+		if d.panel != talks {
+			more += " · r lists all"
+		}
 		bottom = append([]string{more}, bottom...)
 	}
 	assemble := func(foldPast, foldCurrent, brief bool) []string {
@@ -277,7 +280,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 				return []string{keys + " running sessions"}
 			}
 			if height < 2 {
-				return []string{keys + fmt.Sprintf(" +%d · r lists all", len(sessions)-sessionNumbers)}
+				return []string{keys + " " + more}
 			}
 			rows = []string{keys + " running sessions"}
 		}
@@ -296,10 +299,14 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 
 func (m *Model) conversationTotal(d *detailState) (string, bool) {
 	switch {
-	case m.finder == nil || (d.talks != nil && d.talks.err != nil):
+	case m.finder == nil:
 		return "Conversations unavailable", false
 	case d.talks == nil:
 		return "Reading conversations…", false
+	case d.talks.partial():
+		return fmt.Sprintf("%d+ conversations", len(d.talks.items)), false
+	case d.talks.err != nil:
+		return "Conversations unavailable", false
 	default:
 		return countLabel(len(d.talks.items), "conversation"), true
 	}
@@ -351,11 +358,9 @@ func agentAge(now, at time.Time) string {
 }
 
 func (m *Model) runningTitle(d *detailState, session sessionhost.Session) string {
-	if session.Labels.Conversation != "" && session.Labels.Harness == string(Claude) {
-		for _, c := range d.talkItems() {
-			if c.ID == session.Labels.Conversation && c.Harness == session.Labels.Harness {
-				return conversationTitle(c)
-			}
+	for _, c := range d.talkItems() {
+		if matchesConversation(session, c) {
+			return conversationTitle(c)
 		}
 	}
 	return ""
@@ -401,7 +406,7 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 			digits[i] = strconv.Itoa(i + 1)
 		}
 		hints = append(hints, keyHint{strings.Join(digits, " "), "session"}, keyHint{"x", "end"})
-		if n <= sessionNumbers {
+		if n <= sessionNumbers && d.panel != talks {
 			hints = append(hints, keyHint{"r", "return"})
 		}
 	}
@@ -415,7 +420,7 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 	case monitoring:
 		hints = append(hints, keyHint{"e", "report"})
 	case talks:
-		hints = append(hints, keyHint{"⏎", "resume"})
+		hints = append(hints, keyHint{"⏎ / r", "resume"})
 	case summary:
 		hints = append(hints, keyHint{"↑↓", "section"}, keyHint{"space", "fold"})
 	}
@@ -427,8 +432,41 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 	return append(rows, m.footerRow("Keys", detailHints(hints...), ""))
 }
 
+type skillPreview struct {
+	key    skillPreviewKey
+	names  []string
+	inline map[string]bool
+}
+
+type skillPreviewKey struct {
+	phase                           tracking.Phase
+	harness                         Harness
+	dir, source, sourceRoot, digest string
+	trusted                         bool
+}
+
+func (m *Model) skillPreviews(d *detailState, o offer, names []string) map[string]bool {
+	view, phase := d.flow, d.data.task.Phase
+	key := skillPreviewKey{phase: phase, harness: o.harness, dir: o.dir, source: view.Source,
+		sourceRoot: view.RepositoryRoot, digest: view.AcceptedDigest, trusted: view.PhaseTrusted(string(phase))}
+	if key != d.skills.key || !slices.Equal(names, d.skills.names) {
+		inline := make(map[string]bool, len(names))
+		for _, name := range names {
+			if m.projectSkill == nil {
+				inline[name] = m.inlineSkill(o.harness, name)
+			} else {
+				_, installed, err := m.projectSkill(view, phase, o.harness, name)
+				inline[name] = err == nil && !installed
+			}
+		}
+		d.skills = skillPreview{key: key, names: slices.Clone(names), inline: inline}
+	}
+	return d.skills.inline
+}
+
 func (m *Model) skillsFooter(d *detailState, o offer, toggle string) string {
 	if o.blocked != "" {
+		d.skills = skillPreview{}
 		return m.footerRow("Skills", m.tint("✕ "+o.blocked, toneWarning), toggle)
 	}
 	prompt := m.keyBlock("c") + " custom prompt"
@@ -449,6 +487,7 @@ func (m *Model) skillsFooter(d *detailState, o offer, toggle string) string {
 			break
 		}
 	}
+	inline := m.skillPreviews(d, o, names)
 	for i, name := range names {
 		part := paint(safe(name), sgrBold)
 		if i < sessionNumbers {
@@ -457,12 +496,7 @@ func (m *Model) skillsFooter(d *detailState, o offer, toggle string) string {
 		if name == defaultSkill {
 			part += m.tint(" · default", toneDim)
 		}
-		inline := m.inlineSkill(o.harness, name)
-		if m.projectSkill != nil {
-			_, installed, err := m.projectSkill(d.flow, phase, o.harness, name)
-			inline = err == nil && !installed
-		}
-		if inline {
+		if inline[name] {
 			part += m.tint(" · sent inline", toneDim)
 		}
 		skills = append(skills, part)

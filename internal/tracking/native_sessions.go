@@ -1,6 +1,7 @@
 package tracking
 
 import (
+	"cmp"
 	json "encoding/json/v2"
 	"errors"
 	"slices"
@@ -105,6 +106,17 @@ type NativeStatus struct {
 	Last             *NativeSession                   `json:"last_attempt,omitempty"`
 }
 
+// CandidatesByStart orders the display without changing the sorted-ID wire reply.
+func (s NativeStatus) CandidatesByStart() []RunID {
+	ids := slices.Clone(s.Candidates)
+	slices.SortFunc(ids, s.compareStart)
+	return ids
+}
+
+func (s NativeStatus) compareStart(a, b RunID) int {
+	return cmp.Or(s.CandidateDetails[b].StartedAt.Compare(s.CandidateDetails[a].StartedAt), cmp.Compare(a, b))
+}
+
 func (s NativeStatus) Valid() bool {
 	if !s.ProjectID.Valid() || !s.TaskID.Valid() || s.Candidates == nil || len(s.Candidates) > MaxNativeCandidates ||
 		(s.MoreCandidates && len(s.Candidates) != MaxNativeCandidates) || !slices.IsSorted(s.Candidates) {
@@ -148,15 +160,18 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 			if err != nil {
 				return false, err
 			}
-			if len(status.Candidates) == MaxNativeCandidates {
-				status.MoreCandidates = true
-				return true, nil
-			}
-			status.Candidates = append(status.Candidates, run)
 			status.CandidateDetails[run] = details
+			status.Candidates = append(status.Candidates, run)
+			if len(status.Candidates) > MaxNativeCandidates {
+				status.MoreCandidates = true
+				oldest := slices.MaxFunc(status.Candidates, status.compareStart)
+				status.Candidates = slices.DeleteFunc(status.Candidates, func(id RunID) bool { return id == oldest })
+				delete(status.CandidateDetails, oldest)
+			}
 			return false, nil
 		})
 	})
+	slices.Sort(status.Candidates)
 	return status, err
 }
 

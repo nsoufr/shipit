@@ -249,7 +249,7 @@ func (m *Model) detailLayout(d *detailState, header int) detailLayout {
 	offer := offer{harness: h, dir: dir, blocked: blocked}
 	frame.footer = m.detailFooter(d, offer)
 	frame.height = max(1, m.height-header-len(frame.footer))
-	sideWidth, sideHeight := m.width, frame.height-1
+	sideWidth, sideHeight := m.width, max(1, min(12, frame.height/2))
 	if m.width >= sidebarThreshold {
 		frame.width -= sidebarWidth
 		sideWidth, sideHeight = sidebarWidth-2, frame.height

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -102,6 +103,14 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	harnessConfig := filepath.Join(f.root, "harness-config")
 	configEnv := []string{"SHIPIT_CLAUDE_CONFIG_DIR=" + filepath.Join(harnessConfig, "claude"), "SHIPIT_CODEX_HOME=" + filepath.Join(harnessConfig, "codex")}
 	brief := "Shipit task " + string(task.ID) + " in project " + string(owner.ID) + " (backlog, revision 1): Broken login"
+	token := regexp.MustCompile(`, session [0-9a-f-]{36}\):`)
+	withoutToken := func(args string) string {
+		t.Helper()
+		if len(token.FindAllStringIndex(args, -1)) != 1 {
+			t.Fatalf("expected one dispatch token: %q", args)
+		}
+		return token.ReplaceAllString(args, "):")
+	}
 
 	cmd := f.command(t)
 	cmd.Dir = repo
@@ -116,7 +125,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	expect("FIXTURE HARNESS codex on a terminal")
 	send("done\r")
 	expect("Codex session ended")
-	if dir, args := launched("codex"); dir != root || args != "2|--sandbox=danger-full-access $shipit-investigate "+brief {
+	if dir, args := launched("codex"); dir != root || withoutToken(args) != "2|--sandbox=danger-full-access $shipit-investigate "+brief {
 		t.Fatalf("codex launched in %q with %q", dir, args)
 	}
 	// A custom prompt, switched to Claude in review, fails with status 3.
@@ -132,7 +141,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	expect("FIXTURE HARNESS claude on a terminal")
 	send("fail\r")
 	expect("Claude exited with status 3.")
-	if dir, args := launched("claude"); dir != root || args != "1|"+brief+"\n\nWhy does it fail?" {
+	if dir, args := launched("claude"); dir != root || withoutToken(args) != "1|"+brief+"\n\nWhy does it fail?" {
 		t.Fatalf("claude launched in %q with %q", dir, args)
 	}
 	// Ctrl-C reaches the harness, not the overview.
@@ -196,7 +205,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	doc, err := (skills.Source{}).Skill("shipit-investigate", "shipit-investigate/SKILL.md")
 	sessionOK(t, err)
 	inline := "2|--sandbox=danger-full-access Shipit sent the shipit-investigate skill inline because it is not installed in Codex."
-	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(args, doc.Text()+"\n</shipit-skill>\n\n"+brief) {
+	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(withoutToken(args), doc.Text()+"\n</shipit-skill>\n\n"+brief) {
 		t.Fatalf("inline codex prompt %q", args)
 	}
 	send("q")
@@ -263,7 +272,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("done\r")
 	expect("Codex session ended")
 	expect("This Codex does not accept")
-	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(args, brief) {
+	if _, args := launched("codex"); !strings.HasPrefix(args, inline) || !strings.HasSuffix(withoutToken(args), brief) {
 		t.Fatalf("codex launched with %q", args)
 	}
 	send("q")
