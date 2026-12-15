@@ -270,6 +270,26 @@ func TestPushReloadsOpenDetailsInPlace(t *testing.T) {
 	}
 }
 
+func TestPushQueuesReloadWhileTaskTabIsLoading(t *testing.T) {
+	m, p := openPushDetails(t)
+	tab := key(m, tea.KeyTab, 0)
+	if !m.detail().loading {
+		t.Fatal("the tab read did not start")
+	}
+	p.value.Title = "Changed while tab was loading"
+	msgs := settle(deliver(m, tracking.ChangeMark{Watermark: 4, Changed: true}, nil))
+	if !m.push.dirty || count[loaded](msgs) != 0 || count[detailLoaded](msgs) != 0 {
+		t.Fatalf("push started a concurrent task reload: %v", msgs)
+	}
+	queued := feed(m, settle(tab))
+	msgs = settle(queued)
+	equal(t, count[loaded](msgs), 1)
+	equal(t, count[detailLoaded](msgs), 1)
+	feed(m, msgs)
+	equal(t, m.detail().panel, comments)
+	contains(t, visible(m), "Changed while tab was loading")
+}
+
 func TestPushWaitsForInputToClose(t *testing.T) {
 	title, loads := "Typed", 0
 	w := &waiter{}

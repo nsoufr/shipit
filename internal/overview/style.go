@@ -10,12 +10,9 @@ import (
 )
 
 // sgr is one SGR parameter, or one complete extended colour such as
-// "38;2;144;80;233". Task details and the other views use only terminal
-// attributes and the ANSI-16 palette. The board draws its colours through
-// a Palette: a fixed truecolor theme when the terminal declares support,
-// and otherwise the ANSI-16 mapping, so the terminal's own theme decides
-// the actual colours. The background is never painted, apart from the
-// selection band of the truecolor theme.
+// "38;2;144;80;233". The board, agent sidebar and task footer use a Palette
+// that selects truecolor, ANSI-16, or attributes alone. Detail evidence and
+// reviews use terminal attributes and ANSI-16.
 type sgr string
 
 const (
@@ -45,7 +42,7 @@ func paint(s string, codes ...sgr) string {
 	return "\x1b[" + strings.Join(parts, ";") + "m" + s + "\x1b[m"
 }
 
-// Palette is how the board draws colour. The zero value is the ANSI-16
+// Palette controls board, agent sidebar and task footer colours. The zero value is the ANSI-16
 // mapping.
 type Palette int
 
@@ -73,7 +70,7 @@ func DetectPalette(getenv func(string) string) Palette {
 	return PaletteANSI16
 }
 
-// SetPalette chooses how the board draws colour.
+// SetPalette chooses colours for the board, agent sidebar and task footer.
 func (m *Model) SetPalette(p Palette) { m.palette = p }
 
 // rgb is a 24-bit colour.

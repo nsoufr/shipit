@@ -14,7 +14,7 @@ import (
 // their rules.
 func headers(m *Model) []string {
 	var found []string
-	for _, row := range detailScreen(m) {
+	for _, row := range mainScreen(m) {
 		if strings.HasPrefix(row, "▾ ") || strings.HasPrefix(row, "▸ ") {
 			found = append(found, strings.TrimRight(row, " ─"))
 		}
@@ -221,7 +221,7 @@ func TestFoldingKeepsTheScrollPositionValid(t *testing.T) {
 	equal(t, len(rows), 24)
 	contains(t, visible(m), "Task        task-1")
 	contains(t, visible(m), "▸ Current description (80 lines)")
-	equal(t, rows[23], "s run skill  c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back")
+	equal(t, rows[23], "Keys     ↑↓ section  space fold  ? keys  tab view  esc back")
 	_, start, _ := m.detailFrame(m.detail())
 	equal(t, start, 0)
 

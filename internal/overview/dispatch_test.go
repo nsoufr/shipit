@@ -1,10 +1,12 @@
 package overview
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/conversations"
 	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -136,15 +138,13 @@ func TestPhaseSkillNeedsADeclaredSkillAndCanonicalTask(t *testing.T) {
 	m := New(t.Context(), f, owner, false)
 	m.saved.flow = tracking.FlowView{ProjectID: owner, Definition: flow.Default()}
 	m.saved.flow.Definition.Phases[4].Skills = nil
-	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
-	// The dispatch panel offers only c and h, with a short note.
-	rows := detailScreen(m)
-	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
-	equal(t, rows[2], "│ [c]  Send a custom prompt"+strings.Repeat(" ", 38)+"│")
-	equal(t, rows[3], "│ [h]  Switch to Codex"+strings.Repeat(" ", 43)+"│")
-	equal(t, rows[4], "│ Ship has no phase skill."+strings.Repeat(" ", 39)+"│")
+	m.SetConversations(func(context.Context, project.ID, tracking.TaskID) ([]conversations.Conversation, error) {
+		return nil, nil
+	})
+	drain(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
+	contains(t, visible(m), "Ship has no phase skill.   c  custom prompt")
+	contains(t, visible(m), "None yet · c starts one")
 	contains(t, m.View().Content, paint("Ship has no phase skill.", sgrFaint))
-	equal(t, rows[23], "c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back")
 	key(m, 's', 0)
 	if m.detail().confirmation != nil {
 		t.Fatal("a Ship task offered a phase skill")
@@ -152,13 +152,12 @@ func TestPhaseSkillNeedsADeclaredSkillAndCanonicalTask(t *testing.T) {
 	contains(t, visible(m), "Ship has no phase skill. Press c for a custom prompt.")
 	// h in details switches the harness of the canonical phase.
 	key(m, 'h', 0)
-	contains(t, visible(m), "╭─ Dispatch → Codex ")
-	contains(t, visible(m), "│ [h]  Switch to Claude ")
+	contains(t, m.View().Content, m.onBand("Codex", sgrBold))
 	if m.harnesses[tracking.PhaseShip] != Codex {
 		t.Fatalf("h chose %+v", m.harnesses)
 	}
 	f.value.Phase = "unknown"
-	apply(m, key(m, 'r', 0))
+	drain(m, key(m, 'r', 0))
 	key(m, 's', 0)
 	contains(t, visible(m), "unknown has no phase skill.")
 	f.value.Phase = tracking.PhaseShip

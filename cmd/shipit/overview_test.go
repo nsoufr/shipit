@@ -111,8 +111,7 @@ func runOverviewTTY(t *testing.T, cmd *exec.Cmd) (expect, send func(string), res
 	master, slave, err := pty.Open()
 	sessionOK(t, err)
 	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
-	// Tall enough that the Summary's sections stay on screen below the
-	// pinned Dispatch panel.
+	// Tall enough for the task details and its pinned footer.
 	sessionOK(t, pty.Setsize(master, &pty.Winsize{Rows: 30, Cols: 120}))
 	initial, err := term.GetState(int(slave.Fd()))
 	sessionOK(t, err)

@@ -140,8 +140,11 @@ printf 'ack:%s\n' "$line" >&2
 		}
 		last, err := c.NativeStatus(ctx, f.owner, run.TaskID)
 		if err != nil || last.Last == nil || last.Last.State != tracking.NativeLaunchIntended ||
-			!reflect.DeepEqual(last.Candidates, []tracking.RunID{run.ID}) {
-			t.Errorf("active native handoff: %+v %v", last, err)
+			!reflect.DeepEqual(last.Candidates, []tracking.RunID{run.ID}) ||
+			last.CandidateDetails[run.ID] != (tracking.NativeCandidateDetails{
+				Adapter: "codex", Phase: run.Phase, StartedAt: batchRun.IntendedAt,
+			}) {
+			return fmt.Errorf("active native handoff: %+v %v", last, err)
 		}
 		_, err = f.resources.Release(ctx, f.owner, run.ID)
 		if !errors.Is(err, tracking.ErrNativeBusy) {
@@ -150,6 +153,11 @@ printf 'ack:%s\n' "$line" >&2
 		_, err = nativeOpen(ctx, c, f.owner, run.TaskID, "", noNativeInteraction)
 		if !errors.Is(err, tracking.ErrNativeBusy) {
 			t.Errorf("duplicate open: %v", err)
+		}
+		review := &tracking.NativeOpenReview{TaskRevision: before.Revision, LastAttempt: last.Last.AttemptID}
+		_, err = c.OpenReviewedNativeSession(ctx, f.owner, run.TaskID, run.ID, "xterm-256color", 23, 97, noNativeInteraction, review)
+		if !errors.Is(err, tracking.ErrNativeBusy) {
+			t.Errorf("reviewed open with a held attempt: %v", err)
 		}
 		if _, err := io.WriteString(master, "human input\n"); err != nil {
 			return err

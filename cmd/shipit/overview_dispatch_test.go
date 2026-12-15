@@ -106,7 +106,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	cmd := f.command(t)
 	cmd.Dir = repo
 	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
-	expect, send, _, wait := runOverviewTTY(t, cmd)
+	expect, send, resize, wait := runOverviewTTY(t, cmd)
 	// The saved investigate role makes Codex the Backlog default.
 	expect(" in Codex")
 	send("s")
@@ -120,7 +120,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 		t.Fatalf("codex launched in %q with %q", dir, args)
 	}
 	// A custom prompt, switched to Claude in review, fails with status 3.
-	expect("Send a custom prompt")
+	expect("custom prompt")
 	send("c")
 	expect("Prompt for Codex")
 	send("Why does it fail?\r")
@@ -136,7 +136,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 		t.Fatalf("claude launched in %q with %q", dir, args)
 	}
 	// Ctrl-C reaches the harness, not the overview.
-	expect("Run skill  ")
+	expect("shipit-investigate")
 	send("s")
 	expect("Run shipit-investigate in Claude")
 	send("\r")
@@ -167,11 +167,11 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	expect, send, _, wait = runOverviewTTY(t, cmd)
 	expect("✕ Codex is not on PATH. Install it or add it to PATH, or press h to switch.")
 	send("s")
-	expect("Dispatch → Codex · unavailable")
+	expect("none running")
 	expect("Codex is not on PATH.")
 	send("h")
-	// The renderer redraws only the changed cells of the panel.
-	expect("Send a custom prompt")
+	// The renderer redraws only the changed cells of the footer.
+	expect("custom prompt")
 	send("s")
 	expect("Run shipit-investigate in Claude")
 	send("\r")
@@ -206,9 +206,11 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	cmd = f.command(t)
 	cmd.Dir = linked
 	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
-	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect, send, resize, wait = runOverviewTTY(t, cmd)
 	expect("Broken login")
 	send("\r")
+	expect("none running")
+	resize(30, 99)
 	expect("In " + linkedRoot)
 	send("s")
 	expect("Opens Codex in ")
@@ -225,11 +227,13 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	// Started anywhere else, it runs in the registered repository.
 	cmd = f.command(t)
 	cmd.Env = append(append(cmd.Env, configEnv...), "PATH="+bin)
-	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect, send, resize, wait = runOverviewTTY(t, cmd)
 	expect("Dispatch Fixture")
 	send("\r")
 	expect("Broken login")
 	send("\r")
+	expect("none running")
+	resize(30, 99)
 	expect("In " + root)
 	send("s")
 	expect("Opens Codex in ")
@@ -244,7 +248,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	wait(0)
 
 	// A Codex that refuses the keymap override starts without it, and the
-	// review and the panel say so.
+	// review and the sidebar say so.
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex.refuses-keys"), nil, 0o600))
 	cmd = f.command(t)
 	cmd.Dir = repo
@@ -278,7 +282,8 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("\r")
 	expect("✕ onboard-source's registered repository at " + root)
 	send("s")
-	expect("Dispatch → Codex · unavailable")
+	expect("none running")
+	expect("registered repository at")
 	send("q")
 	wait(0)
 	sessionOK(t, os.Rename(repo+"-moved", repo))
@@ -443,9 +448,11 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	}
 	host.launched(t, root, filepath.Join(bin, "codex"), "-c", "tui.keymap.global.open_agents=[]", "-m", "gpt-x",
 		"-c", `model_reasoning_effort="low"`, "--sandbox=danger-full-access", "-a", "on-request", "--add-dir", extra, "brief")
-	reopen := overview.Reopen{ProjectID: owner.ID, TaskID: "task", Phase: tracking.PhaseQA,
+	resumable, err := client.CreateTask(t.Context(), owner.ID, tracking.NewTask{Title: "Resume launch settings", Phase: tracking.PhaseQA})
+	sessionOK(t, err)
+	reopen := overview.Reopen{ProjectID: owner.ID, TaskID: resumable.ID, Phase: tracking.PhaseQA,
 		Conversation: conversations.Conversation{Harness: "codex", ID: "22222222-2222-4222-8222-222222222222", Dir: root}}
-	if _, _, err := runReopen(t.Context(), settings, host, keys, reopen); err != nil {
+	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen); err != nil {
 		t.Fatal(err)
 	}
 	host.launched(t, root, filepath.Join(bin, "codex"), "resume", "-c", "tui.keymap.global.open_agents=[]", "-m", "gpt-x",
@@ -465,7 +472,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 		t.Fatalf("missing extra directory: %v", err)
 	}
 	reopen.Conversation.Harness = "claude"
-	if _, _, err := runReopen(t.Context(), settings, host, keys, reopen); !errors.As(err, &known) || known.Code != "launch_directory" {
+	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen); !errors.As(err, &known) || known.Code != "launch_directory" {
 		t.Fatalf("missing extra directory on resume: %v", err)
 	}
 	if len(host.specs) != 4 {

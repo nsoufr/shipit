@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	maxTrackingRequest  = 1 << 20
-	maxTrackingResponse = 4 << 20
+	maxTrackingRequest      = 1 << 20
+	maxTrackingResponse     = 4 << 20
+	maxNativeStatusResponse = 8 << 10
 
 	projectCreate = "project.create"
 	projectGet    = "project.get"
@@ -253,8 +254,10 @@ func trackingResponseLimit(method string) int {
 	switch method {
 	case inboxList:
 		return maxInboxListResponse
-	case sessionOpen, sessionStatus:
+	case sessionOpen:
 		return maxFrame
+	case sessionStatus:
+		return maxNativeStatusResponse
 	}
 	return maxTrackingResponse
 }

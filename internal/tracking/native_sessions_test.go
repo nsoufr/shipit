@@ -208,6 +208,32 @@ func TestNativeMissingLeaseChecksLaterHistoryPages(t *testing.T) {
 	require(t, err)
 }
 
+func TestNativeStatusCandidateProvenance(t *testing.T) {
+	l, db, _, task, claim := runFixture(t)
+	start := fixtureTime.Add(time.Hour)
+	run := bindFixtureRun(t, l, claim)
+	target := finishNativeBatchFixture(t, NewLocal(db, func() time.Time { return start }), claim)
+
+	status, err := l.GetNativeStatus(task.ProjectID, task.ID)
+	require(t, err)
+	raw, err := json.Marshal(status)
+	require(t, err)
+	var wire struct {
+		Details map[RunID]struct {
+			Adapter string    `json:"adapter"`
+			Phase   Phase     `json:"phase"`
+			Start   time.Time `json:"started_at"`
+		} `json:"candidate_details"`
+	}
+	require(t, json.Unmarshal(raw, &wire))
+	assertEqual(t, status.Candidates, []RunID{target.RunID})
+	assertEqual(t, len(wire.Details), 1)
+	details := wire.Details[target.RunID]
+	assertEqual(t, details.Adapter, "codex")
+	assertEqual(t, details.Phase, run.Phase)
+	assertEqual(t, details.Start, start)
+}
+
 func TestNativeStatusBoundedCandidatesAndAudit(t *testing.T) {
 	l, db, ledger, task, claim := runFixture(t)
 	first := finishNativeBatchFixture(t, l, claim)
@@ -220,7 +246,8 @@ func TestNativeStatusBoundedCandidatesAndAudit(t *testing.T) {
 	}
 	status, err := l.GetNativeStatus(task.ProjectID, task.ID)
 	require(t, err)
-	if !status.Valid() || !status.MoreCandidates || len(status.Candidates) != MaxNativeCandidates {
+	if !status.Valid() || !status.MoreCandidates || len(status.Candidates) != MaxNativeCandidates ||
+		len(status.CandidateDetails) != len(status.Candidates) {
 		t.Fatalf("status did not bound candidates: %+v", status)
 	}
 	// A task without a run needs to search past a full page of other tasks'
@@ -228,7 +255,7 @@ func TestNativeStatusBoundedCandidatesAndAudit(t *testing.T) {
 	unstarted := createTask(t, l, task.ProjectID)
 	empty, err := l.GetNativeStatus(unstarted.ProjectID, unstarted.ID)
 	require(t, err)
-	if !empty.Valid() || len(empty.Candidates) != 0 || empty.Last != nil {
+	if !empty.Valid() || len(empty.Candidates) != 0 || len(empty.CandidateDetails) != 0 || empty.Last != nil {
 		t.Fatalf("task without a managed run returned %+v", empty)
 	}
 	before := inboxEvents(t, db)

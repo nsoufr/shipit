@@ -60,6 +60,10 @@ type confirmation struct {
 	skillPicker bool
 }
 
+func (c *confirmation) digits() bool {
+	return c.skillPicker || (len(c.items) > 0 && c.items[0].attach.ID == "" && c.items[0].end.ID == "")
+}
+
 type actionResult struct {
 	generation uint64
 	err        error
@@ -175,6 +179,11 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		return nil
 	}
 	if !c.chosen {
+		if c.digits() {
+			if digit := keyDigit(key); digit != 0 && digit <= len(c.items) {
+				c.index, key = digit-1, "enter"
+			}
+		}
 		switch key {
 		case "up", "down":
 			c.index = move(c.index, len(c.items), key)

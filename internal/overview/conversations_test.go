@@ -58,7 +58,7 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 		t.Fatalf("asked for %v", *asked)
 	}
 	// The dispatch panel counts them; v shows them.
-	contains(t, visible(m), "[v]  2 conversations · view and resume")
+	contains(t, visible(m), "[v]  2 conversations, 0 daemon runs")
 	drain(m, key(m, 'v', 0))
 	screen := visible(m)
 	contains(t, screen, " Conversations ")
@@ -142,7 +142,7 @@ func TestConversationsTabStates(t *testing.T) {
 	}
 	m, _ = talking(t, f, nil, nil)
 	drain(m, m.showTab(m.detail(), talks))
-	contains(t, visible(m), "No Claude or Codex conversation names this task in the project's worktrees.")
+	contains(t, visible(m), "No Claude or Codex conversation names this task in the project's worktrees")
 	m.detail().talks = nil
 	contains(t, visible(m), "Looking for conversations…")
 	// A list for another task changes nothing; one conversation is singular.
@@ -152,9 +152,9 @@ func TestConversationsTabStates(t *testing.T) {
 	}
 	drain(m, m.showTab(m.detail(), summary))
 	m.Update(conversationsListed{owner: owner, task: f.value.ID, items: taskTalks()[:1]})
-	contains(t, visible(m), "[v]  1 conversation · view and resume")
+	contains(t, visible(m), "[v]  1 conversation, 0 daemon runs")
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 12})
-	contains(t, visible(m), "[v] 1 conversation")
+	contains(t, visible(m), "[v]  1 conversation")
 	// v on Artifacts still browses versions; on the inbox it does nothing.
 	if m.listConversations(&detailState{detailLocation: detailLocation{owner: owner, panel: inbox}}) != nil {
 		t.Fatal("the inbox looked for conversations")

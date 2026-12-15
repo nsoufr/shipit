@@ -28,8 +28,8 @@ func TestFlowSkillPickerAndReviewHandleUnavailableSource(t *testing.T) {
 	reviewed := false
 	broken := true
 	m.SetProjectSkill(func(_ tracking.FlowView, _ tracking.Phase, harness Harness, name string) (skills.Document, bool, error) {
-		if name != "zeta" {
-			t.Fatalf("autopilot skill did not sort first: %q", name)
+		if name == "alpha" {
+			return doc, true, nil
 		}
 		if broken || harness == Claude {
 			return skills.Document{}, false, errors.New("source changed")
@@ -40,9 +40,9 @@ func TestFlowSkillPickerAndReviewHandleUnavailableSource(t *testing.T) {
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
 	d := m.detail()
 	o := m.phaseOffer(owner, view, f.value.Phase, phaseChoices(view, f.value.Phase))
-	contains(t, o.row(), "Choose a phase skill")
 	contains(t, m.runActions(o), "choose a phase skill")
-	contains(t, strings.Join(o.panel(66), "\n"), "Choose a phase skill")
+	m.width, m.height = 120, 24
+	contains(t, visible(m), "s  zeta · default   s2  alpha")
 	if len(phaseChoices(view, "missing")) != 0 {
 		t.Fatal("unknown phase offered a skill")
 	}

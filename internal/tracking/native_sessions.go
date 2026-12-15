@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
@@ -88,12 +89,20 @@ func validNativeExit(state NativeSessionState, code *int) bool {
 	}
 }
 
+// NativeCandidateDetails describes the recorded launch of a candidate.
+type NativeCandidateDetails struct {
+	Adapter   string    `json:"adapter,omitempty"`
+	Phase     Phase     `json:"phase,omitempty"`
+	StartedAt time.Time `json:"started_at,omitzero"`
+}
+
 type NativeStatus struct {
-	ProjectID      project.ID     `json:"project_id"`
-	TaskID         TaskID         `json:"task_id"`
-	Candidates     []RunID        `json:"candidate_runs"`
-	MoreCandidates bool           `json:"more_candidates,omitempty"`
-	Last           *NativeSession `json:"last_attempt,omitempty"`
+	ProjectID        project.ID                       `json:"project_id"`
+	TaskID           TaskID                           `json:"task_id"`
+	Candidates       []RunID                          `json:"candidate_runs"`
+	CandidateDetails map[RunID]NativeCandidateDetails `json:"candidate_details,omitempty"`
+	MoreCandidates   bool                             `json:"more_candidates,omitempty"`
+	Last             *NativeSession                   `json:"last_attempt,omitempty"`
 }
 
 func (s NativeStatus) Valid() bool {
@@ -106,11 +115,21 @@ func (s NativeStatus) Valid() bool {
 			return false
 		}
 	}
+	for id, details := range s.CandidateDetails {
+		if _, found := slices.BinarySearch(s.Candidates, id); !found ||
+			details.Adapter != "" && !harness.IsNativeAdapter(details.Adapter) ||
+			details.Phase != "" && !flow.ValidName(string(details.Phase)) ||
+			!details.StartedAt.IsZero() && !validInboxTime(details.StartedAt) {
+			return false
+		}
+	}
 	return s.Last == nil || s.Last.Valid() && s.Last.ProjectID == s.ProjectID && s.Last.TaskID == s.TaskID
 }
 
 func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, error) {
-	status := NativeStatus{ProjectID: owner, TaskID: id, Candidates: []RunID{}}
+	status := NativeStatus{
+		ProjectID: owner, TaskID: id, Candidates: []RunID{}, CandidateDetails: make(map[RunID]NativeCandidateDetails),
+	}
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		if _, _, err := readTask(view, owner, id); err != nil {
 			return err
@@ -122,7 +141,7 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 		status.Last = last
 		return eachNativeAttempt(view, owner, id, func(row HarnessExecution) (bool, error) {
 			run := row.RunID
-			_, _, err := nativeTarget(view, owner, id, run)
+			_, _, details, err := nativeTarget(view, owner, id, run)
 			if skippableNativeTarget(err) {
 				return false, nil
 			}
@@ -134,6 +153,7 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 				return true, nil
 			}
 			status.Candidates = append(status.Candidates, run)
+			status.CandidateDetails[run] = details
 			return false, nil
 		})
 	})
@@ -210,12 +230,12 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	}
 	selected := nativeSelection{last: last}
 	if run != "" {
-		selected.target, selected.bundle, err = nativeTarget(records, owner, task, run)
+		selected.target, selected.bundle, _, err = nativeTarget(records, owner, task, run)
 		return selected, err
 	}
 	unavailable := ErrNativeMissing
 	err = eachNativeAttempt(records.view, owner, task, func(row HarnessExecution) (bool, error) {
-		candidate, workspace, err := nativeTarget(records, owner, task, row.RunID)
+		candidate, workspace, _, err := nativeTarget(records, owner, task, row.RunID)
 		if skippableNativeTarget(err) {
 			if !errors.Is(err, ErrNativeMissing) {
 				unavailable = err
@@ -269,34 +289,35 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 	}
 }
 
-func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
+func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, NativeCandidateDetails, error) {
 	run, binding, err := readRun(db, owner, id)
 	switch {
 	case errors.Is(err, ErrNotFound), err == nil && (run.TaskID != task || run.HarnessAdapter == "" || run.TAD):
-		return NativeTarget{}, RunResources{}, ErrNativeMissing
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeMissing
 	case err != nil:
-		return NativeTarget{}, RunResources{}, err
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, err
 	}
 	var bundle RunResources
 	row, err := readHarnessExecutionWithResources(db, run, binding.claim, &bundle)
 	if err != nil {
-		return NativeTarget{}, RunResources{}, err
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, err
 	}
 	if !harness.IsNativeAdapter(row.Adapter) {
-		return NativeTarget{}, RunResources{}, ErrNativeUnsupported
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeUnsupported
 	}
 	if !row.CapacityReleased || row.Completion.Result == nil || row.Completion.Result.Continuation.SessionID == "" {
-		return NativeTarget{}, RunResources{}, ErrNativeMissing
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeMissing
 	}
 	continuation := row.Completion.Result.Continuation
 	normalized := harness.NativeSessionID(continuation.SessionID)
 	if normalized == "" || continuation.Context != "" {
-		return NativeTarget{}, RunResources{}, ErrNativeInvalid
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeInvalid
 	}
 	if bundle.State != ResourcesReady {
-		return NativeTarget{}, RunResources{}, ErrNativeWorkspace
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeWorkspace
 	}
-	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, nil
+	details := NativeCandidateDetails{Adapter: row.Adapter, Phase: run.Phase, StartedAt: row.IntendedAt}
+	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, details, nil
 }
 
 // NativeLaunch is the in-memory grant to launch exactly once and finish the
@@ -425,7 +446,7 @@ func readNativeLease(db recordGetter, key string) (*NativeSession, error) {
 	if err != nil || s == nil || !s.Held() || s.key() != key || s.AttemptID != attempt {
 		return nil, store.ErrCorrupt
 	}
-	target, _, err := nativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
+	target, _, _, err := nativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
 	if err != nil || target != s.NativeTarget {
 		return nil, store.ErrCorrupt
 	}

@@ -21,9 +21,10 @@ const labelWidth = 12
 // detailRow is one logical detail line. Its prefix keeps a fixed visible width and
 // continuation lines are indented beneath it. Selected rows anchor scrolling.
 type detailRow struct {
-	prefix   string
-	body     string
-	selected bool
+	prefix       string
+	body         string
+	selected     bool
+	continuation int
 	// words wraps prose at word boundaries within proseWidth columns;
 	// other rows wrap exactly at the full width.
 	words bool
@@ -70,7 +71,7 @@ func layoutRows(rows []detailRow, width int) (lines []string, first, last int) {
 	first, last = -1, -1
 	for _, r := range rows {
 		indent := ansi.StringWidth(r.prefix)
-		limit := max(1, width-indent)
+		limit := max(1, width-max(indent, r.continuation))
 		wrapped := ansi.Hardwrap(r.body, limit, true)
 		switch {
 		case r.rule:
@@ -87,7 +88,7 @@ func layoutRows(rows []detailRow, width int) (lines []string, first, last int) {
 		for i, part := range parts {
 			lead := r.prefix
 			if i > 0 {
-				lead = strings.Repeat(" ", indent)
+				lead = strings.Repeat(" ", max(indent, r.continuation))
 			}
 			lines = append(lines, lead+part)
 		}
@@ -191,7 +192,7 @@ func (d *detailState) tabs() string {
 	return strings.Join(tabs, " ")
 }
 
-func (d *detailState) hints(sessions bool) string {
+func (d *detailState) hints() string {
 	if c := d.confirmation; c != nil {
 		switch {
 		case !c.chosen:
@@ -202,17 +203,6 @@ func (d *detailState) hints(sessions bool) string {
 		default:
 			return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
 		}
-	}
-	// The dispatch keys lead while the dispatch panel is shown.
-	var lead []keyHint
-	if sessions {
-		lead = append(lead, keyHint{"r", "return"}, keyHint{"x", "end"})
-	}
-	if d.taskLoaded() {
-		if d.skillGap() == "" {
-			lead = append(lead, keyHint{"s", "run skill"})
-		}
-		lead = append(lead, keyHint{"c", "prompt"})
 	}
 	workflow := keyHint{"a", "workflow actions"}
 	var rest []keyHint
@@ -236,39 +226,87 @@ func (d *detailState) hints(sessions bool) string {
 	default:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, workflow, {"esc", "back"}}
 	}
-	return detailHints(append(lead, rest...)...)
+	return detailHints(rest...)
+}
+
+type detailLayout struct {
+	width  int
+	height int
+	side   []string
+	footer []string
+}
+
+func (m *Model) detailLayout(d *detailState, header int) detailLayout {
+	frame := detailLayout{width: m.width, footer: []string{d.hints()}}
+	frame.height = max(1, m.height-header-1)
+	if !d.taskLoaded() || d.confirmation != nil {
+		return frame
+	}
+
+	phase := d.data.task.Phase
+	h := m.harnessFor(d.flow, phase)
+	dir, blocked := m.dispatchTarget(d.owner, h)
+	offer := offer{harness: h, dir: dir, blocked: blocked}
+	frame.footer = m.detailFooter(d, offer)
+	frame.height = max(1, m.height-header-len(frame.footer))
+	sideWidth, sideHeight := m.width, frame.height-1
+	if m.width >= sidebarThreshold {
+		frame.width -= sidebarWidth
+		sideWidth, sideHeight = sidebarWidth-2, frame.height
+	}
+	frame.side = m.sidebar(d, offer, sideWidth, sideHeight)
+	if m.width < sidebarThreshold {
+		frame.height -= min(len(frame.side), frame.height-1)
+	}
+	return frame
 }
 
 func (m *Model) detailView() []string {
 	d := m.detail()
-	lines := append(append([]string{m.breadcrumb(d)}, m.detailActions(d)...), d.tabs())
-	if d.output != "" {
-		lines = append(lines, d.output)
-	}
-	body, start, space := m.detailFrame(d)
+	lines := m.detailHeader(d)
+	frame := m.detailLayout(d, len(lines))
+	body, start, space := m.detailBody(d, frame)
 	body = body[start:min(len(body), start+space)]
 	for len(body) < space {
 		body = append(body, "")
 	}
-	lines = append(append(lines, body...), d.hints(len(m.sessionTarget(d)) > 0))
-	// Truncation keeps escape sequences, so cut lines still reset their style.
+	if frame.side != nil && m.width < sidebarThreshold {
+		lines = append(lines, frame.side[:min(len(frame.side), max(0, m.height-len(lines)-len(frame.footer)-space))]...)
+	}
+	for i, row := range body {
+		if frame.side != nil && m.width >= sidebarThreshold {
+			side := ""
+			if i < len(frame.side) {
+				side = frame.side[i]
+			}
+			row = ansi.Truncate(row, frame.width, "")
+			row += strings.Repeat(" ", frame.width-ansi.StringWidth(row)) + m.tint("│", toneRule) + " " + side
+		}
+		lines = append(lines, row)
+	}
+	lines = append(lines, frame.footer...)
 	for i, line := range lines {
 		lines[i] = ansi.Truncate(line, m.width, "")
 	}
 	return lines
 }
 
-// detailFrame lays out the detail body and returns its first visible line and
-// the number of body rows. Scrolling stops once the last line is on screen.
-// Unless the operator scrolled since the selection last moved, the view moves
-// only as far as needed to show the selected record; its first line wins
-// when the record is taller than the space.
-func (m *Model) detailFrame(d *detailState) (body []string, start, space int) {
-	header := 2 + len(m.detailActions(d))
+func (m *Model) detailHeader(d *detailState) []string {
+	lines := []string{m.breadcrumb(d), d.tabs()}
 	if d.output != "" {
-		header++
+		lines = append(lines, d.output)
 	}
-	space = max(1, m.height-header-1)
+	return lines
+}
+
+// detailFrame lays out the main column and returns its first visible line
+// and available rows for scrolling. The sidebar is independently pinned.
+func (m *Model) detailFrame(d *detailState) ([]string, int, int) {
+	return m.detailBody(d, m.detailLayout(d, len(m.detailHeader(d))))
+}
+
+func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, start, space int) {
+	space = frame.height
 	start, first, last, follow := d.scroll, -1, -1, !d.free
 	switch {
 	case d.busy || d.loading:
@@ -286,7 +324,29 @@ func (m *Model) detailFrame(d *detailState) (body []string, start, space int) {
 		if d.data.next != "" {
 			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
 		}
-		body, first, last = layoutRows(rows, m.width)
+		if frame.side != nil {
+			if d.panel == summary {
+				sessions := m.sessionTarget(d)
+				if n := len(sessions); n > 0 {
+					status := countLabel(n, "session") + " running · "
+					if d.returnTo != "" {
+						status += "⏎ or "
+					}
+					if n == 1 {
+						status += "r returns to " + sessionHarness(sessions[0])
+					} else {
+						status += "r lists sessions"
+					}
+					rows = append([]detailRow{textRow(m.tint(status, toneDim))}, rows...)
+				}
+			}
+			for i := range rows {
+				if rows[i].prefix == "" && rows[i].body != "" && !rows[i].ruled {
+					rows[i].continuation = 2
+				}
+			}
+		}
+		body, first, last = layoutRows(rows, frame.width)
 	}
 	start = clamp(start, 0, max(0, len(body)-space))
 	if follow && first >= 0 {
@@ -668,7 +728,11 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			rows = append(rows, textRow(c.output))
 		}
 		for index, item := range c.items {
-			rows = append(rows, recordRow(index == c.index, item.label))
+			label := item.label
+			if c.digits() && index < sessionNumbers {
+				label = fmt.Sprintf("[%d] %s", index+1, label)
+			}
+			rows = append(rows, recordRow(index == c.index, label))
 		}
 		return layoutRows(rows, width)
 	}

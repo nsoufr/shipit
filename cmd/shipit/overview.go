@@ -96,11 +96,11 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		switch {
 		case dispatch.TaskID != "":
 			attach, ending, err = runDispatch(ctx, session.client, session.settings, host, session.codex, dispatch, session.configFile)
-			// The next panel resolves the directory and checks Codex again.
+			// The next view resolves the directory and checks Codex again.
 			session.targets.clear()
 			session.codex.clear()
 		case reopen.TaskID != "":
-			attach, ending, err = runReopen(ctx, session.settings, host, session.codex, reopen)
+			attach, ending, err = runReopen(ctx, session.client, session.settings, host, session.codex, reopen)
 			session.codex.clear()
 		case attach.ID != "":
 			ending, err = host.Attach(ctx, attach.ID, terminal)
@@ -127,7 +127,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 // terminal is the person's terminal, which sessions are shown in.
 var terminal = sessionhost.Terminal{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
 
-// backgroundUnavailable is the dispatch panel's note without tmux.
+// backgroundUnavailable is the overview's note without tmux.
 const backgroundUnavailable = "Background sessions need tmux; dispatch runs in the foreground."
 
 // sessionHost keeps dispatched sessions running in the background on
@@ -423,14 +423,14 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 	}
 	return startSession(ctx, host, name, sessionhost.Spec{Dir: root, Argv: cmd.Args, Env: cmd.Env,
 		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: string(request.TaskID), Harness: string(request.Harness), Kind: kind,
-			Conversation: conversation}})
+			Phase: string(request.Phase), Conversation: conversation}})
 }
 
 // runReopen resumes one of a task's harness conversations in a new
 // session in its directory, once Git confirms that the directory is still
 // a worktree of the task's project. It records nothing and starts no
 // daemon execution.
-func runReopen(ctx context.Context, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
+func runReopen(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
 	c := request.Conversation
 	name := overview.Harness(c.Harness).Name()
 	if _, err := project.VerifyWorktree(ctx, request.ProjectID, c.Dir); err != nil {
@@ -445,9 +445,13 @@ func runReopen(ctx context.Context, settings config.Config, host sessionhost.Hos
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}
+	task, err := client.GetTask(ctx, request.ProjectID, request.TaskID)
+	if err != nil || task.Phase != request.Phase {
+		return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_phase", "Shipit could not verify the reviewed phase. Review the resume again.", 4}
+	}
 	return startSession(ctx, host, name, sessionhost.Spec{Dir: c.Dir, Argv: cmd.Args, Env: cmd.Env,
 		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: string(request.TaskID), Harness: c.Harness, Kind: "resume",
-			Conversation: c.ID}})
+			Phase: string(task.Phase), Conversation: c.ID}})
 }
 
 // startSession starts a harness session and shows it in this terminal

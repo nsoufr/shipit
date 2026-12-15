@@ -43,7 +43,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
 	listed := func() string {
 		t.Helper()
-		out, _ := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{session_name} #{@shipit-task} #{@shipit-kind}").Output()
+		out, _ := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{session_name} #{@shipit-task} #{@shipit-kind} #{@shipit-phase}").Output()
 		return string(out)
 	}
 
@@ -51,7 +51,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	cmd.Dir = repo
 	// The person's own tmux session is never joined.
 	cmd.Env = append(cmd.Env, "PATH="+bin, "TMUX=/nonexistent/persons-tmux,1,0")
-	expect, send, _, wait := runOverviewTTY(t, cmd)
+	expect, send, resize, wait := runOverviewTTY(t, cmd)
 	// The prefix and d are typed as a person would, once the tmux client has
 	// settled after its terminal queries, which this pty never answers.
 	detach := func() {
@@ -75,21 +75,25 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	send("\x1b[1;6D")
 	expect("Claude is still running · ⏎ or r to return")
-	expect("Return to Claude session")
+	expect("Claude · running · started")
 	name := "shipit-" + string(task.ID)[:8] + "-claude-1"
-	if got := listed(); got != name+" "+string(task.ID)+" shipit-investigate\n" {
+	if got := listed(); got != name+" "+string(task.ID)+" shipit-investigate backlog\n" {
 		t.Fatalf("sessions on Shipit's server: %q", got)
 	}
-	// Enter returns to the session just left.
-	send("\r")
+	// The single-column sidebar retains the same session number after resize.
+	resize(30, 99)
+	expect("Claude · running · started")
+	send("1")
 	expect("Ctrl-b d returns to Shipit")
 	detach()
 	expect("Claude is still running")
+	resize(30, 120)
+	expect("Claude · running · started")
 	// The board marks the task with its running harness.
 	send("\x1b")
 	expect("● Claude")
 	send("\r")
-	expect("Return to Claude session")
+	expect("Claude · running · started")
 	// r returns from the task; the harness exits and its session ends.
 	send("r")
 	expect("Ctrl-b d returns to Shipit")
@@ -128,7 +132,8 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	send("x")
 	expect("End Codex session started just now")
 	send("y")
-	expect("Codex session ended")
+	// The renderer can reuse the harness name from the previous line.
+	expect("session ended")
 	if got := listed(); got != "" {
 		t.Fatalf("ended session listed: %q", got)
 	}

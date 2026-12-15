@@ -6,8 +6,8 @@
 //
 // Transcripts are untrusted. A source reads only regular files beneath its
 // store, never through a symlink out of it, at most maxFiles files per find
-// and the first headLimit bytes of each, and returns display text already
-// stripped of terminal controls.
+// and bounded windows for transcript headers and recorded titles. Display
+// text is stripped of terminal controls.
 package conversations
 
 import (
@@ -40,6 +40,10 @@ type Conversation struct {
 	Updated time.Time
 	// Summary is the first line of the first user message, sanitized.
 	Summary string
+	// Title is the recorded harness title or a title derived from the first message.
+	Title string
+	// Phase is the canonical phase from the initial dispatch, or empty if unknown.
+	Phase string
 }
 
 // Query names a task and the directories its conversations may run in:
@@ -146,6 +150,10 @@ func summarize(text string) string {
 		}
 		text = command
 	}
+	return firstDisplayLine(text)
+}
+
+func firstDisplayLine(text string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if line = strings.TrimSpace(clean(line)); line != "" {
 			runes := []rune(line)
@@ -182,7 +190,8 @@ type store struct {
 	mu    sync.Mutex
 	cache map[string]cached
 	// usage holds each transcript's parsed token usage for Usage.
-	usage map[string]*usageFile
+	usage  map[string]*usageFile
+	titles codexTitleIndex
 }
 
 type cached struct {
@@ -197,6 +206,7 @@ type header struct {
 	id, dir string
 	started time.Time
 	first   string
+	title   string
 }
 
 // file is one transcript a source chose to read.
@@ -245,6 +255,10 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 	defer s.mu.Unlock()
 	seen := map[string]cached{}
 	var found []Conversation
+	var titles map[string]string
+	if harness == "codex" && ctx.Err() == nil {
+		titles = s.titles.read(root)
+	}
 	for _, f := range files {
 		if ctx.Err() != nil {
 			break
@@ -252,14 +266,18 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 		c, ok := s.cache[f.path]
 		if !ok || c.size != f.info.Size() || !c.mod.Equal(f.info.ModTime()) {
 			c = cached{size: f.info.Size(), mod: f.info.ModTime(), head: readHead(root, f.path, parse)}
+			if harness == "claude" && c.head.first != "" {
+				c.head.title = readClaudeTitle(root, f)
+			}
 		}
 		seen[f.path] = c
 		h := c.head
 		if h.id == "" || !slices.Contains(q.Dirs, h.dir) || !mentions(h.first, q.Task) {
 			continue
 		}
+		title, phase := dispatchTitle(h.first, q.Task)
 		found = append(found, Conversation{Harness: harness, ID: h.id, Dir: h.dir, Started: h.started,
-			Updated: f.info.ModTime(), Summary: summarize(h.first)})
+			Updated: f.info.ModTime(), Summary: summarize(h.first), Title: firstTitle(h.title, titles[h.id], title), Phase: phase})
 	}
 	s.cache = seen
 	return found
@@ -269,15 +287,24 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 // root. It opens without blocking, so a file replaced by a FIFO after
 // listing cannot stall the overview.
 func readHead(root *os.Root, path string, parse func(string, io.Reader) header) header {
-	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
+	f := openRegular(root, path)
+	if f == nil {
 		return header{}
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
-		return header{}
-	}
 	return parse(path, io.LimitReader(f, headLimit))
+}
+
+func openRegular(root *os.Root, path string) *os.File {
+	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil
+	}
+	return f
 }
 
 // lines calls each with every complete JSON line of r until it returns

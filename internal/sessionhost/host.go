@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/contribyard/shipit/internal/flow"
 )
 
 var (
@@ -41,6 +43,8 @@ type Labels struct {
 	Harness string
 	// Kind is the phase skill the session started with, custom, or resume.
 	Kind string
+	// Phase is the recorded phase at launch. Older sessions omit it.
+	Phase string
 	// Conversation is the harness conversation's UUID when Shipit knows
 	// it: a Claude dispatch names it, and a resume reopens it. Optional.
 	Conversation string
@@ -112,7 +116,7 @@ func validLabel(s string) bool {
 
 func (l Labels) valid() bool {
 	return validLabel(l.Project) && validLabel(l.Task) && validLabel(l.Harness) && validLabel(l.Kind) &&
-		(l.Conversation == "" || validLabel(l.Conversation))
+		(l.Conversation == "" || validLabel(l.Conversation)) && (l.Phase == "" || flow.ValidName(l.Phase))
 }
 
 func (s Spec) validate() error {

@@ -73,17 +73,7 @@ The overview keeps one daemon change wait (`project.changes.wait`, see [the daem
 
 ## Running a skill or a prompt
 
-Dispatch is the featured action. The strip's `Run` row shows the selected card's dispatch, for example `Run        s  shipit-investigate in Codex   c custom prompt   h switch to Claude`, with the phase skill's key drawn as a block in the accent colour. When this terminal cannot dispatch, the reason replaces `s` and `c`. Until [Task 60](#task-details-layout-tasks-6063) replaces it with the agent sidebar and footer, task details pin a framed Dispatch panel between the breadcrumb and the tabs, on every task tab and while the Summary scrolls or folds:
-
-```
-╭─ Dispatch → Codex ─────────────────────────────────────────────╮
-│ [s]  Run skill  shipit-investigate                             │
-│ [c]  Send a custom prompt                                      │
-│ [h]  Switch to Claude                                          │
-╰────────────────────────────────────────────────────────────────╯
-```
-
-Phases without a skill show only `c` and `h` with a short note. Terminals narrower than 32 columns or shorter than 18 rows show the one-line row instead. The key hints of the board and of task details lead with `s run skill` and `c prompt`. The `a` key opens card, inbox and native continuation actions.
+Dispatch is the featured action. The strip's `Run` row shows the selected card's dispatch, for example `Run        s  shipit-investigate in Codex   c custom prompt   h switch to Claude`, with the phase skill's key drawn as a block in the accent colour. When this terminal cannot dispatch, the reason replaces `s` and `c`. On task details, the [footer](#agent-sidebar-and-footer) lists the phase skills, custom prompt and harness toggle, along with the available workflow actions. The `a` key opens card, inbox and native continuation actions.
 
 - `s` runs the only skill declared for the task's phase or opens a picker for multiple skills. The default flow has a skill for each of its six phases. The board preview uses the recorded phase.
 - `c` opens a prompt input. Type the prompt, press Ctrl-J for a new line and Enter to continue. Esc cancels. Prompts keep up to 4,000 bytes.
@@ -91,7 +81,7 @@ Phases without a skill show only `c` and `h` with a short note. Terminals narrow
 
 ### Launch settings
 
-The project's [launch settings](configuration.md#launch-settings), set with `shipit project launch set`, choose the model, reasoning effort, permission and extra directories each harness starts with, per phase. When any apply, the Dispatch panel shows them under the directory, for the harness `h` selects and the task's canonical phase, for example `Claude · opus · effort high · plan mode · +2 dirs` or `Codex · effort high · workspace-write · approval on-request`, and the launch and resume reviews repeat the line. Every launch kind passes them as the harness's own options, before the prompt or conversation ID:
+The project's [launch settings](configuration.md#launch-settings), set with `shipit project launch set`, choose the model, reasoning effort, permission and extra directories each harness starts with, per phase. When any apply, the agent sidebar shows them under the directory, for the harness `h` selects and the task's canonical phase, for example `Claude · opus · effort high · plan mode · +2 dirs` or `Codex · effort high · workspace-write · approval on-request`, and the launch and resume reviews repeat the line. Every launch kind passes them as the harness's own options, before the prompt or conversation ID:
 
 - Claude: `--add-dir=DIR` for each directory (attached with `=`, because the option takes several values and must not absorb the prompt), `--model`, `--effort` and `--permission-mode`, then `--session-id <uuid> <prompt>` or `--resume <id>`.
 - Codex: after `resume` and the keymap override, `-m`, `-c model_reasoning_effort="…"`, `-s`, `-a` and `--add-dir DIR` for each directory, then the prompt or conversation ID. `codex resume` accepts all of them.
@@ -104,35 +94,25 @@ Each request opens a review box naming the task, its revision and phase, and the
 
 With tmux 3 or later on `PATH`, a dispatch runs in a background session that keeps running after you leave it. The review says `Opens Claude in ~/dev/project in a background session. Ctrl+Shift+← or Ctrl-b d returns here and leaves it running.` The session's status line reads `Shipit · task 1a2b3c4d · Claude · Ctrl+Shift+← or Ctrl-b d returns to Shipit`. Press Ctrl+Shift+Left anywhere in the session, or Ctrl-b then d, to detach: the overview reopens on the task with `Claude is still running · ⏎ or r to return`, and Enter returns to that session until you press another key. When the harness exits, its session ends and the overview returns with `Claude session ended`.
 
-The board marks a card whose task has running sessions with the newest one's harness, for example `● Claude`, or `● Claude ×2` with several, on the Overview and phase tabs. Until Task 60, the task's Dispatch panel lists them:
-
-```
-╭─ Dispatch → Claude ────────────────────────────────────────────╮
-│ [r]  Return to Claude session (started 12m ago)                │
-│ [x]  End session                                               │
-│ [s]  Run skill  shipit-shape                                   │
-│ [c]  Send a custom prompt                                      │
-│ [h]  Switch to Codex                                           │
-╰────────────────────────────────────────────────────────────────╯
-```
+The board marks a card whose task has running sessions with the newest one's harness, for example `● Claude`, or `● Claude ×2` with several, on the Overview and phase tabs. In task details, the agent sidebar groups them by their recorded launch phase and numbers the first nine. Press a session’s number to return to it. Summary starts with the session status when one or more sessions are running.
 
 - `r` returns to the session. With several, it lists them newest first; choose one with Up/Down and Enter. Without a running session, `r` reloads the task as before.
 - `x` ends a session after a review naming it: `y` ends the session and its harness, and work the harness has not saved is lost. With several, choose which first.
 
 A task can have several sessions, each dispatched separately. The overview reads the running sessions from tmux on its 5-second refresh cadence; while no session runs, this starts no process. Sessions are not recorded anywhere in Shipit: tmux is their only record, they change no workflow state, and they start no daemon execution. Ending Shipit leaves them running; reopen the overview to return to them.
 
-Sessions run on a tmux server of Shipit's own, at the socket `tmux.sock` in Shipit's runtime directory (`--runtime-dir` or `SHIPIT_RUNTIME_DIR`). Shipit never connects to your own tmux server or sessions, even when you run it inside tmux. The server reads no configuration file, so keys are tmux's defaults (prefix Ctrl-b) and Shipit sets only the session's status line, an Escape delay of 10 ms and one key binding: Ctrl+Shift+Left, which xterm-style terminals send as `ESC [1;6D` and tmux reads as `C-S-Left`, runs `detach-client` from the root key table, without the prefix. The harness never receives that chord. Terminals or desktops that keep Ctrl+Shift+Left for themselves leave Ctrl-b d. The server exits with its last session. Each session's project, task, harness, skill and directory are tmux user options (`@shipit-project`, `@shipit-task`, `@shipit-harness`, `@shipit-kind`, `@shipit-conversation`, `@shipit-dir`), and the overview lists only sessions that carry them.
+Sessions run on a tmux server of Shipit's own, at the socket `tmux.sock` in Shipit's runtime directory (`--runtime-dir` or `SHIPIT_RUNTIME_DIR`). Shipit never connects to your own tmux server or sessions, even when you run it inside tmux. The server reads no configuration file, so keys are tmux's defaults (prefix Ctrl-b) and Shipit sets only the session's status line, an Escape delay of 10 ms and one key binding: Ctrl+Shift+Left, which xterm-style terminals send as `ESC [1;6D` and tmux reads as `C-S-Left`, runs `detach-client` from the root key table, without the prefix. The harness never receives that chord. Terminals or desktops that keep Ctrl+Shift+Left for themselves leave Ctrl-b d. The server exits with its last session. The project, task, harness, skill, phase, conversation ID when known, and directory are tmux user options (`@shipit-project`, `@shipit-task`, `@shipit-harness`, `@shipit-kind`, `@shipit-phase`, `@shipit-conversation`, `@shipit-dir`). A session started before the phase option was added appears under Past phases as `phase unknown`.
 
 The harness's arguments, environment and directory never pass through tmux, which limits a command to about 16 KiB and would read option and format syntax in it. Shipit writes them to a private launch file under `sessions/` in the runtime directory, and tmux runs `shipit session-exec` with that file. The launcher removes the file before the harness starts and runs the harness as the pane's foreground process, with the pane's `TERM`, `TMUX` and `TMUX_PANE`.
 
-Without a usable tmux, the panel says `Background sessions need tmux; dispatch runs in the foreground.` and dispatch behaves as described above.
+Without a usable tmux, the agent sidebar says `Background sessions need tmux; dispatch runs in the foreground.` and dispatch behaves as described above.
 
 ### Harness views
 
 Claude and Codex each have a view of their own agents that their "back" key opens: ← on Claude's prompt backgrounds the session into Claude's agent view, and Codex's `global.open_agents` key opens its agent command center. Inside a Shipit session that would leave the person in the harness's view instead of returning to Shipit, and neither harness can bind a key to an outside command. So every session the overview launches — a phase skill, a skill sent inline, a custom prompt or a resumed conversation, in the background or the foreground — starts with that view off, for that process only. Shipit never changes `~/.claude`, `~/.claude.json`, `~/.codex/config.toml` or any other harness configuration.
 
 - Claude runs with `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` in its environment, replacing any value the person's environment has. This also turns off Claude's background agents, `--bg` and `/background`; Shipit's background sessions take their place. Shipit leaves `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` alone: background shell commands and subagents do not open the agent view, and a person's session keeps them. Daemon-recorded native sessions set both, as before.
-- Codex runs with `-c tui.keymap.global.open_agents=[]`, which unbinds the key: `codex -c tui.keymap.global.open_agents=[] <prompt>`, and `codex resume -c tui.keymap.global.open_agents=[] <id>` for a resume. Codex refuses to start at all on a keymap it cannot read, so the override is passed only to a Codex that takes it: the verified release, `codex-cli 0.174.0`, does; any other must load its configuration with it in `codex -c tui.keymap.global.open_agents=[] features list`, which starts no session and is bounded to 3 seconds. Otherwise Codex starts without the override, and the dispatch panel and the launch and resume reviews say `This Codex does not accept Shipit's keymap override, so its agents key still opens Codex's own agents view.` The overview checks once and again after each dispatch or resume.
+- Codex runs with `-c tui.keymap.global.open_agents=[]`, which unbinds the key: `codex -c tui.keymap.global.open_agents=[] <prompt>`, and `codex resume -c tui.keymap.global.open_agents=[] <id>` for a resume. Codex refuses to start at all on a keymap it cannot read, so the override is passed only to a Codex that takes it: the verified release, `codex-cli 0.174.0`, does; any other must load its configuration with it in `codex -c tui.keymap.global.open_agents=[] features list`, which starts no session and is bounded to 3 seconds. Otherwise Codex starts without the override, and the agent sidebar and the launch and resume reviews say `This Codex does not accept Shipit's keymap override, so its agents key still opens Codex's own agents view.` The overview checks once and again after each dispatch or resume.
 
 Daemon-recorded native sessions (Workflow actions) run in the daemon's own terminal, not in Shipit's tmux server, so their Codex command stays `codex resume --no-daemon --cd <dir> <id>` without the override.
 
@@ -142,12 +122,12 @@ Background sessions sit behind a small interface, `sessionhost.Host` in `interna
 
 ## Conversations
 
-The task's Conversations tab, after Native (until [Task 61](#tabs-task-61) removes it), lists every Claude and Codex conversation of the task, newest first, whether Shipit dispatched it, resumed it, or you started it yourself; `v` opens it from any other task tab but Artifacts. The Dispatch panel counts them as `[v]  3 conversations · view and resume`.
+The task's Conversations tab, after Native (until [Task 61](#tabs-task-61) removes it), lists every Claude and Codex conversation of the task, newest first, whether Shipit dispatched it, resumed it, or you started it yourself; `v` opens it from any other task tab but Artifacts. The agent sidebar counts the conversations alongside the daemon runs.
 
 ```
 Conversations in this project's worktrees
 › ● Claude · 12m ago · live
-    “/shipit-shape Shipit task 1a2b… in project …”
+    “shipit-shape”
     /home/you/dev/project · 0199a213-81c0-7800-8aa1-bbab2a035a53
   Codex · 2d ago
     “Why does Shipit task 1a2b… fail?”
@@ -161,7 +141,7 @@ A conversation belongs to the task when its first user message names it with the
 - Claude: `projects/<directory slug>/<session-id>.jsonl` beneath `SHIPIT_CLAUDE_CONFIG_DIR`, else `CLAUDE_CONFIG_DIR`, else `~/.claude`. Only the slug directories of the project's worktrees are read.
 - Codex: `sessions/YYYY/MM/DD/rollout-*.jsonl` beneath `SHIPIT_CODEX_HOME`, else `CODEX_HOME`, else `~/.codex`, newest first.
 
-Transcripts are untrusted. Shipit opens only regular files beneath the store root, never through a symlink out of it and never a FIFO or device, at most 1,000 transcripts per harness per load, and only the first 512 KiB of each, stopping at the first user message. A transcript that has not changed since the last load is not read again. The summary is the first line of the first user message without terminal controls or bidirectional formatting, at most 120 characters.
+Transcripts are untrusted. Shipit opens only regular files beneath the store root, never through a symlink out of it and never a FIFO or device, at most 1,000 transcripts per harness per load, and at most the first 512 KiB of each to find the first user message. For titles Shipit reads a tail window of up to 512 KiB from each Claude transcript and from `session_index.jsonl` at the Codex store root, with the same file restrictions. It uses the newest Claude custom title, then the newest Claude AI title, or Codex’s newest recorded thread name. Without a recorded title, it uses the first user message, replacing a Shipit dispatch line with the skill name or custom prompt’s first line. Titles omit terminal controls and bidirectional formatting and keep at most 120 characters. Shipit reuses cached content for unchanged files.
 
 A Claude dispatch names its conversation up front with `--session-id <uuid>` when the `claude` on `PATH` is a compatible Claude Code 2.x release (2.1.337 or later) whose help offers the option; otherwise it starts as before and the conversation is still found in the store. The session carries the UUID as the tmux user option `@shipit-conversation`, and so does a resumed session, so the list marks a conversation that is running as `● … · live`.
 
@@ -171,47 +151,51 @@ A Claude dispatch names its conversation up front with `--session-id <uuid>` whe
 
 Conversations a dispatch started in Codex are found once Codex has written them; their running session is not marked live, because Codex takes no conversation ID at launch.
 
-A dispatch is an interactive session started for you. Shipit records nothing about it and it changes no task, decision or native session record. It does not enable or start daemon execution. `shipit` can be started from any directory. The panel names the directory, home-abbreviated, as `In ~/dev/project`, and the review says `Opens Claude in ~/dev/project and returns on exit.` The overview checks up front, without recording anything, that the project has a registered repository it can verify and that the harness is on `PATH`. A project without one shows `This project has no registered repository. Run shipit init in its Git worktree.` A registered repository that is gone shows `project's registered repository at ~/dev/project is missing. Restore it there to dispatch.`, and one whose worktrees are all gone or replaced shows `... has no working tree that Git confirms. Restore one to dispatch.` When a check fails, the panel title says unavailable, the reason and what to do lead the panel, `s` and `c` are dimmed and pressing them shows the reason instead of a review; the board row shows the reason in place of `s` and `c`. `h` still switches to the other harness. The `s` action opens the review directly for a phase with one skill. With several skills, it opens a picker with the declared autopilot skill first and the rest in name order. The picker does not turn on autopilot. A phase with no skills still offers `c` for a custom prompt. Shipit reads the phase's current source and checks for its exact installed copy in the selected harness's project skills directory in the launch worktree. An intact copy runs by name. A missing, edited or older copy shows `sent inline` and Shipit sends the entire authored skill. Run `shipit skills sync` from the project to install its skills in the main worktree. A changed repository flow skill requires acceptance before dispatch. The panel resolves the directory once per project and again after each dispatch. The launch resolves and verifies it again, refuses a directory other than the reviewed one, re-checks `PATH`, and the overview also reports and stays open when the harness cannot start or exits with a failure.
+A dispatch is an interactive session started for you. Shipit records nothing about it and it changes no task, decision or native session record. It does not enable or start daemon execution. `shipit` can be started from any directory. The agent sidebar names the directory, home-abbreviated, as `In ~/dev/project`, and the review says `Opens Claude in ~/dev/project and returns on exit.` The overview checks up front, without recording anything, that the project has a registered repository it can verify and that the harness is on `PATH`. A project without one shows `This project has no registered repository. Run shipit init in its Git worktree.` A registered repository that is gone shows `project's registered repository at ~/dev/project is missing. Restore it there to dispatch.`, and one whose worktrees are all gone or replaced shows `... has no working tree that Git confirms. Restore one to dispatch.` When a check fails, the board’s Run row and the task footer’s Skills row show the reason in place of `s` and `c`. Pressing either key explains the failure before review. `h` still switches to the other harness. The `s` action opens the review directly for a phase with one skill. With several skills, it opens a picker with the declared autopilot skill first and the rest in name order. The picker does not turn on autopilot. A phase with no skills still offers `c` for a custom prompt. Shipit reads the phase's current source and checks for its exact installed copy in the selected harness's project skills directory in the launch worktree. An intact copy runs by name. A missing, edited or older copy shows `sent inline` and Shipit sends the entire authored skill. Run `shipit skills sync` from the project to install its skills in the main worktree. A changed repository flow skill requires acceptance before dispatch. The overview resolves the directory once per project and again after each dispatch. The launch resolves and verifies it again, refuses a directory other than the reviewed one, re-checks `PATH`, and the overview also reports and stays open when the harness cannot start or exits with a failure.
 
 ## Task details layout (Tasks 60–63)
 
-Approved on 2026-12-15 from sections 9–11 of the [redesign handoff](design/overview-redesign-handoff.md), which draws the target screens. Nothing here is implemented yet; the rest of this page describes current behaviour until the task named in each part lands. [PRODUCT.md](../PRODUCT.md) states the contract.
+Approved on 2026-12-15 from sections 9–11 of the [redesign handoff](design/overview-redesign-handoff.md), which draws the target screens. The agent sidebar and footer are available. The changes under Tasks 61–63 are planned. [PRODUCT.md](../PRODUCT.md) states the contract.
 
-### Agent sidebar and footer (Task 60)
+### Agent sidebar and footer
 
-Under the breadcrumb and the tab bar, every task tab has two columns down to a full-width rule and the footer. The main column holds the tab's content and wraps to its width: a labelled row wraps under its value column (12 cells in, 14 for an indented row), any other row 2 cells in. The agent sidebar on the right is 44 cells: a vertical rule, one blank cell and 42 cells of content. Below 100 columns the sidebar sits above the tab's content in one column. The framed Dispatch panel is gone.
+Under the breadcrumb and the tab bar, every task tab has two columns down to a full-width rule and the footer. The main column holds the tab's content and wraps to its width: a labelled row wraps under its value column (12 cells in, 14 for an indented row), any other row 2 cells in. The agent sidebar on the right is 44 cells: a vertical rule, one blank cell and 42 cells of content. Below 100 columns the sidebar sits above the tab's content in one column.
 
 The sidebar lists agents only:
 
-- `Agents · 2 running` or `Agents · none running`, then `In ~/dev/project` and, when launch settings apply, the resolved profile line the Dispatch panel shows today.
+- `Agents · 2 running` or `Agents · none running`, then `In ~/dev/project` and, when launch settings apply, the resolved launch profile.
 - **Current phase**, with the phase name and counts (`· Build · 1 session, 2 runs`), then the sessions and daemon runs of the task's recorded phase. With none, `None yet · c starts one`, or the skill key when the phase has a skill.
 - A rule, then **Past phases** with a count, each row naming its phase.
-- A rule, then `[v]  N conversations, M daemon runs` (no key on the Artifacts tab, where `v` means versions) and, while a session runs, `[x]  End a session`.
+- A rule, then `[v]  N conversations, M daemon runs` (no key on the Artifacts tab, where `v` means versions) and, while a session runs, `[x]  End a session`. While discovery runs, the sidebar shows that conversations are being read. An unavailable read is marked unavailable. A capped daemon reply displays a lower bound, such as `32+ daemon runs`. Phase counts cover the listed agents.
 
 | Row | Marker | Text | Second row | Key |
 | --- | --- | --- | --- | --- |
 | Running session, current phase | `●` success | `Claude · running · started 7m ago` | Conversation title, dim, up to two rows | Its number, `[1]` |
 | Running session, past phase | `●` success | `Codex · Shaping · started 2h ago`, dim | Conversation title | Its number |
 | Ended session | `○` dim | `Claude · ended 5m ago`, dim | Conversation title | None; through `v` |
-| Daemon run | `◇` dim | `Claude · daemon run · 32m ago`, dim | None | None; through Conversations |
+| Daemon run | `◇` dim | `Claude · daemon run · 32m ago`, dim | None | None; through Native or Conversations |
 
 A row belongs to the phase recorded when its work started, never to where it last ran, which nothing records:
 
 - a daemon run to the phase on its run record, with its harness and start time from the same record;
 - an ended session to the phase in the Shipit dispatch line of its first user message (`Shipit task <id> in project <id> (<phase>, revision N): …`), read with the existing bounded, sanitised conversation reader;
-- a running session to the phase Shipit stores in a new tmux user option, `@shipit-phase`, when it launches or resumes it.
+- a running session to the phase Shipit stores in `@shipit-phase` at launch. Resuming uses the task’s current phase. If it changes while the review is open, Shipit asks for a new review.
 
-A conversation the person started without a dispatch line, or a session from before `@shipit-phase`, is listed under Past phases as `phase unknown`. A phase name the current flow no longer declares is shown as recorded. A running Codex session has no second row, because Codex takes no conversation ID at launch. Numbers count running sessions only: current phase first, then past phases, each newest first.
+A conversation without a dispatch line, a session from before `@shipit-phase`, or a daemon run received without its optional details appears under Past phases as `phase unknown`. A phase name the current flow no longer declares is shown as recorded. A running Codex session has no second row, because Codex takes no conversation ID at launch. Numbers count running sessions only: current phase first, then past phases, each newest first.
 
-Keys: `1`–`9` return to the numbered running sessions, as choosing one under `r` does today; beyond nine the sidebar shows `+N more · r lists all`. Up and Down stay in the main column; the sidebar has no focus of its own, and its ended sessions and daemon runs are opened from Conversations. When the sidebar is taller than the screen it never scrolls: Past phases folds first to `▸ Past phases · N`, then the current phase's ended sessions and runs fold to one count row; running sessions always stay visible. `r` still returns to the latest session, reloads without one, and retries a failed read. `x` ends a session after its review, choosing first when several run. `v` opens Conversations.
+Upgrade the CLI and daemon together for daemon-run labels. The CLI accepts a native status reply without `candidate_details` and displays unknown metadata for those runs.
+
+Keys: `1`–`9` return to the numbered running sessions, as choosing one under `r` does today; beyond nine the sidebar shows `+N more · r lists all`. Up and Down stay in the main column; the sidebar has no focus of its own, and its ended sessions and daemon runs are opened from Conversations. When the sidebar is taller than the screen, Past phases folds first to `▸ Past phases · N`. The current phase’s ended sessions and runs then fold to one count row. Running sessions can share rows to keep the shortcuts visible, down to a numbered range on the shortest supported terminals. `r` still returns to the latest session, reloads without one, and retries a failed read. `x` ends a session after its review, choosing first when several run. `v` opens Conversations.
 
 The footer has up to three rows, and no key appears on two of them:
 
-- **Skills**: each skill of the task's phase as an accent key block and its name in bold, labelled `s` for the default (or the only skill) and `s2`, `s3`… for the others in picker order, meaning `s` then that digit; the flow's default marked ` · default`, a skill that would be sent inline marked ` · sent inline`, then `c custom prompt`. A phase without skills shows `<Phase> has no phase skill` before `c`. The harness toggle is right-aligned: `h`, then both harness names, the active one on the selection colour. When this terminal cannot dispatch, the reason replaces the skill and prompt keys and `h` still works.
+- **Skills**: each skill of the task's phase in bold, with accent key blocks labelled `s` for the default (or the only skill) and `s2` through `s9` for the next eight in picker order, meaning `s` then that digit. Further skills have no digit label and can be selected with the arrow keys in the `s` picker. The flow's default is marked ` · default`. A skill that would be sent inline is marked ` · sent inline`. Skills that exceed the available width are counted before `c custom prompt`. A phase without skills shows `<Phase> has no phase skill` before `c`. The harness toggle is right-aligned: `h`, then both harness names, the active one on the selection colour. When this terminal cannot dispatch, the reason replaces the skill and prompt keys and `h` still works.
 - **Actions**: each workflow action the daemon offers for the task's current subject as a quieter key block and its name, labelled `a`, `a2`… in the `a` menu's order, meaning `a` then that digit (`a` alone still opens the menu); when they do not fit, those that fit and `a More workflow actions`; a stopping action's name is in the failure colour, and `each asks to confirm` is right-aligned. Every action keeps its review and `y` confirmation. Without an available action the row is omitted.
 - **Keys**: the session keys when sessions run, the tab's own keys, then `? keys  tab view  esc back`.
 
 ### Tabs (Task 61)
+
+Planned.
 
 The tabs are Summary, Details, Comments, Artifacts, Decisions, Monitoring and Conversations. Summary keeps the session status line, the Task, Phase, Status and Project rows, then Release, Delivery and the report. Details holds the task's identity and Relationships: graph, parent, children, depends on, dependents, split from and shared plan.
 
@@ -219,11 +203,15 @@ There is no Native tab. Conversations lists the conversations, then **Daemon run
 
 ### Names before IDs (Task 62)
 
+Planned.
+
 Every screen refers to an entity by its title or recorded description, with the short ID (first eight characters, plus `/N` for plan and artifact revisions) only beside it in dim: `Preparar compatibilidade para hash no Doorkeeper · d7a93600 · revision 2`. When that does not fit on one row, the ID moves to a dim row under the name, aligned with the value column. A related task's ID row also carries its phase and status. Confirmation boxes open their Subject with the name and keep the full ID on the dim row below it, because that is what the daemon re-checks. The handoff's section 10 lists what each entity shows. Without a title, a screen uses the recorded description (author, harness, time, state, count), else the kind as a word before the short ID, such as `relationship graph · edae35d8`. It never invents a title. Titles, messages and harness text are untrusted, so they get the card-title sanitising and truncation.
 
 Board cards and the board strip already meet the rule. Text a person typed and prompts shown inside a harness session are left as written.
 
 ### References (Task 63)
+
+Planned.
 
 A reference to another entity is drawn underlined, its name underlined and its short ID dim beside it. Up and Down move through references and foldable sections together, in reading order. Only one thing has focus: the focused reference is drawn on the selection colour, a section's fold marker dims while a reference has focus, and the Keys row names what Enter does, such as `⏎ open project`.
 
@@ -240,9 +228,7 @@ A pull request opens with `/usr/bin/open` on macOS, or `/usr/bin/xdg-open` on Li
 
 ## Details and evidence
 
-Press Enter on a card to open the task’s canonical record. The action row under the tabs offers the dispatch keys above. Tab and Shift-Tab
-move between Summary, Comments, Artifacts, Decisions, Monitoring and Native
-within details. Esc returns to the prior view. Arrows move selection or scroll,
+Press Enter on a card to open the task’s canonical record. The footer offers the dispatch and workflow keys. Tab and Shift-Tab move between Summary, Comments, Artifacts, Decisions, Monitoring, Native and Conversations. Esc returns to the prior view. Arrows move selection or scroll,
 Page Up and Page Down browse evidence pages, and r reloads the current page.
 Use v on an artifact to browse its versions and Enter to preview an exact
 version. The preview verifies artifacts up to 32 KiB and renders terminal-safe

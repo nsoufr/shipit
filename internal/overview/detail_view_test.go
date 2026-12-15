@@ -23,6 +23,23 @@ func detailScreen(m *Model) []string {
 	return strings.Split(ansi.Strip(m.View().Content), "\n")
 }
 
+func mainScreen(m *Model) []string {
+	rows := detailScreen(m)
+	d := m.detail()
+	header := len(m.detailHeader(d))
+	frame := m.detailLayout(d, header)
+	if frame.side != nil && m.width >= sidebarThreshold {
+		for i := header; i < header+frame.height; i++ {
+			rows[i] = strings.TrimRight(ansi.Truncate(rows[i], frame.width, ""), " ")
+		}
+	}
+	return rows
+}
+
+func visibleMain(m *Model) string {
+	return strings.Join(mainScreen(m), "\n")
+}
+
 func visible(m *Model) string {
 	return ansi.Strip(m.View().Content)
 }
@@ -108,39 +125,18 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	if rows[0] != "Shipit / Fixture project / Original task" {
 		t.Fatalf("breadcrumb = %q", rows[0])
 	}
-	// The dispatch panel is pinned between the breadcrumb and the tabs.
-	for i, want := range []string{
-		"╭─ Dispatch → Claude " + strings.Repeat("─", 44) + "╮",
-		"│ [s]  Run skill  shipit-shape" + strings.Repeat(" ", 35) + "│",
-		"│ [c]  Send a custom prompt" + strings.Repeat(" ", 38) + "│",
-		"│ [h]  Switch to Codex" + strings.Repeat(" ", 43) + "│",
-		"╰" + strings.Repeat("─", 64) + "╯",
-	} {
-		if rows[1+i] != want {
-			t.Fatalf("dispatch panel row %d = %q, want %q", i, rows[1+i], want)
-		}
-	}
-	if rows[6] != " Summary   Comments   Artifacts   Decisions   Monitoring   Native   Conversations " {
-		t.Fatalf("tabs = %q", rows[6])
-	}
-	if rows[23] != "s run skill  c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back" {
-		t.Fatalf("pinned hints = %q", rows[23])
-	}
+	contains(t, rows[1], " Summary   Comments   Artifacts   Decisions   Monitoring   Native   Conversations ")
+	contains(t, rows[2], "│ Agents · none running")
+	contains(t, rows[21], "Skills    s  shipit-shape   c  custom prompt")
+	contains(t, rows[22], "Actions  [a] Move card")
+	equal(t, rows[23], "Keys     ↑↓ section  space fold  ? keys  tab view  esc back")
 	view := m.View().Content
 	raw := strings.Split(view, "\n")
-	if raw[0] != paint("Shipit / Fixture project / Original task", sgrBold) {
-		t.Fatalf("breadcrumb is not bold: %q", raw[0])
+	equal(t, raw[0], paint("Shipit / Fixture project / Original task", sgrBold))
+	if !strings.HasPrefix(raw[1], paint(" Summary ", sgrReverse, sgrBold)+" "+paint(" Comments ", sgrFaint)) {
+		t.Fatalf("active tab is not reverse bold or others are not faint: %q", raw[1])
 	}
-	if !strings.HasPrefix(raw[1], paint("╭─ ", sgrCyan)+paint("Dispatch → Claude", sgrBold, sgrCyan)) ||
-		!strings.HasPrefix(raw[2], paint("│", sgrCyan)+" "+paint("[s]", sgrBold, sgrCyan)+"  Run skill  "+paint("shipit-shape", sgrBold)) {
-		t.Fatalf("dispatch panel is not cyan with bold cyan keys: %q", raw[1:3])
-	}
-	if !strings.HasPrefix(raw[6], paint(" Summary ", sgrReverse, sgrBold)+" "+paint(" Comments ", sgrFaint)) {
-		t.Fatalf("active tab is not reverse bold or others are not faint: %q", raw[6])
-	}
-	if !strings.HasPrefix(raw[23], paint("s", sgrBold)+" "+paint("run skill", sgrFaint)+"  "+paint("c", sgrBold)) {
-		t.Fatalf("hint keys are not bold with faint labels: %q", raw[23])
-	}
+	rows = mainScreen(m)
 	// The first screen names the task, its state and project, then the
 	// collapsible sections, each after a blank line with a ruled header.
 	// The original report superseded by a different description starts
@@ -163,17 +159,17 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 		"Depends on  dep-1",
 		"Dependents  none",
 	} {
-		if rows[7+i] != want {
-			t.Fatalf("row %d = %q, want %q; screen %q", 7+i, rows[7+i], want, rows)
+		if rows[2+i] != want {
+			t.Fatalf("row %d = %q, want %q; screen %q", 2+i, rows[2+i], want, rows)
 		}
 	}
 	for _, want := range []string{
 		paint("Task        ", sgrFaint) + "task-1",
 		paint("Status      ", sgrFaint) + paint("◆", sgrYellow) + " Waiting for user",
 		paint("▸", sgrBold, sgrCyan) + " " + paint("Original report", sgrBold) + " " + paint("(1 line)", sgrFaint) +
-			paint(" "+strings.Repeat("─", 120-ansi.StringWidth("▸ Original report (1 line)")-1), sgrFaint),
+			paint(" "+strings.Repeat("─", 76-ansi.StringWidth("▸ Original report (1 line)")-1), sgrFaint),
 		paint("▾", sgrFaint) + " " + paint("Relationships", sgrBold) + " " + paint("(4)", sgrFaint) +
-			paint(" "+strings.Repeat("─", 120-ansi.StringWidth("▾ Relationships (4)")-1), sgrFaint),
+			paint(" "+strings.Repeat("─", 76-ansi.StringWidth("▾ Relationships (4)")-1), sgrFaint),
 	} {
 		contains(t, view, want)
 	}
@@ -222,16 +218,15 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	contains(t, m.View().Content, paint("Original report", sgrBold))
 	contains(t, m.View().Content, paint("Current description", sgrBold))
 	contains(t, visible(m), "Changed scope")
-	if rows := detailScreen(m); rows[23] != "s run skill  c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back" ||
-		rows[1] != "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮" {
-		t.Fatalf("panel or hints are not pinned while scrolled: %q / %q", rows[1], rows[23])
-	}
+	contains(t, detailScreen(m)[2], "│ Agents · none running")
+	contains(t, detailScreen(m)[23], "Keys     ↑↓ section")
+
 }
 
-// ruledHeader is a Summary section header at the 120-cell reference width:
+// ruledHeader is a Summary section header in the 76-cell main column:
 // the fold marker, name and hint, then a rule to the right edge.
 func ruledHeader(head string) string {
-	return head + " " + strings.Repeat("─", 120-ansi.StringWidth(head)-1)
+	return head + " " + strings.Repeat("─", 76-ansi.StringWidth(head)-1)
 }
 
 // Status and phase use the board's names; values the overview does not
@@ -248,13 +243,13 @@ func TestTaskSummaryNamesStatusPhaseAndProject(t *testing.T) {
 	f.value.Phase, f.value.Status = "mystery\x1b[31m", "odd"
 	apply(m, key(m, 'r', 0))
 	contains(t, visible(m), "Phase       mystery [31m")
-	contains(t, visible(m), "Status      odd\n")
+	contains(t, visibleMain(m), "Status      odd\n")
 	assertOnlyStyles(t, m.View().Content)
 	// Without the matching board the project is its short ID alone.
 	m.saved.board.ProjectID = another
-	contains(t, visible(m), "Project     aaaaaaaa\n")
+	contains(t, visibleMain(m), "Project     aaaaaaaa\n")
 	m.saved.board.ProjectID, m.hasData = owner, false
-	contains(t, visible(m), "Project     aaaaaaaa\n")
+	contains(t, visibleMain(m), "Project     aaaaaaaa\n")
 }
 
 // Empty relationships collapse to one row; PR and plan say none rather
@@ -263,7 +258,7 @@ func TestTaskSummaryCollapsesEmptyRelationshipsAndRelease(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	m.height = 60
-	text := visible(m)
+	text := visibleMain(m)
 	contains(t, text, ruledHeader("▾ Relationships (0)")+"\nnone · graph bbbbbbbb\n")
 	contains(t, text, "PR          none\n")
 	contains(t, text, "Plan        none released\n")
@@ -275,28 +270,28 @@ func TestTaskSummaryCollapsesEmptyRelationshipsAndRelease(t *testing.T) {
 	f.value.PR = tracking.PRRevision{Identity: "owner/repo#7", Revision: "cccc"}
 	f.value.Plan = tracking.PlanVersion{ArtifactID: "released", Version: 6}
 	apply(m, key(m, 'r', 0))
-	text = visible(m)
+	text = visibleMain(m)
 	contains(t, text, `PR          PR "owner/repo#7" · head "cccc"`+"\n")
 	contains(t, text, "Plan        released/6\n")
 	f.value.PRHeadRevision, f.value.DecisionVersion = 2, 3
 	apply(m, key(m, 'r', 0))
-	text = visible(m)
+	text = visibleMain(m)
 	contains(t, text, `PR          PR "owner/repo#7" · head "cccc" · head generation 2`+"\n")
 	contains(t, text, "Plan        released/6 · decision 3\n")
 	f.value.BuildDecisionVersion = 5
 	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), "Plan        released/6 · decision 3 · Build decision 5\n")
+	contains(t, visibleMain(m), "Plan        released/6 · decision 3 · Build decision 5\n")
 	// Any relationship restores the full rows.
 	f.graph.DependentIDs = []tracking.TaskID{"later"}
 	apply(m, key(m, 'r', 0))
-	text = visible(m)
+	text = visibleMain(m)
 	contains(t, text, "Graph       bbbbbbbb\nParent      none\nChildren    none\nDepends on  none\nDependents  later\n")
 	if strings.Contains(text, "none · graph") {
 		t.Fatalf("collapsed row shown with relationships: %q", text)
 	}
 	f.graphErr = errors.New("unverified")
 	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), ruledHeader("▾ Relationships (unavailable)")+"\nRelationship evidence unavailable\n")
+	contains(t, visibleMain(m), ruledHeader("▾ Relationships (unavailable)")+"\nRelationship evidence unavailable\n")
 }
 
 func TestTaskSummaryShowsTheLinkedPR(t *testing.T) {
@@ -341,7 +336,8 @@ func TestProseRowsWrapAtWordsWithinProseWidth(t *testing.T) {
 	// The report superseded by the description starts collapsed; Space on
 	// its selected header expands it.
 	key(m, tea.KeySpace, 0)
-	contains(t, visible(m), "\n"+strings.Repeat("word ", 19)+"ran\nshipit --json task get and saw nothing\n")
+	m.width = 164
+	contains(t, visibleMain(m), "\n"+strings.Repeat("word ", 19)+"ran\n  shipit --json task get and saw nothing\n")
 }
 
 // Comments, previews and inbox messages and hints are prose.
@@ -350,7 +346,7 @@ func TestEvidenceProseWrapsAtWords(t *testing.T) {
 	check := func(m *Model) {
 		t.Helper()
 		found := 0
-		for _, line := range detailScreen(m) {
+		for _, line := range mainScreen(m) {
 			if !strings.Contains(line, "evidence shipit") {
 				continue
 			}
@@ -397,7 +393,7 @@ func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 	apply(m, key(m, tea.KeyEnter, 0))
 	fixedClock(m)
 	rows = detailScreen(m)
-	if rows[0] != "Shipit / Fixture project / Original task / QA evidence  ]" || rows[23] != "s run skill  c prompt  ? keys  ↑↓ scroll  a workflow actions  esc back" {
+	if rows[0] != "Shipit / Fixture project / Original task / QA evidence  ]" || rows[23] != "Keys     ↑↓ scroll  ? keys  esc back" {
 		t.Fatalf("preview frame = %q / %q", rows[0], rows[23])
 	}
 	// Previews keep the exact recorded provenance timestamp.
@@ -414,16 +410,17 @@ func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 	}
 
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: artifacts})
-	if rows := detailScreen(m); rows[23] != "s run skill  c prompt  ? keys  tab view  ⏎ preview  v versions  a workflow actions  esc back" {
+	if rows := detailScreen(m); rows[23] != "Keys     ⏎ preview  v versions  ? keys  tab view  esc back" {
 		t.Fatalf("artifact hints = %q", rows[23])
 	}
 	apply(m, key(m, 'v', 0))
 	if rows := detailScreen(m); rows[0] != "Shipit / Fixture project / Original task / Artifact versions" ||
-		rows[23] != "s run skill  c prompt  ? keys  ↑↓ select  ⏎ preview  esc back" || rows[6] != "" {
+		rows[23] != "Keys     ↑↓ select  ⏎ preview  ? keys  esc back" || rows[1] != "" {
 		t.Fatalf("versions frame = %q", rows)
 	}
+	f.monitor.TaskRevision = f.value.Revision
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring})
-	if rows := detailScreen(m); rows[23] != "? keys  tab view  e report  a workflow actions  esc back" {
+	if rows := detailScreen(m); rows[23] != "Keys     e report  ? keys  tab view  esc back" {
 		t.Fatalf("monitoring hints = %q", rows[23])
 	}
 	// Without a matching board snapshot the project segment is omitted.
@@ -539,7 +536,7 @@ func TestSelectedRecordStaysVisibleFarDownThePage(t *testing.T) {
 		key(m, tea.KeyDown, 0)
 	}
 	contains(t, visible(m), "› Window 30 · skipped")
-	if rows := detailScreen(m); !strings.HasPrefix(rows[22], "  ") || !strings.Contains(rows[22], "Intent") {
+	if rows := detailScreen(m); !strings.HasPrefix(rows[20], "  ") || !strings.Contains(rows[20], "Intent") {
 		t.Fatalf("the selected record's second line is not on screen: %q", rows)
 	}
 	for range 29 {
@@ -553,6 +550,7 @@ func TestHistoryAndNativeRowsUseLabelsAndSelectionGlyph(t *testing.T) {
 	f.artifact.RecordedAt = fakeNow.Add(-3 * time.Hour)
 	f.artifact.Provenance = tracking.Provenance{Source: tracking.SourceHuman, Author: "Reviewer", Reference: "ref-9"}
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: artifacts})
+	m.width = 144
 	text := visible(m)
 	contains(t, text, "› QA evidence  ] · evidence/2 · 8 bytes")
 	contains(t, text, "  Recorded    2026-12-09 06:00:00Z (3h ago) · human · author Reviewer · reference ref-9")
@@ -610,8 +608,8 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	key(m, 'a', 0)
 	rows := detailScreen(m)
 	contains(t, visible(m), "Workflow actions")
-	contains(t, visible(m), "› Move card")
-	contains(t, m.View().Content, paint("›", sgrBold, sgrCyan)+" Move card")
+	contains(t, visible(m), "› [1] Move card")
+	contains(t, m.View().Content, paint("›", sgrBold, sgrCyan)+" [1] Move card")
 	if rows[23] != "? keys  ↑↓ select  ⏎ review  esc cancel" {
 		t.Fatalf("chooser hints = %q", rows[23])
 	}
@@ -882,13 +880,13 @@ func TestSelectionMoveAfterManualScrollShowsTheSelection(t *testing.T) {
 	}
 	key(m, tea.KeyDown, 0)
 	rows := detailScreen(m)
-	// Below the breadcrumb, the five-row dispatch panel and the tabs.
-	if !strings.HasPrefix(rows[7], "› Window 2 · skipped") {
+	// The main column starts below the breadcrumb and tabs.
+	if !strings.HasPrefix(rows[2], "› Window 2 · skipped") {
 		t.Fatalf("selection is not the first visible row: %q", rows)
 	}
 	// Moving within the visible range does not scroll.
 	key(m, tea.KeyDown, 0)
-	if rows := detailScreen(m); !strings.HasPrefix(rows[7], "  Window 2 · skipped") {
+	if rows := detailScreen(m); !strings.HasPrefix(rows[2], "  Window 2 · skipped") {
 		t.Fatalf("view scrolled while the selection stayed visible: %q", rows)
 	}
 }

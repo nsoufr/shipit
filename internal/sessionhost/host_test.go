@@ -183,6 +183,7 @@ func TestHostsRefuseInvalidSpecs(t *testing.T) {
 			func(s *Spec) { s.Labels.Harness = "Claude" },
 			func(s *Spec) { s.Labels.Project = strings.Repeat("a", 65) },
 			func(s *Spec) { s.Labels.Kind = "a;b" },
+			func(s *Spec) { s.Labels.Phase = "unsafe|phase" },
 			func(s *Spec) { s.Labels.Conversation = "-x" },
 		} {
 			spec := valid
@@ -433,13 +434,15 @@ func TestTmuxListsOnlyShipitSessionsAndKills(t *testing.T) {
 	first := start(labels)
 	codex := labels
 	codex.Harness, codex.Kind, codex.Conversation = "codex", "resume", "0199a213-81c0-7800-8aa1-bbab2a035a53"
+	codex.Phase = "build_beta"
 	other := start(codex)
 	second := start(labels)
 	if first.ID != "shipit-01234567-claude-1" || second.ID != "shipit-01234567-claude-2" || other.ID != "shipit-01234567-codex-1" {
 		t.Fatalf("names %s %s %s", first.ID, second.ID, other.ID)
 	}
 	// Sessions without Shipit's labels or name on the same server are not Shipit's.
-	argv, err := host.argv("new-session", "-d", "-s", "persons", sleeper, ";", "new-session", "-d", "-s", "shipit-unlabelled", sleeper,
+	argv, err := host.argv("set-option", "-u", "-t", "="+first.ID+":", "@shipit-phase",
+		";", "new-session", "-d", "-s", "persons", sleeper, ";", "new-session", "-d", "-s", "shipit-unlabelled", sleeper,
 		";", "new-session", "-d", "-s", "shipit-badlabel", sleeper, ";", "set-option", "-t", "=shipit-badlabel:", "@shipit-task", "UPPER")
 	ok(t, err)
 	ok(t, exec.Command(argv[0], argv[1:]...).Run())
@@ -451,6 +454,9 @@ func TestTmuxListsOnlyShipitSessionsAndKills(t *testing.T) {
 	}
 	if !slices.IsSortedFunc(listed, newestFirst) || len(ids) != 3 || !slices.Contains(ids, first.ID) || !slices.Contains(ids, other.ID) || listed[slices.Index(ids, other.ID)].Labels != codex {
 		t.Fatalf("listed %+v", listed)
+	}
+	if legacy := listed[slices.Index(ids, first.ID)]; legacy.Labels.Phase != "" || legacy.Dir != dir {
+		t.Fatalf("session without the phase option: %+v", legacy)
 	}
 	ok(t, host.Kill(t.Context(), other.ID))
 	if err := host.Kill(t.Context(), other.ID); !errors.Is(err, ErrNotFound) {
@@ -488,7 +494,7 @@ func TestTmuxArgumentsStayWhole(t *testing.T) {
 	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Ctrl+Shift+← or Ctrl-b d returns to Shipit ") {
 		t.Fatalf("options %q", args)
 	}
-	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 14 {
+	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 15 {
 		t.Fatalf("%d separators in %q", n, args)
 	}
 }

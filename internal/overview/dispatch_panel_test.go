@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -30,16 +29,14 @@ func blockClaude(t *testing.T, m *Model, reason string) *[]Harness {
 }
 
 // The panel and the review name the directory the harness starts in.
-func TestDispatchPanelAndReviewNameTheDirectory(t *testing.T) {
+func TestAgentSidebarAndReviewNameTheDirectory(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.value.Phase = tracking.PhaseBacklog
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	m.SetDispatchCheck(func(project.ID, Harness) (string, string) { return "~/dev/fixture\x1b[31m", "" })
-	rows := detailScreen(m)
-	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
-	equal(t, rows[2], "│ In ~/dev/fixture [31m"+strings.Repeat(" ", 42)+"│")
-	equal(t, rows[3], "│ [s]  Run skill  shipit-investigate"+strings.Repeat(" ", 29)+"│")
-	contains(t, m.View().Content, paint("In ~/dev/fixture [31m", sgrFaint))
+	contains(t, visible(m), "│ In ~/dev/fixture [31m")
+	contains(t, visible(m), "Skills    s  shipit-investigate")
+	contains(t, m.View().Content, m.tint("In ~/dev/fixture [31m", toneDim))
 	assertOnlyStyles(t, m.View().Content)
 	key(m, 's', 0)
 	contains(t, visible(m), "Opens Claude in ~/dev/fixture [31m and returns on exit.")
@@ -111,8 +108,8 @@ func TestLaunchProfileShowsInThePanelAndReviews(t *testing.T) {
 		return ""
 	})
 	const line = "Claude · opus · effort high · plan mode · +2 dirs [31m"
-	rows := detailScreen(m)
-	equal(t, rows[2], "│ "+line+strings.Repeat(" ", 63-ansi.StringWidth(line))+"│")
+	contains(t, visible(m), "│ Claude · opus · effort high · plan mode ·")
+	contains(t, visible(m), "│ +2 dirs [31m")
 	assertOnlyStyles(t, m.View().Content)
 	key(m, 'c', 0)
 	enterText(m, "Why?")
@@ -144,89 +141,35 @@ func TestLaunchProfileShowsInThePanelAndReviews(t *testing.T) {
 	}
 }
 
-// The dispatch panel is the featured block of the task details: pinned
-// above the tabs on every task tab and while the Summary scrolls and folds.
-func TestDispatchPanelIsPinnedAboveEveryTaskTab(t *testing.T) {
+func TestAgentSidebarAndFooterStayPinnedAcrossTabs(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.value.Phase = tracking.PhaseBacklog
-	var b strings.Builder
-	for range 60 {
-		b.WriteString("- line\n")
-	}
-	f.value.Description = b.String()
+	f.value.Description = strings.Repeat("- line\n", 60)
 	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision}
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
-	top := detailScreen(m)[:6]
-	equal(t, top[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
-	equal(t, top[2], "│ [s]  Run skill  shipit-investigate"+strings.Repeat(" ", 29)+"│")
+	before := detailScreen(m)
 	for _, keys := range [][]rune{{tea.KeyPgDown, tea.KeyPgDown}, {'-'}, {'+'}, {tea.KeyDown, ' '}} {
 		for _, k := range keys {
-			if k == ' ' {
-				space(m)
-				continue
-			}
 			key(m, k, 0)
 		}
 		rows := detailScreen(m)
-		equal(t, strings.Join(rows[:6], "\n"), strings.Join(top, "\n"))
+		equal(t, strings.Split(rows[2], "│")[1], strings.Split(before[2], "│")[1])
+		equal(t, rows[21], before[21])
 		equal(t, len(rows), 24)
 	}
 	for range len(detailTabs) - 1 {
 		apply(m, key(m, tea.KeyTab, 0))
 		fixedClock(m)
 		rows := detailScreen(m)
-		equal(t, rows[1], top[1])
-		equal(t, strings.HasPrefix(rows[23], "s run skill  c prompt  ? keys"), true)
+		contains(t, rows[2], "│ Agents · none running")
+		contains(t, strings.Join(rows[20:], "\n"), "Skills    s  shipit-investigate")
 	}
-	// A review replaces the panel; cancelling restores it.
 	key(m, 'c', 0)
-	if strings.Contains(visible(m), "╭─ Dispatch") {
-		t.Fatal("the panel stayed over the review")
+	if strings.Contains(visible(m), "Agents ·") {
+		t.Fatal("sidebar remained over the launch review")
 	}
 	key(m, tea.KeyEscape, 0)
-	contains(t, visible(m), "╭─ Dispatch → Claude")
-}
-
-func TestDispatchPanelFitsNarrowAndShortTerminals(t *testing.T) {
-	f := newInteractionFixture(t)
-	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
-	// A narrow terminal still frames each key on its own line.
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 24})
-	rows := detailScreen(m)
-	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 18)+"╮")
-	equal(t, rows[2], "│ [s]  Run skill  shipit-shape         │")
-	equal(t, rows[5], "╰"+strings.Repeat("─", 38)+"╯")
-	for _, row := range rows {
-		if ansi.StringWidth(row) > 40 {
-			t.Fatalf("row wider than the terminal: %q", row)
-		}
-	}
-	// The reason wraps inside the frame and a long title is cut to it.
-	blockClaude(t, m, "This project has no registered repository. Run shipit init in its Git worktree.")
-	rows = detailScreen(m)
-	equal(t, rows[1], "╭─ Dispatch → Claude · unavailable ────╮")
-	equal(t, rows[2], "│ This project has no registered       │")
-	equal(t, rows[3], "│ repository. Run shipit init in its   │")
-	equal(t, rows[4], "│ Git worktree.                        │")
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 32, Height: 24})
-	rows = detailScreen(m)
-	equal(t, rows[1], "╭─ Dispatch → Claude · unava… ─╮")
-	equal(t, ansi.StringWidth(rows[1]), 32)
-	m.SetDispatchCheck(nil)
-
-	// Below the framing width or height, one row keeps every key.
-	for _, size := range []tea.WindowSizeMsg{{Width: 31, Height: 24}, {Width: 120, Height: 17}} {
-		_, _ = m.Update(size)
-		rows = detailScreen(m)
-		equal(t, rows[1], ansi.Truncate("▌Dispatch → Claude   [s] Run shipit-shape   [c] Custom prompt   [h] Switch to Codex", size.Width, ""))
-		equal(t, strings.TrimSpace(rows[2]), "Summary   Comments   Artifacts   Decisions   Monitoring   Native   Conversations"[:min(size.Width-1, 80)])
-		equal(t, len(rows), size.Height)
-	}
-	// The one row says why when this terminal cannot dispatch.
-	blockClaude(t, m, "No registered repository.")
-	rows = detailScreen(m)
-	equal(t, rows[1], "▌Dispatch → Claude   ✕ No registered repository.   [h] Switch to Codex")
-	contains(t, m.View().Content, paint("✕ No registered repository.", sgrYellow))
+	contains(t, visible(m), "Agents · none running")
 }
 
 // Dispatch that cannot work from this terminal says so up front and s and
@@ -238,21 +181,15 @@ func TestUnavailableDispatchDisablesSkillAndPrompt(t *testing.T) {
 	reason := "Claude is not on PATH. Install it or add it to PATH, or press h to switch."
 	asked := blockClaude(t, m, reason)
 	rows := detailScreen(m)
-	equal(t, rows[1], "╭─ Dispatch → Claude · unavailable "+strings.Repeat("─", 30)+"╮")
-	equal(t, rows[2], "│ Claude is not on PATH. Install it or add it to PATH, or press  │")
-	equal(t, rows[3], "│ h to switch.                                                   │")
-	equal(t, rows[4], "│ [s]  Run skill  shipit-investigate"+strings.Repeat(" ", 29)+"│")
-	equal(t, rows[5], "│ [c]  Send a custom prompt"+strings.Repeat(" ", 38)+"│")
-	equal(t, rows[6], "│ [h]  Switch to Codex"+strings.Repeat(" ", 43)+"│")
-	view := m.View().Content
-	contains(t, view, paint("Claude is not on PATH. Install it or add it to PATH, or press", sgrYellow))
-	contains(t, view, paint("[s]", sgrFaint)+"  "+paint("Run skill  ", sgrFaint)+paint("shipit-investigate", sgrBold))
-	contains(t, view, paint("[c]", sgrFaint)+"  "+paint("Send a custom prompt", sgrFaint))
-	contains(t, view, paint("[h]", sgrBold, sgrCyan)+"  Switch to Codex")
-	assertOnlyStyles(t, view)
-	// Check text is sanitized like any other untrusted text.
+	line := rows[21]
+	contains(t, line, "Skills   ✕ Claude is not on PATH.")
+	contains(t, line, "h  Claude Codex")
+	if strings.Contains(line, "shipit-investigate") || strings.Contains(line, "custom prompt") {
+		t.Fatalf("unavailable launch offers dispatch keys: %q", line)
+	}
+	assertOnlyStyles(t, m.View().Content)
 	blockClaude(t, m, "Bad\x1b]8;;x\x07 reason")
-	contains(t, visible(m), "│ Bad ]8;;x  reason")
+	contains(t, visible(m), "✕ Bad ]8;;x  reason")
 	assertOnlyStyles(t, m.View().Content)
 	asked = blockClaude(t, m, reason)
 
@@ -268,7 +205,7 @@ func TestUnavailableDispatchDisablesSkillAndPrompt(t *testing.T) {
 	}
 	// Another harness that can open here enables both again.
 	key(m, 'h', 0)
-	contains(t, visible(m), "╭─ Dispatch → Codex ─")
+	contains(t, m.View().Content, m.onBand("Codex", sgrBold))
 	key(m, 's', 0)
 	contains(t, visible(m), "Run shipit-investigate in Codex")
 
@@ -295,7 +232,7 @@ func TestWorkflowActionsMenuIsNotDispatch(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.value.Phase, f.value.Status = tracking.PhaseBuild, tracking.StatusFailed
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
-	contains(t, detailScreen(m)[23], "a workflow actions")
+	contains(t, detailScreen(m)[22], "Actions  [a] Move card")
 	key(m, 'a', 0)
 	contains(t, visible(m), "Workflow actions")
 	if strings.Contains(visible(m), "More actions") || strings.Contains(visible(m), "Custom prompt") {
@@ -316,18 +253,10 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 		asked = append(asked, string(h)+" "+skill)
 		return h == Codex
 	})
-	run := "[s]  Run skill  shipit-shape (sent inline)"
-	hint := "Not installed in Claude, so Shipit sends its full text; run"
 	rows := detailScreen(m)
-	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
-	equal(t, rows[2], "│ "+run+strings.Repeat(" ", 62-ansi.StringWidth(run))+" │")
-	equal(t, rows[3], "│ "+hint+strings.Repeat(" ", 62-ansi.StringWidth(hint))+" │")
-	equal(t, rows[4], "│ shipit skills sync to install."+strings.Repeat(" ", 32)+" │")
-	equal(t, rows[5], "│ [c]  Send a custom prompt"+strings.Repeat(" ", 38)+"│")
-	view := m.View().Content
-	contains(t, view, paint("[s]", sgrBold, sgrCyan)+"  Run skill  "+paint("shipit-shape", sgrBold)+" (sent inline)")
-	contains(t, view, paint(hint, sgrFaint))
-	assertOnlyStyles(t, view)
+	contains(t, rows[21], "Skills    s  shipit-shape · sent inline")
+	contains(t, rows[21], "c  custom prompt")
+	assertOnlyStyles(t, m.View().Content)
 	if asked[len(asked)-1] != "claude shipit-shape" {
 		t.Fatalf("checked %v", asked)
 	}
@@ -355,13 +284,13 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 
 	// The narrow row marks the skill inline.
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 17})
-	equal(t, detailScreen(m)[1], "▌Dispatch → Claude   [s] Run shipit-shape (inline)   [c] Custom prompt   [h] Switch to Codex")
+	contains(t, detailScreen(m)[14], "shipit-shape · sent inline")
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 
 	// A harness with the current skill installed runs it by name, and the
 	// review follows a switch either way.
 	key(m, 'h', 0)
-	contains(t, strings.Join(detailScreen(m)[:4], "\n"), "Run skill  shipit-shape (installed in Codex)")
+	contains(t, detailScreen(m)[21], "s  shipit-shape   c  custom prompt")
 	key(m, 's', 0)
 	contains(t, visible(m), "Run shipit-shape in Codex")
 	key(m, 'h', 0)
@@ -380,11 +309,11 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 	// A blocked terminal reports only its reason; the skill line is faint.
 	blockClaude(t, m, "This project has no registered repository. Run shipit init in its Git worktree.")
 	key(m, 'h', 0)
-	panel := strings.Join(detailScreen(m)[:8], "\n")
-	if !strings.Contains(panel, "unavailable") || strings.Contains(panel, "Not installed") {
-		t.Fatal("a blocked dispatch also explained the inline skill")
+	line := detailScreen(m)[21]
+	contains(t, line, "✕ This project has no registered repository.")
+	if strings.Contains(line, "sent inline") || strings.Contains(line, "shipit-shape") {
+		t.Fatalf("blocked launch offers a skill: %q", line)
 	}
-	contains(t, m.View().Content, paint(" (sent inline)", sgrFaint))
 
 	// The Run row previews the inline skill too.
 	m = dispatchBoard(t, f, 1, nil)

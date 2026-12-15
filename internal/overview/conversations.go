@@ -47,7 +47,7 @@ const conversationTimeout = 3 * time.Second
 
 // listConversations reads the task's conversations with every task load.
 func (m *Model) listConversations(d *detailState) tea.Cmd {
-	if m.finder == nil || d.task == "" || d.panel > talks {
+	if m.finder == nil || d.task == "" || d.panel >= inbox {
 		return nil
 	}
 	owner, task := d.owner, d.task
@@ -81,12 +81,11 @@ func (m *Model) liveSession(d *detailState, c conversations.Conversation) (sessi
 	return sessions[i], true
 }
 
-// conversationCount is how many conversations the task has, once read.
-func (d *detailState) conversationCount() int {
-	if d.talks == nil {
-		return 0
+func conversationTitle(c conversations.Conversation) string {
+	if title := safe(c.Title); title != "" {
+		return title
 	}
-	return len(d.talks.items)
+	return safe(c.Summary)
 }
 
 // talkRows lists the task's conversations, newest first, then its
@@ -110,8 +109,8 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 			line = paint("●", sgrGreen) + " " + line + " · " + paint("live", sgrGreen)
 		}
 		rows = append(rows, recordRow(selected, line))
-		if c.Summary != "" {
-			summary := nestedRow(textRow(paint("“"+safe(c.Summary)+"”", sgrFaint)))
+		if title := conversationTitle(c); title != "" {
+			summary := nestedRow(textRow(paint("“"+title+"”", sgrFaint)))
 			summary.selected = selected
 			rows = append(rows, summary)
 		}

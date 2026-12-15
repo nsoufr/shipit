@@ -25,8 +25,9 @@ import (
 // The server exits with its last session.
 //
 // A session's labels are tmux user options (@shipit-project, @shipit-task,
-// @shipit-harness, @shipit-kind, @shipit-conversation and @shipit-dir), so List rebuilds them from
-// tmux alone and skips sessions without them.
+// @shipit-harness, @shipit-kind, @shipit-phase, @shipit-conversation and
+// @shipit-dir), so List rebuilds them from tmux alone. Older sessions may
+// have no phase label.
 //
 // The harness never passes through tmux arguments, which tmux limits to
 // about 16 KiB in total and which its option and format parsing would
@@ -124,6 +125,7 @@ func startArgs(name string, spec Spec, command []string) []string {
 		{"set-option", "-t", target, "@shipit-task", spec.Labels.Task},
 		{"set-option", "-t", target, "@shipit-harness", spec.Labels.Harness},
 		{"set-option", "-t", target, "@shipit-kind", spec.Labels.Kind},
+		{"set-option", "-t", target, "@shipit-phase", spec.Labels.Phase},
 		{"set-option", "-t", target, "@shipit-conversation", spec.Labels.Conversation},
 		{"set-option", "-t", target, "@shipit-dir", spec.Dir},
 		{"set-option", "-t", target, "status-style", "bg=cyan,fg=black"},
@@ -163,7 +165,7 @@ func tmuxArg(arg string) string {
 
 // listFormat separates fields with |, which no name, time or label holds:
 // tmux before 3.4 prints a tab as _. The directory comes last and may.
-const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-conversation}|#{@shipit-dir}"
+const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-phase}|#{@shipit-conversation}|#{@shipit-dir}"
 
 // List reports the labelled sessions on Shipit's server, newest first.
 // Without a server there are none, and no tmux process is started.
@@ -181,16 +183,16 @@ func (t *Tmux) List(ctx context.Context) ([]Session, error) {
 	}
 	var sessions []Session
 	for line := range strings.Lines(out) {
-		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 8)
-		if len(field) != 8 || !strings.HasPrefix(field[0], namePrefix) {
+		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 9)
+		if len(field) != 9 || !strings.HasPrefix(field[0], namePrefix) {
 			continue
 		}
 		created, err := strconv.ParseInt(field[1], 10, 64)
-		labels := Labels{Project: field[2], Task: field[3], Harness: field[4], Kind: field[5], Conversation: field[6]}
+		labels := Labels{Project: field[2], Task: field[3], Harness: field[4], Kind: field[5], Phase: field[6], Conversation: field[7]}
 		if err != nil || !labels.valid() {
 			continue
 		}
-		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[7], Started: time.Unix(created, 0)})
+		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[8], Started: time.Unix(created, 0)})
 	}
 	slices.SortFunc(sessions, newestFirst)
 	return sessions, nil

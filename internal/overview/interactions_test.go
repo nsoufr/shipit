@@ -60,6 +60,7 @@ type interactionFixture struct {
 	history     tracking.HumanDecision
 	monitor     tracking.TADView
 	status      tracking.NativeStatus
+	statusErr   error
 	item        tracking.InboxEntry
 	err         error
 	graphErr    error
@@ -142,7 +143,7 @@ func (f *interactionFixture) InspectTAD(context.Context, project.ID, tracking.Ta
 }
 
 func (f *interactionFixture) NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error) {
-	return f.status, f.err
+	return f.status, errors.Join(f.err, f.statusErr)
 }
 
 func (f *interactionFixture) ListInboxEntries(context.Context, project.ID, tracking.InboxFilter, tracking.PageRequest) (tracking.Page[tracking.InboxEntry], error) {

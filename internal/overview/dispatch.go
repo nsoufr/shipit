@@ -6,12 +6,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/project"
-	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -113,7 +110,7 @@ func (m *Model) dispatchTarget(owner project.ID, h Harness) (dir, blocked string
 
 // SetLaunchNote supplies a side-effect-free note on how sessions in a
 // harness start differently than usual, such as a Codex that keeps its own
-// agents key, or nothing. The dispatch panel and the launch and resume
+// agents key, or nothing. The agent sidebar and the launch and resume
 // reviews show it.
 func (m *Model) SetLaunchNote(note func(Harness) string) { m.launchNote = note }
 
@@ -127,7 +124,7 @@ func (m *Model) harnessNote(h Harness) string {
 // SetLaunchProfile supplies a side-effect-free summary of the configured
 // launch settings a project's sessions in a phase start a harness with,
 // such as "opus · effort high · plan mode · +2 dirs", or nothing. The
-// dispatch panel and the launch and resume reviews show it.
+// agent sidebar and the launch and resume reviews show it.
 func (m *Model) SetLaunchProfile(profile func(project.ID, Harness, tracking.Phase) string) {
 	m.profile = profile
 }
@@ -189,7 +186,7 @@ func (m *Model) phaseOffer(owner project.ID, view tracking.FlowView, phase track
 		o := m.offerFor(owner, h, names[0])
 		if m.projectSkill != nil && o.blocked == "" {
 			_, current, err := m.projectSkill(view, phase, h, names[0])
-			o.checked, o.inline = err == nil, err == nil && !current
+			o.inline = err == nil && !current
 		}
 		return o
 	default:
@@ -208,7 +205,7 @@ func (m *Model) inlineSkill(h Harness, skill string) bool {
 func (m *Model) offerFor(owner project.ID, h Harness, skill string) offer {
 	dir, blocked := m.dispatchTarget(owner, h)
 	return offer{harness: h, skill: skill, dir: dir, blocked: blocked,
-		checked: m.installed != nil, inline: m.inlineSkill(h, skill), launch: m.harnessNote(h)}
+		inline: m.inlineSkill(h, skill)}
 }
 
 func (h Harness) other() Harness {
@@ -218,166 +215,19 @@ func (h Harness) other() Harness {
 	return Codex
 }
 
-// offer is what the dispatch panel and the board's action row present: the
-// harness, the phase skill or why there is none, whether the skill is
-// installed or sent inline, where it runs, and why this terminal cannot
-// dispatch at all.
+// offer previews the selected board card's dispatch.
 type offer struct {
 	harness Harness
 	skill   string
 	picker  bool
 	dir     string
-	note    string
 	blocked string
-	// launch says how the harness starts differently than usual; profile
-	// is its configured launch settings.
-	launch  string
-	profile string
-	checked bool
 	inline  bool
-	// sessions are the task's running sessions, newest first, as of now.
-	// background says why dispatch runs in the foreground.
-	sessions   []sessionhost.Session
-	now        time.Time
-	background string
-	// conversations is how many conversations the task has.
-	conversations int
 }
 
 // inlineNote explains a skill sent inline and how to install it.
 func inlineNote(h Harness) string {
 	return "Not installed in " + h.Name() + ", so Shipit sends its full text; run shipit skills sync to install."
-}
-
-// mode is how the phase skill reaches the harness, when it was checked.
-func (o offer) mode() string {
-	switch {
-	case o.inline:
-		return " (sent inline)"
-	case o.checked:
-		return " (installed in " + o.harness.Name() + ")"
-	}
-	return ""
-}
-
-// The dispatch panel is framed up to panelWidth cells; narrower or shorter
-// terminals get the one-line row.
-const (
-	panelWidth     = 66
-	panelMinWidth  = 32
-	panelMinHeight = 18
-)
-
-func dispatchMark(key string, enabled bool) string {
-	if !enabled {
-		return paint("["+key+"]", sgrFaint)
-	}
-	return paint("["+key+"]", sgrBold, sgrCyan)
-}
-
-func (o offer) title() string { return "Dispatch → " + o.harness.Name() }
-
-// row is the one-line form: a cyan bar and title, then each key.
-func (o offer) row() string {
-	parts := []string{paint("▌", sgrCyan) + paint(o.title(), sgrBold, sgrCyan)}
-	if o.blocked != "" {
-		parts = append(parts, paint("✕ "+o.blocked, sgrYellow))
-	} else {
-		if o.picker {
-			parts = append(parts, dispatchMark("s", true)+" Choose a phase skill")
-		} else if o.inline {
-			parts = append(parts, dispatchMark("s", true)+" Run "+o.skill+" (inline)")
-		} else if o.skill != "" {
-			parts = append(parts, dispatchMark("s", true)+" Run "+o.skill)
-		}
-		parts = append(parts, dispatchMark("c", true)+" Custom prompt")
-	}
-	parts = append(parts, dispatchMark("h", true)+" Switch to "+o.harness.other().Name())
-	if len(o.sessions) > 0 {
-		parts = append(parts, dispatchMark("r", true)+" Return to "+sessionHarness(o.sessions[0]), dispatchMark("x", true)+" End")
-	}
-	if o.conversations > 0 {
-		parts = append(parts, dispatchMark("v", true)+" "+o.conversationCount())
-	}
-	return strings.Join(parts, "   ")
-}
-
-func (o offer) conversationCount() string {
-	if o.conversations == 1 {
-		return "1 conversation"
-	}
-	return fmt.Sprintf("%d conversations", o.conversations)
-}
-
-// panel frames each dispatch key on its own line. When this terminal cannot
-// dispatch, the reason leads and s and c are faint.
-func (o offer) panel(width int) []string {
-	outer := min(panelWidth, width)
-	inner := outer - 4
-	enabled := o.blocked == ""
-	title := o.title()
-	if !enabled {
-		title += " · unavailable"
-	}
-	title = ansi.Truncate(title, outer-6, "…")
-	border := func(s string) string { return paint(s, sgrCyan) }
-	lines := []string{border("╭─ ") + paint(title, sgrBold, sgrCyan) + border(" "+strings.Repeat("─", outer-5-ansi.StringWidth(title))+"╮")}
-	add := func(content string) {
-		content = ansi.Truncate(content, inner, "…")
-		lines = append(lines, border("│")+" "+content+strings.Repeat(" ", inner-ansi.StringWidth(content))+" "+border("│"))
-	}
-	prose := func(text string, style sgr) {
-		for _, part := range balance(strings.Split(ansi.Wrap(paint(text, style), inner, ""), "\n")) {
-			add(part)
-		}
-	}
-	label := func(s string, enabled bool) string {
-		if !enabled {
-			return paint(s, sgrFaint)
-		}
-		return s
-	}
-	if !enabled {
-		prose(o.blocked, sgrYellow)
-	} else if o.dir != "" {
-		prose("In "+safe(o.dir), sgrFaint)
-	}
-	if enabled && o.profile != "" {
-		prose(o.profile, sgrFaint)
-	}
-	switch n := len(o.sessions); {
-	case n == 1:
-		s := o.sessions[0]
-		add(dispatchMark("r", true) + "  Return to " + sessionHarness(s) + " session " + paint("(started "+age(o.now, s.Started)+")", sgrFaint))
-		add(dispatchMark("x", true) + "  End session")
-	case n > 1:
-		s := o.sessions[0]
-		add(dispatchMark("r", true) + "  Return to a session " + paint(fmt.Sprintf("(%d running, newest %s %s)", n, sessionHarness(s), age(o.now, s.Started)), sgrFaint))
-		add(dispatchMark("x", true) + "  End a session")
-	}
-	if o.conversations > 0 {
-		add(dispatchMark("v", true) + "  " + o.conversationCount() + paint(" · view and resume", sgrFaint))
-	}
-	if o.picker {
-		add(dispatchMark("s", enabled) + "  " + label("Choose a phase skill", enabled))
-	} else if o.skill != "" {
-		add(dispatchMark("s", enabled) + "  " + label("Run skill  ", enabled) + paint(o.skill, sgrBold) + label(o.mode(), enabled))
-		if o.inline && enabled {
-			prose(inlineNote(o.harness), sgrFaint)
-		}
-	}
-	add(dispatchMark("c", enabled) + "  " + label("Send a custom prompt", enabled))
-	add(dispatchMark("h", true) + "  Switch to " + o.harness.other().Name())
-	if o.note != "" {
-		prose(o.note, sgrFaint)
-	}
-	if o.launch != "" && enabled {
-		prose(o.launch, sgrFaint)
-	}
-	if o.background != "" {
-		prose(o.background, sgrFaint)
-	}
-	return append(lines, border("╰"+strings.Repeat("─", outer-2)+"╯"))
 }
 
 // boardOffer previews the selected card's dispatch by its displayed
@@ -411,24 +261,6 @@ func (m *Model) boardDispatch(key string) tea.Cmd {
 // taskLoaded reports whether the view holds a current canonical task.
 func (d *detailState) taskLoaded() bool {
 	return d.task != "" && !d.loading && !d.busy && d.data.err == nil
-}
-
-// detailActions is the dispatch panel pinned above the details tabs while a
-// canonical task is loaded and no review is open: framed when the terminal
-// has room, else one row.
-func (m *Model) detailActions(d *detailState) []string {
-	if !d.taskLoaded() || d.confirmation != nil {
-		return nil
-	}
-	t := d.data.task
-	note := d.skillGap()
-	o := m.phaseOffer(d.owner, d.flow, t.Phase, phaseChoices(d.flow, t.Phase))
-	o.profile = m.launchProfile(d.owner, o.harness, t.Phase)
-	o.note, o.sessions, o.now, o.background, o.conversations = note, m.sessionTarget(d), d.now(), m.sessionNote, d.conversationCount()
-	if m.width < panelMinWidth || m.height < panelMinHeight {
-		return []string{o.row()}
-	}
-	return o.panel(m.width)
 }
 
 func (m *Model) dispatchKey(d *detailState, key string) {
