@@ -84,8 +84,8 @@ func typeText(t *testing.T, m *Model, text string) {
 	}
 }
 
-func ctrlF(m *Model) {
-	key(m, 'f', tea.ModCtrl)
+func shiftF(m *Model) {
+	_, _ = m.Update(tea.KeyPressMsg{Code: 'f', ShiftedCode: 'F', Mod: tea.ModShift, Text: "F"})
 }
 
 func selection(m *Model) string {
@@ -188,9 +188,19 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	equal(t, selection(m), "task-d1/tad")
 }
 
+// Shift is Shipit's only command modifier: Ctrl-F no longer searches, and
+// Shift+F arrives either as its text or as the shift chord.
+func TestSearchOpensWithShiftNotControl(t *testing.T) {
+	m := desktopBoard(t, boardSnapshot())
+	key(m, 'f', tea.ModCtrl)
+	equal(t, m.searching, false)
+	key(m, 'f', tea.ModShift)
+	equal(t, m.searching, true)
+}
+
 func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	m := desktopBoard(t, boardSnapshot())
-	ctrlF(m)
+	shiftF(m)
 	equal(t, m.searching, true)
 	styled, plain := screen(t, m)
 	equal(t, plain[2], "/    6 of 6 in Ship   ⏎ keep  Esc clear")
@@ -246,8 +256,8 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	key(m, tea.KeyDown, 0)
 	equal(t, m.card, "task-r2")
 
-	// Ctrl-F reopens the current query; Ctrl-U empties it.
-	ctrlF(m)
+	// Shift+F reopens the current query; Ctrl-U empties it.
+	shiftF(m)
 	equal(t, m.query, "RUN")
 	key(m, 'u', tea.ModCtrl)
 	equal(t, m.query, "")
@@ -271,7 +281,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, plain[4], heading("◆ Waiting for user 1"))
 
 	// Esc while typing also clears the query.
-	ctrlF(m)
+	shiftF(m)
 	typeText(t, m, "zz")
 	key(m, tea.KeyEscape, 0)
 	equal(t, m.query, "")
@@ -288,7 +298,7 @@ func TestSearchScopeFollowsTheTab(t *testing.T) {
 	apply(m, m.load())
 
 	// The Overview searches every phase's cards.
-	ctrlF(m)
+	shiftF(m)
 	typeText(t, m, "login")
 	_, plain := screen(t, m)
 	equal(t, plain[2], "/ login   2 of 6 in Overview   ⏎ keep  Esc clear")
@@ -325,7 +335,7 @@ func TestSearchScopeFollowsTheTab(t *testing.T) {
 	equal(t, m.card, "")
 
 	// Phase names are not matched on a phase tab, where rows do not show them.
-	ctrlF(m)
+	shiftF(m)
 	key(m, 'u', tea.ModCtrl)
 	typeText(t, m, "shaping")
 	equal(t, m.card, "")
@@ -358,7 +368,7 @@ func TestSearchedCardOpensDetails(t *testing.T) {
 		{TaskID: "first", Status: tracking.StatusQueued, Title: "First"},
 		{TaskID: id, Status: tracking.StatusQueued, Title: "Second"},
 	}}})
-	ctrlF(m)
+	shiftF(m)
 	typeText(t, m, "sec")
 	key(m, tea.KeyEnter, 0)
 	if key(m, tea.KeyEnter, 0) == nil || len(m.details) != 1 || m.details[0].task != id {
@@ -393,7 +403,7 @@ func TestOverviewTabCollapsesStatusesWhileSearching(t *testing.T) {
 
 	// A query that still matches the collapsed status keeps its header
 	// selected; the header counts only the matches.
-	ctrlF(m)
+	shiftF(m)
 	typeText(t, m, "deliver")
 	equal(t, m.heading, tracking.StatusQueued)
 	_, plain = screen(t, m)

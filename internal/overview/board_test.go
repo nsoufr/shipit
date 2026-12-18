@@ -565,7 +565,7 @@ func TestBoardHelpOverlay(t *testing.T) {
 	contains(t, styled[0], paint("Keys · Board", sgrBold))
 	text := strings.Join(plain, "\n")
 	for _, want := range []string{"Tab / Shift-Tab", "Expand or collapse metrics", "Open the project inbox", "Previous or next page",
-		"Overview, then each phase", "Ctrl-F", "Overview searches every phase", "Clear the search"} {
+		"Overview, then each phase", "Shift+F", "Overview searches every phase", "Clear the search"} {
 		contains(t, text, want)
 	}
 	for _, want := range []string{"Move through every card", "Jump to the previous or next status", "Collapse or expand the selected status"} {

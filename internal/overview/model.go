@@ -472,7 +472,7 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		return m.openDetail(detailLocation{owner: m.selection.owner, panel: inbox})
 	case "m":
 		m.metricsOpen = !m.metricsOpen
-	case "ctrl+f":
+	case "F", "shift+f":
 		m.searching = true
 	case "A", "shift+a":
 		return m.toggleAutopilot()

@@ -66,14 +66,14 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	expect("Run shipit-investigate in Claude")
 	send("\r")
 	expect("FIXTURE HARNESS claude on a terminal")
-	expect("Ctrl+Shift+← or Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	// Claude runs in the session with its agent view off.
 	if log, err := os.ReadFile(filepath.Join(bin, "claude.log")); err != nil || !strings.Contains(string(log), "\n1||\n1|/shipit-investigate ") {
 		t.Fatalf("claude launched with %q: %v", log, err)
 	}
-	// Ctrl+Shift+Left returns to the task and leaves the harness running.
+	// Shift+Left returns to the task and leaves the harness running.
 	time.Sleep(500 * time.Millisecond)
-	send("\x1b[1;6D")
+	send("\x1b[1;2D")
 	expect("Claude is still running · ⏎ or r to return")
 	expect("Claude · running · started")
 	name := "shipit-" + string(task.ID)[:8] + "-claude-1"
@@ -84,7 +84,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	resize(30, 99)
 	expect("Claude · running · started")
 	send("1")
-	expect("Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	detach()
 	expect("Claude is still running")
 	resize(30, 120)
@@ -96,7 +96,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	expect("Claude · running · started")
 	// r returns from the task; the harness exits and its session ends.
 	send("r")
-	expect("Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	send("fail\r")
 	expect("Claude session ended")
 	if got := listed(); got != "" {
@@ -126,7 +126,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	send("s")
 	expect("Run shipit-investigate in Codex")
 	send("\r")
-	expect("Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	detach()
 	expect("Codex is still running")
 	send("x")
@@ -143,7 +143,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	send("s")
 	expect("Run shipit-investigate in Codex")
 	send("\r")
-	expect("Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	detach()
 	expect("Codex is still running")
 	sessionOK(t, os.Remove(link))
@@ -155,7 +155,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	expect("Shipit could not start a session for Codex. Check tmux and try again.")
 	sessionOK(t, os.Symlink(tmux, link))
 	send("r")
-	expect("Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	send("done\r")
 	expect("Codex session ended")
 	if got := listed(); got != "" {

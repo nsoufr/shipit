@@ -826,7 +826,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 	add("")
 	switch {
 	case collecting && launch:
-		add(paint("⏎", sgrBold) + " continue   " + paint("^J", sgrBold) + " new line   " + paint("esc", sgrBold) + " cancel")
+		add(paint("⏎", sgrBold) + " continue   " + paint("⇧⏎", sgrBold) + " new line   " + paint("esc", sgrBold) + " cancel")
 	case collecting:
 		add(paint("⏎", sgrBold) + " continue   " + paint("esc", sgrBold) + " cancel")
 	case launch:

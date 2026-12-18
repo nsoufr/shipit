@@ -65,10 +65,10 @@ func TestOverviewCLISmoke(t *testing.T) {
 	send("\t")
 	expect("Backlog 1")
 	send("\x1b[Z")
-	// Back on the Overview, Ctrl-F searches every phase. While the input has
+	// Back on the Overview, Shift+F searches every phase. While the input has
 	// focus, q is query text rather than quit. The search applies once the
 	// tab loads, so the match count names the Overview scope.
-	send("\x06fixture")
+	send("Ffixture")
 	expect("1 of 1 in Overview")
 	send(strings.Repeat("\x7f", len("fixture")) + "qz\r")
 	expect("no cards match")

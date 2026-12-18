@@ -342,7 +342,7 @@ done
 
 	term := newTerminal(t)
 	result := attach(host, session.ID, term.Terminal)
-	waitShown(t, term, "Ctrl+Shift+← or Ctrl-b d returns to Shipit")
+	waitShown(t, term, "Shift+← returns to Shipit")
 	if !strings.Contains(term.shown(), "task 01234567 · Claude #[bg=red]") {
 		t.Fatalf("status line %q", term.shown())
 	}
@@ -350,24 +350,24 @@ done
 	ok(t, err)
 	await(t, log, "got hello")
 	// This synthetic PTY does not answer tmux's terminal queries. Give the
-	// client time to settle before sending Ctrl+Shift+Left.
+	// client time to settle before sending Shift+Left.
 	time.Sleep(500 * time.Millisecond)
-	_, err = io.WriteString(term.master, "\x1b[1;6D")
+	_, err = io.WriteString(term.master, "\x1b[1;2D")
 	ok(t, err)
 	if got := finished(t, result); got != (attached{Detached, nil}) {
-		t.Fatalf("Ctrl+Shift+Left returned %+v", got)
+		t.Fatalf("Shift+Left returned %+v", got)
 	}
 	// Still running, it is attached again. Each attach runs tmux as the
 	// session leader of its terminal, which ends with it, so every attach
 	// gets a fresh terminal. The prefix and d still detach.
 	term = newTerminal(t)
 	result = attach(host, session.ID, term.Terminal)
-	waitShown(t, term, "Ctrl+Shift+← or Ctrl-b d returns to Shipit")
+	waitShown(t, term, "Shift+← returns to Shipit")
 	_, err = io.WriteString(term.master, "between\r")
 	ok(t, err)
 	await(t, log, "got between")
 	// tmux kept the chord; the harness never read it.
-	if data, _ := os.ReadFile(log); strings.Contains(string(data), "1;6") {
+	if data, _ := os.ReadFile(log); strings.Contains(string(data), "1;2") {
 		t.Fatalf("the harness read the return chord: %q", data)
 	}
 	// This synthetic PTY does not answer tmux's terminal queries. Let the
@@ -384,7 +384,7 @@ done
 	// It ends with its harness.
 	term = newTerminal(t)
 	result = attach(host, session.ID, term.Terminal)
-	waitShown(t, term, "Ctrl+Shift+← or Ctrl-b d returns to Shipit")
+	waitShown(t, term, "Shift+← returns to Shipit")
 	_, err = io.WriteString(term.master, "again\r")
 	ok(t, err)
 	await(t, log, "got again")
@@ -492,7 +492,7 @@ func TestTmuxArgumentsStayWhole(t *testing.T) {
 	if args[0] != "new-session" || !reflect.DeepEqual(args[4:6], []string{`/bin/launcher\;`, "/r/x.json"}) || args[6] != ";" {
 		t.Fatalf("start %q", args)
 	}
-	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Ctrl+Shift+← or Ctrl-b d returns to Shipit ") {
+	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Shift+← returns to Shipit ") {
 		t.Fatalf("options %q", args)
 	}
 	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 16 {

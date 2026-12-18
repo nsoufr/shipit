@@ -294,7 +294,7 @@ func TestPushWaitsForInputToClose(t *testing.T) {
 	title, loads := "Typed", 0
 	w := &waiter{}
 	m := primed(t, pushReader{boardFixture(&title, &loads), w}, w)
-	key(m, 'f', tea.ModCtrl)
+	shiftF(m)
 	if msgs := settle(deliver(m, tracking.ChangeMark{Watermark: 8, Changed: true}, nil)); count[loaded](msgs) != 0 {
 		t.Fatal("a change reloaded the board during a search")
 	}

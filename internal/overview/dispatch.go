@@ -308,7 +308,7 @@ func (m *Model) dispatchKey(d *detailState, key string) {
 		}
 		c.items = append(c.items, m.dispatchIntent(t, request))
 		if skill == "" {
-			c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + h.Name() + " (Ctrl-J adds a line)"}}, promptLimit
+			c.inputs, c.limit = []inputField{{"Prompt", "Prompt for " + h.Name() + " (Shift+Enter adds a line)"}}, promptLimit
 		}
 	}
 	d.confirmation = c
