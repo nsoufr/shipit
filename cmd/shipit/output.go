@@ -222,6 +222,10 @@ func humanResult(value any) string {
 		return formatPage(tracking.Page[todoist.OperationStatus]{Items: result.Operations, NextCursor: result.Next}, formatTodoistOperation)
 	case daemon.PhaseRunReceipt:
 		return fmt.Sprintf("Phase run %s admitted.\n", result.RunID)
+	case daemon.ScriptRestartReceipt:
+		return formatScriptRestart(result)
+	case daemon.WatcherRunReceipt:
+		return formatWatcherRun(result)
 	case tracking.AutopilotState:
 		if result.Enabled {
 			return "Autopilot is on.\n"

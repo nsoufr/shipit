@@ -134,7 +134,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		run.DecisionVersion > current.DecisionVersion || run.PR.Identity != "" && run.PR.Identity != current.PR.Identity {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
-	if run.Skill != claim.Autopilot.Skill {
+	if run.Skill != claim.Autopilot.Skill || run.Manual != claim.Autopilot.Manual {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	if run.Skill != "" {

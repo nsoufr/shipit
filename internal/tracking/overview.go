@@ -251,6 +251,9 @@ func (s OverviewSnapshot) card(task Task) OverviewCard {
 	if s.Phase == "overview" {
 		card.Phase = task.Phase
 	}
+	if task.Status == StatusFailed {
+		card.FailedRuns = task.FailedRuns
+	}
 	return card
 }
 

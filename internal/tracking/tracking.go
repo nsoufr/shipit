@@ -81,6 +81,7 @@ type runContentEdits struct {
 type Task struct {
 	RunContentEdits        runContentEdits `json:"run_content_edits,omitzero"`
 	Retry                  AutopilotRetry  `json:"retry,omitzero"`
+	FailedRuns             RunCount        `json:"failed_runs,omitzero"`
 	PrerequisiteWait       string          `json:"prerequisite_wait,omitempty"`
 	ID                     TaskID          `json:"id"`
 	ProjectID              project.ID      `json:"project_id"`

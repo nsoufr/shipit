@@ -22,7 +22,13 @@ func flowControlArgs(args []string) bool {
 	for i, arg := range args {
 		switch {
 		case arg == "flow" && i+1 < len(args):
-			return args[i+1] == "accept" || args[i+1] == "run" || args[i+1] == "autopilot"
+			switch args[i+1] {
+			case "accept", "run", "autopilot", "trigger":
+				return true
+			case "script", "watchers":
+				return i+2 < len(args) && args[i+2] == "restart" || i+2 < len(args) && args[i+2] == "run"
+			}
+			return false
 		case arg == "project" && i+2 < len(args) && args[i+1] == "execution":
 			return args[i+2] == "enable" || args[i+2] == "pause"
 		}
