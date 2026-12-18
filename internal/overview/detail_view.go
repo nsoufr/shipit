@@ -239,7 +239,10 @@ type detailLayout struct {
 func (m *Model) detailLayout(d *detailState, header int) detailLayout {
 	frame := detailLayout{width: m.width, footer: []string{d.hints()}}
 	frame.height = max(1, m.height-header-1)
-	if !d.taskLoaded() || d.confirmation != nil {
+	if m.menu != nil {
+		frame.footer = []string{m.menuKeys()}
+	}
+	if !d.taskLoaded() || d.confirmation != nil || m.menu != nil {
 		return frame
 	}
 
@@ -296,6 +299,9 @@ func (m *Model) detailHeader(d *detailState) []string {
 	if d.output != "" {
 		lines = append(lines, d.output)
 	}
+	if m.result != "" {
+		lines = append(lines, m.result)
+	}
 	return lines
 }
 
@@ -313,6 +319,8 @@ func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, s
 		body = []string{"Loading current evidence…"}
 	case d.data.err != nil:
 		body = []string{evidenceError(d.data.err)}
+	case m.menu != nil:
+		body, start = m.menuLines(), 0
 	case d.confirmation != nil:
 		body, first, last = d.confirmation.lines(m.width)
 		start, follow = d.confirmation.scroll, true
