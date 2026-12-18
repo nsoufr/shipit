@@ -61,6 +61,9 @@ type trigger struct {
 	label, hint            string
 	// unavailable is why the overview already knows it cannot run.
 	unavailable string
+	// requeueFirst runs a failed or complete card now: the daemon claims
+	// only queued cards, so the fenced requeue precedes the trigger.
+	requeueFirst bool
 }
 
 // triggerMenu is the open card or phase menu, or a chosen trigger's
@@ -79,6 +82,8 @@ type triggerDone struct {
 	watchers daemon.WatcherRunReceipt
 	state    tracking.AutopilotState
 	err      error
+	// requeued is set when the card was requeued before its trigger.
+	requeued bool
 }
 
 // cardSubject is the displayed card a card menu acts on.
@@ -138,8 +143,15 @@ func (m *Model) cardTriggers(view tracking.FlowView, card cardSubject) []trigger
 		t := base
 		t.kind, t.skill, t.harness = runNow, safe(p.Autopilot.Skill), harnessName(p.Autopilot.Harness)
 		t.label, t.hint, t.unavailable = "Run "+t.skill+" now", "daemon run · "+t.harness, blocked
-		if blocked == "" && card.status == tracking.StatusRunning {
+		_, mover := m.interactions.(cardMover)
+		switch {
+		case blocked != "" || card.status == tracking.StatusQueued:
+		case card.status == tracking.StatusRunning:
 			t.unavailable = "already running"
+		case mover && (card.status == tracking.StatusFailed || card.status == tracking.StatusComplete):
+			t.requeueFirst = true
+		default:
+			t.unavailable = "only queued, failed or complete cards"
 		}
 		items = append(items, t)
 	}
@@ -324,7 +336,17 @@ func (m *Model) submitTrigger(t trigger) tea.Cmd {
 		phase := string(t.phase)
 		switch t.kind {
 		case runNow:
-			done.run, done.err = reader.(phaseRunner).TriggerRun(ctx, t.owner, phase, t.task, t.revision, triggerActor)
+			revision := t.revision
+			if t.requeueFirst {
+				receipt, err := interactions.(cardMover).MoveCard(ctx, t.owner, t.task, t.revision, tracking.CardUpdate{
+					Phase: t.phase, Status: tracking.StatusQueued, Actor: triggerActor, Summary: "Requeue the card to run it now from the overview."})
+				if err != nil {
+					done.err = err
+					return done
+				}
+				done.requeued, revision = true, receipt.Task.Revision
+			}
+			done.run, done.err = reader.(phaseRunner).TriggerRun(ctx, t.owner, phase, t.task, revision, triggerActor)
 		case requeue:
 			_, done.err = interactions.(cardMover).MoveCard(ctx, t.owner, t.task, t.revision, tracking.CardUpdate{
 				Phase: t.phase, Status: tracking.StatusQueued, Actor: triggerActor, Summary: "Requeue the card from the overview."})
@@ -361,6 +383,9 @@ func (m *Model) triggerResult(msg triggerDone) string {
 		text := actionOutcome(msg.err, "")
 		if errors.Is(msg.err, daemon.ErrPhaseCapacity) {
 			text = phaseName(msg.phase) + " has no free slot"
+		}
+		if msg.requeued {
+			text = fmt.Sprintf("%s queued in %s, not started: %s", ansi.Truncate(msg.title, 40, "…"), phaseName(msg.phase), text)
 		}
 		return m.tint("✕ "+text, toneFailure)
 	}
@@ -436,6 +461,9 @@ func (t trigger) rows() [][2]string {
 	phase := phaseName(t.phase)
 	switch t.kind {
 	case runNow:
+		if t.requeueFirst {
+			rows = append(rows, [2]string{"Move", fmt.Sprintf("%s · %s → %s · queued", phase, safe(string(t.status)), phase)})
+		}
 		rows = append(rows, [2]string{"Starts", t.harness + " · " + t.skill + " · " + phase})
 	case requeue:
 		rows = append(rows, [2]string{"Move", fmt.Sprintf("%s · %s → %s · queued", phase, safe(string(t.status)), phase)},

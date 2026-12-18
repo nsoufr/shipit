@@ -102,7 +102,7 @@ func newInteractionFixture(t *testing.T) *interactionFixture {
 
 func (f *interactionFixture) MoveCard(_ context.Context, owner project.ID, task tracking.TaskID, revision uint64, input tracking.CardUpdate) (tracking.CardReceipt, error) {
 	f.writes = append(f.writes, intent{move: &input, at: detailLocation{owner: owner, task: task}, revision: revision})
-	return tracking.CardReceipt{}, f.writeErr
+	return tracking.CardReceipt{Task: tracking.Task{Revision: revision + 1}}, f.writeErr
 }
 
 func (f *interactionFixture) GetTaskRelationships(context.Context, project.ID, tracking.TaskID) (daemon.RelationshipSnapshot, error) {
