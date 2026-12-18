@@ -122,8 +122,8 @@ func TestCardCommandsCLIBoard(t *testing.T) {
 	move("tad", "unlisted", "Enter a phase name and a supported status")
 	move("missing", "complete", "Action denied or failed")
 	send("a")
-	expect("Move card")
-	send("\x1b[B\x1b[B\r")
+	expect("Rename task")
+	send("\x1b[B\x1b[A\r")
 	move("tad", "blocked", "Card moved")
 	got := successJSON[tracking.Task](t, f, "task", "get", "--project-id", owner, "--task-id", string(task.ID))
 	if got.Phase != tracking.PhaseTAD || got.Status != tracking.StatusBlocked || got.Revision != 2 {
