@@ -25,7 +25,7 @@ type triggerCall struct {
 	actor    string
 }
 
-// triggerClient is the daemon client with the Task 65 triggers and the
+// triggerClient is the daemon client with the Task 67 triggers and the
 // autopilot toggle recorded.
 type triggerClient struct {
 	*interactionFixture

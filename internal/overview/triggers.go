@@ -19,7 +19,7 @@ import (
 // triggerActor is the audit label of every trigger the overview sends.
 const triggerActor = "overview"
 
-// The manual triggers of Task 65, satisfied by daemon.Client.
+// The manual triggers of Task 67, satisfied by daemon.Client.
 type phaseRunner interface {
 	TriggerRun(context.Context, project.ID, string, tracking.TaskID, uint64, string) (daemon.PhaseRunReceipt, error)
 }
