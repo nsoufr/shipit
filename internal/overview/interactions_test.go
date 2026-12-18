@@ -330,7 +330,8 @@ func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	contains(t, visible(m), "exact production")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 1 || items[0].move == nil || items[0].revision != f.value.Revision {
+	// The default 80-column terminal lists the requeue trigger first.
+	if len(items) != 2 || items[1].move == nil || items[1].revision != f.value.Revision || items[0].trigger.kind != requeue {
 		t.Fatalf("historical external review did not offer the reviewed generic move: %+v", items)
 	}
 }

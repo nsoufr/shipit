@@ -149,12 +149,11 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		run := status.CandidateDetails[id]
 		g := group(string(run.Phase))
 		g.runs++
-		line := "◇ " + agentHarness(run.Adapter)
+		phase := ""
 		if g == &past {
-			line += " · " + agentPhase(d.flow, string(run.Phase))
+			phase = " · " + agentPhase(d.flow, string(run.Phase))
 		}
-		line += " · daemon run · " + agentAge(now, run.StartedAt)
-		g.ended = append(g.ended, m.tint(line, toneDim))
+		g.ended = append(g.ended, m.runRows(run, phase, now, width)...)
 	}
 
 	count := "none running"
@@ -572,4 +571,46 @@ func (m *Model) footerRow(label, content, right string) string {
 		content += strings.Repeat(" ", available-ansi.StringWidth(content)+gap) + right
 	}
 	return prefix + content
+}
+
+// runRows is a daemon run's sidebar row: its outcome marker, harness,
+// phase when past, run number, manual mark, outcome and age; on wide
+// terminals its reason follows on a dim row. A run without outcome
+// members keeps the plain daemon run row.
+func (m *Model) runRows(run tracking.NativeCandidateDetails, phase string, now time.Time, width int) []string {
+	wide := m.width >= sidebarThreshold
+	text := agentHarness(run.Adapter) + phase
+	if run.Attempt > 0 {
+		count := fmt.Sprintf("%d/%d", run.Attempt, run.Limit)
+		if wide {
+			count = "run " + count
+		}
+		text += " · " + count
+	}
+	if run.Manual {
+		text += " · manual"
+	}
+	marker, word, outcome := "◇", "daemon run", toneDim
+	switch run.Outcome {
+	case tracking.RunFailed:
+		marker, word, outcome = "✕", "failed", toneFailure
+	case tracking.RunTimedOut:
+		marker, word, outcome = "✕", "timed out", toneFailure
+	case tracking.RunReported:
+		marker, word, outcome = "✓", "reported", toneSuccess
+	}
+	age := agentAge(now, run.StartedAt)
+	if wide || run.Outcome == "" {
+		text += " · " + word + " · " + age
+	} else {
+		text += " · " + strings.TrimSuffix(age, " ago")
+	}
+	rows := []string{m.tint(marker+" "+text, toneDim)}
+	if run.Outcome != "" {
+		rows[0] = m.tint(marker, outcome) + " " + m.tint(text, toneDim)
+	}
+	if wide && run.Reason != "" {
+		rows = append(rows, "  "+m.tint(ansi.Truncate(safe(run.Reason), max(1, width-2), "…"), toneDim))
+	}
+	return rows
 }

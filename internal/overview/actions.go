@@ -42,6 +42,8 @@ type intent struct {
 	// note says how the harness of a dispatch or resume starts differently
 	// than usual.
 	note string
+	// trigger is a card trigger, confirmed in its own box.
+	trigger *trigger
 }
 
 type confirmation struct {
@@ -119,6 +121,12 @@ func (m *Model) actions(d *detailState) *confirmation {
 		if _, ok := m.interactions.(cardMover); ok {
 			c.items = append(c.items, m.moveAction(d))
 		}
+		// Narrow terminals list the card triggers first.
+		if triggers := m.detailTriggers(d); m.width < sidebarThreshold {
+			c.items = append(triggers, c.items...)
+		} else {
+			c.items = append(c.items, triggers...)
+		}
 	default:
 		c.output = "Open the task summary or a specific evidence subject to choose an action."
 	}
@@ -139,6 +147,9 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
 	if key == "ctrl+c" {
 		return tea.Quit
+	}
+	if m.menu != nil {
+		return m.menuKey(key)
 	}
 	if len(m.details) == 0 {
 		if m.searching {
@@ -188,6 +199,10 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		case "up", "down":
 			c.index = move(c.index, len(c.items), key)
 		case "enter":
+			if t := c.items[c.index].trigger; t != nil {
+				d.confirmation, m.menu = nil, &triggerMenu{items: []trigger{*t}, chosen: true}
+				return nil
+			}
 			if c.skillPicker {
 				item := c.items[c.index]
 				if !m.prepareSkill(d, &item.dispatch) {
