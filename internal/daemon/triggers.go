@@ -8,7 +8,7 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-// Manual triggers (Task 65). Each one starts an automation that the
+// Manual triggers (Task 67). Each one starts an automation that the
 // phase already declares, now, on the operator's request. None of them is
 // available to a run-scoped flow credential.
 const (

@@ -98,7 +98,7 @@ type NativeCandidateDetails struct {
 	Adapter   string    `json:"adapter,omitempty"`
 	Phase     Phase     `json:"phase,omitempty"`
 	StartedAt time.Time `json:"started_at,omitzero"`
-	// Task 65 members, optional so older daemons stay readable. Outcome is
+	// Task 67 members, optional so older daemons stay readable. Outcome is
 	// empty when unknown. Attempt counts this run within its retry series,
 	// from 1, out of Limit runs. Manual marks an operator-triggered run.
 	// Reason is bounded, single-line display text.

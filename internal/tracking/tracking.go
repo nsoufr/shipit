@@ -58,7 +58,7 @@ type AutopilotRetry struct {
 
 // RunCount records how many daemon runs a card's last retry series used
 // out of its limit, kept when the daemon fails the card after process
-// failures (Task 65). Any card move clears it.
+// failures (Task 67). Any card move clears it.
 type RunCount struct {
 	Runs  int `json:"runs"`
 	Limit int `json:"limit"`
