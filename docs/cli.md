@@ -517,7 +517,9 @@ authorize decisions.
 ## Native sessions
 
 Use `shipit session status <task>` to inspect the available managed runs and
-the task's last native handoff. Run `shipit session open <task>` from a
+the task's last native handoff. Finished runs whose workspace was released,
+such as completed autopilot runs, are listed separately as released runs
+(`released_runs` with `--json`): they are history and cannot be opened. Run `shipit session open <task>` from a
 foreground terminal to continue the conversation in the run's owned worktree.
 Use `--run-id ID` before the task ID when multiple runs qualify. Both
 commands accept `--project-id ID` or `--repo DIR` before the task ID.

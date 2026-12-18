@@ -570,3 +570,20 @@ func TestSessionCLIAttachDrainAndOutputFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionStatusNamesReleasedRunsAsHistory(t *testing.T) {
+	text := formatNativeStatus(tracking.NativeStatus{TaskID: "task", Candidates: []tracking.RunID{},
+		Released: []tracking.RunID{"run_released"}, MoreReleased: true})
+	for _, want := range []string{
+		"No verified continuation with a ready workspace.\n",
+		"Released runs (workspace released; not resumable)\n  run_released\n",
+		"Additional released runs are recorded.\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("status text misses %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "Selectable runs") {
+		t.Fatalf("released run offered as selectable: %s", text)
+	}
+}

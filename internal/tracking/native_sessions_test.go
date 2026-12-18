@@ -484,3 +484,125 @@ func TestTask60NativeStatusKeepsNewestCandidates(t *testing.T) {
 		t.Fatalf("candidate window excluded the newest run %s: %v", newest.RunID, status.Candidates)
 	}
 }
+
+func releaseNativeFixture(t *testing.T, local *Local, target NativeTarget) {
+	t.Helper()
+	bundle, err := local.AdvanceRunResources(target.ProjectID, target.RunID, target.ResourceRevision, ResourcesRemoving, resourceFixtureProof())
+	require(t, err)
+	_, err = local.AdvanceRunResources(target.ProjectID, target.RunID, bundle.Revision, ResourcesReleased, resourceFixtureProof())
+	require(t, err)
+}
+
+func TestNativeStatusListsReleasedRunsWithoutOfferingThem(t *testing.T) {
+	l, db, ledger, task, claim := runFixture(t)
+	start := fixtureTime.Add(time.Hour)
+	released := finishNativeBatchFixture(t, NewLocal(db, func() time.Time { return start }), claim)
+	releaseNativeFixture(t, l, released)
+	ready := finishNativeBatchFixture(t, NewLocal(db, func() time.Time { return start.Add(time.Hour) }), takeReservation(t, ledger, task))
+
+	// A released run that recorded no harness session has nothing to list.
+	silent := bindFixtureRun(t, l, takeReservation(t, ledger, task))
+	spec := resourceFixtureSpec()
+	spec.Shared = nil
+	bundle, err := l.BeginRunResources(silent.ProjectID, silent.ID, spec)
+	require(t, err)
+	bundle, err = l.AdvanceRunResources(silent.ProjectID, silent.ID, bundle.Revision, ResourcesReady, resourceFixtureProof())
+	require(t, err)
+	_, grant, err := l.RecordHarnessLaunch(silent.ProjectID, silent.ID, silent.Revision, bundle.Revision, "codex", nil)
+	require(t, err)
+	code := 0
+	_, err = l.FinishHarnessExecution(grant, HarnessCompletion{
+		Outcome: HarnessSucceeded, ExitCode: &code, Observations: []harness.EventKind{harness.EventResult},
+		Stdout: HarnessOutput{Unavailable: true}, Stderr: HarnessOutput{Unavailable: true},
+		Result: &harness.Result{Status: harness.ResultSuccess},
+	})
+	require(t, err)
+	releaseNativeFixture(t, l, NativeTarget{ProjectID: silent.ProjectID, RunID: silent.ID, ResourceRevision: bundle.Revision})
+
+	status, err := l.GetNativeStatus(task.ProjectID, task.ID)
+	require(t, err)
+	if !status.Valid() {
+		t.Fatalf("status with a released run is invalid: %+v", status)
+	}
+	assertEqual(t, status.Candidates, []RunID{ready.RunID})
+	assertEqual(t, status.Released, []RunID{released.RunID})
+	assertEqual(t, status.MoreReleased, false)
+	details := status.CandidateDetails[released.RunID]
+	assertEqual(t, details.Adapter, "codex")
+	assertEqual(t, details.StartedAt, start)
+	if details.Phase == "" {
+		t.Fatal("released run lost its recorded phase")
+	}
+	assertEqual(t, status.RunsByStart(), []RunID{ready.RunID, released.RunID})
+
+	// History is display only: the released run stays unselectable and
+	// does not make the implicit selection ambiguous.
+	_, _, err = l.FindNativeTarget(task.ProjectID, task.ID, released.RunID)
+	assertError(t, err, ErrNativeWorkspace)
+	selected, _, err := l.FindNativeTarget(task.ProjectID, task.ID, "")
+	require(t, err)
+	assertEqual(t, selected, ready)
+
+	raw, err := json.Marshal(status)
+	require(t, err)
+	var wire struct {
+		Released []RunID `json:"released_runs"`
+	}
+	require(t, json.Unmarshal(raw, &wire))
+	assertEqual(t, wire.Released, []RunID{released.RunID})
+}
+
+func TestNativeStatusBoundsReleasedRunsToNewest(t *testing.T) {
+	l, db, ledger, task, claim := runFixture(t)
+	oldest := finishNativeBatchFixture(t, l, claim)
+	releaseNativeFixture(t, l, oldest)
+	later := NewLocal(db, func() time.Time { return fixtureTime.Add(time.Hour) })
+	for range MaxNativeCandidates {
+		target := finishNativeBatchFixture(t, later, takeReservation(t, ledger, task))
+		releaseNativeFixture(t, l, target)
+	}
+	status, err := l.GetNativeStatus(task.ProjectID, task.ID)
+	require(t, err)
+	if !status.Valid() || !status.MoreReleased || status.MoreCandidates || len(status.Candidates) != 0 ||
+		len(status.Released) != MaxNativeCandidates || len(status.CandidateDetails) != MaxNativeCandidates ||
+		slices.Contains(status.Released, oldest.RunID) || !slices.IsSorted(status.Released) {
+		t.Fatalf("released history was not bounded to the newest runs: %+v", status)
+	}
+}
+
+func TestNativeStatusRejectsImpossibleReleasedRuns(t *testing.T) {
+	task := TaskID(strings.Repeat("a", 32))
+	first, second := RunID("run_"+strings.Repeat("1", 32)), RunID("run_"+strings.Repeat("2", 32))
+	base := func() NativeStatus {
+		return NativeStatus{ProjectID: projectID(1), TaskID: task, Candidates: []RunID{}}
+	}
+	valid := base()
+	valid.Candidates, valid.Released = []RunID{second}, []RunID{first}
+	valid.CandidateDetails = map[RunID]NativeCandidateDetails{first: {Adapter: "codex"}, second: {Adapter: "codex"}}
+	if !valid.Valid() {
+		t.Fatalf("valid released history rejected: %+v", valid)
+	}
+	full := base()
+	for i := range MaxNativeCandidates + 1 {
+		full.Released = append(full.Released, RunID("run_"+hex.EncodeToString(sha256.New().Sum([]byte{byte(i)}))[:32]))
+	}
+	slices.Sort(full.Released)
+	for name, change := range map[string]func(*NativeStatus){
+		"bad id":            func(s *NativeStatus) { s.Released = []RunID{"bad"} },
+		"duplicate":         func(s *NativeStatus) { s.Released = []RunID{first, first} },
+		"unsorted":          func(s *NativeStatus) { s.Released = []RunID{second, first} },
+		"also selectable":   func(s *NativeStatus) { s.Candidates, s.Released = []RunID{first}, []RunID{first} },
+		"more without full": func(s *NativeStatus) { s.Released, s.MoreReleased = []RunID{first}, true },
+		"over the bound":    func(s *NativeStatus) { s.Released = full.Released },
+		"unlisted details": func(s *NativeStatus) {
+			s.Released = []RunID{first}
+			s.CandidateDetails = map[RunID]NativeCandidateDetails{second: {}}
+		},
+	} {
+		status := base()
+		change(&status)
+		if status.Valid() {
+			t.Fatalf("%s accepted: %+v", name, status)
+		}
+	}
+}

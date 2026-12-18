@@ -1659,3 +1659,18 @@ Data it needs:
 Needs Tasks 61 and 62 and decisions 3 and 11.
 
 Test-first: focus order through mixed sections and references, folding while a reference has focus, every Enter target, a reference to a task or project that disappeared after a reload, the opener on macOS, on Linux with and without a display, on failure and on timeout (with an injected runner, never a real browser), and the URL fallback message. Process as in Task 46.
+
+## Task 64 — Released autopilot runs stay listed on their task
+
+Bug report (user, 2026-12-18): in autopilot, harness sessions are not attached to the task. Autopilot releases a clean run workspace as soon as the run ends, and the native status read listed only runs whose workspace is still ready, so a finished autopilot run never appeared as a daemon run. Its transcript is also excluded from Conversations by design, so the task showed nothing.
+
+The user chose the display-only fix: the native status read returns such runs as `released_runs` (with `more_released`), separate from the selectable `candidate_runs`, with their harness, phase and start time in `candidate_details`. Each window keeps its newest 32. The agent sidebar counts and lists them with the other daemon runs, the Conversations and Native tabs show them as lines that cannot be selected, and `shipit session status` names them as released. Nothing offers to open one, and `session open` still refuses a released workspace. Workspace cleanup, native ownership and the conversation filter do not change. The status reply limit grows to 16 KiB for two full windows; as with the Task 60 reply members, upgrade the CLI and daemon together.
+
+Not in this task: retaining autopilot workspaces so a run can be resumed, resuming a run of a `worktree: main` phase, and listing a run that is still in progress.
+
+### Evidence
+
+- Receipts are in `artifacts/validation/64/claude/`. `red/packages.log` (exit 1) holds the failing tracking, daemon reply, autopilot and overview tests on the unfixed read, including `TestAutopilotSyntheticRuns` reporting the finished run missing from its card. `red/cli.log` (Make exit 2) holds the failing status text test with the foundation smoke passing. Commands are in `red/command.txt`.
+- `green/packages.log` (exit 0) is the full tracking, daemon and overview packages with vet on the fix. `preflight/` holds the changed-file statement check, lint, security and foundation smoke.
+- The committed-tree gate is `make validate VALIDATION_DIR=artifacts/validation/64/claude/validate`; its exit code is in `validate/exit-code` and the log beside it.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.

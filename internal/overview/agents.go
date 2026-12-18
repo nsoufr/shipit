@@ -145,7 +145,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		g.ended = append(g.ended, titleLines(conversationTitle(c))...)
 	}
 	status := d.data.native
-	for _, id := range status.CandidatesByStart() {
+	for _, id := range status.RunsByStart() {
 		run := status.CandidateDetails[id]
 		g := group(string(run.Phase))
 		g.runs++
@@ -313,14 +313,15 @@ func (m *Model) conversationTotal(d *detailState) (string, bool) {
 }
 
 func (d *detailState) runTotal() (string, bool) {
-	switch {
-	case d.data.nativeErr != nil:
+	if d.data.nativeErr != nil {
 		return "Daemon runs unavailable", false
-	case d.data.native.MoreCandidates:
-		return fmt.Sprintf("%d+ daemon runs", len(d.data.native.Candidates)), false
-	default:
-		return countLabel(len(d.data.native.Candidates), "daemon run"), true
 	}
+	status := d.data.native
+	runs := len(status.Candidates) + len(status.Released)
+	if status.MoreCandidates || status.MoreReleased {
+		return fmt.Sprintf("%d+ daemon runs", runs), false
+	}
+	return countLabel(runs, "daemon run"), true
 }
 
 func (m *Model) compactSessions(sessions []sessionhost.Session, now time.Time, width, height int) []string {

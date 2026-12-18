@@ -706,6 +706,15 @@ func (d *detailState) nativeRows() []detailRow {
 	if status.MoreCandidates {
 		rows = append(rows, textRow("More runs are available through shipit session open --run-id."))
 	}
+	if len(status.Released) > 0 {
+		rows = append(rows, headingRow("Released runs"))
+		for _, run := range status.Released {
+			rows = append(rows, textRow("Run "+string(run)+" · workspace released"))
+		}
+	}
+	if status.MoreReleased {
+		rows = append(rows, textRow("More released runs are recorded."))
+	}
 	return rows
 }
 

@@ -155,6 +155,17 @@ printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 	if done.Phase != "done" || done.Status != tracking.StatusComplete {
 		t.Fatalf("turning off autopilot interrupted the report: %+v", done)
 	}
+	// Cleanup released the finished run's workspace. The run stays attached
+	// to its card as recorded history without being offered for a handoff.
+	attached, err := f.local.GetNativeStatus(f.owner, first.ID)
+	resourceOK(t, err)
+	if !attached.Valid() || len(attached.Candidates) != 0 || !slices.Equal(attached.Released, []tracking.RunID{run.ID}) ||
+		attached.CandidateDetails[run.ID].Adapter != "codex" || attached.CandidateDetails[run.ID].Phase != "intake" ||
+		attached.CandidateDetails[run.ID].StartedAt.IsZero() {
+		t.Fatalf("finished autopilot run is not attached to its card: %+v", attached)
+	}
+	_, _, err = f.local.FindNativeTarget(f.owner, first.ID, run.ID)
+	resourceError(t, err, tracking.ErrNativeWorkspace)
 	resourceError(t, w.execute(ctx, settings, view, view.Definition.Phases[0], claim, first), tracking.ErrConflict)
 	resourceOK(t, w.scan(ctx, &pending))
 	pending.Wait()

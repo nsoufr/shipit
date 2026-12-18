@@ -220,6 +220,15 @@ func formatNativeStatus(status tracking.NativeStatus) string {
 			text.WriteString("Additional verified runs exist. An exact run ID can be supplied with --run-id.\n")
 		}
 	}
+	if len(status.Released) > 0 {
+		text.WriteString("Released runs (workspace released; not resumable)\n")
+		for _, id := range status.Released {
+			fmt.Fprintf(&text, "  %s\n", id)
+		}
+	}
+	if status.MoreReleased {
+		text.WriteString("Additional released runs are recorded.\n")
+	}
 	return text.String()
 }
 

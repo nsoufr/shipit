@@ -224,7 +224,11 @@ are separate operations.
 prior managed run in that run's existing owned workspace. Resolve the project
 from the current Git checkout or use `--project-id ID` or `--repo DIR` before
 the task ID. `shipit session status <task>` shows the most recent handoff and
-up to 32 selectable run IDs. When several runs can resume, use
+up to 32 selectable run IDs. It also lists up to 32 released runs, newest
+kept: finished runs with a recorded session whose workspace is no longer
+ready. Autopilot releases a clean workspace when its run ends, so its runs
+appear there. A released run is display-only history; opening it is refused
+because its original worktree is gone. When several runs can resume, use
 `shipit session open --run-id ID <task>` to select an exact verified run.
 The daemon uses the run's normalized continuation and the existing Git
 registration and inode ownership checks. A modified, still-owned checkout can

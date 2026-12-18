@@ -146,6 +146,9 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 	if len(status.Candidates) == 0 {
 		rows = append(rows, textRow("No verified continuation with a ready workspace"))
 	}
+	for _, run := range status.Released {
+		rows = append(rows, textRow("Released · run "+string(run)+" · workspace released"))
+	}
 	return rows
 }
 
