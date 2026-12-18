@@ -495,9 +495,10 @@ func openTriggerDetail(t *testing.T, width int) (*Model, *triggerClient) {
 
 func TestTaskDetailsListTheCardTriggers(t *testing.T) {
 	m, c := openTriggerDetail(t, 120)
-	contains(t, visible(m), "Actions  [a] Move card  [a2] Run delegate now  [a3] Requeue in Build  [a4] Run watchers now   ")
+	// Move card and Rename task come first; the rest fold under More.
+	contains(t, visible(m), "Actions  [a] Move card  [a2] Rename task  [a3] Run delegate now  [a] More workflow actions")
 	key(m, 'a', 0)
-	key(m, '2', 0)
+	key(m, '3', 0)
 	contains(t, visible(m), "┌─ Run delegate now")
 	contains(t, visible(m), "│ Subject   Original task")
 	contains(t, visible(m), "│           task-1 · rev 4")
@@ -508,7 +509,7 @@ func TestTaskDetailsListTheCardTriggers(t *testing.T) {
 	// A running task offers only what it can run.
 	c.value.Status = tracking.StatusRunning
 	apply(m, m.loadDetail())
-	contains(t, visible(m), "Actions  [a] Move card  [a2] Run watchers now   ")
+	contains(t, visible(m), "Actions  [a] Move card  [a2] Rename task  [a3] Run watchers now   ")
 
 	// Narrow terminals list the triggers first.
 	n, _ := openTriggerDetail(t, 80)
