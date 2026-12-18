@@ -102,6 +102,7 @@ Scheduler defaults (replaced by per-phase autopilot concurrency in Task 52): 20 
 - `shipit report daily ...`: on-demand and opt-in project schedules with explicit local time/timezone.
 - `shipit tad ...`: inspect checks and run/skip/reschedule decisions for missed windows.
 - `shipit service ...`: install/start/stop/status using Linux user systemd and macOS launchd. Service failure does not become fake success.
+- `shipit upgrade`: the user starts it; there is no automatic update. It finds the latest published GitHub Release (or `--version`) with the user's own GitHub access, compares it with its own version and, after interactive confirmation or `--yes`, runs that release's `install.sh` against its own executable, which keeps the installer's verification, snapshot, atomic replacement, service restart and refusals. `--check` reports without changing anything. Without `--version` it never offers an older release. A delegated run (run-scoped credential present) cannot upgrade.
 - Agent-facing commands return structured JSON, stable IDs, and explicit errors. Skills use these commands for tracking; no direct vendor workflow writes.
 
 Bundle generic investigation, human-led shaping, build/delegate, QA, and TAD skills. Start from existing skill evidence standards, remove Kurumin IDs/paths and fixed models. Keep role/procedure policy in skills, deterministic state and integration mechanics in Go. Explicit model overrides should not silently fall back to a different provider.

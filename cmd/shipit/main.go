@@ -46,6 +46,9 @@ func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, ho
 	if login, ok := value.(todoistLogin); ok {
 		value, err = login.run(ctx, stderr)
 	}
+	if upgrading, ok := value.(upgradeRun); ok {
+		value, err = upgrading.run(ctx, stderr)
+	}
 	if launch, ok := value.(sessionLaunch); ok {
 		return launch.run(stderr)
 	}
@@ -169,6 +172,8 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		return inboxCommand(ctx, *opts, rest)
 	case "session":
 		return sessionCommand(ctx, *opts, rest)
+	case "upgrade":
+		return upgradeCommand(ctx, *opts, rest)
 	default:
 		return nil, argumentError
 	}

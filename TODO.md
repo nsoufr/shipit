@@ -1675,3 +1675,19 @@ Not in this task: retaining autopilot workspaces so a run can be resumed, resumi
 - The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/64/claude/validate` on `797e709` exited **2**. Lint, build, the CLI runner checks, the normal suite, coverage (**21,169 covered, 0 uncovered, 21,169 total statements**), every smoke and gosec (234 files, zero issues, six existing annotations) passed. The one failing stage was the full race CLI suite, which reached its fixed 12-minute budget mid-suite.
 - `race-retry/` repeats that stage alone on `797e709` and `race-baseline-877a270/` runs it on the unmodified parent commit: both exited 2 on the same 12-minute alarm, in different tests. The race budget is therefore exceeded on this host before this change. It is unresolved and the budget was not altered; the race stage has no passing receipt for this candidate.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+
+## Task 65 — `shipit upgrade`
+
+User request (2026-12-18): a way to update Shipit and a `shipit upgrade` command. The user chose no automatic update: only a `shipit upgrade` the user starts.
+
+`shipit upgrade` finds the latest published release (or `--version vX.Y.Z`) through the GitHub REST API with gh's token, else `GITHUB_TOKEN` or `GH_TOKEN`, compares it with its own version and, after a terminal confirmation or `--yes`, downloads that release's `install.sh` and runs it with `/bin/sh` for its own resolved executable (`--prefix` its directory). The installer keeps its verification, snapshot, atomic replacement, service restart, health wait and refusals; `--force`, `--repo`, `--backup-dir`, `--unit-dir` and the global directory options pass through. `--check` changes nothing. Without `--version` an older release is never offered; a development build can take any release. The installer's output goes to standard error so `--json` keeps the result on standard output. A delegated run holding the flow credential is refused, as is an executable not named `shipit`. The release download code is `internal/upgrade`; README, docs/releases.md and PRODUCT.md describe the command.
+
+Running the downloaded installer with `/bin/sh` is a deliberate exception to "shell execution is reserved for the deployment probe": the installer is the release's own POSIX sh script, run as a file with separate operands and no `-c` or interpolation, exactly as the documented one-line install does.
+
+### Evidence
+
+- Receipts are in `artifacts/validation/65/`. `red/` (Make exit 2): the `TestUpgrade*` CLI tests failed to build on the missing command; the foundation smoke passed.
+- `green/cli/` (exit 0): `make -k smoke-foundation test-cli CLI_TEST_RUN='^(TestUpgrade|TestCLI$)'`. `green/upgrade.cover`: `internal/upgrade` with `-race`, **109 of 109 statements**.
+- `preflight/`: `cmd/shipit/upgrade.go` **98 of 98 statements** from in-process tests plus the instrumented CLI subprocess; gofmt and vet clean; `make lint` exit 0; `make security` exit 0 with zero issues over 236 files and the six existing annotations.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+- The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/65/validate` on `9dd677c` exited **2**. Lint, build, the CLI runner checks, the normal suite, coverage (**21,380 covered, 0 uncovered, 21,380 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations) passed. The one failing stage was the full race CLI suite, which reached its fixed 12-minute budget in unrelated transport and service tests, with no data race or test failure, the same overrun recorded for Task 64 on its parent. The budget was not altered; the race stage has no passing receipt for this candidate.

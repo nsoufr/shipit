@@ -208,6 +208,8 @@ func humanResult(value any) string {
 		return formatSkillsSync(result)
 	case versionInfo:
 		return "shipit " + result.Version + "\n"
+	case upgradeResult:
+		return formatUpgrade(result)
 	case daemon.Health:
 		return fmt.Sprintf("Daemon %s (protocol %d)\n", result.Status, result.Version)
 	case service.Result:
