@@ -1700,6 +1700,7 @@ Not in this task: renaming projects or artifacts from the overview, and a board 
 
 ### Evidence
 
-- Receipts are in `artifacts/validation/rename/` in the worktree that built it. `red/` (exit 1) holds the failing `TestRenameTask*` tests. `green/` (exit 0) holds the full overview package and the `TestOverviewRenameTaskCLI` run against a real daemon and bbolt, including a refused stale rename.
+- Receipts are in `artifacts/validation/66/`. `red/` (exit 1) holds the failing `TestRenameTask*` tests. `green/` (exit 0) holds the full overview package and the `TestOverviewRenameTaskCLI` run against a real daemon and bbolt, including a refused stale rename.
 - The first committed-tree gate, `validate/` on `5e472f8`, exited **2**. `TestCardCommandsCLIBoard` selected the last action and so reached the new one; it now selects Move card explicitly. `TestOverviewConversationsCLISmoke` expected the old `Ctrl-b d` hint; `baseline-7ceae93/` reproduces that failure on the unmodified parent, and the expectation now names Shift+←. The race CLI suite reached its 12-minute budget, as recorded for Tasks 64 and 65.
+- `final/` on `a56ac65` ran every `make validate` stage as parallel groups, and all exited **0**: lint, build, the CLI runner checks, the normal suite, coverage (**21,401 covered, 0 uncovered, 21,401 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations). The race CLI suite ran as four `test-cli-race` shards that together ran all 171 CLI tests (longest 278 s), beside `test-race-packages`. The unsplit `make test-race` was not repeated, and its 12-minute budget is unchanged.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
