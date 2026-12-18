@@ -152,7 +152,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	send("\x1b[A")
 	send("\r")
-	expect("Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	send("done\r")
 	expect("Claude session ended")
 	// The Codex rollout resumes in the linked worktree.
@@ -238,7 +238,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	expect("Codex is still running")
 	expect("\x1b[32mlive\x1b[m")
 	send("r")
-	expect("Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	send("done\r")
 	expect("Codex session ended")
 	sessionOK(t, os.Remove(freshRollout))
