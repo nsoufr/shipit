@@ -1704,3 +1704,15 @@ Not in this task: renaming projects or artifacts from the overview, and a board 
 - The first committed-tree gate, `validate/` on `5e472f8`, exited **2**. `TestCardCommandsCLIBoard` selected the last action and so reached the new one; it now selects Move card explicitly. `TestOverviewConversationsCLISmoke` expected the old `Ctrl-b d` hint; `baseline-7ceae93/` reproduces that failure on the unmodified parent, and the expectation now names Shift+←. The race CLI suite reached its 12-minute budget, as recorded for Tasks 64 and 65.
 - `final/` on `a56ac65` ran every `make validate` stage as parallel groups, and all exited **0**: lint, build, the CLI runner checks, the normal suite, coverage (**21,401 covered, 0 uncovered, 21,401 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations). The race CLI suite ran as four `test-cli-race` shards that together ran all 171 CLI tests (longest 278 s), beside `test-race-packages`. The unsplit `make test-race` was not repeated, and its 12-minute budget is unchanged.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+
+## Task 65 — Trigger automations by hand from the overview
+
+Approved by the user on 2026-12-18, choosing every recommended option of the design review (claude.ai artifact “Shipit TUI re-run review”). PRODUCT.md “Autopilot”, Task 65 bullet, is the contract.
+
+- Daemon and CLI: `flow.trigger`, `flow.script.restart` and `flow.watchers.run` with the Go client in `internal/daemon/triggers.go`; CLI commands with the interactive confirmation of other control changes; the run outcome reply members in `tracking.NativeCandidateDetails`; the manual marker on claims and runs; audit with the actor label.
+- Overview: the `Shift+R` card menu, the `Shift+A` phase menu, task-details Actions, confirmation boxes for every trigger and the toggle, dimmed unavailable entries with reasons, persistent result lines, sidebar run outcomes and the failed-card `N/M runs` mark, wide and narrow.
+
+Not in this task: a separate automations panel, picking one watcher among several, a one-shot script pass while the autopilot is off, and listing runs still in progress in the sidebar.
+
+Test-first, with fake clocks, synthetic harness processes, real bbolt and isolated roots: every trigger's success and refusal (execution paused, untrusted phase, toggle off for scripts, no free slot, running or claimed card, stale revision, run-scoped credential), no doubled runs, restart after a crash backoff and while running, watcher interval restart and status filters, older replies without the new members, render and key tests for every menu, confirmation and result line on wide and narrow terminals and in every palette mode.
+
