@@ -60,12 +60,12 @@ func TestBoardManualRetry(t *testing.T) {
 	m.Update(cmd())
 	contains(t, visible(m), "Card queued")
 	m.key("r")
-	if m.retryMessage != "" {
+	if m.boardMessage != "" {
 		t.Fatal("retry message survived refresh")
 	}
-	m.retryMessage = "Card queued"
+	m.boardMessage = "Card queued"
 	m.focus(stop{status: tracking.StatusQueued})
-	if m.retryMessage != "" {
+	if m.boardMessage != "" {
 		t.Fatal("retry message survived selection change")
 	}
 	if len(f.writes) != 1 {

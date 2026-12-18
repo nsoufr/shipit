@@ -21,6 +21,7 @@ Run `shipit` with no command in a foreground terminal. Shipit opens the register
 | p | Choose another project |
 | r | Refresh immediately |
 | Shift+R | Retry the selected failed card in its current phase |
+| Shift+P | Pin or unpin the selected card |
 | ? | Show or hide the keys for the current view |
 | q | Exit |
 
@@ -42,6 +43,24 @@ A queued card in backoff displays the upcoming automatic retry and remaining tim
 for example `retry 2/5 · in 3m`. A daemon-blocked card shows the current status of its first unmet
 prerequisite, for example `waits 1f4bd914 · failed`. The audit includes all
 unmet prerequisite IDs with their phases and statuses.
+
+Press `Shift+P` to pin the selected card, and again to unpin it. Pinned cards
+are listed in a ◈ Pinned section above Waiting for user, in page order, and
+leave their status section, so each pinned row shows its status glyph before
+the title. The Pinned section folds, counts search matches and is reached with
+Left and Right like a status section. A pin belongs to the task, so a task with
+both a Ship and a TAD card has both pinned. The daemon records pins for each
+project, and every open overview of the project shows the change. Pins
+persist across restarts. Setting a pin is idempotent, so retrying an
+uncertain write is safe. A pin is a board preference only. It does not change
+the task, its revision, phase, status or Todoist projection, and it is not
+counted in metrics or recorded as a workflow decision. Flow runs cannot set
+pins. Pinned cards are drawn from the displayed page: a project with more than
+one page shows a pinned card on the page that holds its task ID. The snapshot
+marks a pinned card with an optional `pinned` member and pins are set with the
+`task.pin.set` daemon method. Older clients reject the unknown member once a
+card is pinned, and older daemons refuse the method, so upgrade the CLI and
+daemon together.
 
 The board opens on the Overview tab, before the phase tabs. It shows the cards of every phase for the same range of task IDs in the same status sections, and each row names its phase before the short task ID in the phase’s colour, padded to the widest name among the flow’s phases and the page’s cards (seven cells for the default flow). The phase column is at most 12 cells: a longer name ends in `…` on the row, while its tab and the strip show it in full. At narrow widths the title is shortened before the phase word and the ID.
 

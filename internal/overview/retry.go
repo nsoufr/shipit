@@ -28,7 +28,7 @@ func (m *Model) retryCard() tea.Cmd {
 		return nil
 	}
 	card, owner := cards[i], m.selection.owner
-	m.retrying, m.retryMessage = true, ""
+	m.retrying, m.boardMessage = true, ""
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
 		defer cancel()

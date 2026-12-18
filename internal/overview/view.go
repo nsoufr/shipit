@@ -160,8 +160,8 @@ func (m *Model) boardView() []string {
 	if m.autopilotError {
 		lines = append(lines, m.tint("Autopilot toggle failed. Refresh the board and try again.", toneFailure))
 	}
-	if m.retryMessage != "" {
-		lines = append(lines, m.retryMessage)
+	if m.boardMessage != "" {
+		lines = append(lines, m.boardMessage)
 	}
 	if m.searching || m.query != "" {
 		lines = append(lines, m.searchLine())
@@ -474,7 +474,15 @@ func (m *Model) cardLine(card boardCard) string {
 		mark += "  "
 		room -= ansi.StringWidth(mark)
 	}
+	var status statusLabel
+	if card.Pinned {
+		status = statusLabelOf(card)
+		room -= ansi.StringWidth(status.glyph) + 1
+	}
 	gutter, title := "  ", ansi.Truncate(safe(card.Title), max(0, room), "…")
+	if status.glyph != "" {
+		title = status.glyph + " " + title
+	}
 	if card.Attention {
 		gutter = "! "
 	}
@@ -484,6 +492,9 @@ func (m *Model) cardLine(card boardCard) string {
 	}
 	if card.Attention {
 		gutter = m.tint("!", toneWarning, sgrBold) + " "
+	}
+	if status.tone != nil {
+		title = m.tint(status.glyph, *status.tone) + strings.TrimPrefix(title, status.glyph)
 	}
 	if mark != "" {
 		mark = m.tint(mark, toneSuccess)

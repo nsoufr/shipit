@@ -69,6 +69,7 @@ type interactionFixture struct {
 	artifactErr error
 	requests    []tracking.PageRequest
 	writes      []intent
+	pins        []tracking.CardPin
 	writeErr    error
 	noEntries   bool
 }

@@ -1691,3 +1691,17 @@ Running the downloaded installer with `/bin/sh` is a deliberate exception to "sh
 - `preflight/`: `cmd/shipit/upgrade.go` **98 of 98 statements** from in-process tests plus the instrumented CLI subprocess; gofmt and vet clean; `make lint` exit 0; `make security` exit 0 with zero issues over 236 files and the six existing annotations.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
 - The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/65/validate` on `9dd677c` exited **2**. Lint, build, the CLI runner checks, the normal suite, coverage (**21,380 covered, 0 uncovered, 21,380 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations) passed. The one failing stage was the full race CLI suite, which reached its fixed 12-minute budget in unrelated transport and service tests, with no data race or test failure, the same overrun recorded for Task 64 on its parent. The budget was not altered; the race stage has no passing receipt for this candidate.
+
+## Task 65 — Pin board cards
+
+User request (2026-12-18): "add the ability to pin items". The user chose, from offered options: pin board cards (not inbox items or projects); show them in a Pinned section above every status; record pins in the daemon per project, never synced to Todoist and without effect on workflow state or metrics; toggle with Shift+P (`p` stays the project picker).
+
+- `tracking.SetCardPin` writes `tracking.card_pins.<project>/<task>` with an audit event in its own `tracking.card_pins` namespace carrying `project_id`, so open overviews of that project refresh and metrics and dependency placement ignore it. The task, its revision and its Todoist projection do not change. Setting the current state writes nothing, so an uncertain write can be retried. Unknown and cross-project tasks are refused; a malformed pin record is reported as corrupt.
+- The overview snapshot marks pinned cards with an optional `pinned` member; the daemon method `task.pin.set` sets a pin. Flow credentials are not granted it. Older clients reject the member once a card is pinned and older daemons refuse the method, so upgrade the CLI and daemon together.
+- The board lists pinned cards in a ◈ Pinned section above Waiting for user, in page order, and each pinned row shows its status glyph. The section folds and navigates like a status section; a refresh that pins the selected card into a collapsed Pinned section selects its header. Pins come from the displayed page only. The board's single action-outcome line (formerly the retry message) also reports a failed or uncertain pin.
+
+Not in this task: pinning inbox items or projects, ordering pins, a CLI command, and listing pinned cards from other pages.
+
+### Evidence
+
+Receipts are in ignored `artifacts/validation/65/claude/`. `red/` (exit 1) holds the focused tracking, daemon and overview tests failing to build before the change. `green/` (exit 0) holds the three full packages with vet and a merged coverage profile. `changed-coverage.txt` counts 88 of 89 changed statements before `readCardPin` folded its error return into its absent-record return; the focused rerun covers it. `preflight/` holds lint, gosec (239 files, zero issues, six existing annotations) and the foundation smoke, all exit 0. Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.

@@ -64,7 +64,7 @@ func (m *Model) helpKeys() (string, []string) {
 		return "Board", slices.Concat(dispatchKeys, []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card and collapsed status",
 			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task, or expand a collapsed status",
 			"Space", "Collapse or expand the selected status", "Shift+F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
-			"g", "Move the selected card", "Shift+R", "Retry the selected failed card", "Shift+A", "Toggle autopilot for this phase or the selected card’s phase", "m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
+			"g", "Move the selected card", "Shift+R", "Retry the selected failed card", "Shift+P", "Pin or unpin the selected card", "Shift+A", "Toggle autopilot for this phase or the selected card’s phase", "m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
 			"Esc", "Clear the search, or choose another project", "p", "Choose another project", "r", "Refresh now"})
 	}
 	d := m.detail()

@@ -51,6 +51,9 @@ type OverviewCard struct {
 	Summary          string         `json:"summary,omitempty"`
 	Attention        bool           `json:"attention,omitempty"`
 	FlowCard         bool           `json:"flow_card,omitempty"`
+	// Pinned reports the operator's board pin of the task. Older daemons
+	// omit it, which shows every card unpinned.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 type OverviewSnapshot struct {
@@ -217,6 +220,9 @@ func readOverview(ctx context.Context, view store.RecordView, result *OverviewSn
 			}
 			card := result.card(task)
 			if card.TaskID != "" {
+				if card.Pinned, err = readCardPin(db, owner.ID, task.ID); err != nil {
+					return err
+				}
 				if task.Status == StatusBlocked && task.PrerequisiteWait != "" {
 					graph, err := dependencies()
 					if err != nil {

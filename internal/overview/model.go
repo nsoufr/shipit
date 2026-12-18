@@ -121,7 +121,8 @@ type Model struct {
 	help             bool
 	metricsOpen      bool
 	retrying         bool
-	retryMessage     string
+	pinning          bool
+	boardMessage     string
 	autopilotPending bool
 	autopilotError   bool
 	// palette is how the board draws colour.
@@ -318,11 +319,13 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case boardRetryResult:
 		m.retrying = false
 		if msg.owner == m.selection.owner {
-			m.retryMessage = actionOutcome(msg.err, "Card queued")
+			m.boardMessage = actionOutcome(msg.err, "Card queued")
 		}
 		return m.load()
 	case autopilotToggled:
 		return m.acceptAutopilot(msg)
+	case cardPinned:
+		return m.acceptPin(msg)
 	case usageLoaded:
 		return m.acceptUsage(msg)
 	case detailLoaded:
@@ -339,7 +342,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.width, m.height = clamp(msg.Width, 0, 190), clamp(msg.Height, 0, 70)
 	case refreshTick:
 		if len(m.details) == 0 {
-			m.retryMessage = ""
+			m.boardMessage = ""
 			return tea.Batch(m.load(), tick(), m.listSessions())
 		}
 		return tea.Batch(tick(), m.listSessions())
@@ -379,7 +382,7 @@ func (m *Model) save(msg loaded) {
 	cards := m.sequence()
 	if i := slices.IndexFunc(cards, m.selected); i < 0 {
 		m.choose(boardCard{})
-	} else if status := cards[i].Status; m.collapsed[status] {
+	} else if status := sectionKey(cards[i]); m.collapsed[status] {
 		m.choose(boardCard{})
 		m.heading = status
 	}
@@ -395,7 +398,7 @@ func (m *Model) open(next location) tea.Cmd {
 		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false
 	}
-	m.retryMessage = ""
+	m.boardMessage = ""
 	m.selection, m.hasData, m.loadErr = next, false, nil
 	m.heading, m.project, m.saved = "", "", loaded{}
 	m.choose(boardCard{})
@@ -407,7 +410,7 @@ func (m *Model) key(key string) tea.Cmd {
 	case "q", "ctrl+c":
 		return tea.Quit
 	case "r":
-		m.retryMessage = ""
+		m.boardMessage = ""
 		return m.load()
 	case "p", "esc":
 		if key == "esc" && m.query != "" {
@@ -478,6 +481,8 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		return m.toggleAutopilot()
 	case "R", "shift+r", "shift+R":
 		return m.retryCard()
+	case "P", "shift+p", "shift+P":
+		return m.pinCard()
 	case "g":
 		if _, ok := m.interactions.(cardMover); ok {
 			return m.boardDispatch(key)
@@ -599,15 +604,16 @@ func (m *Model) matches(card boardCard) bool {
 	return strings.Contains(strings.ToLower(text), strings.ToLower(m.query))
 }
 
-// sections lists the statuses that have matching cards on this page, in
-// display order, each with its cards in page order.
+// sections lists the Pinned section and then the statuses that have
+// matching cards on this page, in display order, each with its cards in
+// page order. A pinned card is listed only under Pinned.
 func (m *Model) sections() []section {
 	var sections []section
 	all := m.cards()
-	for _, label := range boardStatuses {
+	for _, label := range append([]statusLabel{pinnedLabel}, boardStatuses...) {
 		var cards []boardCard
 		for _, card := range all {
-			if card.Status == label.status && m.matches(card) {
+			if sectionKey(card) == label.status && m.matches(card) {
 				cards = append(cards, card)
 			}
 		}
@@ -663,7 +669,7 @@ func (m *Model) first(s section) stop {
 
 func (m *Model) focus(s stop) {
 	if !m.focused(s) {
-		m.retryMessage = ""
+		m.boardMessage = ""
 	}
 	m.card, m.cardPhase, m.heading = s.card, s.phase, ""
 	if s.card == "" {
@@ -686,7 +692,7 @@ func (m *Model) selected(card boardCard) bool {
 
 func (m *Model) choose(card boardCard) {
 	if !m.selected(card) {
-		m.retryMessage = ""
+		m.boardMessage = ""
 	}
 	m.card, m.cardPhase = card.TaskID, card.phase
 }
