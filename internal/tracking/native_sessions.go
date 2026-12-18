@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/harness"
@@ -95,6 +97,40 @@ type NativeCandidateDetails struct {
 	Adapter   string    `json:"adapter,omitempty"`
 	Phase     Phase     `json:"phase,omitempty"`
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// Task 65 members, optional so older daemons stay readable. Outcome is
+	// empty when unknown. Attempt counts this run within its retry series,
+	// from 1, out of Limit runs. Manual marks an operator-triggered run.
+	// Reason is bounded, single-line display text.
+	Outcome RunOutcome `json:"outcome,omitempty"`
+	Manual  bool       `json:"manual,omitempty"`
+	Attempt int        `json:"attempt,omitempty"`
+	Limit   int        `json:"limit,omitempty"`
+	Reason  string     `json:"reason,omitempty"`
+}
+
+// RunOutcome is how a finished daemon run ended.
+type RunOutcome string
+
+const (
+	// RunReported ended with a terminal card report.
+	RunReported RunOutcome = "reported"
+	// RunFailed exited without a terminal card report.
+	RunFailed RunOutcome = "failed"
+	// RunTimedOut reached its confirmed timeout.
+	RunTimedOut RunOutcome = "timed_out"
+)
+
+// MaxRunReason bounds NativeCandidateDetails.Reason in bytes.
+const MaxRunReason = 160
+
+func (d NativeCandidateDetails) validOutcome() bool {
+	switch d.Outcome {
+	case "", RunReported, RunFailed, RunTimedOut:
+	default:
+		return false
+	}
+	return d.Attempt >= 0 && d.Limit >= 0 && d.Attempt <= d.Limit && d.Limit <= 11 && (d.Attempt == 0) == (d.Limit == 0) &&
+		len(d.Reason) <= MaxRunReason && utf8.ValidString(d.Reason) && !strings.ContainsFunc(d.Reason, unicode.IsControl)
 }
 
 type NativeStatus struct {
@@ -138,7 +174,7 @@ func (s NativeStatus) Valid() bool {
 		if !selectable && !released ||
 			details.Adapter != "" && !harness.IsNativeAdapter(details.Adapter) ||
 			details.Phase != "" && !flow.ValidName(string(details.Phase)) ||
-			!details.StartedAt.IsZero() && !validInboxTime(details.StartedAt) {
+			!details.StartedAt.IsZero() && !validInboxTime(details.StartedAt) || !details.validOutcome() {
 			return false
 		}
 	}
