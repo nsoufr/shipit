@@ -1691,3 +1691,15 @@ Running the downloaded installer with `/bin/sh` is a deliberate exception to "sh
 - `preflight/`: `cmd/shipit/upgrade.go` **98 of 98 statements** from in-process tests plus the instrumented CLI subprocess; gofmt and vet clean; `make lint` exit 0; `make security` exit 0 with zero issues over 236 files and the six existing annotations.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
 - The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/65/validate` on `9dd677c` exited **2**. Lint, build, the CLI runner checks, the normal suite, coverage (**21,380 covered, 0 uncovered, 21,380 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations) passed. The one failing stage was the full race CLI suite, which reached its fixed 12-minute budget in unrelated transport and service tests, with no data race or test failure, the same overrun recorded for Task 64 on its parent. The budget was not altered; the race stage has no passing receipt for this candidate.
+
+## Task 66 — Rename a task from the overview
+
+User request (2026-12-18): the ability to rename items. `shipit task update --title` already renamed a task; the overview had no way to. A task's Summary now offers **Rename task** after **Move card** under `a` (`a2`). The input starts with the current title, and `y` writes it through the existing revision-fenced `task.update`, keeping description, priority and labels. A blank or unchanged title is refused. See docs/overview.md.
+
+Not in this task: renaming projects or artifacts from the overview, and a board shortcut.
+
+### Evidence
+
+- Receipts are in `artifacts/validation/rename/` in the worktree that built it. `red/` (exit 1) holds the failing `TestRenameTask*` tests. `green/` (exit 0) holds the full overview package and the `TestOverviewRenameTaskCLI` run against a real daemon and bbolt, including a refused stale rename.
+- The first committed-tree gate, `validate/` on `5e472f8`, exited **2**. `TestCardCommandsCLIBoard` selected the last action and so reached the new one; it now selects Move card explicitly. `TestOverviewConversationsCLISmoke` expected the old `Ctrl-b d` hint; `baseline-7ceae93/` reproduces that failure on the unmodified parent, and the expectation now names Shift+←. The race CLI suite reached its 12-minute budget, as recorded for Tasks 64 and 65.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
