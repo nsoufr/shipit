@@ -188,7 +188,7 @@ func TestCardMenuRunNowConfirmsAndReportsTheRun(t *testing.T) {
 	}
 	confirmTrigger(t, m)
 	equal(t, len(c.calls), 1)
-	equal(t, c.calls[0], triggerCall{"run", owner, "build", brokenID, 7, "overview"})
+	equal(t, c.calls[0], triggerCall{"run", owner, "build", brokenID, 8, "overview"})
 	hasLine(t, m, "✓ delegate started on Broken build · run run_0123")
 	contains(t, m.View().Content, paint("✓ delegate started on Broken build · run run_0123", sgrGreen))
 	// The result line outlives refresh ticks and goes with the next key.
@@ -210,6 +210,7 @@ func TestTriggerFailuresNameTheRefusal(t *testing.T) {
 	} {
 		m, c := triggerBoard(t, 120, PaletteANSI16)
 		c.err = tc.err
+		m.focus(stop{"queued-card", tracking.PhaseBuild, tracking.StatusQueued})
 		shiftR(m)
 		key(m, '1', 0)
 		confirmTrigger(t, m)
@@ -501,7 +502,7 @@ func TestTaskDetailsListTheCardTriggers(t *testing.T) {
 	contains(t, visible(m), "│ Subject   Original task")
 	contains(t, visible(m), "│           task-1 · rev 4")
 	confirmTrigger(t, m)
-	equal(t, c.calls[0], triggerCall{"run", owner, "build", "task-1", 4, "overview"})
+	equal(t, c.calls[0], triggerCall{"run", owner, "build", "task-1", 5, "overview"})
 	contains(t, visible(m), "✓ delegate started on Original task · run run_0123")
 
 	// A running task offers only what it can run.
@@ -635,4 +636,64 @@ func TestPhaseMenuCountsThePageWithoutPhaseCountsAndQuits(t *testing.T) {
 	if shiftA(empty); empty.menu != nil {
 		t.Fatal("a phase menu opened without data")
 	}
+}
+
+// The daemon triggers only queued cards, so running a failed or complete
+// card now first requeues it with the fenced move and then triggers the
+// requeued revision.
+func TestRunNowRequeuesAFailedCardFirst(t *testing.T) {
+	m, c := triggerBoard(t, 120, PaletteANSI16)
+	shiftR(m)
+	key(m, '1', 0)
+	body := visible(m)
+	contains(t, body, "│ Move      Build · failed → Build · queued")
+	contains(t, body, "│ Starts    Claude · delegate · Build")
+	confirmTrigger(t, m)
+	equal(t, len(c.writes), 1)
+	if got := c.writes[0]; got.revision != 7 || got.move.Status != tracking.StatusQueued || got.move.Phase != tracking.PhaseBuild || got.move.Actor != "overview" {
+		t.Fatalf("run now did not requeue with the fenced move: %+v (%+v)", got, got.move)
+	}
+	equal(t, len(c.calls), 1)
+	equal(t, c.calls[0], triggerCall{"run", owner, "build", brokenID, 8, "overview"})
+	hasLine(t, m, "✓ delegate started on Broken build · run run_0123")
+
+	// A refused trigger leaves the card queued and says so.
+	c.err = daemon.ErrPhaseCapacity
+	m.focus(stop{brokenID, tracking.PhaseBuild, tracking.StatusFailed})
+	shiftR(m)
+	key(m, '1', 0)
+	confirmTrigger(t, m)
+	hasLine(t, m, "✕ Broken build queued in Build, not started: Build has no free slot")
+
+	// A failed move sends no trigger.
+	c.err, c.writeErr = nil, tracking.ErrConflict
+	calls := len(c.calls)
+	shiftR(m)
+	key(m, '1', 0)
+	confirmTrigger(t, m)
+	equal(t, len(c.calls), calls)
+	hasLine(t, m, "✕ Subject changed or was removed. Review refreshed evidence and choose again.")
+}
+
+func TestRunNowTriggersAQueuedCardDirectly(t *testing.T) {
+	m, c := triggerBoard(t, 120, PaletteANSI16)
+	m.focus(stop{"queued-card", tracking.PhaseBuild, tracking.StatusQueued})
+	shiftR(m)
+	hasLine(t, m, "      Requeue in Build · only failed or complete cards")
+	key(m, '1', 0)
+	lacks(t, visible(m), "│ Move")
+	confirmTrigger(t, m)
+	equal(t, len(c.writes), 0)
+	equal(t, len(c.calls), 1)
+	equal(t, c.calls[0], triggerCall{"run", owner, "build", "queued-card", 1, "overview"})
+}
+
+func TestRunNowNeedsAnEligibleStatus(t *testing.T) {
+	m, _ := triggerBoard(t, 120, PaletteANSI16)
+	snapshot := triggerSnapshot()
+	snapshot.Cards = append(snapshot.Cards, tracking.OverviewCard{TaskID: "held-card-1", Revision: 3, Title: "Held build", Status: tracking.StatusBlocked})
+	m.save(loaded{location: m.selection, board: snapshot, flow: triggerFlow()})
+	m.focus(stop{"held-card-1", tracking.PhaseBuild, tracking.StatusBlocked})
+	shiftR(m)
+	hasLine(t, m, "      Run delegate now · only queued, failed or complete cards")
 }
