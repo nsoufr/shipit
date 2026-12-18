@@ -41,13 +41,24 @@ func (c Client) RunPhase(ctx context.Context, owner project.ID, phase string, ta
 }
 
 type phaseRuns struct {
-	worker autopilotWorker
-	ctx    context.Context
-	active *sync.WaitGroup
+	worker      autopilotWorker
+	ctx         context.Context
+	active      *sync.WaitGroup
+	restarts    chan scriptRestartRequest
+	watcherRuns chan watcherRunRequest
 }
 
 func (s phaseRuns) dispatch(ctx context.Context, req request) (any, errorCode) {
-	return track(ctx, req.Params, s.admit)
+	switch req.Method {
+	case phaseTriggerMethod:
+		return track(ctx, req.Params, s.trigger)
+	case scriptRestartMethod:
+		return track(ctx, req.Params, func(p phaseScopeRequest) (ScriptRestartReceipt, error) { return s.restartScript(ctx, p) })
+	case watchersRunMethod:
+		return track(ctx, req.Params, func(p phaseScopeRequest) (WatcherRunReceipt, error) { return s.runWatchers(ctx, p) })
+	default:
+		return track(ctx, req.Params, s.admit)
+	}
 }
 
 func (s phaseRuns) admit(p phaseRunRequest) (PhaseRunReceipt, error) {
@@ -68,16 +79,5 @@ func (s phaseRuns) admit(p phaseRunRequest) (PhaseRunReceipt, error) {
 	if err != nil {
 		return PhaseRunReceipt{}, err
 	}
-	run, err := w.bind(settings, claim)
-	if err == nil {
-		for _, phase := range view.Definition.Phases {
-			if phase.Name == p.Phase {
-				s.active.Go(func() {
-					logAutopilotFailure(claim.ID, w.executeRun(s.ctx, settings, view, phase, run, task, p.Input))
-				})
-				break
-			}
-		}
-	}
-	return PhaseRunReceipt{RunID: run.ID}, err
+	return s.start(settings, view, p.Phase, claim, task, p.Input)
 }

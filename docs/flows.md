@@ -172,6 +172,49 @@ Press `Shift+R` on a failed board card to queue it immediately in the same
 phase. From the CLI, use `task move --phase SAME --status queued` with the
 card's current revision and an actor label, replacing `SAME` with its phase.
 
+A card failed after process failures keeps the number of runs its series
+used out of its limit (`failed_runs` on the board snapshot), for example 6 of
+6 runs, or 1 of 1 with retries disabled. Any card move or report clears it.
+
+### Trigger automations by hand
+
+Each trigger starts an automation the phase already declares, now. It needs
+enabled project execution and a trusted phase, is checked again by the daemon
+before anything starts, never doubles work already in progress and records
+the actor label (`--actor LABEL`, default `cli`). Each CLI trigger asks for
+confirmation on an interactive terminal. A run-scoped flow credential cannot
+trigger.
+
+- `shipit flow trigger --phase NAME --task-id ID` runs the phase's autopilot
+  skill on one queued card at once, ahead of priority order, even with the
+  phase's autopilot toggle off. The CLI reads the card's current revision
+  and the daemon refuses with `conflict` if the card changed, is not queued
+  in that phase, is running or already claimed, or waits on prerequisites.
+  A phase with no free slot returns `phase_capacity`; the trigger never
+  queues. The run is the same daemon run an automatic claim starts, with the
+  phase's retry policy and an empty script input. It starts a new retry
+  series, replacing a pending retry, and is recorded as manual in its claim,
+  run and the `task.retry_reset` audit. Its later retries wait for the
+  autopilot toggle like any queued card.
+- `shipit flow script restart --phase NAME` stops the phase's supervised
+  script, as a changed declaration does, and starts it again at once with its
+  crash backoff reset. A script waiting out its backoff starts at once. The
+  receipt says whether a running process was stopped. It is refused with
+  `conflict` unless the daemon wants the script running (autopilot on,
+  execution enabled, phase trusted), and with `invalid_input` for a phase
+  without a script.
+- `shipit flow watchers run --phase NAME [--task-id ID]` runs every watcher of
+  the phase now, for one card or for every card in the phase. Status filters
+  apply. A watcher already running for a card is left alone and counted in
+  `running`; each started watcher's interval restarts from this run. A phase
+  without watchers returns `invalid_input`, and a card in another phase
+  `conflict`.
+
+The daemon log names the actor of each trigger. `shipit session status`
+shows each finished run's outcome (reported, failed or timed out), its run
+number within its retry series, `manual` for triggered runs, and a short
+reason.
+
 ### Supervise a phase script
 
 Set `autopilot.script` to a path relative to the flow source, for example
@@ -254,8 +297,9 @@ that a script sources at runtime are outside the manifest unless independently
 covered by a declaration. Include such code in the reviewed script when its
 bytes need to be covered.
 
-Repository acceptance, `project execution enable|pause`, and
-`flow autopilot on|off --phase NAME` require a confirmation with stdout and
+Repository acceptance, `project execution enable|pause`,
+`flow autopilot on|off --phase NAME` and the manual triggers `flow trigger`,
+`flow script restart` and `flow watchers run` require a confirmation with stdout and
 stdin attached to a terminal. Interactive confirmation guards against
 accidental control changes. Use Shift+A on the board to toggle a phase. A
 project execution pause gates autopilot launches, phase scripts and watchers,
@@ -266,7 +310,8 @@ path in `SHIPIT_BIN`. The run-scoped credential confines a delegated process
 that uses it to the operations assigned to its role. An agent can report on
 and move its assigned card and create cards and inbox items in its project.
 A watcher can report on and move its assigned card. A phase script can submit
-`flow run` for its own project and phase.
+`flow run` for its own project and phase. No run-scoped credential can use
+`flow trigger`, `flow script restart` or `flow watchers run`.
 
 Agents and watchers with a card grant can use these reads for that exact
 project and task. Pass `--project-id` and `--task-id` to identify the card.
