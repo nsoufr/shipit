@@ -33,6 +33,7 @@ const (
 // durable before launch and carries no process acknowledgement or result.
 type Run struct {
 	Skill                  string            `json:"skill,omitempty"`
+	Manual                 bool              `json:"manual,omitempty"`
 	ID                     RunID             `json:"id"`
 	ProjectID              project.ID        `json:"project_id"`
 	ClaimID                ClaimID           `json:"claim_id"`
@@ -115,7 +116,7 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 	}
 	task := binding.task
 	run = Run{
-		ID: runID, ProjectID: owner, ClaimID: id, Skill: binding.claim.Autopilot.Skill,
+		ID: runID, ProjectID: owner, ClaimID: id, Skill: binding.claim.Autopilot.Skill, Manual: binding.claim.Autopilot.Manual,
 		TaskID: task.ID, TaskRevision: task.Revision, Phase: task.Phase, Plan: task.Plan, PR: task.PR,
 		DecisionVersion: task.DecisionVersion, BuildDecisionVersion: task.BuildDecisionVersion,
 		Revision: 1, State: RunPrepared, CreatedAt: at,

@@ -214,7 +214,7 @@ func formatNativeStatus(status tracking.NativeStatus) string {
 	} else {
 		text.WriteString("Selectable runs\n")
 		for _, id := range status.Candidates {
-			fmt.Fprintf(&text, "  %s\n", id)
+			text.WriteString(formatNativeRun(id, status.CandidateDetails[id]))
 		}
 		if status.MoreCandidates {
 			text.WriteString("Additional verified runs exist. An exact run ID can be supplied with --run-id.\n")
@@ -223,13 +223,33 @@ func formatNativeStatus(status tracking.NativeStatus) string {
 	if len(status.Released) > 0 {
 		text.WriteString("Released runs (workspace released; not resumable)\n")
 		for _, id := range status.Released {
-			fmt.Fprintf(&text, "  %s\n", id)
+			text.WriteString(formatNativeRun(id, status.CandidateDetails[id]))
 		}
 	}
 	if status.MoreReleased {
 		text.WriteString("Additional released runs are recorded.\n")
 	}
 	return text.String()
+}
+
+// formatNativeRun names a listed run with its optional outcome members:
+// its run number in its retry series, outcome, manual marker and reason.
+func formatNativeRun(id tracking.RunID, details tracking.NativeCandidateDetails) string {
+	line := "  " + string(id)
+	if details.Attempt > 0 {
+		line += fmt.Sprintf(" · run %d/%d", details.Attempt, details.Limit)
+	}
+	if details.Outcome != "" {
+		line += " · " + strings.ReplaceAll(string(details.Outcome), "_", " ")
+	}
+	if details.Manual {
+		line += " · manual"
+	}
+	line += "\n"
+	if details.Reason != "" {
+		line += "    " + details.Reason + "\n"
+	}
+	return line
 }
 
 func formatNativeSession(session tracking.NativeSession) string {

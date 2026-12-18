@@ -63,13 +63,28 @@ type scriptState struct {
 	next    time.Time
 }
 
-func (w autopilotWorker) loopScripts(ctx context.Context, host scriptHost) {
+func (w autopilotWorker) loopScripts(ctx context.Context, host scriptHost, restarts <-chan scriptRestartRequest) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var processes sync.WaitGroup
 	defer processes.Wait()
 	states := make(map[phaseScriptKey]scriptState)
 	var desired map[phaseScriptKey]desiredScript
+	start := func(key phaseScriptKey, spec desiredScript, now time.Time) {
+		child, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		state := states[key]
+		state.attempt = &scriptAttempt{spec.generation, cancel, done, now}
+		states[key] = state
+		processes.Go(func() {
+			defer close(done)
+			defer cancel()
+			_ = w.runScript(child, spec.phaseScript, host)
+			if child.Err() == nil {
+				log.Printf("shipit: phase script exited for project %s phase %s", key.project, key.phase)
+			}
+		})
+	}
 	for ctx.Err() == nil {
 		desired = w.desiredScripts(ctx, desired)
 		now := time.Now()
@@ -79,23 +94,21 @@ func (w autopilotWorker) loopScripts(ctx context.Context, host scriptHost) {
 			if state.attempt != nil || now.Before(state.next) {
 				continue
 			}
-			child, cancel := context.WithCancel(ctx)
-			done := make(chan struct{})
-			state.attempt = &scriptAttempt{spec.generation, cancel, done, now}
-			states[key] = state
-			processes.Go(func() {
-				defer close(done)
-				defer cancel()
-				_ = w.runScript(child, spec.phaseScript, host)
-				if child.Err() == nil {
-					log.Printf("shipit: phase script exited for project %s phase %s", key.project, key.phase)
-				}
-			})
+			start(key, spec, now)
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case req := <-restarts:
+			// Restart against the current desired state, not the last tick.
+			desired = w.desiredScripts(ctx, desired)
+			reconcileScripts(time.Now(), states, desired)
+			stopped, err := restartScript(ctx, req.key, states, desired)
+			if err == nil {
+				start(req.key, desired[req.key], time.Now())
+			}
+			req.reply <- scriptRestartResult{stopped, err}
 		}
 	}
 }

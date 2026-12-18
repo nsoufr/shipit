@@ -227,7 +227,8 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		reply.Result, reply.Error = dispatchOnboarding(ctx, resources.local, cfg, r)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return
-	case r.Method == phaseRunMethod && resources.phaseRuns != nil:
+	case (r.Method == phaseRunMethod || r.Method == phaseTriggerMethod || r.Method == scriptRestartMethod || r.Method == watchersRunMethod) &&
+		resources.phaseRuns != nil:
 		reply.Result, reply.Error = resources.phaseRuns.dispatch(ctx, r)
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return

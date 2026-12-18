@@ -57,7 +57,7 @@ type watcherAttempt struct {
 	done   <-chan struct{}
 }
 
-func (w autopilotWorker) loopWatchers(ctx context.Context, host scriptHost) {
+func (w autopilotWorker) loopWatchers(ctx context.Context, host scriptHost, runs <-chan watcherRunRequest) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var processes sync.WaitGroup
@@ -79,6 +79,12 @@ func (w autopilotWorker) loopWatchers(ctx context.Context, host scriptHost) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case req := <-runs:
+			// Run against the current cards and statuses, not the last tick.
+			desired = w.desiredWatchers(ctx, desired)
+			receipt := runWatchersNow(states, desired, req)
+			reconcileWatchers(ctx, time.Now(), states, maps.Clone(desired), start)
+			req.reply <- receipt
 		}
 	}
 }

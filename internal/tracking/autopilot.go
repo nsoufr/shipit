@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -176,6 +177,11 @@ type autopilotClaim struct {
 	Done      Phase       `json:"done"`
 	AfterDone string      `json:"after_done,omitempty"`
 	Revision  uint64      `json:"revision"`
+	// Manual marks an operator trigger and Actor names it. Attempt counts
+	// the run within its retry series, from 1; zero when not a series.
+	Manual  bool   `json:"manual,omitempty"`
+	Actor   string `json:"actor,omitempty"`
+	Attempt int    `json:"attempt,omitempty"`
 }
 
 func (a autopilotClaim) valid() bool {
@@ -183,7 +189,15 @@ func (a autopilotClaim) valid() bool {
 		a.Retry.BackoffNanos >= int64(10*time.Second) && a.Retry.BackoffNanos <= int64(time.Hour)) &&
 		flow.ValidName(string(a.Done)) && flow.ValidName(string(a.Phase)) && flow.ValidName(a.Skill) &&
 		(a.Harness == "codex" || a.Harness == "claude-code") &&
-		(a.Digest == "" || flow.ValidDigest(a.Digest)) && a.Revision > 0 && a.validLaterPhases()
+		(a.Digest == "" || flow.ValidDigest(a.Digest)) && a.Revision > 0 && a.validLaterPhases() && a.validTrigger()
+}
+
+// An omitted attempt keeps older claims readable. A manual claim names its
+// actor and always runs with the phase's retry policy.
+func (a autopilotClaim) validTrigger() bool {
+	series := a.Retry != (retryPolicy{})
+	return a.Attempt >= 0 && (series && a.Attempt <= a.Retry.Retries+1 || !series && a.Attempt == 0) &&
+		a.Manual == (a.Actor != "") && (!a.Manual || series && a.Attempt > 0 && ValidInboxActor(a.Actor))
 }
 
 // An omitted list keeps old claims readable for recovery and limits any
@@ -214,30 +228,62 @@ func checkAutopilot(db recordGetter, owner project.ID, a autopilotClaim) error {
 	if err != nil {
 		return err
 	}
-	if !state.Enabled || state.Revision != a.Revision {
+	if !state.Enabled && !a.Manual || state.Revision != a.Revision {
 		return ErrConflict
 	}
 	return nil
 }
 
+// TriggerReady reports whether an operator may trigger the phase's
+// autopilot skill now. The toggle itself may be off.
+func (v FlowView) TriggerReady(phase Phase) bool {
+	state, declared := v.Autopilots[string(phase)]
+	if !declared {
+		return false
+	}
+	state.Enabled = true
+	v.Autopilots = maps.Clone(v.Autopilots)
+	v.Autopilots[string(phase)] = state
+	return v.AutopilotLabel(phase) == "on"
+}
+
+type manualTrigger struct {
+	revision uint64
+	actor    string
+}
+
+// TriggerAutopilot admits an operator-requested run of the phase's autopilot
+// skill on one queued card now, ahead of priority order. The card revision
+// fences the request. A full phase refuses with ErrReservationCapacity.
+func (l *Local) TriggerAutopilot(v FlowView, name string, task TaskID, revision uint64, actor string) (Reservation, Task, error) {
+	if !task.Valid() || revision == 0 || !ValidInboxActor(actor) {
+		return Reservation{}, Task{}, ErrInvalid
+	}
+	return l.selectAutopilot(v, name, &task, &manualTrigger{revision, actor})
+}
+
 // SelectAutopilot uses the same claim head and task index as the legacy
 // scheduler. The phase slot follows the claim even after a card moves.
 func (l *Local) SelectAutopilot(v FlowView, name string) (Reservation, Task, error) {
-	return l.selectAutopilot(v, name, nil)
+	return l.selectAutopilot(v, name, nil, nil)
 }
 
 // ReserveScriptRun admits an explicit invocation of a scripted phase. An empty
 // task ID reserves a phase slot without creating a card.
 func (l *Local) ReserveScriptRun(v FlowView, name string, task TaskID) (Reservation, Task, error) {
-	return l.selectAutopilot(v, name, &task)
+	return l.selectAutopilot(v, name, &task, nil)
 }
 
-func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Reservation, Task, error) {
+func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID, trigger *manualTrigger) (Reservation, Task, error) {
 	phase, declared := v.autopilotPhase(name)
 	// The snapshot label is for display. Admission reads the current
 	// execution control again in the same transaction as its claim fences.
 	v.ExecutionPaused = false
-	if !declared || v.AutopilotLabel(Phase(name)) != "on" || requested != nil && phase.Autopilot.Script == "" {
+	ready := v.AutopilotLabel(Phase(name)) == "on"
+	if trigger != nil {
+		ready = v.TriggerReady(Phase(name))
+	}
+	if !declared || !ready || requested != nil && trigger == nil && phase.Autopilot.Script == "" {
 		return Reservation{}, Task{}, ErrConflict
 	}
 	if err := l.ensureDependencyPlacements(); err != nil {
@@ -257,10 +303,14 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 		Digest: v.AcceptedDigest, Done: Phase(v.Definition.Done), AfterDone: strings.Join(names[doneAt+1:], "/"),
 		Revision: v.Autopilots[phase.Name].Revision}
 	// Explicit script invocations carry caller-supplied input. The queue
-	// worker retries its own admissions, which can be reconstructed from the card.
-	if requested == nil {
+	// worker retries its own admissions, which can be reconstructed from the
+	// card. A manual trigger starts a new series with the phase's policy.
+	if requested == nil || trigger != nil {
 		retries, delay := phase.Autopilot.RetryPolicy()
 		a.Retry = retryPolicy{retries, int64(delay)}
+	}
+	if trigger != nil {
+		a.Manual, a.Actor = true, trigger.actor
 	}
 	var admission reservationAdmission
 	err := l.db.ReadRecords(func(db store.RecordView) error {
@@ -322,6 +372,7 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 					continue
 				}
 				if requested == nil && task.Retry.Attempt > 0 && l.now().Before(task.Retry.NotBefore) || task.Phase != a.Phase || task.Status != StatusQueued || task.Stopped ||
+					trigger != nil && task.Revision != trigger.revision ||
 					admission.task.ID != "" && !precedesForAdmission(task, admission.task) {
 					continue
 				}
@@ -358,6 +409,14 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID) (Res
 			return Reservation{}, Task{}, ErrConflict
 		}
 		return Reservation{}, Task{}, nil
+	}
+	if a.Retry != (retryPolicy{}) {
+		// Count this run within its series. A manual run starts a new one;
+		// a series that outlived a smaller policy stays within its limit.
+		admission.autopilot.Attempt = 1
+		if trigger == nil {
+			admission.autopilot.Attempt = min(admission.task.Retry.Attempt+1, a.Retry.Retries+1)
+		}
 	}
 	claim, err := (&Reservations{local: l}).publishAdmission(&admission)
 	return claim, admission.task, err
