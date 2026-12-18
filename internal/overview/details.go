@@ -393,6 +393,10 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		}
 	case "pgup", "pgdown":
 		return m.detailPageKey(key)
+	case "R", "shift+r", "shift+R":
+		if d.task != "" && d.taskLoaded() {
+			m.openDetailMenu(d)
+		}
 	case "s", "c", "h":
 		if d.taskLoaded() {
 			m.dispatchKey(d, key)

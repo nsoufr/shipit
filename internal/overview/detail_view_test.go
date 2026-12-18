@@ -658,9 +658,11 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 
 	// A narrow terminal uses the full width and still never truncates.
+	// Narrow terminals list the card triggers before Move card.
 	m.width = 40
 	key(m, 'a', 0)
-	key(m, tea.KeyEnter, 0)
+	contains(t, visible(m), "[2] Move card")
+	key(m, '2', 0)
 	rows = detailScreen(m)
 	for _, row := range slicesWithPrefix(rows, "┌", "└") {
 		if ansi.StringWidth(row) != 40 {
