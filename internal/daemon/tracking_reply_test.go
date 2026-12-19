@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,93 @@ import (
 
 	"github.com/contribyard/shipit/internal/tracking"
 )
+
+func TestNativeStatusOptionalCandidateDetails(t *testing.T) {
+	task := tracking.TaskID(strings.Repeat("a", 32))
+	run := tracking.RunID("run_" + strings.Repeat("b", 32))
+	other := tracking.RunID("run_" + strings.Repeat("c", 32))
+	for _, tc := range []struct {
+		name    string
+		details any
+		ok      bool
+	}{
+		{name: "legacy", ok: true},
+		{name: "complete", details: map[tracking.RunID]any{
+			run: map[string]any{"adapter": "claude", "phase": "old-phase", "started_at": "2026-01-01T00:00:00Z"},
+		}, ok: true},
+		{name: "partial", details: map[tracking.RunID]any{
+			run: map[string]any{"adapter": "codex"},
+		}, ok: true},
+		{name: "foreign run", details: map[tracking.RunID]any{other: map[string]any{"phase": "build"}}},
+		{name: "bad adapter", details: map[tracking.RunID]any{run: map[string]any{"adapter": "fake"}}},
+		{name: "bad phase", details: map[tracking.RunID]any{run: map[string]any{"phase": "bad phase"}}},
+		{name: "bad time", details: map[tracking.RunID]any{run: map[string]any{"started_at": "2026-01-01T01:00:00+01:00"}}},
+		{name: "extra member", details: map[tracking.RunID]any{run: map[string]any{"unexpected": "value"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := map[string]any{
+				"project_id": projectOne, "task_id": task, "candidate_runs": []tracking.RunID{run},
+			}
+			if tc.details != nil {
+				result["candidate_details"] = tc.details
+			}
+			wire, err := json.Marshal(map[string]any{"version": 1, "result": result})
+			check(t, err)
+			client, once := trackingReplyPeer(t, sessionStatus, append(wire, '\n'))
+			got, err := client.NativeStatus(t.Context(), projectOne, task)
+			once()
+			if !tc.ok {
+				if !errors.Is(err, ErrProtocol) {
+					t.Fatalf("invalid reply accepted: %+v, %v", got, err)
+				}
+				return
+			}
+			check(t, err)
+			encoded, err := json.Marshal(got)
+			check(t, err)
+			expected, err := json.Marshal(result)
+			check(t, err)
+			if !reflect.DeepEqual(normalizedResult(t, encoded), normalizedResult(t, expected)) {
+				t.Fatalf("status changed across client decode and encode: %s; want %s", encoded, expected)
+			}
+		})
+	}
+}
+
+func TestNativeStatusFullCandidateReply(t *testing.T) {
+	task := tracking.TaskID(strings.Repeat("a", 32))
+	candidates := make([]tracking.RunID, tracking.MaxNativeCandidates)
+	details := make(map[tracking.RunID]any, len(candidates))
+	for i := range candidates {
+		id := tracking.RunID(fmt.Sprintf("run_%032x", i))
+		candidates[i] = id
+		details[id] = map[string]any{
+			"adapter": "claude", "phase": strings.Repeat("a", 32), "started_at": "2026-01-01T00:00:00.123456789Z",
+		}
+	}
+	var out bytes.Buffer
+	check(t, writeTrackingReply(&out, response{Version: protocolVersion, Result: map[string]any{
+		"project_id": projectOne, "task_id": task, "candidate_runs": candidates,
+		"candidate_details": details, "more_candidates": true,
+	}}, trackingResponseLimit(sessionStatus)))
+	if out.Len() <= maxFrame {
+		t.Fatalf("fixture must exceed the old response limit: %d bytes", out.Len())
+	}
+	client, once := trackingReplyPeer(t, sessionStatus, out.Bytes())
+	got, err := client.NativeStatus(t.Context(), projectOne, task)
+	once()
+	check(t, err)
+	if !reflect.DeepEqual(got.Candidates, candidates) || !got.MoreCandidates {
+		t.Fatalf("full status lost candidates: %+v", got)
+	}
+}
+
+func normalizedResult(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var got map[string]any
+	check(t, json.Unmarshal(raw, &got))
+	return got
+}
 
 func TestTrackingResponseContract(t *testing.T) {
 	id := tracking.TaskID(strings.Repeat("a", 32))
@@ -376,5 +464,51 @@ func trackingReplyPeer(t *testing.T, method string, wire []byte) (Client, func()
 			t.Fatal("client attempted the call again")
 		}
 		wantError(t, err, os.ErrDeadlineExceeded)
+	}
+}
+
+func TestNativeStatusReleasedRunsReply(t *testing.T) {
+	task := tracking.TaskID(strings.Repeat("a", 32))
+	runs := func(prefix int) ([]tracking.RunID, map[tracking.RunID]any) {
+		ids := make([]tracking.RunID, tracking.MaxNativeCandidates)
+		details := make(map[tracking.RunID]any, len(ids))
+		for i := range ids {
+			ids[i] = tracking.RunID(fmt.Sprintf("run_%d%031x", prefix, i))
+			details[ids[i]] = map[string]any{
+				"adapter": "claude", "phase": strings.Repeat("a", 32), "started_at": "2026-01-01T00:00:00.123456789Z",
+			}
+		}
+		return ids, details
+	}
+	candidates, details := runs(1)
+	released, releasedDetails := runs(2)
+	for id, value := range releasedDetails {
+		details[id] = value
+	}
+	// A full window of both selectable and released runs fits one reply.
+	var out bytes.Buffer
+	check(t, writeTrackingReply(&out, response{Version: protocolVersion, Result: map[string]any{
+		"project_id": projectOne, "task_id": task, "candidate_runs": candidates, "candidate_details": details,
+		"more_candidates": true, "released_runs": released, "more_released": true,
+	}}, trackingResponseLimit(sessionStatus)))
+	client, once := trackingReplyPeer(t, sessionStatus, out.Bytes())
+	got, err := client.NativeStatus(t.Context(), projectOne, task)
+	once()
+	check(t, err)
+	if !reflect.DeepEqual(got.Released, released) || !got.MoreReleased || !reflect.DeepEqual(got.Candidates, candidates) ||
+		len(got.CandidateDetails) != 2*tracking.MaxNativeCandidates {
+		t.Fatalf("full status lost released runs: %+v", got)
+	}
+
+	// A run cannot be both selectable and released.
+	wire, err := json.Marshal(map[string]any{"version": 1, "result": map[string]any{
+		"project_id": projectOne, "task_id": task, "candidate_runs": candidates[:1], "released_runs": candidates[:1],
+	}})
+	check(t, err)
+	client, once = trackingReplyPeer(t, sessionStatus, append(wire, '\n'))
+	_, err = client.NativeStatus(t.Context(), projectOne, task)
+	once()
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("contradictory released reply accepted: %v", err)
 	}
 }

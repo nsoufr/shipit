@@ -304,6 +304,12 @@ func resourceRunDirectory(dataDir string, owner project.ID, run tracking.RunID) 
 	return filepath.Join(dataDir, workspaceDirectory, string(owner), string(run))
 }
 
+// IsRunCheckout recognizes the reserved directory of a detached run checkout.
+func IsRunCheckout(dataDir string, owner project.ID, checkout string) bool {
+	run := tracking.RunID(filepath.Base(filepath.Dir(checkout)))
+	return run.Valid() && checkout == filepath.Join(resourceRunDirectory(dataDir, owner, run), "checkout-"+string(run))
+}
+
 func describeResources(bundle tracking.RunResources) OwnedResources {
 	if bundle.RunID == "" {
 		return OwnedResources{}

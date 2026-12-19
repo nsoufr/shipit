@@ -74,19 +74,19 @@ func TestDispatchPanelOffersToReturnToARunningSession(t *testing.T) {
 	f := newInteractionFixture(t)
 	other := running("another-task", Codex, "shipit-another-codex-1", time.Minute)
 	m, _ := withSessions(t, f, running(f.value.ID, Claude, "shipit-task-1-claude-1", 12*time.Minute), other)
-	rows := detailScreen(m)
-	equal(t, rows[2], "│ [r]  Return to Claude session (started 12m ago)"+strings.Repeat(" ", 16)+"│")
-	equal(t, rows[3], "│ [x]  End session"+strings.Repeat(" ", 47)+"│")
-	contains(t, rows[len(rows)-1], "r return  x end  s run skill")
+	contains(t, visible(m), "Agents · 1 running")
+	contains(t, visible(m), "[1] ● Claude · phase unknown")
+	contains(t, visible(m), "[x]  End a session")
+	contains(t, detailScreen(m)[23], "1 session  x end  r return")
 	assertOnlyStyles(t, m.View().Content)
-	// Several sessions name how many run and the newest.
 	m.live = append([]sessionhost.Session{running(f.value.ID, Codex, "shipit-task-1-codex-1", 0)}, m.live...)
-	rows = detailScreen(m)
-	equal(t, rows[2], "│ [r]  Return to a session (2 running, newest Codex just now)"+strings.Repeat(" ", 4)+"│")
-	equal(t, rows[3], "│ [x]  End a session"+strings.Repeat(" ", 45)+"│")
-	// The one-line panel keeps both keys.
+	contains(t, visible(m), "Agents · 2 running")
+	contains(t, visible(m), "[1] ● Codex · phase unknown")
+	contains(t, visible(m), "[2] ● Claude · phase unknown")
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 12})
-	contains(t, visible(m), "[r] Return to Codex   [x] End")
+	contains(t, visible(m), "[1] ● Codex · phase unknown")
+	contains(t, visible(m), "[2] ● Claude · phase unknown")
+	contains(t, visible(m), "1 2 session  x end  r return")
 	// A listing that fails keeps the last sessions.
 	m.Update(sessionsListed{err: errors.New("tmux failed")})
 	equal(t, len(m.taskSessions(owner, f.value.ID)), 2)
@@ -135,7 +135,7 @@ func TestDetachedSessionOffersEnterToReturn(t *testing.T) {
 	drain(m, m.resume)
 	fixedClock(m)
 	contains(t, visible(m), "Claude is still running · ⏎ or r to return")
-	contains(t, visible(m), "[r]  Return to Claude session")
+	contains(t, visible(m), "1 session  x end  r return")
 	quits(t, key(m, tea.KeyEnter, 0))
 	equal(t, m.Reattach().ID, s.ID)
 	// Any other key ends the offer: Enter then folds the Summary.
@@ -238,7 +238,8 @@ func TestBackgroundSessionsNeedAHost(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	m.SetSessions(nil, "Background sessions need tmux; dispatch runs in the foreground.")
-	contains(t, visible(m), "Background sessions need tmux; dispatch runs in the")
+	contains(t, visible(m), "Background sessions need tmux; dispatch")
+	contains(t, visible(m), "runs in the foreground.")
 	if m.listSessions() != nil {
 		t.Fatal("listed without a host")
 	}
@@ -246,8 +247,8 @@ func TestBackgroundSessionsNeedAHost(t *testing.T) {
 	contains(t, visible(m), "and returns on exit.")
 	m, _ = withSessions(t, f)
 	key(m, 'c', 0)
-	contains(t, visible(m), "in a background session. Ctrl+Shift+← or")
-	contains(t, visible(m), "Ctrl-b d returns here and leaves it running.")
+	contains(t, visible(m), "in a background session. Shift+← returns")
+	contains(t, visible(m), "here and leaves it running.")
 	contains(t, visible(m), "Shipit records nothing and starts no daemon run.")
 	// Without sessions, r reloads.
 	key(m, tea.KeyEscape, 0)
@@ -261,7 +262,7 @@ func TestBackgroundSessionsNeedAHost(t *testing.T) {
 		t.Fatal("x without sessions opened a review")
 	}
 	m.help = true
-	contains(t, visible(m), "Return to the running session, or reload without one")
+	contains(t, visible(m), "Return or reload")
 }
 
 func TestSessionAges(t *testing.T) {

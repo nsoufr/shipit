@@ -157,11 +157,8 @@ func (m *Model) projectView() []string {
 
 func (m *Model) boardView() []string {
 	lines := append([]string{m.header("Shipit  /  "+safe(m.saved.board.Name), m.saved.board.Next != "")}, m.tabs()...)
-	if m.autopilotError {
-		lines = append(lines, m.tint("Autopilot toggle failed. Refresh the board and try again.", toneFailure))
-	}
-	if m.retryMessage != "" {
-		lines = append(lines, m.retryMessage)
+	if m.result != "" {
+		lines = append(lines, m.result)
 	}
 	if m.searching || m.query != "" {
 		lines = append(lines, m.searchLine())
@@ -172,8 +169,13 @@ func (m *Model) boardView() []string {
 	if m.height >= 16 {
 		lines = append(lines, "")
 	}
-	if m.hasData {
-		lines = append(lines, m.boardRows(max(0, m.height-len(lines)-stripRows))...)
+	space = max(0, m.height-len(lines)-stripRows)
+	switch {
+	case m.menu != nil:
+		menu := m.menuLines()
+		lines = append(lines, menu[:min(len(menu), space)]...)
+	case m.hasData:
+		lines = append(lines, m.boardRows(space)...)
 	}
 	return append(fill(lines, m.height-stripRows), m.selectedStrip()...)
 }
@@ -228,6 +230,9 @@ func (m *Model) selectedStrip() []string {
 		run = m.stripRow("Run", m.runActions(o))
 	}
 	keys := m.stripRow("Keys", m.keyHints("⏎", enter, "^F", "search", "i", "inbox", "?", "all keys", "q", "quit"))
+	if m.menu != nil {
+		keys = m.stripRow("Keys", m.menuKeys())
+	}
 	return []string{m.tint(strings.Repeat("─", m.width), toneRule), task, run, keys}
 }
 
@@ -255,6 +260,18 @@ func (m *Model) runActions(o offer) string {
 		parts = append(parts, m.tint("✕ "+o.blocked, toneWarning))
 	} else {
 		parts = append(parts, m.keyHints("c", "custom prompt"))
+	}
+	var menus []string
+	if card, ok := m.selectedCard(); ok && slices.ContainsFunc(m.cardTriggers(m.saved.flow, card), offersRun) {
+		menus = append(menus, m.keyHints("R", "run…"))
+	}
+	if declaredPhase(m.saved.flow, m.autopilotPhase()).Autopilot != nil {
+		menus = append(menus, m.keyHints("A", "automations"))
+	}
+	if m.width < sidebarThreshold {
+		parts = append(menus, parts...)
+	} else {
+		parts = append(parts, menus...)
 	}
 	parts = append(parts, m.keyHints("h", "switch to "+o.harness.other().Name()))
 	return strings.Join(parts, "   ")
@@ -469,12 +486,24 @@ func (m *Model) cardLine(card boardCard) string {
 		scheduling += "  "
 		room -= ansi.StringWidth(scheduling)
 	}
+	schedulingTone := toneWarning
+	if card.Status == tracking.StatusFailed {
+		schedulingTone = toneFailure
+	}
 	mark := m.boardSession(card.TaskID)
 	if mark != "" {
 		mark += "  "
 		room -= ansi.StringWidth(mark)
 	}
+	var status statusLabel
+	if card.Pinned {
+		status = statusLabelOf(card)
+		room -= ansi.StringWidth(status.glyph) + 1
+	}
 	gutter, title := "  ", ansi.Truncate(safe(card.Title), max(0, room), "…")
+	if status.glyph != "" {
+		title = status.glyph + " " + title
+	}
 	if card.Attention {
 		gutter = "! "
 	}
@@ -485,13 +514,16 @@ func (m *Model) cardLine(card boardCard) string {
 	if card.Attention {
 		gutter = m.tint("!", toneWarning, sgrBold) + " "
 	}
+	if status.tone != nil {
+		title = m.tint(status.glyph, *status.tone) + strings.TrimPrefix(title, status.glyph)
+	}
 	if mark != "" {
 		mark = m.tint(mark, toneSuccess)
 	}
 	if phase != "" {
 		phase = m.tint(strings.TrimSuffix(phase, "  "), phaseTone(card.phase)) + "  "
 	}
-	return "  " + gutter + title + pad + m.tint(scheduling, toneWarning) + mark + phase + m.tint(id, toneDim)
+	return "  " + gutter + title + pad + m.tint(scheduling, schedulingTone) + mark + phase + m.tint(id, toneDim)
 }
 
 // phaseWordCap is the most cells a card row's phase word takes; longer

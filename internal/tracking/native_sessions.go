@@ -1,12 +1,17 @@
 package tracking
 
 import (
+	"cmp"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
@@ -88,29 +93,125 @@ func validNativeExit(state NativeSessionState, code *int) bool {
 	}
 }
 
+// NativeCandidateDetails describes the recorded launch of a candidate.
+type NativeCandidateDetails struct {
+	Adapter   string    `json:"adapter,omitempty"`
+	Phase     Phase     `json:"phase,omitempty"`
+	StartedAt time.Time `json:"started_at,omitzero"`
+	// Task 67 members, optional so older daemons stay readable. Outcome is
+	// empty when unknown. Attempt counts this run within its retry series,
+	// from 1, out of Limit runs. Manual marks an operator-triggered run.
+	// Reason is bounded, single-line display text.
+	Outcome RunOutcome `json:"outcome,omitempty"`
+	Manual  bool       `json:"manual,omitempty"`
+	Attempt int        `json:"attempt,omitempty"`
+	Limit   int        `json:"limit,omitempty"`
+	Reason  string     `json:"reason,omitempty"`
+}
+
+// RunOutcome is how a finished daemon run ended.
+type RunOutcome string
+
+const (
+	// RunReported ended with a terminal card report.
+	RunReported RunOutcome = "reported"
+	// RunFailed exited without a terminal card report.
+	RunFailed RunOutcome = "failed"
+	// RunTimedOut reached its confirmed timeout.
+	RunTimedOut RunOutcome = "timed_out"
+)
+
+// MaxRunReason bounds NativeCandidateDetails.Reason in bytes.
+const MaxRunReason = 160
+
+func (d NativeCandidateDetails) validOutcome() bool {
+	switch d.Outcome {
+	case "", RunReported, RunFailed, RunTimedOut:
+	default:
+		return false
+	}
+	return d.Attempt >= 0 && d.Limit >= 0 && d.Attempt <= d.Limit && d.Limit <= 11 && (d.Attempt == 0) == (d.Limit == 0) &&
+		len(d.Reason) <= MaxRunReason && utf8.ValidString(d.Reason) && !strings.ContainsFunc(d.Reason, unicode.IsControl)
+}
+
 type NativeStatus struct {
-	ProjectID      project.ID     `json:"project_id"`
-	TaskID         TaskID         `json:"task_id"`
-	Candidates     []RunID        `json:"candidate_runs"`
-	MoreCandidates bool           `json:"more_candidates,omitempty"`
-	Last           *NativeSession `json:"last_attempt,omitempty"`
+	ProjectID        project.ID                       `json:"project_id"`
+	TaskID           TaskID                           `json:"task_id"`
+	Candidates       []RunID                          `json:"candidate_runs"`
+	CandidateDetails map[RunID]NativeCandidateDetails `json:"candidate_details,omitempty"`
+	MoreCandidates   bool                             `json:"more_candidates,omitempty"`
+	// Released lists finished runs whose workspace is no longer ready. They
+	// are recorded history with details, never selectable for a handoff.
+	Released     []RunID        `json:"released_runs,omitempty"`
+	MoreReleased bool           `json:"more_released,omitempty"`
+	Last         *NativeSession `json:"last_attempt,omitempty"`
+}
+
+// RunsByStart orders the selectable and released runs together for display,
+// newest first, without changing the sorted-ID wire reply.
+func (s NativeStatus) RunsByStart() []RunID {
+	ids := slices.Concat(s.Candidates, s.Released)
+	slices.SortFunc(ids, s.compareStart)
+	return ids
+}
+
+func (s NativeStatus) compareStart(a, b RunID) int {
+	return cmp.Or(s.CandidateDetails[b].StartedAt.Compare(s.CandidateDetails[a].StartedAt), cmp.Compare(a, b))
 }
 
 func (s NativeStatus) Valid() bool {
-	if !s.ProjectID.Valid() || !s.TaskID.Valid() || s.Candidates == nil || len(s.Candidates) > MaxNativeCandidates ||
-		(s.MoreCandidates && len(s.Candidates) != MaxNativeCandidates) || !slices.IsSorted(s.Candidates) {
+	if !s.ProjectID.Valid() || !s.TaskID.Valid() || s.Candidates == nil ||
+		!validNativeRuns(s.Candidates, s.MoreCandidates) || !validNativeRuns(s.Released, s.MoreReleased) {
 		return false
 	}
-	for i, id := range s.Candidates {
-		if !id.Valid() || (i > 0 && id == s.Candidates[i-1]) {
+	for _, id := range s.Released {
+		if _, selectable := slices.BinarySearch(s.Candidates, id); selectable {
+			return false
+		}
+	}
+	for id, details := range s.CandidateDetails {
+		_, selectable := slices.BinarySearch(s.Candidates, id)
+		_, released := slices.BinarySearch(s.Released, id)
+		if !selectable && !released ||
+			details.Adapter != "" && !harness.IsNativeAdapter(details.Adapter) ||
+			details.Phase != "" && !flow.ValidName(string(details.Phase)) ||
+			!details.StartedAt.IsZero() && !validInboxTime(details.StartedAt) || !details.validOutcome() {
 			return false
 		}
 	}
 	return s.Last == nil || s.Last.Valid() && s.Last.ProjectID == s.ProjectID && s.Last.TaskID == s.TaskID
 }
 
+// validNativeRuns accepts a bounded window of distinct run IDs in sorted
+// order. Only a full window can say that more runs exist.
+func validNativeRuns(ids []RunID, more bool) bool {
+	if len(ids) > MaxNativeCandidates || more && len(ids) != MaxNativeCandidates || !slices.IsSorted(ids) {
+		return false
+	}
+	for i, id := range ids {
+		if !id.Valid() || i > 0 && id == ids[i-1] {
+			return false
+		}
+	}
+	return true
+}
+
+// keepNewest adds a run to a bounded window, dropping the oldest run and
+// its details when the window overflows.
+func (s *NativeStatus) keepNewest(ids []RunID, id RunID) ([]RunID, bool) {
+	ids = append(ids, id)
+	if len(ids) <= MaxNativeCandidates {
+		return ids, false
+	}
+	oldest := slices.MaxFunc(ids, s.compareStart)
+	delete(s.CandidateDetails, oldest)
+	return slices.DeleteFunc(ids, func(id RunID) bool { return id == oldest }), true
+}
+
 func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, error) {
-	status := NativeStatus{ProjectID: owner, TaskID: id, Candidates: []RunID{}}
+	status := NativeStatus{
+		ProjectID: owner, TaskID: id, Candidates: []RunID{}, CandidateDetails: make(map[RunID]NativeCandidateDetails),
+	}
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		if _, _, err := readTask(view, owner, id); err != nil {
 			return err
@@ -122,21 +223,42 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 		status.Last = last
 		return eachNativeAttempt(view, owner, id, func(row HarnessExecution) (bool, error) {
 			run := row.RunID
-			_, _, err := nativeTarget(view, owner, id, run)
-			if skippableNativeTarget(err) {
-				return false, nil
+			_, _, details, err := nativeTarget(view, owner, id, run)
+			// A finished run whose workspace is gone stays listed as history.
+			released := errors.Is(err, ErrNativeWorkspace)
+			if !released {
+				if skippableNativeTarget(err) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
 			}
-			if err != nil {
-				return false, err
+			if details.Outcome != "" {
+				// Only a terminal card report, recorded with the run's
+				// marker, makes a flow skill run reported.
+				marker, _, err := read(view, cardRunNamespace(owner, id), string(run), decodeCardRun)
+				if err != nil && !errors.Is(err, ErrNotFound) {
+					return false, err
+				}
+				if marker.TerminalReport || marker.ReportedFailure {
+					details.Outcome, details.Reason = RunReported, ""
+				}
 			}
-			if len(status.Candidates) == MaxNativeCandidates {
-				status.MoreCandidates = true
-				return true, nil
+			status.CandidateDetails[run] = details
+			var more bool
+			if released {
+				status.Released, more = status.keepNewest(status.Released, run)
+				status.MoreReleased = status.MoreReleased || more
+			} else {
+				status.Candidates, more = status.keepNewest(status.Candidates, run)
+				status.MoreCandidates = status.MoreCandidates || more
 			}
-			status.Candidates = append(status.Candidates, run)
 			return false, nil
 		})
 	})
+	slices.Sort(status.Candidates)
+	slices.Sort(status.Released)
 	return status, err
 }
 
@@ -210,12 +332,12 @@ func selectNativeTarget(records *eligibilityRecords, owner project.ID, task Task
 	}
 	selected := nativeSelection{last: last}
 	if run != "" {
-		selected.target, selected.bundle, err = nativeTarget(records, owner, task, run)
+		selected.target, selected.bundle, _, err = nativeTarget(records, owner, task, run)
 		return selected, err
 	}
 	unavailable := ErrNativeMissing
 	err = eachNativeAttempt(records.view, owner, task, func(row HarnessExecution) (bool, error) {
-		candidate, workspace, err := nativeTarget(records, owner, task, row.RunID)
+		candidate, workspace, _, err := nativeTarget(records, owner, task, row.RunID)
 		if skippableNativeTarget(err) {
 			if !errors.Is(err, ErrNativeMissing) {
 				unavailable = err
@@ -269,34 +391,59 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 	}
 }
 
-func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, error) {
+func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, NativeCandidateDetails, error) {
 	run, binding, err := readRun(db, owner, id)
 	switch {
 	case errors.Is(err, ErrNotFound), err == nil && (run.TaskID != task || run.HarnessAdapter == "" || run.TAD):
-		return NativeTarget{}, RunResources{}, ErrNativeMissing
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeMissing
 	case err != nil:
-		return NativeTarget{}, RunResources{}, err
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, err
 	}
 	var bundle RunResources
 	row, err := readHarnessExecutionWithResources(db, run, binding.claim, &bundle)
 	if err != nil {
-		return NativeTarget{}, RunResources{}, err
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, err
 	}
 	if !harness.IsNativeAdapter(row.Adapter) {
-		return NativeTarget{}, RunResources{}, ErrNativeUnsupported
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeUnsupported
 	}
 	if !row.CapacityReleased || row.Completion.Result == nil || row.Completion.Result.Continuation.SessionID == "" {
-		return NativeTarget{}, RunResources{}, ErrNativeMissing
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeMissing
 	}
 	continuation := row.Completion.Result.Continuation
 	normalized := harness.NativeSessionID(continuation.SessionID)
 	if normalized == "" || continuation.Context != "" {
-		return NativeTarget{}, RunResources{}, ErrNativeInvalid
+		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeInvalid
+	}
+	details := NativeCandidateDetails{Adapter: row.Adapter, Phase: run.Phase, StartedAt: row.IntendedAt, Manual: run.Manual}
+	if a := binding.claim.Autopilot; a.Attempt > 0 {
+		details.Attempt, details.Limit = a.Attempt, a.Retry.Retries+1
+	}
+	if run.Skill != "" {
+		details.Outcome, details.Reason = processOutcome(*row.Completion)
 	}
 	if bundle.State != ResourcesReady {
-		return NativeTarget{}, RunResources{}, ErrNativeWorkspace
+		// The details describe recorded history. Nothing can open this run.
+		return NativeTarget{}, RunResources{}, details, ErrNativeWorkspace
 	}
-	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, nil
+	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, details, nil
+}
+
+// processOutcome describes how a flow skill run's process ended, before any
+// terminal card report is considered. Reasons are fixed single-line text.
+func processOutcome(c HarnessCompletion) (RunOutcome, string) {
+	switch {
+	case c.Outcome == HarnessTimedOut:
+		return RunTimedOut, "harness timed out"
+	case c.Outcome == HarnessCanceled:
+		return RunFailed, "run was canceled"
+	case *c.ExitCode == -1:
+		return RunFailed, "terminated by a signal without a task report"
+	case *c.ExitCode != 0:
+		return RunFailed, fmt.Sprintf("exited with code %d without a task report", *c.ExitCode)
+	default:
+		return RunFailed, "exited without a task report"
+	}
 }
 
 // NativeLaunch is the in-memory grant to launch exactly once and finish the
@@ -425,7 +572,7 @@ func readNativeLease(db recordGetter, key string) (*NativeSession, error) {
 	if err != nil || s == nil || !s.Held() || s.key() != key || s.AttemptID != attempt {
 		return nil, store.ErrCorrupt
 	}
-	target, _, err := nativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
+	target, _, _, err := nativeTarget(db, s.ProjectID, s.TaskID, s.RunID)
 	if err != nil || target != s.NativeTarget {
 		return nil, store.ErrCorrupt
 	}

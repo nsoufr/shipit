@@ -6,8 +6,8 @@
 //
 // Transcripts are untrusted. A source reads only regular files beneath its
 // store, never through a symlink out of it, at most maxFiles files per find
-// and the first headLimit bytes of each, and returns display text already
-// stripped of terminal controls.
+// and bounded windows for transcript headers and recorded titles. Display
+// text is stripped of terminal controls.
 package conversations
 
 import (
@@ -40,6 +40,12 @@ type Conversation struct {
 	Updated time.Time
 	// Summary is the first line of the first user message, sanitized.
 	Summary string
+	// Title is the recorded harness title or a title derived from the first message.
+	Title string
+	// Phase is the canonical phase from the initial dispatch, or empty if unknown.
+	Phase string
+	// DispatchToken correlates a fresh session with its initial prompt.
+	DispatchToken string
 }
 
 // Query names a task and the directories its conversations may run in:
@@ -63,23 +69,38 @@ const (
 	summaryLimit = 120
 )
 
-var sessionUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+const sessionUUIDPattern = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+
+var sessionUUID = regexp.MustCompile("^" + sessionUUIDPattern + "$")
+
+// ErrPartial reports that discovery stopped at a read or time bound. Any
+// conversations already found are still usable.
+var ErrPartial = errors.New("conversation discovery is partial")
 
 // Find merges the conversations every source finds, most recently updated
-// first. A source that cannot be read is skipped; Find reports its error
+// first. A source that cannot be read is skipped; hard errors are reported
 // only when every source failed.
 func Find(ctx context.Context, sources []Source, q Query) ([]Conversation, error) {
 	var all []Conversation
 	var errs []error
+	var partial error
 	for _, s := range sources {
+		if ctx.Err() != nil {
+			break
+		}
 		found, err := s.Find(ctx, q)
-		if err != nil {
+		if errors.Is(err, ErrPartial) {
+			partial = ErrPartial
+		} else if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		all = append(all, found...)
 	}
-	if len(sources) > 0 && len(errs) == len(sources) {
+	if ctx.Err() != nil {
+		partial = ErrPartial
+	}
+	if partial == nil && len(sources) > 0 && len(errs) == len(sources) {
 		return nil, errors.Join(errs...)
 	}
 	slices.SortFunc(all, func(a, b Conversation) int {
@@ -88,7 +109,7 @@ func Find(ctx context.Context, sources []Source, q Query) ([]Conversation, error
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	return all, nil
+	return all, partial
 }
 
 // StoreRoot is a harness's store directory: the explicit Shipit override,
@@ -146,6 +167,10 @@ func summarize(text string) string {
 		}
 		text = command
 	}
+	return firstDisplayLine(text)
+}
+
+func firstDisplayLine(text string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if line = strings.TrimSpace(clean(line)); line != "" {
 			runes := []rune(line)
@@ -182,14 +207,15 @@ type store struct {
 	mu    sync.Mutex
 	cache map[string]cached
 	// usage holds each transcript's parsed token usage for Usage.
-	usage map[string]*usageFile
+	usage  map[string]*usageFile
+	titles codexTitleIndex
 }
 
 type cached struct {
-	size    int64
-	mod     time.Time
-	head    header
-	matched bool
+	size   int64
+	mod    time.Time
+	head   header
+	titled bool
 }
 
 // header is what a transcript's head says about its conversation.
@@ -197,6 +223,8 @@ type header struct {
 	id, dir string
 	started time.Time
 	first   string
+	title   string
+	bounded bool
 }
 
 // file is one transcript a source chose to read.
@@ -240,11 +268,15 @@ func entries(root *os.Root, dir string) (files, dirs []fs.DirEntry) {
 // read returns the conversations among files that the query matches,
 // parsing each file's head with parse unless it is unchanged since the
 // last find.
-func (s *store) read(ctx context.Context, root *os.Root, harness string, files []file, q Query, parse func(string, io.Reader) header) []Conversation {
+func (s *store) read(ctx context.Context, root *os.Root, harness string, files []file, q Query, parse func(string, io.Reader) header, bounded bool) ([]Conversation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := map[string]cached{}
 	var found []Conversation
+	var titles map[string]string
+	if harness == "codex" && ctx.Err() == nil {
+		titles = s.titles.read(root)
+	}
 	for _, f := range files {
 		if ctx.Err() != nil {
 			break
@@ -255,29 +287,56 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 		}
 		seen[f.path] = c
 		h := c.head
-		if h.id == "" || !slices.Contains(q.Dirs, h.dir) || !mentions(h.first, q.Task) {
+		inWorktree := slices.Contains(q.Dirs, h.dir)
+		bounded = bounded || h.bounded && (h.dir == "" || inWorktree)
+		if h.id == "" || !inWorktree || !mentions(h.first, q.Task) {
 			continue
 		}
+		text := promptText(h.first)
+		if daemonPrompt(text, q.Task) {
+			continue
+		}
+		if harness == "claude" && !c.titled {
+			c.head.title, c.titled = readClaudeTitle(root, f), true
+			seen[f.path] = c
+		}
+		title, phase, token := dispatchTitle(h.first, text, q.Task)
 		found = append(found, Conversation{Harness: harness, ID: h.id, Dir: h.dir, Started: h.started,
-			Updated: f.info.ModTime(), Summary: summarize(h.first)})
+			Updated: f.info.ModTime(), Summary: summarize(h.first), Title: firstTitle(c.head.title, titles[h.id], title),
+			Phase: phase, DispatchToken: token})
 	}
 	s.cache = seen
-	return found
+	if bounded || ctx.Err() != nil {
+		return found, ErrPartial
+	}
+	return found, nil
 }
 
 // readHead parses the first headLimit bytes of a regular file beneath the
 // root. It opens without blocking, so a file replaced by a FIFO after
 // listing cannot stall the overview.
 func readHead(root *os.Root, path string, parse func(string, io.Reader) header) header {
-	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
+	f := openRegular(root, path)
+	if f == nil {
 		return header{}
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
-		return header{}
+	window := &io.LimitedReader{R: f, N: headLimit}
+	h := parse(path, window)
+	h.bounded = h.first == "" && window.N == 0
+	return h
+}
+
+func openRegular(root *os.Root, path string) *os.File {
+	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
 	}
-	return parse(path, io.LimitReader(f, headLimit))
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil
+	}
+	return f
 }
 
 // lines calls each with every complete JSON line of r until it returns

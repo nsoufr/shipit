@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,8 +22,16 @@ type cardMover interface {
 	MoveCard(context.Context, project.ID, tracking.TaskID, uint64, tracking.CardUpdate) (tracking.CardReceipt, error)
 }
 
+// taskUpdater replaces a task's editable fields at an expected revision.
+type taskUpdater interface {
+	UpdateTask(context.Context, project.ID, tracking.TaskID, uint64, tracking.TaskDraft) (tracking.Task, error)
+}
+
 type intent struct {
-	move       *tracking.CardUpdate
+	move *tracking.CardUpdate
+	// rename holds the task's current editable fields; only its title
+	// changes.
+	rename     *tracking.TaskDraft
 	label      string
 	subject    string
 	at         detailLocation
@@ -42,6 +51,8 @@ type intent struct {
 	// note says how the harness of a dispatch or resume starts differently
 	// than usual.
 	note string
+	// trigger is a card trigger, confirmed in its own box.
+	trigger *trigger
 }
 
 type confirmation struct {
@@ -60,10 +71,14 @@ type confirmation struct {
 	skillPicker bool
 }
 
+func (c *confirmation) digits() bool {
+	return c.skillPicker || (len(c.items) > 0 && c.items[0].attach.ID == "" && c.items[0].end.ID == "")
+}
+
 type actionResult struct {
 	generation uint64
 	err        error
-	move       bool
+	success    string
 }
 
 func (m *Model) actions(d *detailState) *confirmation {
@@ -115,6 +130,15 @@ func (m *Model) actions(d *detailState) *confirmation {
 		if _, ok := m.interactions.(cardMover); ok {
 			c.items = append(c.items, m.moveAction(d))
 		}
+		if _, ok := m.interactions.(taskUpdater); ok && d.panel == summary {
+			c.items = append(c.items, renameAction(d))
+		}
+		// Narrow terminals list the card triggers first.
+		if triggers := m.detailTriggers(d); m.width < sidebarThreshold {
+			c.items = append(triggers, c.items...)
+		} else {
+			c.items = append(c.items, triggers...)
+		}
 	default:
 		c.output = "Open the task summary or a specific evidence subject to choose an action."
 	}
@@ -127,6 +151,24 @@ func (m *Model) moveAction(d *detailState) intent {
 		subject: fmt.Sprintf("Task %s · revision %d · %s/%s", t.ID, t.Revision, safe(string(t.Phase)), safe(string(t.Status)))}
 }
 
+// renameAction changes only the title. The other editable fields are the
+// displayed task's, and its revision fences the write.
+func renameAction(d *detailState) intent {
+	t := d.data.task
+	return intent{label: "Rename task", at: d.detailLocation, revision: t.Revision,
+		rename:  &tracking.TaskDraft{Title: t.Title, Description: t.Description, Priority: t.Priority, Labels: slices.Clone(t.Labels)},
+		subject: fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(t.Title))}
+}
+
+// prefill starts the input with the current title, keeping only the
+// printable characters typing could enter.
+func (i intent) prefill() string {
+	if i.rename == nil {
+		return ""
+	}
+	return appendLimited("", i.rename.Title, 256)
+}
+
 func (d *detailState) graphReady() bool {
 	return d.data.graphErr == nil && d.data.graph.GraphRevision != ""
 }
@@ -135,6 +177,9 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
 	if key == "ctrl+c" {
 		return tea.Quit
+	}
+	if m.menu != nil {
+		return m.menuKey(key)
 	}
 	if len(m.details) == 0 {
 		if m.searching {
@@ -175,10 +220,19 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		return nil
 	}
 	if !c.chosen {
+		if c.digits() {
+			if digit := keyDigit(key); digit != 0 && digit <= len(c.items) {
+				c.index, key = digit-1, "enter"
+			}
+		}
 		switch key {
 		case "up", "down":
 			c.index = move(c.index, len(c.items), key)
 		case "enter":
+			if t := c.items[c.index].trigger; t != nil {
+				d.confirmation, m.menu = nil, &triggerMenu{items: []trigger{*t}, chosen: true}
+				return nil
+			}
 			if c.skillPicker {
 				item := c.items[c.index]
 				if !m.prepareSkill(d, &item.dispatch) {
@@ -193,7 +247,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 			}
 			c.chosen = true
 			if !c.skillPicker {
-				c.inputs = c.items[c.index].fields()
+				c.inputs, c.text = c.items[c.index].fields(), c.items[c.index].prefill()
 			}
 		}
 		return nil
@@ -239,7 +293,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	}
 	req, err := c.items[c.index].withInput(c.values)
 	if err != nil {
-		c.output, c.values = err.Error(), nil
+		c.output, c.values, c.text = err.Error(), nil, c.items[c.index].prefill()
 		return nil
 	}
 	d.confirmation = nil
@@ -255,7 +309,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, detailTimeout)
 		defer cancel()
-		return actionResult{generation: generation, err: req.submit(ctx, m.interactions), move: req.move != nil}
+		return actionResult{generation: generation, err: req.submit(ctx, m.interactions), success: req.success()}
 	}
 }
 
@@ -265,6 +319,9 @@ type inputField struct{ label, prompt string }
 func (i intent) fields() []inputField {
 	if i.session.RunID != "" || i.end.ID != "" || i.reopen.Conversation.ID != "" {
 		return nil
+	}
+	if i.rename != nil {
+		return []inputField{{"Title", "New title"}}
 	}
 	fields := []inputField{{"Actor", "Actor (audit label)"}}
 	switch {
@@ -282,6 +339,9 @@ func (i intent) fields() []inputField {
 func (i intent) withInput(values []string) (intent, error) {
 	if i.session.RunID != "" || i.end.ID != "" || i.reopen.Conversation.ID != "" {
 		return i, nil
+	}
+	if i.rename != nil {
+		return i.withTitle(values[0])
 	}
 	actor := values[0]
 	if !tracking.ValidInboxActor(actor) {
@@ -303,8 +363,35 @@ func (i intent) withInput(values []string) (intent, error) {
 	return i, nil
 }
 
+func (i intent) withTitle(title string) (intent, error) {
+	switch {
+	case title == "":
+		return intent{}, errors.New("Enter a nonempty title")
+	case title == i.rename.Title:
+		return intent{}, errors.New("Enter a different title")
+	}
+	draft := *i.rename
+	draft.Title = title
+	i.rename = &draft
+	return i, nil
+}
+
+func (i intent) success() string {
+	switch {
+	case i.move != nil:
+		return "Card moved"
+	case i.rename != nil:
+		return "Task renamed"
+	default:
+		return "Decision recorded"
+	}
+}
+
 func (i intent) submit(ctx context.Context, client interactions) error {
 	switch {
+	case i.rename != nil:
+		_, err := client.(taskUpdater).UpdateTask(ctx, i.at.owner, i.at.task, i.revision, *i.rename)
+		return err
 	case i.move != nil:
 		_, err := client.(cardMover).MoveCard(ctx, i.at.owner, i.at.task, i.revision, *i.move)
 		return err
@@ -323,11 +410,7 @@ func (m *Model) acceptAction(msg actionResult) tea.Cmd {
 	}
 	d := m.detail()
 	d.busy = false
-	success := "Decision recorded"
-	if msg.move {
-		success = "Card moved"
-	}
-	d.output = actionOutcome(msg.err, success)
+	d.output = actionOutcome(msg.err, msg.success)
 	return m.loadDetail()
 }
 

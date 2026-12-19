@@ -69,6 +69,7 @@ type detailPage struct {
 	decisions  []tracking.HumanDecision
 	monitoring tracking.TADView
 	native     tracking.NativeStatus
+	nativeErr  error
 	inbox      []tracking.InboxEntry
 	entry      tracking.InboxEntry
 	body       string
@@ -104,7 +105,8 @@ type detailState struct {
 	// now is the display clock for relative ages; tests inject a fake.
 	now func() time.Time
 	// talks is the task's latest conversation list, nil until read.
-	talks *conversationsListed
+	talks  *conversationsListed
+	skills skillPreview
 }
 
 const previewLimit = 32 * 1024
@@ -121,6 +123,13 @@ func readDetail(ctx context.Context, client interactions, at detailLocation) (da
 		data.task, data.err = client.GetTask(ctx, at.owner, at.task)
 		if data.err == nil {
 			data.readTaskSection(ctx, client, at, page)
+			data.native, data.nativeErr = client.NativeStatus(ctx, at.owner, at.task)
+			if data.nativeErr != nil {
+				data.native = tracking.NativeStatus{}
+			}
+			if at.panel == native || at.panel == talks {
+				data.err = data.nativeErr
+			}
 		}
 	}
 	return data
@@ -144,8 +153,6 @@ func (data *detailPage) readTaskSection(ctx context.Context, client interactions
 		if data.err == nil && data.task.Revision != data.monitoring.TaskRevision {
 			data.err = tracking.ErrConflict
 		}
-	case native, talks:
-		data.native, data.err = client.NativeStatus(ctx, at.owner, at.task)
 	case versions:
 		result, err := client.ListArtifactVersions(ctx, at.owner, at.task, at.artifact.ID, page)
 		data.artifacts, data.next, data.err = result.Items, result.NextCursor, err
@@ -235,6 +242,7 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 	d := m.detail()
 	old := d.selectedID()
 	d.data, d.loading = msg.detailPage, false
+	d.skills = skillPreview{}
 	if pending := d.pending; pending != "" {
 		d.pending = ""
 		if d.taskLoaded() {
@@ -339,6 +347,10 @@ func (m *Model) detailKey(key string) tea.Cmd {
 	returnTo := d.returnTo
 	d.returnTo = ""
 	sessions := m.sessionTarget(d)
+	if digit := keyDigit(key); digit != 0 && d.taskLoaded() && digit <= len(sessions) {
+		m.attach = numberedSessions(sessions, d.data.task.Phase)[digit-1]
+		return tea.Quit
+	}
 	switch key {
 	case "r", "x", "enter":
 		if i := slices.IndexFunc(sessions, func(s sessionhost.Session) bool { return s.ID == returnTo }); key == "enter" && i >= 0 {
@@ -348,7 +360,7 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		if key != "x" && d.panel == talks && d.taskLoaded() && d.selectedID() != "" {
 			return m.talkKey(d)
 		}
-		if key == "r" && len(sessions) > 0 {
+		if key == "r" && d.panel != talks && len(sessions) > 0 {
 			return m.returnKey(d, sessions)
 		}
 		if key == "x" && len(sessions) > 0 {
@@ -373,7 +385,7 @@ func (m *Model) detailKey(key string) tea.Cmd {
 	case "v":
 		// v opens the task's conversations from every task tab but
 		// Artifacts, where it browses versions.
-		if d.panel < talks && d.panel != artifacts {
+		if d.task != "" && d.panel != talks && d.panel != artifacts {
 			return m.showTab(d, talks)
 		}
 		if !d.loading && d.data.err == nil {
@@ -381,6 +393,10 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		}
 	case "pgup", "pgdown":
 		return m.detailPageKey(key)
+	case "R", "shift+r", "shift+R":
+		if d.task != "" && d.taskLoaded() {
+			m.openDetailMenu(d)
+		}
 	case "s", "c", "h":
 		if d.taskLoaded() {
 			m.dispatchKey(d, key)

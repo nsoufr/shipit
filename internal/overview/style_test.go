@@ -148,6 +148,11 @@ func runBoardProgram(t *testing.T, output io.Writer, read func() string, env []s
 		return ""
 	}))
 	m.selection.phase = 5
+	return runOverviewProgram(t, m, output, read, env, "Queue")
+}
+
+func runOverviewProgram(t *testing.T, m *Model, output io.Writer, read func() string, env []string, want string) string {
+	t.Helper()
 	p := tea.NewProgram(m, tea.WithContext(t.Context()), tea.WithInput(nil), tea.WithOutput(output),
 		tea.WithEnvironment(env), tea.WithWindowSize(120, 24), tea.WithoutSignalHandler())
 	done := make(chan error, 1)
@@ -156,13 +161,13 @@ func runBoardProgram(t *testing.T, output io.Writer, read func() string, env []s
 		done <- err
 	}()
 	deadline := time.After(10 * time.Second)
-	for !strings.Contains(read(), "Queue") {
+	for !strings.Contains(read(), want) {
 		select {
 		case err := <-done:
-			t.Fatalf("program exited before drawing the board: %v", err)
+			t.Fatalf("program exited before drawing %q: %v", want, err)
 		case <-deadline:
 			p.Kill()
-			t.Fatalf("board was not drawn: %q", read())
+			t.Fatalf("program did not draw %q: %q", want, read())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -240,5 +245,18 @@ func TestRendererDowngradesStylesForTerminalProfile(t *testing.T) {
 	}
 	if !strings.Contains(output, "Queue one") {
 		t.Fatalf("non-terminal output lost the board: %q", output)
+	}
+}
+
+func TestRendererDrawsAgentFrameWithoutStylesOnNonTerminal(t *testing.T) {
+	f := newInteractionFixture(t)
+	m, _ := talking(t, f, nil, nil, running(f.value.ID, Codex, "agent-fixture", time.Minute))
+	var plain lockedBuffer
+	output := runOverviewProgram(t, m, &plain, plain.String, []string{"TERM=xterm-256color"}, "esc back")
+	for _, want := range []string{"Agents · 1 running", "[1] ● Codex", "Skills", "custom prompt", "Actions", "Move card", "Keys"} {
+		contains(t, output, want)
+	}
+	if params := sgrParameters(output); len(slices.DeleteFunc(params, func(p string) bool { return p == "0" })) != 0 {
+		t.Fatalf("non-terminal agent view kept styles: %v", params)
 	}
 }

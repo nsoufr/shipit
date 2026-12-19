@@ -149,7 +149,7 @@ Run the task and inbox commands in the registered worktree. The overview
 opens the project picker, and its dispatch starts harnesses in the project's
 registered repository. tmux 3 or later is optional: with it on `PATH`,
 dispatched harnesses keep running in background sessions you can leave with
-Ctrl+Shift+← or Ctrl-b d and return to from the overview; without it they run in the
+Shift+← and return to from the overview; without it they run in the
 foreground. See [background sessions](docs/overview.md#background-sessions).
 Choose the model, reasoning effort, permission mode and extra directories
 those sessions start with, per harness and phase, with `shipit project
@@ -212,6 +212,23 @@ the current revision after reviewing the effective flow and completing any migra
 Use `shipit todoist disconnect` to clear local authorization.
 
 ## Update and roll back
+
+To upgrade an installed release, run:
+
+```sh
+shipit upgrade --check   # report the installed version and the latest release
+shipit upgrade           # confirm, then install the latest release
+```
+
+`shipit upgrade` uses the same GitHub access as the installer (an
+authenticated gh, else `GITHUB_TOKEN` or `GH_TOKEN`). It downloads the
+target release's `install.sh` and runs it for its own executable, so it
+performs the steps below with the same checks, snapshot and refusals.
+`--version vX.Y.Z` installs a given release, including an older one;
+without it an older release is never offered. `--yes` skips the
+confirmation, and `--force`, `--repo`, `--backup-dir`, `--unit-dir` and the
+global directory options are passed to the installer. Shipit never updates
+itself automatically.
 
 The release installer automates steps 2 to 5 when Shipit is already
 installed at its target. It reads the service definition for the

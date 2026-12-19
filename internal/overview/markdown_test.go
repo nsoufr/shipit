@@ -98,7 +98,7 @@ func TestDescriptionRendersMarkdown(t *testing.T) {
 		"long name │    22 │",
 		"",
 		"Raw https://example.test/raw, old text, diagram (image",
-		"https://example.test/d.png) and *literal*.",
+		"  https://example.test/d.png) and *literal*.",
 	}
 	for i := range plain {
 		plain[i] = strings.TrimRight(plain[i], " ")
@@ -193,9 +193,9 @@ func TestMarkdownWrapsToTheWidthAndFollowsResize(t *testing.T) {
 		"```\n" + strings.Repeat("x", 50) + "\n```"
 	_, narrow := descriptionLines(t, md, 30)
 	want := []string{
-		"A paragraph with enough words",
-		"to wrap across several lines",
-		"at a narrow width.",
+		"A paragraph with enough",
+		"  words to wrap across several",
+		"  lines at a narrow width.",
 		"• a list item whose text is",
 		"  long enough to wrap onto",
 		"  continuation lines",
@@ -214,9 +214,9 @@ func TestMarkdownWrapsToTheWidthAndFollowsResize(t *testing.T) {
 	m.height = 200
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 30, Height: 200})
 	contains(t, visible(m), "  long enough to wrap onto\n")
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 200})
-	contains(t, visible(m), "A paragraph with enough words to wrap across several lines at a narrow width.\n")
-	contains(t, visible(m), "• a list item whose text is long enough to wrap onto continuation lines\n")
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 132, Height: 200})
+	contains(t, visibleMain(m), "A paragraph with enough words to wrap across several lines at a narrow width.\n")
+	contains(t, visibleMain(m), "• a list item whose text is long enough to wrap onto continuation lines\n")
 }
 
 // Plain text keeps its line breaks, indentation and literal punctuation.
@@ -266,15 +266,16 @@ func TestTallMarkdownDescriptionScrolls(t *testing.T) {
 	}
 	f.value.Description = b.String()
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
-	panel := strings.Join(detailScreen(m)[1:6], "\n")
-	if !strings.Contains(panel, "Dispatch → Claude") || !strings.Contains(panel, "[c]  Send a custom prompt") {
-		t.Fatalf("dispatch panel missing: %q", detailScreen(m))
-	}
+	rows := detailScreen(m)
+	footer := strings.Join(rows[20:], "\n")
+	contains(t, footer, "c  custom prompt")
+	contains(t, rows[2], "Agents · none running")
 	for range 100 {
 		key(m, tea.KeyPgDown, 0)
 	}
 	contains(t, visible(m), "• item 80")
-	equal(t, strings.Join(detailScreen(m)[1:6], "\n"), panel)
+	equal(t, strings.Join(detailScreen(m)[20:], "\n"), footer)
+	contains(t, detailScreen(m)[2], "Agents · none running")
 	for range 100 {
 		key(m, tea.KeyPgUp, 0)
 	}

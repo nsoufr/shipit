@@ -2,6 +2,7 @@ package overview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -47,7 +48,7 @@ const conversationTimeout = 3 * time.Second
 
 // listConversations reads the task's conversations with every task load.
 func (m *Model) listConversations(d *detailState) tea.Cmd {
-	if m.finder == nil || d.task == "" || d.panel > talks {
+	if m.finder == nil || d.task == "" || d.panel >= inbox {
 		return nil
 	}
 	owner, task := d.owner, d.task
@@ -55,6 +56,9 @@ func (m *Model) listConversations(d *detailState) tea.Cmd {
 		ctx, cancel := context.WithTimeout(m.ctx, conversationTimeout)
 		defer cancel()
 		items, err := m.finder(ctx, owner, task)
+		if ctx.Err() == context.DeadlineExceeded {
+			err = conversations.ErrPartial
+		}
 		return conversationsListed{owner, task, items, err}
 	}
 }
@@ -73,7 +77,7 @@ func (m *Model) acceptConversations(msg conversationsListed) {
 func (m *Model) liveSession(d *detailState, c conversations.Conversation) (sessionhost.Session, bool) {
 	sessions := m.taskSessions(d.owner, d.task)
 	i := slices.IndexFunc(sessions, func(s sessionhost.Session) bool {
-		return s.Labels.Conversation == c.ID && s.Labels.Harness == c.Harness
+		return matchesConversation(s, c)
 	})
 	if i < 0 {
 		return sessionhost.Session{}, false
@@ -81,12 +85,21 @@ func (m *Model) liveSession(d *detailState, c conversations.Conversation) (sessi
 	return sessions[i], true
 }
 
-// conversationCount is how many conversations the task has, once read.
-func (d *detailState) conversationCount() int {
-	if d.talks == nil {
-		return 0
+func matchesConversation(s sessionhost.Session, c conversations.Conversation) bool {
+	return s.Labels.Harness == c.Harness &&
+		(s.Labels.Conversation != "" && s.Labels.Conversation == c.ID ||
+			s.Labels.DispatchToken != "" && s.Labels.DispatchToken == c.DispatchToken)
+}
+
+func (c conversationsListed) partial() bool {
+	return errors.Is(c.err, conversations.ErrPartial) || errors.Is(c.err, context.DeadlineExceeded)
+}
+
+func conversationTitle(c conversations.Conversation) string {
+	if title := safe(c.Title); title != "" {
+		return title
 	}
-	return len(d.talks.items)
+	return safe(c.Summary)
 }
 
 // talkRows lists the task's conversations, newest first, then its
@@ -98,6 +111,8 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 		rows = append(rows, textRow("Conversation discovery is unavailable here."))
 	case d.talks == nil:
 		rows = append(rows, textRow("Looking for conversations…"))
+	case d.talks.partial():
+		rows = append(rows, textRow("Conversation results are partial. Press r to reload without a selection."))
 	case d.talks.err != nil:
 		rows = append(rows, textRow("Conversations could not be read. Press r to reload."))
 	case len(d.talks.items) == 0:
@@ -110,8 +125,8 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 			line = paint("●", sgrGreen) + " " + line + " · " + paint("live", sgrGreen)
 		}
 		rows = append(rows, recordRow(selected, line))
-		if c.Summary != "" {
-			summary := nestedRow(textRow(paint("“"+safe(c.Summary)+"”", sgrFaint)))
+		if title := conversationTitle(c); title != "" {
+			summary := nestedRow(textRow(paint("“"+title+"”", sgrFaint)))
 			summary.selected = selected
 			rows = append(rows, summary)
 		}
@@ -130,6 +145,9 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 	}
 	if len(status.Candidates) == 0 {
 		rows = append(rows, textRow("No verified continuation with a ready workspace"))
+	}
+	for _, run := range status.Released {
+		rows = append(rows, textRow("Released · run "+string(run)+" · workspace released"))
 	}
 	return rows
 }

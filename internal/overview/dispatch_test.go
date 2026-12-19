@@ -1,10 +1,12 @@
 package overview
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/conversations"
 	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -114,7 +116,7 @@ func TestPhaseSkillDispatchUsesTheCanonicalTask(t *testing.T) {
 				t.Fatal("confirming a dispatch did not leave the overview")
 			}
 			want := Dispatch{ProjectID: owner, TaskID: f.value.ID, Harness: Harness(strings.ToLower(c.name)), Skill: skill,
-				Prompt: c.prompt + "Shipit task task-1 in project " + string(owner) + " (" + string(c.phase) + ", revision 4): Fix  [31mlogin flow", Phase: c.phase}
+				Token: m.Dispatch().Token, Prompt: c.prompt + "Shipit task task-1 in project " + string(owner) + " (" + string(c.phase) + ", revision 4, session " + m.Dispatch().Token + "): Fix  [31mlogin flow", Phase: c.phase}
 			if got := m.Dispatch(); got != want {
 				t.Fatalf("dispatch\n got %+v\nwant %+v", got, want)
 			}
@@ -136,15 +138,13 @@ func TestPhaseSkillNeedsADeclaredSkillAndCanonicalTask(t *testing.T) {
 	m := New(t.Context(), f, owner, false)
 	m.saved.flow = tracking.FlowView{ProjectID: owner, Definition: flow.Default()}
 	m.saved.flow.Definition.Phases[4].Skills = nil
-	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
-	// The dispatch panel offers only c and h, with a short note.
-	rows := detailScreen(m)
-	equal(t, rows[1], "╭─ Dispatch → Claude "+strings.Repeat("─", 44)+"╮")
-	equal(t, rows[2], "│ [c]  Send a custom prompt"+strings.Repeat(" ", 38)+"│")
-	equal(t, rows[3], "│ [h]  Switch to Codex"+strings.Repeat(" ", 43)+"│")
-	equal(t, rows[4], "│ Ship has no phase skill."+strings.Repeat(" ", 39)+"│")
+	m.SetConversations(func(context.Context, project.ID, tracking.TaskID) ([]conversations.Conversation, error) {
+		return nil, nil
+	})
+	drain(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
+	contains(t, visible(m), "Ship has no phase skill.   c  custom prompt")
+	contains(t, visible(m), "None yet · c starts one")
 	contains(t, m.View().Content, paint("Ship has no phase skill.", sgrFaint))
-	equal(t, rows[23], "c prompt  ? keys  tab view  ↑↓ section  space fold  a workflow actions  esc back")
 	key(m, 's', 0)
 	if m.detail().confirmation != nil {
 		t.Fatal("a Ship task offered a phase skill")
@@ -152,13 +152,12 @@ func TestPhaseSkillNeedsADeclaredSkillAndCanonicalTask(t *testing.T) {
 	contains(t, visible(m), "Ship has no phase skill. Press c for a custom prompt.")
 	// h in details switches the harness of the canonical phase.
 	key(m, 'h', 0)
-	contains(t, visible(m), "╭─ Dispatch → Codex ")
-	contains(t, visible(m), "│ [h]  Switch to Claude ")
+	contains(t, m.View().Content, m.onBand("Codex", sgrBold))
 	if m.harnesses[tracking.PhaseShip] != Codex {
 		t.Fatalf("h chose %+v", m.harnesses)
 	}
 	f.value.Phase = "unknown"
-	apply(m, key(m, 'r', 0))
+	drain(m, key(m, 'r', 0))
 	key(m, 's', 0)
 	contains(t, visible(m), "unknown has no phase skill.")
 	f.value.Phase = tracking.PhaseShip
@@ -225,7 +224,7 @@ func TestCustomPromptInputCancelAndSubmit(t *testing.T) {
 	}
 	_ = key(m, 'y', 0)
 	want := Dispatch{ProjectID: owner, TaskID: f.value.ID, Harness: Codex,
-		Prompt: "Shipit task task-1 in project " + string(owner) + " (shaping, revision 4): Original task\n\nExplain the failure\nthen plan a fix", Phase: tracking.PhaseShaping}
+		Token: m.Dispatch().Token, Prompt: "Shipit task task-1 in project " + string(owner) + " (shaping, revision 4, session " + m.Dispatch().Token + "): Original task\n\nExplain the failure\nthen plan a fix", Phase: tracking.PhaseShaping}
 	if got := m.Dispatch(); got != want {
 		t.Fatalf("dispatch\n got %+v\nwant %+v", got, want)
 	}

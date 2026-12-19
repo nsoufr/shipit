@@ -39,6 +39,9 @@ func (c *Claude) Find(ctx context.Context, q Query) ([]Conversation, error) {
 	defer root.Close()
 	var files []file
 	for _, dir := range q.Dirs {
+		if ctx.Err() != nil {
+			break
+		}
 		slug := path.Join("projects", claudeSlug(dir))
 		list, _ := entries(root, slug)
 		for _, e := range list {
@@ -50,8 +53,7 @@ func (c *Claude) Find(ctx context.Context, q Query) ([]Conversation, error) {
 		}
 	}
 	slices.SortFunc(files, func(a, b file) int { return b.info.ModTime().Compare(a.info.ModTime()) })
-	files = files[:min(len(files), maxFiles)]
-	return c.store.read(ctx, root, "claude", files, q, parseClaude), nil
+	return c.store.read(ctx, root, "claude", files[:min(len(files), maxFiles)], q, parseClaude, len(files) > maxFiles)
 }
 
 type claudeLine struct {
@@ -135,7 +137,7 @@ func (c *Codex) Find(ctx context.Context, q Query) ([]Conversation, error) {
 		if depth < 3 {
 			slices.Reverse(dirs)
 			for _, d := range dirs {
-				if len(files) < maxFiles {
+				if len(files) < maxFiles && ctx.Err() == nil {
 					walk(path.Join(dir, d.Name()), depth+1)
 				}
 			}
@@ -150,7 +152,7 @@ func (c *Codex) Find(ctx context.Context, q Query) ([]Conversation, error) {
 		}
 	}
 	walk("sessions", 0)
-	return c.store.read(ctx, root, "codex", files, q, parseCodex), nil
+	return c.store.read(ctx, root, "codex", files, q, parseCodex, len(files) == maxFiles)
 }
 
 type codexLine struct {

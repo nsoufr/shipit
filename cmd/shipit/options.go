@@ -34,6 +34,7 @@ Commands
   metrics      Read project flow metrics
   report       View daily reports and configure inbox delivery
   tad          Read historical monitoring evidence
+  upgrade      Upgrade Shipit to the latest GitHub release
   version      Print the Shipit version
 
 Global options (before the command)

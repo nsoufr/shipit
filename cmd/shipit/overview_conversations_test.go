@@ -83,7 +83,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	socket := filepath.Join(f.run, "tmux.sock")
 	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
 	listed := func() string {
-		out, _ := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{@shipit-task} #{@shipit-kind} #{@shipit-conversation}").Output()
+		out, _ := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{@shipit-task} #{@shipit-kind} #{@shipit-conversation} #{@shipit-phase}").Output()
 		return string(out)
 	}
 	launched := func(name string) []string {
@@ -104,7 +104,8 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 			"message": map[string]any{"role": "user", "content": text}})
 	}
 	projects := filepath.Join(f.root, "stores", "claude", "projects")
-	storeFile(t, filepath.Join(projects, claudeSlug(root), claudeID+".jsonl"), claudeUser(root, "/shipit-shape "+marker+"\x1b[2J"), now.Add(-time.Minute))
+	storeFile(t, filepath.Join(projects, claudeSlug(root), claudeID+".jsonl"), claudeUser(root, "/shipit-shape "+marker+" (shaping, revision 1): Old title")+
+		storeLine(t, map[string]any{"type": "custom-title", "customTitle": "Recorded Claude title"}), now.Add(-time.Minute))
 	storeFile(t, filepath.Join(projects, claudeSlug(root), "33333333-3333-4333-8333-333333333333.jsonl"),
 		claudeUser(root, "Shipit task "+strings.Repeat("f", 32)+" in project"), now)
 	elsewhere := t.TempDir()
@@ -131,7 +132,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	send("v")
 	expect("Conversations in this project's worktrees")
 	expect("Claude · 1m ago")
-	expect("“/shipit-shape Shipit task")
+	expect("“Recorded Claude title”")
 	expect("Codex · 2h ago")
 	// Enter reviews resuming the newest, then resumes it in its directory.
 	send("\r")
@@ -143,7 +144,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	}
 	detach()
 	expect("Claude is still running")
-	if got := listed(); got != string(task.ID)+" resume "+claudeID+"\n" {
+	if got := listed(); got != string(task.ID)+" resume "+claudeID+" backlog\n" {
 		t.Fatalf("sessions %q", got)
 	}
 	// The running conversation is live; Enter on it returns to it.
@@ -151,7 +152,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	send("\x1b[A")
 	send("\r")
-	expect("Ctrl-b d returns to Shipit")
+	expect("Shift+← returns to Shipit")
 	send("done\r")
 	expect("Claude session ended")
 	// The Codex rollout resumes in the linked worktree.
@@ -198,13 +199,49 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	}
 	detach()
 	expect("Claude is still running")
-	if sessions := listed(); sessions != string(task.ID)+" shipit-investigate "+got[3]+"\n" {
+	if sessions := listed(); sessions != string(task.ID)+" shipit-investigate "+got[3]+" backlog\n" {
 		t.Fatalf("sessions %q", sessions)
 	}
 	send("x")
 	expect("End Claude session")
 	send("y")
-	expect("Claude session ended")
+	// The renderer can preserve "Claude " from the previous status line.
+	expect("session ended")
+	if sessions := listed(); sessions != "" {
+		t.Fatalf("ended Claude session still listed: %q", sessions)
+	}
+	// Codex starts without a conversation label. The launch token in the
+	// real prompt must bind the first stored message to the tmux session.
+	send("h")
+	expect("Codex")
+	send("s")
+	expect("Run shipit-investigate in Codex")
+	send("\r")
+	expect("FIXTURE HARNESS codex on a terminal")
+	codexLaunch := launched("codex")
+	prompt := codexLaunch[len(codexLaunch)-1]
+	match := regexp.MustCompile(`, session ([0-9a-f-]{36})\):`).FindStringSubmatch(prompt)
+	if match == nil {
+		t.Fatalf("fresh dispatch prompt had no session token: %q", prompt)
+	}
+	token, err := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{@shipit-dispatch-token}").Output()
+	sessionOK(t, err)
+	if strings.TrimSpace(string(token)) != match[1] {
+		t.Fatalf("tmux token %q did not match prompt %q", token, match[1])
+	}
+	const freshID = "55555555-5555-4555-8555-555555555555"
+	freshRollout := filepath.Join(f.root, "stores", "codex", "sessions", "2026", "12", "10", "rollout-fresh.jsonl")
+	storeFile(t, freshRollout,
+		storeLine(t, map[string]any{"type": "session_meta", "payload": map[string]string{"id": freshID, "cwd": root}})+
+			storeLine(t, map[string]any{"type": "event_msg", "payload": map[string]string{"type": "user_message", "message": prompt}}), now.Add(time.Minute))
+	detach()
+	expect("Codex is still running")
+	expect("\x1b[32mlive\x1b[m")
+	send("r")
+	expect("Shift+← returns to Shipit")
+	send("done\r")
+	expect("Codex session ended")
+	sessionOK(t, os.Remove(freshRollout))
 	send("q")
 	wait(0)
 
@@ -216,4 +253,30 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	if status.Last != nil || len(status.Candidates) != 0 {
 		t.Fatalf("conversations recorded a native session: %+v", status)
 	}
+
+	// A phase may change while a resume review is open. The old review
+	// cannot start a session with stale launch settings or a stale label.
+	cmd = f.command(t)
+	cmd.Dir = repo
+	cmd.Env = append(cmd.Env, "PATH="+bin)
+	expect, send, _, wait = runOverviewTTY(t, cmd)
+	expect("Broken login")
+	send("\r")
+	expect("none running")
+	send("v")
+	expect("Recorded Claude title")
+	send("\r")
+	expect("Resume Claude conversation")
+	moved := successJSON[struct{ Task tracking.Task }](t, f, "task", "move", "--project-id", string(owner.ID),
+		"--task-id", string(task.ID), "--revision", "1", "--actor", "fixture", "--phase", "build", "--status", "queued")
+	if moved.Task.Phase != tracking.PhaseBuild {
+		t.Fatalf("fixture did not move the card: %+v", moved.Task)
+	}
+	send("\r")
+	expect("Review the resume again.")
+	if got := listed(); got != "" {
+		t.Fatalf("stale resume launched: %q", got)
+	}
+	send("q")
+	wait(0)
 }

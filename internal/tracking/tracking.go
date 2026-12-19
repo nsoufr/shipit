@@ -56,6 +56,18 @@ type AutopilotRetry struct {
 	NotBefore time.Time `json:"not_before"`
 }
 
+// RunCount records how many daemon runs a card's last retry series used
+// out of its limit, kept when the daemon fails the card after process
+// failures (Task 67). Any card move clears it.
+type RunCount struct {
+	Runs  int `json:"runs"`
+	Limit int `json:"limit"`
+}
+
+func (r RunCount) Valid() bool {
+	return r == (RunCount{}) || r.Runs > 0 && r.Runs <= r.Limit && r.Limit <= 11
+}
+
 func (r AutopilotRetry) valid() bool {
 	return r == (AutopilotRetry{}) || r.Attempt > 0 && r.Attempt <= r.Limit && r.Limit <= 10 && !r.NotBefore.IsZero()
 }
@@ -69,6 +81,7 @@ type runContentEdits struct {
 type Task struct {
 	RunContentEdits        runContentEdits `json:"run_content_edits,omitzero"`
 	Retry                  AutopilotRetry  `json:"retry,omitzero"`
+	FailedRuns             RunCount        `json:"failed_runs,omitzero"`
 	PrerequisiteWait       string          `json:"prerequisite_wait,omitempty"`
 	ID                     TaskID          `json:"id"`
 	ProjectID              project.ID      `json:"project_id"`

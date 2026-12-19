@@ -144,7 +144,7 @@ func (m *Model) flush() tea.Cmd {
 // holding reports open input: the search, or an action being chosen,
 // reviewed, typed or run.
 func (m *Model) holding() bool {
-	if m.searching {
+	if m.searching || m.menu != nil {
 		return true
 	}
 	if len(m.details) == 0 {

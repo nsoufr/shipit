@@ -23,7 +23,7 @@ func TestStoppedCardCanMoveWithoutALegacyDecision(t *testing.T) {
 	contains(t, visible(m), "Task stopped")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 1 || items[0].move == nil {
+	if len(items) != 2 || items[0].move == nil || items[1].rename == nil {
 		t.Fatalf("stopped card actions = %+v", items)
 	}
 	if before, err := items[0].withInput([]string{"operator", "ship", "missing", "Invalid status"}); err == nil || before.move != nil {

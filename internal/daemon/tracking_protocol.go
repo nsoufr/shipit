@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	maxTrackingRequest  = 1 << 20
-	maxTrackingResponse = 4 << 20
+	maxTrackingRequest      = 1 << 20
+	maxTrackingResponse     = 4 << 20
+	maxNativeStatusResponse = 16 << 10
 
 	projectCreate = "project.create"
 	projectGet    = "project.get"
@@ -253,8 +254,10 @@ func trackingResponseLimit(method string) int {
 	switch method {
 	case inboxList:
 		return maxInboxListResponse
-	case sessionOpen, sessionStatus:
+	case sessionOpen:
 		return maxFrame
+	case sessionStatus:
+		return maxNativeStatusResponse
 	}
 	return maxTrackingResponse
 }
@@ -288,6 +291,8 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchCard(ctx, local, configFile, req)
 	case autopilotToggle:
 		return dispatchAutopilot(ctx, local, configFile, req)
+	case cardPinSet:
+		return dispatchCardPin(ctx, local, req)
 	case flowShow, flowAccept:
 		return dispatchFlow(ctx, local, configFile, req)
 	case overviewMethod:

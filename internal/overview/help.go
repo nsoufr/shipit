@@ -13,6 +13,7 @@ import (
 // presents keys; it never reads or changes records.
 func (m *Model) press(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
+	m.result = ""
 	if m.help {
 		switch key {
 		case "?", "esc":
@@ -40,7 +41,7 @@ func (m *Model) typing() bool {
 }
 
 var (
-	quitKeys    = []string{"?", "Show or hide keys", "q / Ctrl-C", "Quit"}
+	quitKeys    = []string{"?", "Show or hide keys", "q", "Quit"}
 	detailPages = []string{"← →", "Scroll a line", "PgUp / PgDn", "Previous or next page of records, or scroll a page"}
 	scrollKeys  = []string{"← →", "Scroll a line", "PgUp / PgDn", "Scroll a page"}
 	// dispatchKeys lead the board and task keys; workflow actions under a
@@ -48,14 +49,20 @@ var (
 	dispatchKeys = []string{"s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
 		"h", "Switch between Claude and Codex"}
 	workflowActions = "Card moves, inbox actions and native sessions"
+	taskActions     = workflowActions + ". A digit in the action menu chooses an entry"
 	// sessionKeys act on the task's running harness sessions; without one,
 	// r reloads.
-	sessionKeys = []string{"r", "Return to the running session, or reload without one", "x", "End a running session",
-		"v", "Show the task's harness conversations",
+	sessionKeys = []string{"1–9", "Return to a numbered running session", "x", "End a running session",
 		sessionhost.ReturnKeys, "In a background session: return here and leave it running"}
 )
 
 func (m *Model) helpKeys() (string, []string) {
+	if menu := m.menu; menu != nil {
+		if menu.chosen {
+			return "Automations", []string{"y", "Confirm the displayed trigger", "Esc", "Cancel"}
+		}
+		return "Automations", []string{"↑ ↓", "Choose an entry", "1–9 / ⏎ Enter", "Review a numbered or selected entry", "Esc", "Cancel"}
+	}
 	if len(m.details) == 0 {
 		if m.selection.owner == "" {
 			return "Projects", []string{"↑ ↓", "Choose a project", "⏎ Enter", "Open the selected project",
@@ -63,14 +70,20 @@ func (m *Model) helpKeys() (string, []string) {
 		}
 		return "Board", slices.Concat(dispatchKeys, []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card and collapsed status",
 			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task, or expand a collapsed status",
-			"Space", "Collapse or expand the selected status", "Ctrl-F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
-			"g", "Move the selected card", "Shift+R", "Retry the selected failed card", "Shift+A", "Toggle autopilot for this phase or the selected card’s phase", "m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
+			"Space", "Collapse or expand the selected status", "Shift+F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
+			"g", "Move the selected card", "Shift+R", "Run, requeue or run watchers for the selected card", "Shift+P", "Pin or unpin the selected card", "Shift+A", "Autopilot, script restart and watchers for this phase or the selected card’s phase", "m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
 			"Esc", "Clear the search, or choose another project", "p", "Choose another project", "r", "Refresh now"})
 	}
 	d := m.detail()
 	if c := d.confirmation; c != nil {
 		if !c.chosen {
-			return "Workflow actions", []string{"↑ ↓", "Choose an action", "⏎ Enter", "Review the selected action", "Esc", "Cancel"}
+			if c.skillPicker {
+				return "Phase skills", []string{"↑ ↓", "Choose a skill", "1–9 / ⏎", "Review a numbered or selected skill", "Esc", "Cancel"}
+			}
+			if c.digits() {
+				return "Workflow actions", []string{"↑ ↓", "Choose an action", "1–9 / ⏎", "Review the selected action or press a digit", "Esc", "Cancel"}
+			}
+			return "Workflow actions", []string{"↑ ↓", "Choose a session", "⏎ Enter", "Open or review the selected session", "Esc", "Cancel"}
 		}
 		if c.items[c.index].reopen.Conversation.ID != "" {
 			return "Resume", []string{"⏎ / y", "Resume the conversation in a new session", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
@@ -108,7 +121,15 @@ func (m *Model) helpKeys() (string, []string) {
 	case talks:
 		keys = append(keys, "⏎ / r", "Return to the selected conversation while it runs, else review resuming it")
 	}
-	keys = append(slices.Concat(dispatchKeys, sessionKeys, keys), "a", workflowActions)
+	if d.panel != artifacts {
+		keys = append(keys, "v", "Open Conversations from every task tab except Artifacts")
+	}
+	if d.panel != talks {
+		keys = append(keys, "r", "Return or reload. With +N more · r lists all, choose from every running session")
+	}
+	taskDispatch := slices.Clone(dispatchKeys)
+	taskDispatch[1] += ". Use a digit in the skill picker"
+	keys = append(slices.Concat(taskDispatch, sessionKeys, keys), "a", taskActions, "Shift+R", "Run, requeue or run watchers for this card")
 	return detailTabs[d.panel], append(keys, "Esc", "Back")
 }
 

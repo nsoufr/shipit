@@ -1554,3 +1554,208 @@ it and passed under the race detector. Final `make coverage` exited 0 with
 2,329 CLI statements and 1,418 real CLI main entries. Gosec reported zero
 findings and six existing annotations. Receipts and source hashes are in
 `artifacts/validation/59/fix/`.
+
+## Task details, names and references (Tasks 60–63)
+
+Approved with the user on 2026-12-15 as product direction: sections 9–11 of `docs/design/overview-redesign-handoff.md`. The contract is the "Task details, names and references" section of PRODUCT.md and the "Task details layout" section of docs/overview.md. Each task lands usable on its own, in order. Viewing, focusing and opening never change a record; dispatch, resume and every workflow action keep their reviews and confirmations.
+
+Settled by the code or the existing docs:
+
+- A session or run belongs to the phase recorded when its work started. Daemon run records already store `Phase` (`internal/tracking/runs.go`). Shipit dispatch prompts carry the phase in their first line (`Shipit task <id> in project <id> (<phase>, revision N): …`, `internal/overview/dispatch.go`). Running tmux sessions need a new `@shipit-phase` option, set at launch and resume. Nothing records where a session last ran, so that is never shown. A row without a recorded phase goes under Past phases as `phase unknown`.
+- `r` stays alongside the session numbers. It also reloads the task and retries a failed read (docs/overview.md, Background sessions), so it cannot be dropped.
+- Artifact titles come from the recorded `Title` on every artifact version (`internal/tracking/artifacts.go`), never from the document's first heading.
+- A PR opens with the same opener as `shipit todoist login` (`cmd/shipit/todoist_auth.go`): `/usr/bin/open` on macOS, and `/usr/bin/xdg-open` on Linux only when `DISPLAY` or `WAYLAND_DISPLAY` is set, bounded to 3 seconds. Only the validated `https` URL is passed. Without an opener, or when it fails, the screen shows the full URL to copy.
+- A running Codex session has no conversation title, because Codex takes no conversation ID at launch (docs/overview.md, Conversations).
+- The launch profile goes under the sidebar's directory line, where the Dispatch panel shows it today. The sent-inline note becomes ` · sent inline` after the skill's name in the footer. Both stay visible before launch.
+- The single-column fallback starts below 100 columns.
+
+Decisions, approved by the user on 2026-12-15 exactly as recommended below:
+
+1. **Keys for further skills** (Task 60). Approved: keep `s` as it is. One skill opens its review; with several, `s` opens today's picker, default first. In the picker, a digit chooses a skill directly. The footer labels the default `s` and the others `s2`, `s3`…, meaning `s` then that digit. No new top-level keys.
+2. **Footer actions and the `a` menu** (Task 60). Approved: same scheme. `a` still opens the full menu, the footer labels its entries `a`, `a2`… in menu order, and a digit in the menu chooses one. When they do not fit, the footer shows those that do and `a More workflow actions`. Actions get no single-letter keys, because the offered set changes with the task's state.
+3. **Up and Down in the sidebar** (Tasks 60 and 63). Approved: they stay in the main column. The sidebar is reached by its keys (`1`–`9`, `v`, `x`). Ended sessions and daemon runs become focusable references in Conversations, which meets section 11 there.
+4. **A sidebar taller than the screen** (Task 60). Approved: no separate scrolling. Running sessions always show, because they carry keys. Past phases fold first to `▸ Past phases · N`, then the current phase's ended sessions and runs fold to one count row.
+5. **More than nine running sessions** (Task 60). Approved: `1`–`9` for the first nine, then `+N more · r lists all`. `r` opens today's list of every running session.
+6. **A key for daemon runs in the sidebar** (Task 60). Approved: none. `v` opens Conversations, where Enter opens a run.
+7. **Conversation titles** (Tasks 60 and 62). Today the summary of a dispatched conversation is its dispatch line, not a title. Approved: first a read-only check, with synthetic fixtures as in Task 48, of whether Claude and Codex record a conversation title in their own stores. Use that title when it is present and inside the existing read bounds. Otherwise use the first user message with the Shipit dispatch line replaced by the skill name, or by the custom prompt's first line. Never generate a title with a model.
+   - Read-only check, 2026-12-15 (record types and key names only, local stores, Claude Code and `codex-cli 0.177.4`). Claude transcripts carry `{"type":"ai-title","aiTitle":…}`, rewritten as the session goes on (about one per user turn), and `{"type":"custom-title","customTitle":…}` after the person renames the session. These records come after the first user message, so they are past today's first-message read. Codex rollouts carry no title. Codex keeps `{"id","thread_name","updated_at"}` rows in `session_index.jsonl` at the root of its home, appended as threads are named. Use the newest `customTitle`, else the newest `aiTitle`, else the newest `thread_name` for the conversation ID. All are untrusted, bounded and sanitised like summaries. Every read stays bounded: a fixed tail window of each Claude transcript, and a size-capped read of the Codex index. Synthetic fixtures cover both.
+8. **PR title and state** (Tasks 62 and 63). Since Task 57 the core does not observe PRs, and only the URL is recorded. Approved: add an optional `--pr-title` to `shipit task create` and `update`, recorded with the URL. It is untrusted and bounded, and the skill or person who links the PR supplies it. The number comes from the URL. Do not show a PR state. Without a title the row reads `pull request #482`. The overview never reads GitHub.
+9. **Commit subjects** (Task 62). Approved: no new source. A commit reads `commit · <short hash>`. The commit field Release shows is the person's own text.
+10. **Reaching a full ID** (Task 62). Approved: the Details tab's Task block shows the full task and project IDs, and confirmation boxes keep the full subject ID. Everything else is in the CLI's JSON. No copy key.
+11. **Which rows become references** (Task 63). Approved references: related tasks (parent, children, dependencies, dependents, split from, an inbox entry's task), the project, artifact versions (the Release plan, inbox evidence, the QA report), conversations, daemon runs, the PR and inbox entries. Plain text: graph revisions, run and attempt IDs inside their own rows, commit hashes, monitoring schedule and attempt IDs, decision numbers and head generations.
+
+## Task 60 — Task details: agent sidebar and footer
+
+Replace the pinned Dispatch panel with the agent sidebar and the three-row footer of docs/overview.md "Agent sidebar and footer", on every task tab and the views that share its frame. The sidebar lists running sessions (numbered), ended sessions and daemon runs, grouped into current and past phases. The footer has Skills (with the harness toggle), Actions and Keys rows. Number keys return to a running session. `r`, `x`, `v`, `s`, `c`, `h` and `a` keep their meanings, and no key appears on two rows. The cannot-dispatch reason, the launch profile, the sent-inline note, the empty current phase and phases without skills or actions behave as documented. Summary's main column gains the session status line. The tab set does not change in this task; the Native tab stays until Task 61.
+
+Data it needs:
+
+- Session phase: a new `@shipit-phase` tmux user option, set at launch and resume and read by `List`; for ended sessions, the phase parsed from the dispatch line already inside the bounded first-message read; for daemon runs, the recorded run phase.
+- Daemon runs: the native status read returns each listed run's harness (the execution's adapter), recorded phase and start time, as optional reply members. Current clients accept replies without them. As with `phase_counts`, upgrade the CLI and daemon together.
+- Conversation titles: decision 7. Until it lands, the existing summary is used.
+- Already available: the phase's skills with default and installation status, the offered workflow actions, running sessions and their start times, and the conversation list.
+
+Needs decisions 1–7.
+
+Test-first: render tests for the sidebar with running, ended and no sessions, past-phase and `phase unknown` rows, a running Codex session without a title, the sidebar taller than the screen, more than nine sessions, below and at 100 columns, every palette mode, a phase with no skill, several skills, a phase with no action, a terminal that cannot dispatch, launch profile and sent-inline lines, and the Artifacts tab without the `v` key. Key tests for numbers, `r`, `x` and the `s`/`a` digit choices. A tmux fixture checks that `@shipit-phase` is set and read, plus an actual PTY check. Synthetic harness stores and tmux only.
+
+Process as in Task 46, with the focused checks on OrbStack (since 2026-12-10). Update docs/overview.md, replacing the Dispatch panel text with the landed behaviour.
+
+### Evidence
+
+- The working receipts are in `artifacts/validation/60/codex/`. The initial `make -k smoke-foundation test-cli CLI_TEST_RUN='^TestOverview(BackgroundSessions|Conversations)CLISmoke$' VALIDATION_DIR=artifacts/validation/60/codex/red/pty` exited 2 on the missing sidebar and recorded title. The foundation smoke passed. The conversation, native reply, overview and correction behavioral reds also exited 2. See their logs and exit receipts under `red/`.
+- `make -k smoke-foundation test-cli` with the six-test selection in `final/focused-cli/command.txt` exited 0 on the corrected source. It exercised numbered tmux return across a resize, end/review, phase labels at dispatch and resume, stale resume review, recorded conversation titles, skill selection and the native reply. The earlier focused `test-cli-race` run exited 0 with the full overview selection in `pty-race-preflight/command.txt`.
+- One independent review recorded the short-screen, incomplete history and wide skill-list regressions in `final/adversarial/review.md`. The correction preflight in `final/correction/preflight-renderer/` exited 0 with **2,683 covered, 0 uncovered, 2,683 total overview statements**, passing vet, foundation smoke and gosec. It includes a real Bubble Tea non-terminal renderer test. Skills after the ninth use arrow selection in the picker, and the shortest supported layouts can show the running session keys as a range.
+- The original `make validate VALIDATION_DIR=artifacts/validation/60/codex/final/validate` exited 2 after the normal and full race suites passed. Go package discovery and gosec picked up preliminary source copies from the ignored review evidence. The copies are retained as `.fixture` files listed in `parked-sources.txt`. The isolated package coverage and combine retries both exited 0 on the original source with **21,015 covered, 0 uncovered, 21,015 total statements**. The security retry exited 0 with zero issues in `final/original-security-retry/`.
+- The final `make validate VALIDATION_DIR=artifacts/validation/60/codex/final/corrected-validate` exited 0. Formatting, vet, build, the CLI runner checks, the full normal and race suites, coverage, all smokes and security passed. The merged profile contains **21,063 covered, 0 uncovered, 21,063 total statements across 233 executable Go sources**, including instrumented CLI subprocesses. Gosec scanned 234 files, found zero issues and reported six existing annotations. Exact counts, matching source digests and removal of the 56 validation containers are recorded in `final/corrected-validate/`.
+
+### Correction round (fix 1)
+
+- Fresh dispatches carry a unique tmux token in their first user message. A token or conversation ID links the transcript to the running row and to Enter or `r` in Conversations. The older dispatch line still supplies the phase and task ID. With more than nine sessions, `r` opens the complete session list on the other task tabs.
+- The stacked sidebar stays within half the body or 12 rows, with the existing fold order and running shortcuts. The help explains numbered sessions, the skill and action digits, and the Artifacts exception for `v`. The Skills row reuses installation checks across repaints and refreshes on task load and relevant selection changes.
+- Partial discovery reports a lower bound and Claude reads titles after a matching head. Daemon candidates retain the newest runs in sorted-ID replies, and the sidebar renders them by start time with unknown times last. The native CLI fixture confirms Git lists the daemon's private checkout. Discovery excludes that checkout and recognizes daemon prompts in a shared main checkout.
+- Evidence is under `artifacts/validation/60/codex/fix1/`. The initial focused Make command and the additional head-bound, native-selection and main-checkout regressions exited **2** as expected. See `red/`, `red-bounds/` and `red-main-checkout/` for the exact commands, failing output and exit receipts.
+- The final focused command in `focused/command.txt` used `make -k … smoke-foundation focused test-cli` with all overview and native session CLI tests selected, and exited **0**. Preflight `make lint`, `make security`, `make smoke-foundation` and `make coverage` each exited **0**. See `preflight-*/command.txt`, `exit-code` and `make.log`. The combined coverage was **21,135 of 21,135 statements** with zero uncovered statements, including real CLI subprocesses.
+- The one committed-tree gate is `make validate VALIDATION_DIR=artifacts/validation/60/codex/fix1/validate`. Its exit code is recorded in `validate/exit-code`, and the full log and exact statement count are in the same directory. `commit-before`, the before and after source manifests, and `manifest-audit.txt` bind that run to the committed tree.
+
+## Task 61 — Task tabs: Details tab, no Native tab, daemon runs in Conversations
+
+Change the task tabs to Summary, Details, Comments, Artifacts, Decisions, Monitoring and Conversations. Move Relationships from Summary into Details, after the Task block. Remove the Native tab. Conversations lists the conversations, then Daemon runs: the Attempt row, then each verified run with harness, state, recorded time and short ID. Enter on a run opens the **Open daemon run** review. It runs the same daemon checks and native handoff as today's **Open native session**, and offers nothing while ownership is held or uncertain. **Open native session** leaves the `a` menu. Remove "Native handoff" from docs/overview.md and replace it with the landed behaviour.
+
+Data it needs: the per-run harness, phase and start time from Task 60, plus each run's verification state and the last attempt's state, which the native status read already returns. Relationships use the same graph read as today.
+
+Needs Task 60.
+
+Test-first: tab order and wrapping, Details with and without relationships, Summary without Relationships, the Daemon runs block with verified runs, the held and uncertain Attempt row, the **Open daemon run** review against the same ownership fixtures as the current native handoff tests, and a real native handoff and return through the synthetic harness. Keep every existing native-ownership regression; adapt only how it is reached. Process as in Task 46.
+
+## Task 62 — Names before IDs on every screen
+
+Apply the rule of docs/overview.md "Names before IDs" to every overview screen: task tabs, the artifact list, versions and preview, the inbox and its entries, the harness status line and every confirmation box. A name comes first and the short ID sits beside it, dim. A related task's ID row carries its phase and status. Without a title, the recorded description is used, else the kind word. Confirmation boxes keep the full ID on the dim row. Untrusted text is sanitised and truncated like card titles. Board cards and the board strip stay as they are.
+
+Data it needs:
+
+- Related task titles, phases and statuses: the relationship read returns them for each related task as bounded, optional reply members in the same graph read. The inbox entry read does the same for its task.
+- Artifact titles for referenced versions (the Release plan, inbox evidence, QA reports, decision subjects): each version's recorded `Title`, looked up by artifact ID and version in the same detail read.
+- PR title: decision 8 (`--pr-title` and its storage, if accepted).
+- Commit subjects: decision 9.
+- Daemon run and attempt harness and time: from Task 60.
+- Conversation titles: decision 7.
+- Already recorded: project board names, comment author, source and time, inbox messages, and monitoring plan and deployment identities (check that `TADView` carries them; otherwise use the kind word).
+
+Needs decisions 7–10. Independent of Task 61.
+
+Test-first: a render test per entity in the handoff's section 10 table, one-row and two-row layouts, the no-title fallbacks, hostile titles (controls, bidirectional formatting, overlong), a related task from a phase the flow no longer declares, confirmation boxes keeping the exact full ID that the daemon re-checks, and older daemons without the new reply members. Process as in Task 46.
+
+## Task 63 — Interactive references
+
+Make every reference chosen by decision 11 focusable and openable, as in docs/overview.md "References". It is underlined; Up and Down walk references and foldable sections together in reading order; the focused one is on the selection colour; and the Keys row names the Enter action. Enter opens a task's details, a project's board, an artifact version's preview, a conversation's resume review (or returns to it when live), a daemon run's review, or a PR in the browser. Move the browser opener from `cmd/shipit/todoist_auth.go` to an internal package shared by both callers, keeping its paths, conditions and bound. Opening anything changes no record.
+
+Data it needs:
+
+- PR URL: already recorded (`PRURL`). PR title: from Task 62 (decision 8).
+- Each reference's target identity: already present in the read model. A reference to another project's task opens through the existing project switch.
+- Names: from Task 62.
+
+Needs Tasks 61 and 62 and decisions 3 and 11.
+
+Test-first: focus order through mixed sections and references, folding while a reference has focus, every Enter target, a reference to a task or project that disappeared after a reload, the opener on macOS, on Linux with and without a display, on failure and on timeout (with an injected runner, never a real browser), and the URL fallback message. Process as in Task 46.
+
+## Task 64 — Released autopilot runs stay listed on their task
+
+Bug report (user, 2026-12-18): in autopilot, harness sessions are not attached to the task. Autopilot releases a clean run workspace as soon as the run ends, and the native status read listed only runs whose workspace is still ready, so a finished autopilot run never appeared as a daemon run. Its transcript is also excluded from Conversations by design, so the task showed nothing.
+
+The user chose the display-only fix: the native status read returns such runs as `released_runs` (with `more_released`), separate from the selectable `candidate_runs`, with their harness, phase and start time in `candidate_details`. Each window keeps its newest 32. The agent sidebar counts and lists them with the other daemon runs, the Conversations and Native tabs show them as lines that cannot be selected, and `shipit session status` names them as released. Nothing offers to open one, and `session open` still refuses a released workspace. Workspace cleanup, native ownership and the conversation filter do not change. The status reply limit grows to 16 KiB for two full windows; as with the Task 60 reply members, upgrade the CLI and daemon together.
+
+Not in this task: retaining autopilot workspaces so a run can be resumed, resuming a run of a `worktree: main` phase, and listing a run that is still in progress.
+
+### Evidence
+
+- Receipts are in `artifacts/validation/64/claude/`. `red/packages.log` (exit 1) holds the failing tracking, daemon reply, autopilot and overview tests on the unfixed read, including `TestAutopilotSyntheticRuns` reporting the finished run missing from its card. `red/cli.log` (Make exit 2) holds the failing status text test with the foundation smoke passing. Commands are in `red/command.txt`.
+- `green/packages.log` (exit 0) is the full tracking, daemon and overview packages with vet on the fix. `preflight/` holds the changed-file statement check, lint, security and foundation smoke.
+- The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/64/claude/validate` on `797e709` exited **2**. Lint, build, the CLI runner checks, the normal suite, coverage (**21,169 covered, 0 uncovered, 21,169 total statements**), every smoke and gosec (234 files, zero issues, six existing annotations) passed. The one failing stage was the full race CLI suite, which reached its fixed 12-minute budget mid-suite.
+- `race-retry/` repeats that stage alone on `797e709` and `race-baseline-877a270/` runs it on the unmodified parent commit: both exited 2 on the same 12-minute alarm, in different tests. The race budget is therefore exceeded on this host before this change. It is unresolved and the budget was not altered; the race stage has no passing receipt for this candidate.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+
+## Task 65 — `shipit upgrade`
+
+User request (2026-12-18): a way to update Shipit and a `shipit upgrade` command. The user chose no automatic update: only a `shipit upgrade` the user starts.
+
+`shipit upgrade` finds the latest published release (or `--version vX.Y.Z`) through the GitHub REST API with gh's token, else `GITHUB_TOKEN` or `GH_TOKEN`, compares it with its own version and, after a terminal confirmation or `--yes`, downloads that release's `install.sh` and runs it with `/bin/sh` for its own resolved executable (`--prefix` its directory). The installer keeps its verification, snapshot, atomic replacement, service restart, health wait and refusals; `--force`, `--repo`, `--backup-dir`, `--unit-dir` and the global directory options pass through. `--check` changes nothing. Without `--version` an older release is never offered; a development build can take any release. The installer's output goes to standard error so `--json` keeps the result on standard output. A delegated run holding the flow credential is refused, as is an executable not named `shipit`. The release download code is `internal/upgrade`; README, docs/releases.md and PRODUCT.md describe the command.
+
+Running the downloaded installer with `/bin/sh` is a deliberate exception to "shell execution is reserved for the deployment probe": the installer is the release's own POSIX sh script, run as a file with separate operands and no `-c` or interpolation, exactly as the documented one-line install does.
+
+### Evidence
+
+- Receipts are in `artifacts/validation/65/`. `red/` (Make exit 2): the `TestUpgrade*` CLI tests failed to build on the missing command; the foundation smoke passed.
+- `green/cli/` (exit 0): `make -k smoke-foundation test-cli CLI_TEST_RUN='^(TestUpgrade|TestCLI$)'`. `green/upgrade.cover`: `internal/upgrade` with `-race`, **109 of 109 statements**.
+- `preflight/`: `cmd/shipit/upgrade.go` **98 of 98 statements** from in-process tests plus the instrumented CLI subprocess; gofmt and vet clean; `make lint` exit 0; `make security` exit 0 with zero issues over 236 files and the six existing annotations.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+- The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/65/validate` on `9dd677c` exited **2**. Lint, build, the CLI runner checks, the normal suite, coverage (**21,380 covered, 0 uncovered, 21,380 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations) passed. The one failing stage was the full race CLI suite, which reached its fixed 12-minute budget in unrelated transport and service tests, with no data race or test failure, the same overrun recorded for Task 64 on its parent. The budget was not altered; the race stage has no passing receipt for this candidate.
+
+## Task 66 — Rename a task from the overview
+
+User request (2026-12-18): the ability to rename items. `shipit task update --title` already renamed a task; the overview had no way to. A task's Summary now offers **Rename task** after **Move card** under `a` (`a2`). The input starts with the current title, and `y` writes it through the existing revision-fenced `task.update`, keeping description, priority and labels. A blank or unchanged title is refused. See docs/overview.md.
+
+Not in this task: renaming projects or artifacts from the overview, and a board shortcut.
+
+### Evidence
+
+- Receipts are in `artifacts/validation/66/`. `red/` (exit 1) holds the failing `TestRenameTask*` tests. `green/` (exit 0) holds the full overview package and the `TestOverviewRenameTaskCLI` run against a real daemon and bbolt, including a refused stale rename.
+- The first committed-tree gate, `validate/` on `5e472f8`, exited **2**. `TestCardCommandsCLIBoard` selected the last action and so reached the new one; it now selects Move card explicitly. `TestOverviewConversationsCLISmoke` expected the old `Ctrl-b d` hint; `baseline-7ceae93/` reproduces that failure on the unmodified parent, and the expectation now names Shift+←. The race CLI suite reached its 12-minute budget, as recorded for Tasks 64 and 65.
+- `final/` on `a56ac65` ran every `make validate` stage as parallel groups, and all exited **0**: lint, build, the CLI runner checks, the normal suite, coverage (**21,401 covered, 0 uncovered, 21,401 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations). The race CLI suite ran as four `test-cli-race` shards that together ran all 171 CLI tests (longest 278 s), beside `test-race-packages`. The unsplit `make test-race` was not repeated, and its 12-minute budget is unchanged.
+
+## Task 67 — Trigger automations by hand from the overview
+
+Approved by the user on 2026-12-18, choosing every recommended option of the design review (claude.ai artifact “Shipit TUI re-run review”). PRODUCT.md “Autopilot”, Task 67 bullet, is the contract.
+
+- Daemon and CLI: `flow.trigger`, `flow.script.restart` and `flow.watchers.run` with the Go client in `internal/daemon/triggers.go`; CLI commands with the interactive confirmation of other control changes; the run outcome reply members in `tracking.NativeCandidateDetails`; the manual marker on claims and runs; audit with the actor label.
+- Overview: the `Shift+R` card menu, the `Shift+A` phase menu, task-details Actions, confirmation boxes for every trigger and the toggle, dimmed unavailable entries with reasons, persistent result lines, sidebar run outcomes and the failed-card `N/M runs` mark, wide and narrow.
+
+Not in this task: a separate automations panel, picking one watcher among several, a one-shot script pass while the autopilot is off, and listing runs still in progress in the sidebar.
+
+Test-first, with fake clocks, synthetic harness processes, real bbolt and isolated roots: every trigger's success and refusal (execution paused, untrusted phase, toggle off for scripts, no free slot, running or claimed card, stale revision, run-scoped credential), no doubled runs, restart after a crash backoff and while running, watcher interval restart and status filters, older replies without the new members, render and key tests for every menu, confirmation and result line on wide and narrow terminals and in every palette mode.
+
+
+### Evidence
+
+- Implemented in the user's session by two parallel agents (daemon/CLI and overview) against the committed contract `2cef516`, then integrated by the coordinator, without a Sol subagent or an Astra review. It was first numbered Task 65 and renumbered when main gained its own Tasks 65 and 66; receipts stay under `artifacts/validation/65/`. Agent receipts: `artifacts/validation/65/daemon/` (red package and CLI runs exit 1 and 2; focused packages, race, CLI, lint, security, smoke-foundation and changed-code coverage 304/304 exit 0) and `artifacts/validation/65/tui/` (red exit 1; overview packages, race, lint, security, foundation and overview smokes, `test-cli` Overview selection exit 0).
+- Integration correction: the daemon triggers only queued cards, so the overview's Run now on a failed or complete card requeues it first. `artifacts/validation/65/coordinator/red/` (exit 1) and `green/` (exit 0, overview 100.0%).
+- The first gate `make validate VALIDATION_DIR=artifacts/validation/65/coordinator/validate` on `2c8a130` exited **2**: `TestAutopilotBoardTogglePersistsCLI` still pressed Shift+A for a direct toggle. The test now confirms through the phase menu; `fix-autopilot-cli/` (exit 0).
+- The second gate `validate-2/` on `25430dd` exited **2** only on the full race CLI suite, which reached its fixed 12-minute budget in `TestCLIUncertainWriteAndCancellation`, as recorded for Tasks 64 and 65 on this host before this change. Lint, build, the CLI runner checks, the normal suite, the race package suite, coverage (**21,672 covered, 0 uncovered, 21,672 total statements**), every smoke and gosec (238 files, zero issues, six existing annotations) passed. The race CLI stage has no passing receipt for this candidate; the budget was not altered.
+
+## Task 68 — Pin board cards
+
+User request (2026-12-18): "add the ability to pin items". The user chose, from offered options: pin board cards (not inbox items or projects); show them in a Pinned section above every status; record pins in the daemon per project, never synced to Todoist and without effect on workflow state or metrics; toggle with Shift+P (`p` stays the project picker).
+
+- `tracking.SetCardPin` writes `tracking.card_pins.<project>/<task>` with an audit event in its own `tracking.card_pins` namespace carrying `project_id`, so open overviews of that project refresh and metrics and dependency placement ignore it. The task, its revision and its Todoist projection do not change. Setting the current state writes nothing, so an uncertain write can be retried. Unknown and cross-project tasks are refused; a malformed pin record is reported as corrupt.
+- The overview snapshot marks pinned cards with an optional `pinned` member; the daemon method `task.pin.set` sets a pin. Flow credentials are not granted it. Older clients reject the member once a card is pinned and older daemons refuse the method, so upgrade the CLI and daemon together.
+- The board lists pinned cards in a ◈ Pinned section above Waiting for user, in page order, and each pinned row shows its status glyph. The section folds and navigates like a status section; a refresh that pins the selected card into a collapsed Pinned section selects its header. Pins come from the displayed page only. A failed or uncertain pin is reported on the board's result line.
+
+Not in this task: pinning inbox items or projects, ordering pins, a CLI command, and listing pinned cards from other pages.
+
+### Evidence
+
+Built as Task 65 and renumbered when merged, because `shipit upgrade` and the manual automation triggers already had 65 and 67; earlier commit messages and receipt contents keep those numbers.
+
+Receipts are in ignored `artifacts/validation/68/claude/`. `red/` (exit 1) holds the focused tracking, daemon and overview tests failing to build before the change. `green/` (exit 0) holds the three full packages with vet and a merged coverage profile. `changed-coverage.txt` counts 88 of 89 changed statements before `readCardPin` folded its error return into its absent-record return; the focused rerun covers it. `preflight/` holds lint, gosec (239 files, zero issues, six existing annotations) and the foundation smoke, all exit 0.
+
+- The first `make validate` (`validate/`, on `9f1eaf9`) exited **2**. `TestOverviewConversationsCLISmoke` failed in the normal, race and coverage stages because it still expected the `Ctrl-b d` return hint that `7ceae93` replaced with Shift+←; `baseline-7ceae93.log` shows the same failure on that unmodified commit. `b9f69c2` corrects the two expectations (`conversations-fixed.log`, exit 0).
+- The second (`validate2/`, on `b9f69c2`) also exited **2**. The normal suite, coverage (**21,444 covered, 0 uncovered, 21,444 total statements**), all 39 smoke receipts and gosec (239 files, zero issues, six existing annotations) passed. The one failing stage was the race CLI suite, which reached its fixed 12-minute budget mid-suite, as in Task 64, with no data race reported. The budget was not altered; the race stage has no passing receipt for this candidate.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+- `merge/` (exit 0) holds lint and the full normal suite on the code merged with Task 66.
+- `final/` on `68f487e`, merged with the manual automation triggers, ran every gate stage separately. Coverage (**21,968 covered, 0 uncovered, 21,968 total statements**), every smoke, gosec, `test-race-packages` and the race CLI suite in four `test-cli-race` shards exited 0. The normal stage exited **2**: `TestClaimReleaseCLISmoke` reported `daemon did not shut down` within 5 seconds of SIGTERM.
+- That failure is intermittent and predates this task. `claim-release/` holds repeats of the test: 1 failure in 15 on `68f487e` and 8 in 48 (four concurrent batches) on the unmodified `30aa246`. Its cause is unresolved and the test was not changed.
+
+## Task 69 — Stop the claim-release smoke from racing its last run
+
+User request (2026-12-19): fix the intermittent `daemon did not shut down` failure of `TestClaimReleaseCLISmoke` recorded in Task 68. The daemon follows its documented behaviour and does not change. The test stopped it as soon as the second run reported its card, sometimes before that run's harness had ended. The daemon then killed the harness shell, whose finished `shipit task report` child was orphaned to the container's PID 1. PID 1 is the test binary and never reaps it, so the zombie kept the private process group occupied for the whole five-second group probe, which equals the test's shutdown limit.
+
+The test now waits until the second run is listed in `released_runs` before it stops the daemon. The five-second shutdown limit is unchanged.
+
+### Evidence
+
+- Receipts are in ignored `artifacts/validation/69/`. `diagnose/` holds the process and goroutine dumps of 4 failures in 25 runs: a zombie `shipit` in the killed run's group and the daemon in `groupWait.gone`.
+- `red.log` and `green.log` widen the race with a 0.5-second pause after the report: the old test failed 3 of 3 and the fixed test passed 5 of 5. `fixed-*.log` holds the unmodified fixed test passing 36 of 36.
+- `final/` on `178d407` ran every gate stage in parallel groups. Coverage (**21,968 covered, 0 uncovered, 21,968 total statements**), the normal suite, every smoke, gosec and the four race CLI shards exited 0. `race-packages` exited **2**: `TestNativeOpenRestoredSource` got `interactive terminal could not be opened or transferred`. `race-packages-retry/` on the same commit exited 0.
+- That failure is in `internal/daemon`, which this task does not change, and its cause is unresolved. The daemon discards the underlying pseudo-terminal error. `native-race/` could not reproduce it: 240 isolated race repeats, 12 full race runs of the package and 1.8 million direct pseudo-terminal opens had no such failure.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.

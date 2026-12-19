@@ -65,7 +65,9 @@ without a card. A claim has an independent ID, revision and timestamp.
 Admission checks the active index, phase limit, current project and flow
 state, and the card's dependencies when present.
 
-The run and claim remain available in local history after release. Native
+The run and claim remain available in local history after release, and a
+finished run with a recorded harness session stays listed on its task as a
+released run. Native
 handoff owns the recorded session separately. Claims account for Shipit
 runs, and harnesses enforce their own capacity for nested agent sessions.
 

@@ -24,6 +24,9 @@ tagged builds, the refusals and a reproducible rebuild.
 
 ## Publish
 
+Agents releasing on request follow the ordered runbook in
+[releasing.md](releasing.md).
+
 Publishing is outward-facing and runs on the host, because the build
 container has no network:
 
@@ -105,11 +108,44 @@ Each snapshot is a new mode 700 directory `shipit-TIMESTAMP-PID` holding
 commit, paths and the previous service state). The backup directory may
 not be inside the configuration or data directory.
 
+## shipit upgrade
+
+`shipit upgrade` is the installed command for the same upgrade. The user
+starts it; nothing checks for or installs updates automatically.
+
+| Option | Meaning |
+| --- | --- |
+| `--check` | Report the installed version and the release, change nothing. |
+| `--yes` | Skip the interactive confirmation. |
+| `--version vX.Y.Z` | Install this release instead of the latest, including an older one. |
+| `--force`, `--repo`, `--backup-dir`, `--unit-dir` | Passed to the installer as above. |
+
+It reads the release with the GitHub REST API (`/releases/latest` or
+`/releases/tags/TAG`) using gh's token (`gh auth token`), else
+`GITHUB_TOKEN` or `GH_TOKEN`. The token goes only to the API host and is
+dropped on the asset redirect. A draft release, a release without exactly
+one `install.sh` asset, or an installer that does not start with
+`#!/bin/sh` is refused. A development build can take any release; a
+release build is told it is up to date at the same version, and without
+`--version` an older latest release is reported, not installed. After
+confirmation on a terminal, or `--yes`, it downloads `install.sh` into a
+private temporary directory and runs it with `/bin/sh`, passing
+`--version TAG --repo REPO --prefix DIR` for its own resolved executable
+plus the options above and any global `--config-dir`, `--data-dir` and
+`--runtime-dir`. The installer's output goes to standard error, so
+`--json` keeps standard output for the result; a failing installer is
+reported with its exit status. The executable must be named `shipit`, and
+a process holding a run-scoped flow credential is refused.
+`SHIPIT_INSTALL_API_URL` applies here too, for the tests only.
+
 ## Tests
 
 `make install-test` runs `internal/distribution` against a fake gh, a
 loopback fake of the GitHub API with a separate redirect host, and stub
 Shipit executables in temporary directories. It never calls GitHub or
-touches the real `~/.local`, `~/.config` or user service. The package
+touches the real `~/.local`, `~/.config` or user service. The
+`internal/upgrade` package and the `TestUpgrade*` CLI tests cover
+`shipit upgrade` against a loopback fake API, a separate storage host and a
+stub installer that records its arguments. The package
 tests also run in `make test` and `make coverage`. `make lint` runs
 shellcheck on the installer and the publish script.

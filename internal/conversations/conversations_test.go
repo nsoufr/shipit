@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,7 +115,7 @@ func TestClaudeFindsTheTaskConversationsOfTheProjectWorktrees(t *testing.T) {
 	// A canceled find reads nothing.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if found, err := source.Find(ctx, Query{Task: task, Dirs: []string{work}}); err != nil || len(found) != 0 {
+	if found, err := source.Find(ctx, Query{Task: task, Dirs: []string{work}}); !errors.Is(err, ErrPartial) || len(found) != 0 {
 		t.Fatalf("canceled find %+v %v", found, err)
 	}
 }
@@ -135,8 +136,8 @@ func TestClaudeReadsOnlyRegularFilesInsideTheStoreAndOnlyTheirHead(t *testing.T)
 	// The first user message beyond the head limit is not found.
 	claudeFile(t, root, work, idC, now, jsonLine(t, map[string]any{"type": "summary", "summary": strings.Repeat("x", headLimit)})+brief)
 	found, err := NewClaude(root).Find(t.Context(), Query{Task: task, Dirs: []string{work, "/work/linked"}})
-	if err != nil || len(found) != 0 {
-		t.Fatalf("found %+v %v", found, err)
+	if err == nil || len(found) != 0 {
+		t.Fatalf("head bound must report a partial read: %+v %v", found, err)
 	}
 	// A transcript of the store's own is found, to show the fixture works.
 	claudeFile(t, root, work, "44444444-4444-4444-8444-444444444444", now, brief)
@@ -162,7 +163,9 @@ func TestClaudeOpensAtMostMaxFilesNewestFirst(t *testing.T) {
 		claudeFile(t, root, work, id, base.Add(time.Duration(i)*time.Second), claudeUser(t, work, "Shipit task "+task, nil))
 	}
 	found, err := NewClaude(root).Find(t.Context(), Query{Task: task, Dirs: []string{work}})
-	ok(t, err)
+	if err == nil {
+		t.Fatal("file limit was not reported as a partial read")
+	}
 	if len(found) != maxFiles || found[0].ID != fmt.Sprintf("%08x-0000-4000-8000-000000000000", maxFiles) ||
 		found[len(found)-1].ID != "00000001-0000-4000-8000-000000000000" {
 		t.Fatalf("found %d, newest %s", len(found), found[0].ID)
@@ -228,7 +231,9 @@ func TestCodexOpensAtMostMaxFilesNewestFirst(t *testing.T) {
 		codexFile(t, root, day, "rollout-"+id+".jsonl", now, meta(id, work, ""), codexUser("Shipit task "+task))
 	}
 	found, err := NewCodex(root).Find(t.Context(), Query{Task: task, Dirs: []string{work}})
-	ok(t, err)
+	if err == nil {
+		t.Fatal("file limit was not reported as a partial read")
+	}
 	if len(found) != maxFiles {
 		t.Fatalf("found %d", len(found))
 	}
@@ -310,5 +315,85 @@ func TestSummariesAreOneSanitizedBoundedLine(t *testing.T) {
 	}
 	if messageText(json.RawMessage(`{"not":"text"}`), "text") != "" {
 		t.Fatal("not a message")
+	}
+}
+
+func TestTask60MainWorktreeDaemonPromptIsNotAConversation(t *testing.T) {
+	root, work := t.TempDir(), "/work/repo"
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	run := "run_0123456789abcdef0123456789abcdef"
+	brief := "Shipit task " + task + " in project p (phase build, revision 2, run " + run +
+		").\nUse the executable in SHIPIT_BIN with task report and --run-id " + run + " to report the outcome."
+	claudeFile(t, root, work, idA, now, claudeUser(t, work, "/shipit-build "+brief, nil))
+	claudeFile(t, root, work, idB, now, claudeUser(t, work, "Shipit sent the shipit-build skill inline because the harness lacks its current version. Follow its instructions for the task below.\n\n# Skill\n\n"+brief, nil))
+	claudeFile(t, root, work, idC, now, claudeUser(t, work, "Review this prior prompt:\n"+brief, nil))
+	found, err := NewClaude(root).Find(t.Context(), Query{Task: task, Dirs: []string{work}})
+	ok(t, err)
+	if len(found) != 1 || found[0].ID != idC {
+		t.Fatalf("shared main checkout included daemon prompts or excluded a manual conversation: %+v", found)
+	}
+}
+
+type interruptingSource func() ([]Conversation, error)
+
+func (f interruptingSource) Find(context.Context, Query) ([]Conversation, error) { return f() }
+
+func TestTask60DiscoveryKeepsResultsFromInterruptedSources(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	source := interruptingSource(func() ([]Conversation, error) {
+		cancel()
+		return []Conversation{{ID: idA}}, ErrPartial
+	})
+	found, err := Find(ctx, []Source{source, interruptingSource(func() ([]Conversation, error) {
+		t.Fatal("discovery opened another source after cancellation")
+		return nil, nil
+	})}, Query{Task: task})
+	if !errors.Is(err, ErrPartial) || len(found) != 1 || found[0].ID != idA {
+		t.Fatalf("interrupted discovery returned %+v, %v", found, err)
+	}
+	// A pre-canceled search never calls its sources.
+	found, err = Find(ctx, []Source{source}, Query{Task: task})
+	if !errors.Is(err, ErrPartial) || len(found) != 0 {
+		t.Fatalf("pre-canceled discovery returned %+v, %v", found, err)
+	}
+}
+
+func TestTask60SourceStopsBeforeOpeningHeadsWhenCanceled(t *testing.T) {
+	root, work := t.TempDir(), "/work/repo"
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	claudeFile(t, root, work, idA, now, claudeUser(t, work, "Shipit task "+task, nil))
+	codexFile(t, root, "2026/12/10", "rollout-a.jsonl", now, meta(idA, work, ""), codexUser("Shipit task "+task))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, s := range []Source{NewClaude(root), NewCodex(root)} {
+		found, err := s.Find(ctx, Query{Task: task, Dirs: []string{work}})
+		if !errors.Is(err, ErrPartial) || len(found) != 0 {
+			t.Fatalf("canceled source returned %+v, %v", found, err)
+		}
+	}
+}
+
+func TestTask60SourceKeepsCompletedHeadAfterInterruption(t *testing.T) {
+	root, work := t.TempDir(), "/work/repo"
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	name := claudeFile(t, root, work, idA, now, claudeUser(t, work, "Shipit task "+task, nil))
+	info, err := os.Stat(name)
+	ok(t, err)
+	name, err = filepath.Rel(root, name)
+	ok(t, err)
+	s := newStore(root)
+	r, err := s.open()
+	ok(t, err)
+	defer r.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	files := []file{{name, info}, {"another.jsonl", info}}
+	found, err := s.read(ctx, r, "claude", files, Query{Task: task, Dirs: []string{work}}, func(name string, r io.Reader) header {
+		defer cancel()
+		return parseClaude(name, r)
+	}, false)
+	if !errors.Is(err, ErrPartial) || len(found) != 1 || found[0].ID != idA || len(s.cache) != 1 {
+		t.Fatalf("partial results: %+v %v with %d cached heads", found, err, len(s.cache))
 	}
 }

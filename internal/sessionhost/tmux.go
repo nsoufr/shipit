@@ -20,13 +20,15 @@ import (
 // changes the person's tmux server or sessions. The server reads no
 // configuration file (-f /dev/null): Shipit sets the few options it needs
 // on each session, so keys and the status line are the same everywhere.
-// Ctrl+Shift+Left detaches without the prefix, so one chord returns to
-// Shipit from anywhere in a session; the prefix Ctrl-b and d still work.
+// Shift+Left detaches without the prefix, so one key returns to
+// Shipit from anywhere in a session. Shift is Shipit's only command
+// modifier; tmux's own prefix and d still work but are not advertised.
 // The server exits with its last session.
 //
 // A session's labels are tmux user options (@shipit-project, @shipit-task,
-// @shipit-harness, @shipit-kind, @shipit-conversation and @shipit-dir), so List rebuilds them from
-// tmux alone and skips sessions without them.
+// @shipit-harness, @shipit-kind, @shipit-phase, @shipit-conversation,
+// @shipit-dispatch-token and @shipit-dir), so List rebuilds them from tmux alone. Older sessions may
+// have no phase label.
 //
 // The harness never passes through tmux arguments, which tmux limits to
 // about 16 KiB in total and which its option and format parsing would
@@ -47,7 +49,7 @@ const namePrefix = "shipit-"
 
 // ReturnKeys are the keys that leave a session running and return to
 // Shipit, as people read them.
-const ReturnKeys = "Ctrl+Shift+← or Ctrl-b d"
+const ReturnKeys = "Shift+←"
 
 // NewTmux uses the server socket runtimeDir/tmux.sock and keeps launch files
 // in runtimeDir/sessions. launcher is the absolute command that runs a
@@ -123,7 +125,9 @@ func startArgs(name string, spec Spec, command []string) []string {
 		{"set-option", "-t", target, "@shipit-task", spec.Labels.Task},
 		{"set-option", "-t", target, "@shipit-harness", spec.Labels.Harness},
 		{"set-option", "-t", target, "@shipit-kind", spec.Labels.Kind},
+		{"set-option", "-t", target, "@shipit-phase", spec.Labels.Phase},
 		{"set-option", "-t", target, "@shipit-conversation", spec.Labels.Conversation},
+		{"set-option", "-t", target, "@shipit-dispatch-token", spec.Labels.DispatchToken},
 		{"set-option", "-t", target, "@shipit-dir", spec.Dir},
 		{"set-option", "-t", target, "mouse", "on"},
 		{"set-option", "-t", target, "status-style", "bg=cyan,fg=black"},
@@ -134,10 +138,10 @@ func startArgs(name string, spec Spec, command []string) []string {
 		{"set-option", "-w", "-t", target, "window-status-current-format", ""},
 		// Escape reaches the harness at once instead of after 500 ms.
 		{"set-option", "-s", "escape-time", "10"},
-		// Ctrl+Shift+Left, which xterm-style terminals send as ESC [1;6D
-		// and tmux reads as C-S-Left, detaches without the prefix. The
+		// Shift+Left, which xterm-style terminals send as ESC [1;2D
+		// and tmux reads as S-Left, detaches without the prefix. The
 		// binding is on Shipit's server only; the prefix and d still work.
-		{"bind-key", "-n", "C-S-Left", "detach-client"},
+		{"bind-key", "-n", "S-Left", "detach-client"},
 	}
 	var args []string
 	for i, cmd := range sequence {
@@ -163,7 +167,7 @@ func tmuxArg(arg string) string {
 
 // listFormat separates fields with |, which no name, time or label holds:
 // tmux before 3.4 prints a tab as _. The directory comes last and may.
-const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-conversation}|#{@shipit-dir}"
+const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-phase}|#{@shipit-conversation}|#{@shipit-dispatch-token}|#{@shipit-dir}"
 
 // List reports the labelled sessions on Shipit's server, newest first.
 // Without a server there are none, and no tmux process is started.
@@ -181,16 +185,16 @@ func (t *Tmux) List(ctx context.Context) ([]Session, error) {
 	}
 	var sessions []Session
 	for line := range strings.Lines(out) {
-		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 8)
-		if len(field) != 8 || !strings.HasPrefix(field[0], namePrefix) {
+		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 10)
+		if len(field) != 10 || !strings.HasPrefix(field[0], namePrefix) {
 			continue
 		}
 		created, err := strconv.ParseInt(field[1], 10, 64)
-		labels := Labels{Project: field[2], Task: field[3], Harness: field[4], Kind: field[5], Conversation: field[6]}
+		labels := Labels{Project: field[2], Task: field[3], Harness: field[4], Kind: field[5], Phase: field[6], Conversation: field[7], DispatchToken: field[8]}
 		if err != nil || !labels.valid() {
 			continue
 		}
-		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[7], Started: time.Unix(created, 0)})
+		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[9], Started: time.Unix(created, 0)})
 	}
 	slices.SortFunc(sessions, newestFirst)
 	return sessions, nil
@@ -206,7 +210,7 @@ func newestFirst(a, b Session) int {
 }
 
 // Attach shows the session in term until the person detaches with
-// Ctrl+Shift+Left or the tmux prefix and d, or the session ends. tmux does not report the harness exit
+// Shift+Left or the tmux prefix and d, or the session ends. tmux does not report the harness exit
 // status.
 func (t *Tmux) Attach(ctx context.Context, id string, term Terminal) (Ending, error) {
 	argv, err := t.argv("attach-session", "-t", "="+id)

@@ -52,15 +52,24 @@ func TestAutopilotBoardTogglePersistsCLI(t *testing.T) {
 	resize(29, 120)
 	expect("Autopilot card")
 	expect("autopilot off")
-	send("A")
+	// Shift+A opens the phase menu; its toggle entry asks to confirm.
+	toggle := func(label string) {
+		t.Helper()
+		send("A")
+		expect(label)
+		send("1")
+		expect("confirm")
+		send("y")
+	}
+	toggle("Turn autopilot on")
 	inspect("paused")
 	send("\t")
 	expect("intake · autopilot paused")
-	send("A")
+	toggle("Turn autopilot off")
 	inspect("off")
 	// Bubble Tea repaints just the changed cells on this frame.
 	expect("off ")
-	send("A")
+	toggle("Turn autopilot on")
 	inspect("paused")
 	send("q")
 	wait(0)

@@ -258,7 +258,7 @@ func TestPhaseScriptDiscoveryAndRetry(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		w.loopScripts(ctx, host)
+		w.loopScripts(ctx, host, nil)
 	}()
 	defer func() { cancel(); <-done }()
 	timeout := time.After(8 * time.Second)
