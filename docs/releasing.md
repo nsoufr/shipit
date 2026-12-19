@@ -60,11 +60,9 @@ make validate VALIDATION_DIR="$V" > "$V/make.log" 2>&1; echo $? > "$V/exit-code"
 `artifacts/` is ignored; anything written elsewhere in `$WT` makes the
 release refuse the checkout.
 
-It takes a long time; run it in the background. Exit 0 is required. If the
-only failure is the full race CLI suite reaching its fixed 12-minute budget
-(the known overrun recorded in Tasks 64 to 66), report that with the log
-lines and ask the user whether to release anyway. Never shorten the budget,
-skip stages or treat any other failure as acceptable. Copy the evidence to
+It takes a long time; run it in the background. Exit 0 is required. On
+any failure, report it with the log lines and stop. Never change a test budget,
+skip stages or treat a failure as acceptable without the user's decision. Copy the evidence to
 the main checkout's `artifacts/validation/release-vX.Y.Z/` before the
 worktree is removed.
 

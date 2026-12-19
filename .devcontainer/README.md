@@ -30,6 +30,12 @@ runs to proceed. Interruption stops further repetitions. If Docker
 cannot confirm removal of the active container, the runner reports where it
 retained the staged binaries.
 
+`make test-race` runs the full race CLI suite in four shards, one after the
+other. Each shard is a fresh container and process with the fixed 12-minute
+budget. The stage lists the compiled tests and deals every one to exactly one
+shard, so new tests need no registration. A failed shard fails the target after
+the remaining shards run. `make test-cli-race` is not sharded.
+
 To call Docker Compose directly, first run `make compose-config` in the current
 checkout. Then use `docker compose --env-file /dev/null -f .devcontainer/compose.yaml`
 with `up --build --detach --no-recreate dev`, `ps`, or `down`. The generated

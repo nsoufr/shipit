@@ -60,10 +60,25 @@ case "$action" in
         printf 'CLI %s starts in a fresh Docker PID namespace (PID %d, last allocated PID %s).\n' "$mode" "$$" "$last_pid"
         export SHIPIT_TEST_CLI_BINARY="$stage/shipit"
         test_timeout=10m
+        pattern=$4
         if [[ "$mode" == test-race ]]; then
             test_timeout=12m
+            # Deal every listed test to exactly one shard by its position.
+            shard=${6%/*} shards=${6#*/}
+            listed=$(cd cmd/shipit && "$stage/shipit.test" -test.list '.*')
+            mapfile -t tests < <(grep -E '^(Test|Example|Fuzz)' <<< "$listed")
+            selected=()
+            for ((i=shard-1; i<${#tests[@]}; i+=shards)); do
+                selected+=("${tests[i]}")
+            done
+            if (( ${#selected[@]} == 0 )); then
+                printf 'CLI %s shard %s selects no tests.\n' "$mode" "$6" >&2
+                exit 2
+            fi
+            printf 'CLI %s shard %s runs %d of %d tests.\n' "$mode" "$6" "${#selected[@]}" "${#tests[@]}"
+            pattern="^($(IFS='|'; printf '%s' "${selected[*]}"))\$"
         fi
-        test_args=(-test.paniconexit0 "-test.timeout=$test_timeout" "-test.count=$5" "-test.run=$4" "${@:6}")
+        test_args=(-test.paniconexit0 "-test.timeout=$test_timeout" "-test.count=$5" "-test.run=$pattern")
         case "$mode" in
             coverage)
                 report_dir=$(cd -- "$VALIDATION_DIR" && pwd -P)

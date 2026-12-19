@@ -1759,3 +1759,14 @@ The test now waits until the second run is listed in `released_runs` before it s
 - `final/` on `178d407` ran every gate stage in parallel groups. Coverage (**21,968 covered, 0 uncovered, 21,968 total statements**), the normal suite, every smoke, gosec and the four race CLI shards exited 0. `race-packages` exited **2**: `TestNativeOpenRestoredSource` got `interactive terminal could not be opened or transferred`. `race-packages-retry/` on the same commit exited 0.
 - That failure is in `internal/daemon`, which this task does not change, and its cause is unresolved. The daemon discards the underlying pseudo-terminal error. `native-race/` could not reproduce it: 240 isolated race repeats, 12 full race runs of the package and 1.8 million direct pseudo-terminal opens had no such failure.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+
+## Task 70 — Run the full race CLI suite in shards
+
+User request (2026-12-19): release v0.1.0, then fix what its gate reports. The gate on the released commit `a44da22` exited **2** (`artifacts/validation/release-v0.1.0/validate/`): the race CLI suite reached its 12-minute budget, with no data race or failed test. Every other stage passed.
+
+`make test-race` now runs that suite as four sequential shards, each in a fresh container and process with the unchanged 12-minute budget. The stage deals every test the compiled binary lists to exactly one shard. No test, assertion or deadline changes, and no production code changes.
+
+### Evidence
+
+- Receipts are in ignored `artifacts/validation/70/`. `red.log` (exit 2): the runner tests fail on the unsharded suite. `green.log` (exit 0): they pass, including that a failed shard fails the target after the remaining shards run.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.

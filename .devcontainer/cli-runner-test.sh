@@ -76,9 +76,9 @@ case "$1" in
         ;;
     run)
         [[ -f "$stage/binary" ]]
-        printf 'run %s <%s> <%s>\n' "$3" "$4" "$5" >> "$RUNNER_JOURNAL"
+        printf 'run %s <%s> <%s>%s\n' "$3" "$4" "$5" "${6:+ <$6>}" >> "$RUNNER_JOURNAL"
         printf 'run\n' >> "$stage/runs"
-        if [[ "$4" == "$RUNNER_FAIL_PATTERN" && $(wc -l < "$stage/runs") -eq 2 ]]; then
+        if [[ ( "$4" == "$RUNNER_FAIL_PATTERN" || "${6:-}" == "${RUNNER_FAIL_SHARD:-none}" ) && $(wc -l < "$stage/runs") -eq 2 ]]; then
             if [[ "${RUNNER_INTERRUPT:-}" == 1 ]]; then
                 printf '%s' "$container" > "$RUNNER_ACTIVE"
                 exit 130
@@ -150,11 +150,17 @@ done
 check 'invalid environment count before Docker work' 2 '' env 'CLI_TEST_COUNT=bad' make test-cli-race
 
 expected=$(printf '%s\n' 'build' 'checks --no-print-directory test-packages' 'compile test <>' 'run test <> <1>' \
-    'checks --no-print-directory test-race-packages' 'compile test-race <>' 'run test-race <> <1>' \
+    'checks --no-print-directory test-race-packages' 'compile test-race <>' \
+    'run test-race <> <1> <1/4>' 'run test-race <> <1> <2/4>' 'run test-race <> <1> <3/4>' 'run test-race <> <1> <4/4>' \
     'checks --no-print-directory coverage-packages' 'compile coverage <>' 'run coverage <> <1>' 'checks --no-print-directory coverage-combine' \
     'compile smoke-service-macos <>' 'run smoke-service-macos <^TestLaunchdCLISmoke$> <1>')
 check 'full CLI gates ignore focused inputs' 0 "$expected" \
     make test test-race coverage smoke-service-macos "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
+
+expected=$(printf '%s\n' 'build' 'checks --no-print-directory test-race-packages' 'compile test-race <>' \
+    'run test-race <> <1> <1/4>' 'run test-race <> <1> <2/4>' 'run test-race <> <1> <3/4>' 'run test-race <> <1> <4/4>')
+check 'a failed race shard fails the gate after the remaining shards run' 2 "$expected" \
+    env RUNNER_FAIL_SHARD=2/4 make test-race
 
 expected=$(printf '%s\n' 'build' \
     'checks --no-print-directory smoke-foundation' 'checks --no-print-directory smoke-store' \

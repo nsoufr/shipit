@@ -7,6 +7,7 @@ compose=("$@")
 overlay=
 pattern=
 count=1
+race_shards=4
 case "$mode" in
     check-count|test-cli|test-cli-race)
         count=${CLI_TEST_COUNT-1}
@@ -121,6 +122,14 @@ fi
 status=0
 for ((iteration=1; iteration<=count; iteration++)); do
     printf 'CLI %s run %d/%d.\n' "$mode" "$iteration" "$count"
-    run_stage run "$iteration" "$pattern" 1 || status=$?
+    if [[ "$mode" == test-race ]]; then
+        # The full race suite outgrew one process's time budget. Each shard
+        # has its own process, PID namespace and unchanged budget.
+        for ((shard=1; shard<=race_shards; shard++)); do
+            run_stage run "$iteration-$shard" "$pattern" 1 "$shard/$race_shards" || status=$?
+        done
+    else
+        run_stage run "$iteration" "$pattern" 1 || status=$?
+    fi
 done
 exit "$status"
