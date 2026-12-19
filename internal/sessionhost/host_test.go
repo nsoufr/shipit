@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -402,6 +403,45 @@ done
 	}
 }
 
+func TestTmuxSessionMouseWheelScrollsHistory(t *testing.T) {
+	host, _ := newTmux(t)
+	dir := shortDir(t)
+	script := harness(t, dir, "fixture", `line=0
+while [ "$line" -lt 100 ]; do
+	echo "history line $line"
+	line=$((line + 1))
+done
+read line
+`)
+	session, err := host.Start(t.Context(), Spec{Dir: dir, Argv: []string{script}, Labels: labels})
+	ok(t, err)
+	term := newTerminal(t)
+	result := attach(host, session.ID, term.Terminal)
+	waitShown(t, term, "history line 99")
+
+	// Send a wheel-up event at column 10, row 10 using xterm SGR mouse reporting.
+	// Tmux may still be waiting for terminal probe replies, so retry the event
+	// until the pane scrolls or the deadline expires.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, err = io.WriteString(term.master, "\x1b[<64;10;10M")
+		ok(t, err)
+		position, err := host.run(t.Context(), "display-message", "-p", "-t", "="+session.ID+":", "#{scroll_position}")
+		ok(t, err)
+		if lines, _ := strconv.Atoi(strings.TrimSpace(position)); lines > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("wheel-up did not scroll pane history; tmux scroll position = %q", strings.TrimSpace(position))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	ok(t, host.Kill(t.Context(), session.ID))
+	if got := finished(t, result); got != (attached{Exited, nil}) {
+		t.Fatalf("ending the session returned %+v", got)
+	}
+}
+
 func waitShown(t *testing.T, term *terminal, want string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -495,7 +535,7 @@ func TestTmuxArgumentsStayWhole(t *testing.T) {
 	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Shift+← returns to Shipit ") {
 		t.Fatalf("options %q", args)
 	}
-	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 16 {
+	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 17 {
 		t.Fatalf("%d separators in %q", n, args)
 	}
 }
