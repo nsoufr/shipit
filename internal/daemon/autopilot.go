@@ -240,7 +240,10 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 			return errors.Join(tracking.ErrConflict, err)
 		}
 		sameOrder := slices.Equal(fresh.Definition.Names(), view.Definition.Names())
-		if fresh.AutopilotLabel(run.Phase) != "on" || fresh.Source != view.Source || fresh.Name != view.Name ||
+		// A manual run may start while the toggle is off; it still needs
+		// enabled execution and a trusted phase.
+		ready := fresh.AutopilotLabel(run.Phase) == "on" || run.Manual && fresh.TriggerReady(run.Phase)
+		if !ready || fresh.Source != view.Source || fresh.Name != view.Name ||
 			fresh.Definition.Done != view.Definition.Done || !sameOrder || !slices.ContainsFunc(fresh.Definition.Phases, func(p flow.Phase) bool {
 			return reflect.DeepEqual(p, phase)
 		}) {

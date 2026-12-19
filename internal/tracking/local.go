@@ -296,7 +296,7 @@ func (t Task) Valid() bool {
 	}) &&
 		validMetadata(t.Revision, t.CreatedAt, t.UpdatedAt) &&
 		(t.Revision != 1 || t.Description == t.OriginalReport && t.UpdatedAt.Equal(t.CreatedAt)) &&
-		validPRURL(t.PRURL) && t.validWorkflow() && t.validSplitOrigin() && t.Retry.valid()
+		validPRURL(t.PRURL) && t.validWorkflow() && t.validSplitOrigin() && t.Retry.valid() && t.FailedRuns.Valid()
 }
 
 type projectRecord struct {

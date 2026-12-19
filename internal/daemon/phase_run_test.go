@@ -27,7 +27,7 @@ func TestPhaseRunRPCValidatesAndAttachesCard(t *testing.T) {
 	runner, err := NewRunner(f.resources)
 	resourceOK(t, err)
 	var pending sync.WaitGroup
-	s := phaseRuns{autopilotWorker{Config{ConfigFile: cfg, nativeCodexPath: synthetic}, runner}, t.Context(), &pending}
+	s := phaseRuns{worker: autopilotWorker{Config{ConfigFile: cfg, nativeCodexPath: synthetic}, runner}, ctx: t.Context(), active: &pending}
 	defer pending.Wait()
 	_, code := s.dispatch(t.Context(), request{Params: jsontext.Value(fmt.Sprintf(`{"project_id":%q,"phase":"intake","input":"[]"}`, f.owner))})
 	if code != codeInvalidInput {

@@ -364,7 +364,8 @@ func inboxTaskRunChanged(db store.RecordView, entry InboxEntry, condition store.
 	switch current.Status {
 	case StatusRunning:
 	case StatusFailed:
-		expected.Retry = AutopilotRetry{}
+		// An ended series keeps only its run count, bounded by validation.
+		expected.Retry, expected.FailedRuns = AutopilotRetry{}, current.FailedRuns
 	case StatusQueued:
 		// A scheduled retry advances the running card's series by one.
 		// An explicit move clears it, so an ordinary queued card stays fenced.

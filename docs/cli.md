@@ -23,6 +23,14 @@ returns `phase_capacity`. See
 [phase script supervision](flows.md#supervise-a-phase-script) for the script
 environment and shared phase limits.
 
+Use `shipit flow trigger --phase NAME --task-id ID`, `shipit flow script
+restart --phase NAME` and `shipit flow watchers run --phase NAME [--task-id ID]`
+to start a declared automation by hand now. Each takes `--project-id ID` or
+`--repo DIR`, an optional `--actor LABEL` (default `cli`) and an interactive
+confirmation. Their JSON receipts are `{"run_id"}`, `{"phase","stopped"}` and
+`{"started","running"}`. See
+[trigger automations by hand](flows.md#trigger-automations-by-hand).
+
 A phase watcher runs its own check for a card. It can use the same
 `task report` and `task move` commands as a skill. See
 [phase watchers](flows.md#watch-cards-in-a-phase) for arguments, logs and
@@ -519,7 +527,13 @@ authorize decisions.
 Use `shipit session status <task>` to inspect the available managed runs and
 the task's last native handoff. Finished runs whose workspace was released,
 such as completed autopilot runs, are listed separately as released runs
-(`released_runs` with `--json`): they are history and cannot be opened. Run `shipit session open <task>` from a
+(`released_runs` with `--json`): they are history and cannot be opened.
+Each listed flow skill run shows, when known, its run number in its retry
+series, its outcome (reported, failed or timed out), `manual` for a
+triggered run and a short reason, for example `run 6/6 · failed` followed by
+`exited without a task report`. With `--json` these are the optional
+`outcome`, `manual`, `attempt`, `limit` and `reason` members of each run's
+`candidate_details`; older daemons omit them. Run `shipit session open <task>` from a
 foreground terminal to continue the conversation in the run's owned worktree.
 Use `--run-id ID` before the task ID when multiple runs qualify. Both
 commands accept `--project-id ID` or `--repo DIR` before the task ID.

@@ -144,13 +144,19 @@ func (r *Reservations) publishAdmission(admission *reservationAdmission) (Reserv
 	head.Generation++
 	head.UpdatedAt = at
 	var reset CardReceipt
-	// Explicit phase invocations carry no retry policy. End a pending
-	// series in the same transaction as its replacement claim.
-	if task.Retry.Attempt > 0 && admission.autopilot.Phase != "" && admission.autopilot.Retry == (retryPolicy{}) {
+	// Explicit phase invocations carry no retry policy and a manual trigger
+	// starts a new series. End a pending series in the same transaction as
+	// its replacement claim.
+	a := admission.autopilot
+	if task.Retry.Attempt > 0 && a.Phase != "" && (a.Retry == (retryPolicy{}) || a.Manual) {
 		if task.Revision == math.MaxUint64 {
 			return Reservation{}, ErrConflict
 		}
-		reset = cardPosition(task, task.Phase, task.Status, "task.retry_reset", autopilotActor, "Explicit phase run replaced pending retry.", "", at)
+		actor, summary := autopilotActor, "Explicit phase run replaced pending retry."
+		if a.Manual {
+			actor, summary = a.Actor, "Manual run replaced pending retry."
+		}
+		reset = cardPosition(task, task.Phase, task.Status, "task.retry_reset", actor, summary, "", at)
 		reset.Task.Retry = AutopilotRetry{}
 		task = reset.Task
 	}

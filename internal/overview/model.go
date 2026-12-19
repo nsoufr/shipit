@@ -114,17 +114,20 @@ type Model struct {
 	profile func(project.ID, Harness, tracking.Phase) string
 	// installed reports whether a harness has the current phase skill
 	// installed; bundled supplies a skill's text to send it inline.
-	installed        func(Harness, string) bool
-	bundled          func(string) (string, string, error)
-	projectSkill     ProjectSkillReader
-	resume           tea.Cmd
-	help             bool
-	metricsOpen      bool
-	retrying         bool
-	pinning          bool
-	boardMessage     string
-	autopilotPending bool
-	autopilotError   bool
+	installed    func(Harness, string) bool
+	bundled      func(string) (string, string, error)
+	projectSkill ProjectSkillReader
+	resume       tea.Cmd
+	help         bool
+	metricsOpen  bool
+	// menu is the open card or phase automation menu; triggerPending fences
+	// a confirmed trigger until its reply; result is the last trigger's
+	// result line, shown until the next key.
+	menu           *triggerMenu
+	triggerPending bool
+	result         string
+	// pinning fences a pin write until its reply.
+	pinning bool
 	// palette is how the board draws colour.
 	palette Palette
 	// query filters the cards of the current tab. It is view state only.
@@ -316,14 +319,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.selection.phase = msg.activePhase
 		m.save(msg)
 		return m.loadUsage()
-	case boardRetryResult:
-		m.retrying = false
-		if msg.owner == m.selection.owner {
-			m.boardMessage = actionOutcome(msg.err, "Card queued")
-		}
-		return m.load()
-	case autopilotToggled:
-		return m.acceptAutopilot(msg)
+	case triggerDone:
+		return m.acceptTrigger(msg)
 	case cardPinned:
 		return m.acceptPin(msg)
 	case usageLoaded:
@@ -342,7 +339,6 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.width, m.height = clamp(msg.Width, 0, 190), clamp(msg.Height, 0, 70)
 	case refreshTick:
 		if len(m.details) == 0 {
-			m.boardMessage = ""
 			return tea.Batch(m.load(), tick(), m.listSessions())
 		}
 		return tea.Batch(tick(), m.listSessions())
@@ -398,7 +394,6 @@ func (m *Model) open(next location) tea.Cmd {
 		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false
 	}
-	m.boardMessage = ""
 	m.selection, m.hasData, m.loadErr = next, false, nil
 	m.heading, m.project, m.saved = "", "", loaded{}
 	m.choose(boardCard{})
@@ -410,7 +405,6 @@ func (m *Model) key(key string) tea.Cmd {
 	case "q", "ctrl+c":
 		return tea.Quit
 	case "r":
-		m.boardMessage = ""
 		return m.load()
 	case "p", "esc":
 		if key == "esc" && m.query != "" {
@@ -477,10 +471,10 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		m.metricsOpen = !m.metricsOpen
 	case "F", "shift+f":
 		m.searching = true
-	case "A", "shift+a":
-		return m.toggleAutopilot()
+	case "A", "shift+a", "shift+A":
+		m.openPhaseMenu()
 	case "R", "shift+r", "shift+R":
-		return m.retryCard()
+		m.openCardMenu()
 	case "P", "shift+p", "shift+P":
 		return m.pinCard()
 	case "g":
@@ -668,9 +662,6 @@ func (m *Model) first(s section) stop {
 }
 
 func (m *Model) focus(s stop) {
-	if !m.focused(s) {
-		m.boardMessage = ""
-	}
 	m.card, m.cardPhase, m.heading = s.card, s.phase, ""
 	if s.card == "" {
 		m.heading = s.status
@@ -691,9 +682,6 @@ func (m *Model) selected(card boardCard) bool {
 }
 
 func (m *Model) choose(card boardCard) {
-	if !m.selected(card) {
-		m.boardMessage = ""
-	}
 	m.card, m.cardPhase = card.TaskID, card.phase
 }
 

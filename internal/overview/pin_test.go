@@ -117,8 +117,8 @@ func TestShiftPTogglesTheSelectedCardPin(t *testing.T) {
 	if next := update(m, cmd()); next == nil {
 		t.Fatal("pin result did not refresh the board")
 	}
-	if m.boardMessage != "" {
-		t.Fatalf("successful pin left a message: %q", m.boardMessage)
+	if m.result != "" {
+		t.Fatalf("successful pin left a message: %q", m.result)
 	}
 	pinBoard(m, tracking.OverviewCard{TaskID: f.value.ID, Revision: f.value.Revision, Title: f.value.Title, Status: tracking.StatusQueued, Pinned: true})
 	cmd = key(m, 'P', tea.ModShift)
@@ -132,17 +132,17 @@ func TestShiftPTogglesTheSelectedCardPin(t *testing.T) {
 	cmd = key(m, 'P', tea.ModShift)
 	update(m, cmd())
 	contains(t, visible(m), "Outcome uncertain")
-	m.key("r")
-	if m.boardMessage != "" {
-		t.Fatal("pin message survived refresh")
+	key(m, 'r', 0)
+	if m.result != "" {
+		t.Fatal("pin result survived the next key")
 	}
 
 	// A result for a project the board has left changes nothing shown.
-	m.boardMessage = ""
+	m.result = ""
 	m.pinning = true
 	update(m, cardPinned{owner: "other", err: daemon.ErrUncertainWrite})
-	if m.pinning || m.boardMessage != "" {
-		t.Fatalf("stale pin result: %v %q", m.pinning, m.boardMessage)
+	if m.pinning || m.result != "" {
+		t.Fatalf("stale pin result: %v %q", m.pinning, m.result)
 	}
 
 	// A collapsed header is not a card.

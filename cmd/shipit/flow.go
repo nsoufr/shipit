@@ -14,7 +14,7 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-const flowHelp = "Usage: shipit [global options] flow <show|validate|accept|run|autopilot|release-claim> " + scopeHelp + "\nUse --digest SHA256 with accept to consent to the repository snapshot shown by validate.\n"
+const flowHelp = "Usage: shipit [global options] flow <show|validate|accept|run|trigger|autopilot|script|watchers|release-claim> " + scopeHelp + "\nUse --digest SHA256 with accept to consent to the repository snapshot shown by validate.\n"
 
 func flowCommand(ctx context.Context, global globalOptions, args []string) (any, error) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
@@ -26,6 +26,14 @@ func flowCommand(ctx context.Context, global globalOptions, args []string) (any,
 	}
 	if action == "autopilot" {
 		return autopilotCommand(ctx, global, args[1:])
+	}
+	switch action {
+	case "trigger":
+		return triggerCommand(ctx, global, args[1:])
+	case "script":
+		return scriptCommand(ctx, global, args[1:])
+	case "watchers":
+		return watchersCommand(ctx, global, args[1:])
 	}
 	if action == "release-claim" {
 		return releasePhaseClaimCommand(ctx, global, args[1:])

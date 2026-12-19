@@ -123,7 +123,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		if err != nil {
 			return fmt.Errorf("prepare flow runner: %w", err)
 		}
-		resources.phaseRuns = &phaseRuns{autopilotWorker{cfg, runner}, ctx, &requests}
+		resources.phaseRuns = &phaseRuns{autopilotWorker{cfg, runner}, ctx, &requests, make(chan scriptRestartRequest), make(chan watcherRunRequest)}
 	}
 	if resources.changes == nil {
 		resources.changes = newChangeWaits(changeWaitTimeout)
@@ -147,8 +147,8 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	if runner != nil {
 		autopilot := resources.phaseRuns.worker
 		requests.Go(func() { autopilot.loop(ctx) })
-		requests.Go(func() { autopilot.loopScripts(ctx, localScriptHost) })
-		requests.Go(func() { autopilot.loopWatchers(ctx, localScriptHost) })
+		requests.Go(func() { autopilot.loopScripts(ctx, localScriptHost, resources.phaseRuns.restarts) })
+		requests.Go(func() { autopilot.loopWatchers(ctx, localScriptHost, resources.phaseRuns.watcherRuns) })
 	}
 	slots := make(chan struct{}, maxClients)
 	nativeSlots := make(chan struct{}, maxNativeClients)

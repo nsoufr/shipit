@@ -13,6 +13,7 @@ import (
 // presents keys; it never reads or changes records.
 func (m *Model) press(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
+	m.result = ""
 	if m.help {
 		switch key {
 		case "?", "esc":
@@ -56,6 +57,12 @@ var (
 )
 
 func (m *Model) helpKeys() (string, []string) {
+	if menu := m.menu; menu != nil {
+		if menu.chosen {
+			return "Automations", []string{"y", "Confirm the displayed trigger", "Esc", "Cancel"}
+		}
+		return "Automations", []string{"↑ ↓", "Choose an entry", "1–9 / ⏎ Enter", "Review a numbered or selected entry", "Esc", "Cancel"}
+	}
 	if len(m.details) == 0 {
 		if m.selection.owner == "" {
 			return "Projects", []string{"↑ ↓", "Choose a project", "⏎ Enter", "Open the selected project",
@@ -64,7 +71,7 @@ func (m *Model) helpKeys() (string, []string) {
 		return "Board", slices.Concat(dispatchKeys, []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card and collapsed status",
 			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task, or expand a collapsed status",
 			"Space", "Collapse or expand the selected status", "Shift+F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
-			"g", "Move the selected card", "Shift+R", "Retry the selected failed card", "Shift+P", "Pin or unpin the selected card", "Shift+A", "Toggle autopilot for this phase or the selected card’s phase", "m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
+			"g", "Move the selected card", "Shift+R", "Run, requeue or run watchers for the selected card", "Shift+P", "Pin or unpin the selected card", "Shift+A", "Autopilot, script restart and watchers for this phase or the selected card’s phase", "m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
 			"Esc", "Clear the search, or choose another project", "p", "Choose another project", "r", "Refresh now"})
 	}
 	d := m.detail()
@@ -122,7 +129,7 @@ func (m *Model) helpKeys() (string, []string) {
 	}
 	taskDispatch := slices.Clone(dispatchKeys)
 	taskDispatch[1] += ". Use a digit in the skill picker"
-	keys = append(slices.Concat(taskDispatch, sessionKeys, keys), "a", taskActions)
+	keys = append(slices.Concat(taskDispatch, sessionKeys, keys), "a", taskActions, "Shift+R", "Run, requeue or run watchers for this card")
 	return detailTabs[d.panel], append(keys, "Esc", "Back")
 }
 

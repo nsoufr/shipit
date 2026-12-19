@@ -102,7 +102,7 @@ func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revisi
 		kind = CardReported
 	}
 	mutation := cardPosition(task, phase, input.TargetStatus(), kind, input.Actor, input.Summary, input.RunID, at)
-	mutation.Task.Retry, mutation.Task.PrerequisiteWait = AutopilotRetry{}, ""
+	mutation.Task.Retry, mutation.Task.PrerequisiteWait, mutation.Task.FailedRuns = AutopilotRetry{}, "", RunCount{}
 	if report {
 		mutation.Audit.ReportedStatus = input.Status
 	}
@@ -137,6 +137,7 @@ func cardPosition(task Task, phase Phase, status Status, kind, actor, summary st
 	if task.Phase != phase || task.Status != status {
 		task.FlowCard = true
 		task.Stopped = false
+		task.FailedRuns = RunCount{}
 		task.BuildDecisionVersion = 0
 		task.InvestigationFailure = ""
 	}
@@ -285,6 +286,12 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 	if failCard {
 		mutation := cardPosition(task, task.Phase, StatusFailed, "task.run_failed", actor, summary, run, l.now().UTC())
 		mutation.Task.Retry = AutopilotRetry{}
+		if policy.retry != (retryPolicy{}) {
+			// The series ended after process failures: exhausted, or with
+			// retries disabled. Keep its count until the card moves.
+			limit := policy.retry.Retries + 1
+			mutation.Task.FailedRuns = RunCount{Runs: min(task.Retry.Attempt+1, limit), Limit: limit}
+		}
 		change, _ := deliveryWrite(taskNamespace(owner), string(taskID), mutation.Task)
 		data, _ := json.Marshal(mutation.Audit)
 		changes = append(changes, change)

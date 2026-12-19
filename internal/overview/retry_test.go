@@ -41,44 +41,48 @@ func TestBoardManualRetry(t *testing.T) {
 			{TaskID: f.value.ID, Revision: f.value.Revision, Title: f.value.Title, Status: status},
 		}}})
 	}
-	if cmd := key(m, 'R', tea.ModShift); cmd != nil {
-		t.Fatal("retry offered without a snapshot")
+	key(m, 'R', tea.ModShift)
+	if m.menu != nil {
+		t.Fatal("requeue offered without a snapshot")
 	}
 	board(tracking.StatusQueued)
-	if cmd := key(m, 'R', tea.ModShift); cmd != nil {
-		t.Fatal("retry offered on a queued card")
+	key(m, 'R', tea.ModShift)
+	contains(t, visible(m), "Requeue in Shaping · only failed or complete cards")
+	if key(m, '1', 0); m.menu.chosen {
+		t.Fatal("requeue offered on a queued card")
 	}
+	key(m, tea.KeyEscape, 0)
 	board(tracking.StatusFailed)
 	f.value.Status = tracking.StatusFailed
-	cmd := key(m, 'R', tea.ModShift)
+	key(m, 'R', tea.ModShift)
+	key(m, '1', 0)
+	cmd := key(m, 'y', 0)
 	if cmd == nil {
-		t.Fatalf("retry unavailable on failed card for %q", (tea.KeyPressMsg{Code: 'R', Mod: tea.ModShift}).String())
+		t.Fatalf("requeue unavailable on failed card for %q", (tea.KeyPressMsg{Code: 'R', Mod: tea.ModShift}).String())
 	}
-	if duplicate := key(m, 'R', tea.ModShift); duplicate != nil {
-		t.Fatal("retry accepted while a write was pending")
+	if key(m, 'R', tea.ModShift); m.menu != nil {
+		t.Fatal("menu opened while a write was pending")
 	}
-	m.Update(cmd())
-	contains(t, visible(m), "Card queued")
-	m.key("r")
-	if m.boardMessage != "" {
-		t.Fatal("retry message survived refresh")
-	}
-	m.boardMessage = "Card queued"
-	m.focus(stop{status: tracking.StatusQueued})
-	if m.boardMessage != "" {
-		t.Fatal("retry message survived selection change")
+	feed(m, settle(cmd))
+	contains(t, visible(m), "✓ Original task queued in Shaping · retry state reset")
+	m.Update(refreshTick{})
+	contains(t, visible(m), "✓ Original task queued")
+	key(m, 'r', 0)
+	if m.result != "" {
+		t.Fatal("result line survived the next key")
 	}
 	if len(f.writes) != 1 {
 		t.Fatalf("retry writes: %+v", f.writes)
 	}
 	got := f.writes[0]
 	if got.at.owner != owner || got.at.task != f.value.ID || got.revision != f.value.Revision ||
-		got.move.Status != tracking.StatusQueued || got.move.Phase != f.value.Phase || got.move.Actor == "" {
+		got.move.Status != tracking.StatusQueued || got.move.Phase != f.value.Phase || got.move.Actor != "overview" {
 		t.Fatalf("retry did not use fenced same-phase move: %+v (%+v)", got, got.move)
 	}
-	_, help := m.helpKeys()
-	if !strings.Contains(strings.Join(help, " "), "Retry") {
-		t.Fatal("missing board retry help")
+	// A reply for another project leaves the board alone.
+	m.triggerPending = true
+	if _, cmd := m.Update(triggerDone{trigger: trigger{owner: another}}); cmd != nil || m.triggerPending || m.result != "" {
+		t.Fatal("another project's reply changed the board")
 	}
 }
 

@@ -56,7 +56,7 @@ func (m *Model) pinCard() tea.Cmd {
 		return nil
 	}
 	card, owner := cards[i], m.selection.owner
-	m.pinning, m.boardMessage = true, ""
+	m.pinning = true
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
 		defer cancel()
@@ -67,8 +67,8 @@ func (m *Model) pinCard() tea.Cmd {
 
 func (m *Model) acceptPin(msg cardPinned) tea.Cmd {
 	m.pinning = false
-	if msg.owner == m.selection.owner {
-		m.boardMessage = actionOutcome(msg.err, "")
+	if msg.err != nil && msg.owner == m.selection.owner {
+		m.result = m.tint("✕ "+actionOutcome(msg.err, ""), toneFailure)
 	}
 	return m.load()
 }

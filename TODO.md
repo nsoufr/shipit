@@ -1704,21 +1704,40 @@ Not in this task: renaming projects or artifacts from the overview, and a board 
 - The first committed-tree gate, `validate/` on `5e472f8`, exited **2**. `TestCardCommandsCLIBoard` selected the last action and so reached the new one; it now selects Move card explicitly. `TestOverviewConversationsCLISmoke` expected the old `Ctrl-b d` hint; `baseline-7ceae93/` reproduces that failure on the unmodified parent, and the expectation now names Shift+←. The race CLI suite reached its 12-minute budget, as recorded for Tasks 64 and 65.
 - `final/` on `a56ac65` ran every `make validate` stage as parallel groups, and all exited **0**: lint, build, the CLI runner checks, the normal suite, coverage (**21,401 covered, 0 uncovered, 21,401 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations). The race CLI suite ran as four `test-cli-race` shards that together ran all 171 CLI tests (longest 278 s), beside `test-race-packages`. The unsplit `make test-race` was not repeated, and its 12-minute budget is unchanged.
 
-## Task 67 — Pin board cards
+## Task 67 — Trigger automations by hand from the overview
+
+Approved by the user on 2026-12-18, choosing every recommended option of the design review (claude.ai artifact “Shipit TUI re-run review”). PRODUCT.md “Autopilot”, Task 67 bullet, is the contract.
+
+- Daemon and CLI: `flow.trigger`, `flow.script.restart` and `flow.watchers.run` with the Go client in `internal/daemon/triggers.go`; CLI commands with the interactive confirmation of other control changes; the run outcome reply members in `tracking.NativeCandidateDetails`; the manual marker on claims and runs; audit with the actor label.
+- Overview: the `Shift+R` card menu, the `Shift+A` phase menu, task-details Actions, confirmation boxes for every trigger and the toggle, dimmed unavailable entries with reasons, persistent result lines, sidebar run outcomes and the failed-card `N/M runs` mark, wide and narrow.
+
+Not in this task: a separate automations panel, picking one watcher among several, a one-shot script pass while the autopilot is off, and listing runs still in progress in the sidebar.
+
+Test-first, with fake clocks, synthetic harness processes, real bbolt and isolated roots: every trigger's success and refusal (execution paused, untrusted phase, toggle off for scripts, no free slot, running or claimed card, stale revision, run-scoped credential), no doubled runs, restart after a crash backoff and while running, watcher interval restart and status filters, older replies without the new members, render and key tests for every menu, confirmation and result line on wide and narrow terminals and in every palette mode.
+
+
+### Evidence
+
+- Implemented in the user's session by two parallel agents (daemon/CLI and overview) against the committed contract `2cef516`, then integrated by the coordinator, without a Sol subagent or an Astra review. It was first numbered Task 65 and renumbered when main gained its own Tasks 65 and 66; receipts stay under `artifacts/validation/65/`. Agent receipts: `artifacts/validation/65/daemon/` (red package and CLI runs exit 1 and 2; focused packages, race, CLI, lint, security, smoke-foundation and changed-code coverage 304/304 exit 0) and `artifacts/validation/65/tui/` (red exit 1; overview packages, race, lint, security, foundation and overview smokes, `test-cli` Overview selection exit 0).
+- Integration correction: the daemon triggers only queued cards, so the overview's Run now on a failed or complete card requeues it first. `artifacts/validation/65/coordinator/red/` (exit 1) and `green/` (exit 0, overview 100.0%).
+- The first gate `make validate VALIDATION_DIR=artifacts/validation/65/coordinator/validate` on `2c8a130` exited **2**: `TestAutopilotBoardTogglePersistsCLI` still pressed Shift+A for a direct toggle. The test now confirms through the phase menu; `fix-autopilot-cli/` (exit 0).
+- The second gate `validate-2/` on `25430dd` exited **2** only on the full race CLI suite, which reached its fixed 12-minute budget in `TestCLIUncertainWriteAndCancellation`, as recorded for Tasks 64 and 65 on this host before this change. Lint, build, the CLI runner checks, the normal suite, the race package suite, coverage (**21,672 covered, 0 uncovered, 21,672 total statements**), every smoke and gosec (238 files, zero issues, six existing annotations) passed. The race CLI stage has no passing receipt for this candidate; the budget was not altered.
+
+## Task 68 — Pin board cards
 
 User request (2026-12-18): "add the ability to pin items". The user chose, from offered options: pin board cards (not inbox items or projects); show them in a Pinned section above every status; record pins in the daemon per project, never synced to Todoist and without effect on workflow state or metrics; toggle with Shift+P (`p` stays the project picker).
 
 - `tracking.SetCardPin` writes `tracking.card_pins.<project>/<task>` with an audit event in its own `tracking.card_pins` namespace carrying `project_id`, so open overviews of that project refresh and metrics and dependency placement ignore it. The task, its revision and its Todoist projection do not change. Setting the current state writes nothing, so an uncertain write can be retried. Unknown and cross-project tasks are refused; a malformed pin record is reported as corrupt.
 - The overview snapshot marks pinned cards with an optional `pinned` member; the daemon method `task.pin.set` sets a pin. Flow credentials are not granted it. Older clients reject the member once a card is pinned and older daemons refuse the method, so upgrade the CLI and daemon together.
-- The board lists pinned cards in a ◈ Pinned section above Waiting for user, in page order, and each pinned row shows its status glyph. The section folds and navigates like a status section; a refresh that pins the selected card into a collapsed Pinned section selects its header. Pins come from the displayed page only. The board's single action-outcome line (formerly the retry message) also reports a failed or uncertain pin.
+- The board lists pinned cards in a ◈ Pinned section above Waiting for user, in page order, and each pinned row shows its status glyph. The section folds and navigates like a status section; a refresh that pins the selected card into a collapsed Pinned section selects its header. Pins come from the displayed page only. A failed or uncertain pin is reported on the board's result line.
 
 Not in this task: pinning inbox items or projects, ordering pins, a CLI command, and listing pinned cards from other pages.
 
 ### Evidence
 
-Built as Task 65 and renumbered when merged, because `shipit upgrade` already had that number; the commit messages and receipt contents keep 65.
+Built as Task 65 and renumbered when merged, because `shipit upgrade` and the manual automation triggers already had 65 and 67; earlier commit messages and receipt contents keep those numbers.
 
-Receipts are in ignored `artifacts/validation/67/claude/`. `red/` (exit 1) holds the focused tracking, daemon and overview tests failing to build before the change. `green/` (exit 0) holds the three full packages with vet and a merged coverage profile. `changed-coverage.txt` counts 88 of 89 changed statements before `readCardPin` folded its error return into its absent-record return; the focused rerun covers it. `preflight/` holds lint, gosec (239 files, zero issues, six existing annotations) and the foundation smoke, all exit 0.
+Receipts are in ignored `artifacts/validation/68/claude/`. `red/` (exit 1) holds the focused tracking, daemon and overview tests failing to build before the change. `green/` (exit 0) holds the three full packages with vet and a merged coverage profile. `changed-coverage.txt` counts 88 of 89 changed statements before `readCardPin` folded its error return into its absent-record return; the focused rerun covers it. `preflight/` holds lint, gosec (239 files, zero issues, six existing annotations) and the foundation smoke, all exit 0.
 
 - The first `make validate` (`validate/`, on `9f1eaf9`) exited **2**. `TestOverviewConversationsCLISmoke` failed in the normal, race and coverage stages because it still expected the `Ctrl-b d` return hint that `7ceae93` replaced with Shift+←; `baseline-7ceae93.log` shows the same failure on that unmodified commit. `b9f69c2` corrects the two expectations (`conversations-fixed.log`, exit 0).
 - The second (`validate2/`, on `b9f69c2`) also exited **2**. The normal suite, coverage (**21,444 covered, 0 uncovered, 21,444 total statements**), all 39 smoke receipts and gosec (239 files, zero issues, six existing annotations) passed. The one failing stage was the race CLI suite, which reached its fixed 12-minute budget mid-suite, as in Task 64, with no data race reported. The budget was not altered; the race stage has no passing receipt for this candidate.

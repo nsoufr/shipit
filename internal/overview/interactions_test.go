@@ -103,7 +103,7 @@ func newInteractionFixture(t *testing.T) *interactionFixture {
 
 func (f *interactionFixture) MoveCard(_ context.Context, owner project.ID, task tracking.TaskID, revision uint64, input tracking.CardUpdate) (tracking.CardReceipt, error) {
 	f.writes = append(f.writes, intent{move: &input, at: detailLocation{owner: owner, task: task}, revision: revision})
-	return tracking.CardReceipt{}, f.writeErr
+	return tracking.CardReceipt{Task: tracking.Task{Revision: revision + 1}}, f.writeErr
 }
 
 func (f *interactionFixture) GetTaskRelationships(context.Context, project.ID, tracking.TaskID) (daemon.RelationshipSnapshot, error) {
@@ -331,8 +331,9 @@ func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	contains(t, visible(m), "exact production")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 2 || items[0].move == nil || items[0].revision != f.value.Revision ||
-		items[1].rename == nil || items[1].revision != f.value.Revision {
+	// The default 80-column terminal lists the requeue trigger first.
+	if len(items) != 3 || items[0].trigger.kind != requeue || items[1].move == nil || items[1].revision != f.value.Revision ||
+		items[2].rename == nil || items[2].revision != f.value.Revision {
 		t.Fatalf("historical external review did not offer the reviewed generic move and rename: %+v", items)
 	}
 }

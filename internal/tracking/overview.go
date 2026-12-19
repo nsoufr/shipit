@@ -42,6 +42,7 @@ func (q OverviewRequest) Valid() bool {
 
 type OverviewCard struct {
 	Retry            AutopilotRetry `json:"retry,omitzero"`
+	FailedRuns       RunCount       `json:"failed_runs,omitzero"`
 	PrerequisiteWait string         `json:"prerequisite_wait,omitempty"`
 	Phase            Phase          `json:"phase,omitempty"`
 	TaskID           TaskID         `json:"task_id"`
@@ -78,7 +79,7 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 	previous := q.After
 	for _, card := range s.Cards {
 		if !card.TaskID.Valid() || card.TaskID <= previous || s.Next != "" && card.TaskID > s.Next ||
-			card.Title == "" || len(card.Title) > overviewTitleBytes || len(card.Summary) > overviewTitleBytes || card.Revision == 0 || !card.Retry.valid() || len(card.PrerequisiteWait) > overviewTitleBytes || !slices.Contains([]Status{
+			card.Title == "" || len(card.Title) > overviewTitleBytes || len(card.Summary) > overviewTitleBytes || card.Revision == 0 || !card.Retry.valid() || !card.FailedRuns.Valid() || len(card.PrerequisiteWait) > overviewTitleBytes || !slices.Contains([]Status{
 			StatusQueued, StatusRunning, StatusWaitingForUser, StatusBlocked, StatusFailed, StatusComplete}, card.Status) {
 			return false
 		}
@@ -255,6 +256,9 @@ func (s OverviewSnapshot) card(task Task) OverviewCard {
 	card := OverviewCard{Retry: task.Retry, TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard}
 	if s.Phase == "overview" {
 		card.Phase = task.Phase
+	}
+	if task.Status == StatusFailed {
+		card.FailedRuns = task.FailedRuns
 	}
 	return card
 }

@@ -4,9 +4,12 @@ import (
 	"cmp"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/harness"
@@ -95,6 +98,40 @@ type NativeCandidateDetails struct {
 	Adapter   string    `json:"adapter,omitempty"`
 	Phase     Phase     `json:"phase,omitempty"`
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// Task 67 members, optional so older daemons stay readable. Outcome is
+	// empty when unknown. Attempt counts this run within its retry series,
+	// from 1, out of Limit runs. Manual marks an operator-triggered run.
+	// Reason is bounded, single-line display text.
+	Outcome RunOutcome `json:"outcome,omitempty"`
+	Manual  bool       `json:"manual,omitempty"`
+	Attempt int        `json:"attempt,omitempty"`
+	Limit   int        `json:"limit,omitempty"`
+	Reason  string     `json:"reason,omitempty"`
+}
+
+// RunOutcome is how a finished daemon run ended.
+type RunOutcome string
+
+const (
+	// RunReported ended with a terminal card report.
+	RunReported RunOutcome = "reported"
+	// RunFailed exited without a terminal card report.
+	RunFailed RunOutcome = "failed"
+	// RunTimedOut reached its confirmed timeout.
+	RunTimedOut RunOutcome = "timed_out"
+)
+
+// MaxRunReason bounds NativeCandidateDetails.Reason in bytes.
+const MaxRunReason = 160
+
+func (d NativeCandidateDetails) validOutcome() bool {
+	switch d.Outcome {
+	case "", RunReported, RunFailed, RunTimedOut:
+	default:
+		return false
+	}
+	return d.Attempt >= 0 && d.Limit >= 0 && d.Attempt <= d.Limit && d.Limit <= 11 && (d.Attempt == 0) == (d.Limit == 0) &&
+		len(d.Reason) <= MaxRunReason && utf8.ValidString(d.Reason) && !strings.ContainsFunc(d.Reason, unicode.IsControl)
 }
 
 type NativeStatus struct {
@@ -138,7 +175,7 @@ func (s NativeStatus) Valid() bool {
 		if !selectable && !released ||
 			details.Adapter != "" && !harness.IsNativeAdapter(details.Adapter) ||
 			details.Phase != "" && !flow.ValidName(string(details.Phase)) ||
-			!details.StartedAt.IsZero() && !validInboxTime(details.StartedAt) {
+			!details.StartedAt.IsZero() && !validInboxTime(details.StartedAt) || !details.validOutcome() {
 			return false
 		}
 	}
@@ -195,6 +232,17 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 				}
 				if err != nil {
 					return false, err
+				}
+			}
+			if details.Outcome != "" {
+				// Only a terminal card report, recorded with the run's
+				// marker, makes a flow skill run reported.
+				marker, _, err := read(view, cardRunNamespace(owner, id), string(run), decodeCardRun)
+				if err != nil && !errors.Is(err, ErrNotFound) {
+					return false, err
+				}
+				if marker.TerminalReport || marker.ReportedFailure {
+					details.Outcome, details.Reason = RunReported, ""
 				}
 			}
 			status.CandidateDetails[run] = details
@@ -367,12 +415,35 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (Nat
 	if normalized == "" || continuation.Context != "" {
 		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeInvalid
 	}
-	details := NativeCandidateDetails{Adapter: row.Adapter, Phase: run.Phase, StartedAt: row.IntendedAt}
+	details := NativeCandidateDetails{Adapter: row.Adapter, Phase: run.Phase, StartedAt: row.IntendedAt, Manual: run.Manual}
+	if a := binding.claim.Autopilot; a.Attempt > 0 {
+		details.Attempt, details.Limit = a.Attempt, a.Retry.Retries+1
+	}
+	if run.Skill != "" {
+		details.Outcome, details.Reason = processOutcome(*row.Completion)
+	}
 	if bundle.State != ResourcesReady {
 		// The details describe recorded history. Nothing can open this run.
 		return NativeTarget{}, RunResources{}, details, ErrNativeWorkspace
 	}
 	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, details, nil
+}
+
+// processOutcome describes how a flow skill run's process ended, before any
+// terminal card report is considered. Reasons are fixed single-line text.
+func processOutcome(c HarnessCompletion) (RunOutcome, string) {
+	switch {
+	case c.Outcome == HarnessTimedOut:
+		return RunTimedOut, "harness timed out"
+	case c.Outcome == HarnessCanceled:
+		return RunFailed, "run was canceled"
+	case *c.ExitCode == -1:
+		return RunFailed, "terminated by a signal without a task report"
+	case *c.ExitCode != 0:
+		return RunFailed, fmt.Sprintf("exited with code %d without a task report", *c.ExitCode)
+	default:
+		return RunFailed, "exited without a task report"
+	}
 }
 
 // NativeLaunch is the in-memory grant to launch exactly once and finish the
