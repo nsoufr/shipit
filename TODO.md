@@ -1756,4 +1756,6 @@ The test now waits until the second run is listed in `released_runs` before it s
 
 - Receipts are in ignored `artifacts/validation/69/`. `diagnose/` holds the process and goroutine dumps of 4 failures in 25 runs: a zombie `shipit` in the killed run's group and the daemon in `groupWait.gone`.
 - `red.log` and `green.log` widen the race with a 0.5-second pause after the report: the old test failed 3 of 3 and the fixed test passed 5 of 5. `fixed-*.log` holds the unmodified fixed test passing 36 of 36.
+- `final/` on `178d407` ran every gate stage in parallel groups. Coverage (**21,968 covered, 0 uncovered, 21,968 total statements**), the normal suite, every smoke, gosec and the four race CLI shards exited 0. `race-packages` exited **2**: `TestNativeOpenRestoredSource` got `interactive terminal could not be opened or transferred`. `race-packages-retry/` on the same commit exited 0.
+- That failure is in `internal/daemon`, which this task does not change, and its cause is unresolved. The daemon discards the underlying pseudo-terminal error. `native-race/` could not reproduce it: 240 isolated race repeats, 12 full race runs of the package and 1.8 million direct pseudo-terminal opens had no such failure.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
