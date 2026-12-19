@@ -1770,3 +1770,4 @@ User request (2026-12-19): release v0.1.0, then fix what its gate reports. The g
 
 - Receipts are in ignored `artifacts/validation/70/`. `red.log` (exit 2): the runner tests fail on the unsharded suite. `green.log` (exit 0): they pass, including that a failed shard fails the target after the remaining shards run.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+- The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/70/validate` on `d9eccfa` exited **0**. The four race shards ran 44, 44, 43 and 43 of the 174 listed CLI tests and passed. Coverage was **21,968 covered, 0 uncovered, 21,968 total statements**, with 39 smoke receipts and gosec at zero issues over 243 files with the six existing annotations.
