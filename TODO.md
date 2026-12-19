@@ -1692,7 +1692,19 @@ Running the downloaded installer with `/bin/sh` is a deliberate exception to "sh
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
 - The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/65/validate` on `9dd677c` exited **2**. Lint, build, the CLI runner checks, the normal suite, coverage (**21,380 covered, 0 uncovered, 21,380 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations) passed. The one failing stage was the full race CLI suite, which reached its fixed 12-minute budget in unrelated transport and service tests, with no data race or test failure, the same overrun recorded for Task 64 on its parent. The budget was not altered; the race stage has no passing receipt for this candidate.
 
-## Task 65 — Pin board cards
+## Task 66 — Rename a task from the overview
+
+User request (2026-12-18): the ability to rename items. `shipit task update --title` already renamed a task; the overview had no way to. A task's Summary now offers **Rename task** after **Move card** under `a` (`a2`). The input starts with the current title, and `y` writes it through the existing revision-fenced `task.update`, keeping description, priority and labels. A blank or unchanged title is refused. See docs/overview.md.
+
+Not in this task: renaming projects or artifacts from the overview, and a board shortcut.
+
+### Evidence
+
+- Receipts are in `artifacts/validation/66/`. `red/` (exit 1) holds the failing `TestRenameTask*` tests. `green/` (exit 0) holds the full overview package and the `TestOverviewRenameTaskCLI` run against a real daemon and bbolt, including a refused stale rename.
+- The first committed-tree gate, `validate/` on `5e472f8`, exited **2**. `TestCardCommandsCLIBoard` selected the last action and so reached the new one; it now selects Move card explicitly. `TestOverviewConversationsCLISmoke` expected the old `Ctrl-b d` hint; `baseline-7ceae93/` reproduces that failure on the unmodified parent, and the expectation now names Shift+←. The race CLI suite reached its 12-minute budget, as recorded for Tasks 64 and 65.
+- `final/` on `a56ac65` ran every `make validate` stage as parallel groups, and all exited **0**: lint, build, the CLI runner checks, the normal suite, coverage (**21,401 covered, 0 uncovered, 21,401 total statements**), every smoke and gosec (236 files, zero issues, six existing annotations). The race CLI suite ran as four `test-cli-race` shards that together ran all 171 CLI tests (longest 278 s), beside `test-race-packages`. The unsplit `make test-race` was not repeated, and its 12-minute budget is unchanged.
+
+## Task 67 — Pin board cards
 
 User request (2026-12-18): "add the ability to pin items". The user chose, from offered options: pin board cards (not inbox items or projects); show them in a Pinned section above every status; record pins in the daemon per project, never synced to Todoist and without effect on workflow state or metrics; toggle with Shift+P (`p` stays the project picker).
 
@@ -1704,8 +1716,11 @@ Not in this task: pinning inbox items or projects, ordering pins, a CLI command,
 
 ### Evidence
 
-Receipts are in ignored `artifacts/validation/65/claude/`. `red/` (exit 1) holds the focused tracking, daemon and overview tests failing to build before the change. `green/` (exit 0) holds the three full packages with vet and a merged coverage profile. `changed-coverage.txt` counts 88 of 89 changed statements before `readCardPin` folded its error return into its absent-record return; the focused rerun covers it. `preflight/` holds lint, gosec (239 files, zero issues, six existing annotations) and the foundation smoke, all exit 0.
+Built as Task 65 and renumbered when merged, because `shipit upgrade` already had that number; the commit messages and receipt contents keep 65.
+
+Receipts are in ignored `artifacts/validation/67/claude/`. `red/` (exit 1) holds the focused tracking, daemon and overview tests failing to build before the change. `green/` (exit 0) holds the three full packages with vet and a merged coverage profile. `changed-coverage.txt` counts 88 of 89 changed statements before `readCardPin` folded its error return into its absent-record return; the focused rerun covers it. `preflight/` holds lint, gosec (239 files, zero issues, six existing annotations) and the foundation smoke, all exit 0.
 
 - The first `make validate` (`validate/`, on `9f1eaf9`) exited **2**. `TestOverviewConversationsCLISmoke` failed in the normal, race and coverage stages because it still expected the `Ctrl-b d` return hint that `7ceae93` replaced with Shift+←; `baseline-7ceae93.log` shows the same failure on that unmodified commit. `b9f69c2` corrects the two expectations (`conversations-fixed.log`, exit 0).
 - The second (`validate2/`, on `b9f69c2`) also exited **2**. The normal suite, coverage (**21,444 covered, 0 uncovered, 21,444 total statements**), all 39 smoke receipts and gosec (239 files, zero issues, six existing annotations) passed. The one failing stage was the race CLI suite, which reached its fixed 12-minute budget mid-suite, as in Task 64, with no data race reported. The budget was not altered; the race stage has no passing receipt for this candidate.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
+- `merge/` (exit 0) holds lint and the full normal suite on the code merged with Task 66. Coverage, smokes, gosec and the race stage were not repeated on the merge.

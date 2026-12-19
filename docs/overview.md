@@ -35,6 +35,8 @@ including cards in phases from previous layouts.
 
 Press `g` on a selected card to move it, or choose **Move card** under `a` in its summary. Enter a phase from the project flow, a status and an actor label. Press `y` to confirm against the displayed revision.
 
+To rename a task, open it and choose **Rename task** under `a` in its summary (`a2` on the Actions row). The input starts with the current title, keeping only the characters you could type; edit it and press Enter, then `y` to confirm against the displayed revision. Only the title changes: description, priority, labels, phase and status stay as displayed. A blank or unchanged title is refused, and a task changed by another client since it was displayed is left alone with `Subject changed or was removed`. The rename is the same `task.update` as `shipit task update --title`, so a Todoist-bound project exports it like any other title edit.
+
 Press `Shift+R` on a failed card to queue it immediately and clear any retry
 state. This records a same-phase move using the displayed revision and the
 `overview` actor label. The shortcut is inactive on other statuses. The
@@ -316,6 +318,8 @@ text supplied by the operator using the local socket.
 - A missed-monitoring entry opens its historical monitoring window with t.
 - Summary and artifact preview offer **Move card**. Choose any declared
   phase and status and confirm with y. The card revision fences the write.
+- Summary also offers **Rename task**, which changes only the title and
+  takes no actor label. The task revision fences the write.
 - The Decisions and Monitoring detail tabs show historical evidence.
 
 The daemon checks whether the displayed subject still applies. After a denial

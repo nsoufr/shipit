@@ -331,8 +331,9 @@ func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	contains(t, visible(m), "exact production")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 1 || items[0].move == nil || items[0].revision != f.value.Revision {
-		t.Fatalf("historical external review did not offer the reviewed generic move: %+v", items)
+	if len(items) != 2 || items[0].move == nil || items[0].revision != f.value.Revision ||
+		items[1].rename == nil || items[1].revision != f.value.Revision {
+		t.Fatalf("historical external review did not offer the reviewed generic move and rename: %+v", items)
 	}
 }
 
@@ -564,7 +565,7 @@ func TestHistoricalPRSubjectsEscapeTerminalFormatting(t *testing.T) {
 	f.value.PR.Identity = strings.Repeat("o", 4097)
 	apply(m, key(m, 'r', 0))
 	key(m, 'a', 0)
-	if items := m.detail().confirmation.items; len(items) != 1 || items[0].move == nil {
-		t.Fatal("historical PR data changed the available card move")
+	if items := m.detail().confirmation.items; len(items) != 2 || items[0].move == nil || items[1].rename == nil {
+		t.Fatal("historical PR data changed the available card move and rename")
 	}
 }

@@ -24,6 +24,9 @@ tagged builds, the refusals and a reproducible rebuild.
 
 ## Publish
 
+Agents releasing on request follow the ordered runbook in
+[releasing.md](releasing.md).
+
 Publishing is outward-facing and runs on the host, because the build
 container has no network:
 

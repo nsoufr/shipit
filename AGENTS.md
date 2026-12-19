@@ -20,6 +20,10 @@ Read PRODUCT.md and the current task in TODO.md before changing code. The produc
 - Fixes must stay within the approved task and product contract. A missing product decision goes to the coordinator.
 - Do not push, publish releases, or create remote repositories unless separately directed.
 
+## Releases
+
+When the user asks for a release, follow [docs/releasing.md](docs/releasing.md) step by step. The request authorizes pushing that version tag and publishing that GitHub Release, and nothing else: upgrading the user's installed Shipit or service needs its own request. Confirm a version the user did not name before tagging.
+
 ## Code and interfaces
 
 - Go module: github.com/contribyard/shipit. macOS and Linux are the supported platforms.
