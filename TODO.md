@@ -1745,3 +1745,15 @@ Receipts are in ignored `artifacts/validation/68/claude/`. `red/` (exit 1) holds
 - `merge/` (exit 0) holds lint and the full normal suite on the code merged with Task 66.
 - `final/` on `68f487e`, merged with the manual automation triggers, ran every gate stage separately. Coverage (**21,968 covered, 0 uncovered, 21,968 total statements**), every smoke, gosec, `test-race-packages` and the race CLI suite in four `test-cli-race` shards exited 0. The normal stage exited **2**: `TestClaimReleaseCLISmoke` reported `daemon did not shut down` within 5 seconds of SIGTERM.
 - That failure is intermittent and predates this task. `claim-release/` holds repeats of the test: 1 failure in 15 on `68f487e` and 8 in 48 (four concurrent batches) on the unmodified `30aa246`. Its cause is unresolved and the test was not changed.
+
+## Task 69 — Stop the claim-release smoke from racing its last run
+
+User request (2026-12-19): fix the intermittent `daemon did not shut down` failure of `TestClaimReleaseCLISmoke` recorded in Task 68. The daemon follows its documented behaviour and does not change. The test stopped it as soon as the second run reported its card, sometimes before that run's harness had ended. The daemon then killed the harness shell, whose finished `shipit task report` child was orphaned to the container's PID 1. PID 1 is the test binary and never reaps it, so the zombie kept the private process group occupied for the whole five-second group probe, which equals the test's shutdown limit.
+
+The test now waits until the second run is listed in `released_runs` before it stops the daemon. The five-second shutdown limit is unchanged.
+
+### Evidence
+
+- Receipts are in ignored `artifacts/validation/69/`. `diagnose/` holds the process and goroutine dumps of 4 failures in 25 runs: a zombie `shipit` in the killed run's group and the daemon in `groupWait.gone`.
+- `red.log` and `green.log` widen the race with a 0.5-second pause after the report: the old test failed 3 of 3 and the fixed test passed 5 of 5. `fixed-*.log` holds the unmodified fixed test passing 36 of 36.
+- Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.

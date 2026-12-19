@@ -190,7 +190,27 @@ func TestClaimReleaseCLISmoke(t *testing.T) {
 	if string(launches) != "batch\nbatch\n" {
 		t.Fatalf("unexpected launches: %q", launches)
 	}
+	waitCLIReleasedRun(t, f, owner, other.ID)
+}
 
+// waitCLIReleasedRun waits until a run of the task has ended and its workspace
+// is released. A run can report its card before its harness exits. Stopping the
+// daemon in between kills the harness and orphans its report command to this
+// container's PID 1, the test binary, which never reaps it. The daemon then
+// spends its whole five-second group probe on that zombie.
+func waitCLIReleasedRun(t *testing.T, f cliFixture, owner project.ID, id tracking.TaskID) {
+	t.Helper()
+	client := daemon.Client{RuntimeDir: f.run}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		status, err := client.NativeStatus(t.Context(), owner, id)
+		sessionOK(t, err)
+		if len(status.Released) != 0 {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("the reported run did not end: %+v", status)
+		}
+	}
 }
 
 func TestClaimReleaseProblems(t *testing.T) {
