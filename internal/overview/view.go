@@ -277,17 +277,18 @@ func (m *Model) runActions(o offer) string {
 	return strings.Join(parts, "   ")
 }
 
-// tabs labels the Overview and every phase with its whole-project count
-// when the daemon supplied one; the Overview count is every phase's cards.
-// Labels never change with the selection, so the row keeps its width.
-// Counts belong to the displayed snapshot: they are absent while the
-// current request has no data and faint, like the board, when stale.
-// Terminals of outlinedTabsHeight rows or more get outlined tabs.
-func (m *Model) tabs() []string {
-	counts := m.counts
-	if !m.hasData {
-		counts = nil
+type tabLabels struct {
+	names   []string
+	numbers []string
+}
+
+// tabLabels builds each name and whole-project count. During tab navigation
+// it uses the text from the last displayed snapshot until the new one arrives.
+func (m *Model) tabLabels() tabLabels {
+	if m.pendingTabs.names != nil {
+		return m.pendingTabs
 	}
+	counts := m.saved.board.PhaseCounts
 	phaseList := m.tabPhases()
 	names := make([]string, len(phaseList)+1)
 	names[0] = "Overview"
@@ -309,10 +310,15 @@ func (m *Model) tabs() []string {
 		}
 		numbers[0] = fmt.Sprint(total)
 	}
+	return tabLabels{names, numbers}
+}
+
+func (m *Model) tabs() []string {
+	labels := m.tabLabels()
 	if m.height < outlinedTabsHeight {
-		return []string{m.flatTabs(names, numbers)}
+		return []string{m.flatTabs(labels.names, labels.numbers)}
 	}
-	return m.outlinedTabs(names, numbers)
+	return m.outlinedTabs(labels.names, labels.numbers)
 }
 
 // flatTabs is the one-row form: the selected tab reversed and bold, the

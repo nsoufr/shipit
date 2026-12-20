@@ -430,11 +430,11 @@ func TestBoardTabsKeepWidthAndDegradeWithoutCounts(t *testing.T) {
 	_, plain = screen(t, m)
 	equal(t, plain[1], " Overview   Backlog   Shaping   Build   QA   Ship   TAD ")
 
-	// The next phase shows counts once its own snapshot loads.
+	// Switching tabs preserves the last displayed counts until the new snapshot arrives.
 	m = desktopBoard(t, boardSnapshot())
 	cmd := key(m, tea.KeyTab, 0)
 	_, plain = screen(t, m)
-	equal(t, plain[1], " Overview   Backlog   Shaping   Build   QA   Ship   TAD ")
+	equal(t, plain[1], " Overview 7   Backlog 1   Shaping 0   Build 0   QA 0   Ship 6   TAD 0 ")
 	equal(t, strings.HasSuffix(plain[0], "Loading…"), true)
 	apply(m, cmd)
 	_, plain = screen(t, m)
@@ -666,8 +666,8 @@ func TestBoardSmallSizesStaySane(t *testing.T) {
 	contains(t, m.View().Content, "Terminal too small")
 }
 
-// Phase counts belong to the snapshot on screen: none while the current
-// request has no data, and faint like the stale board after a failed refresh.
+// A failed tab load drops the counts retained while loading. A failed
+// refresh in place still renders the stale board and its counts faintly.
 func TestPhaseCountsFollowTheDisplayedSnapshot(t *testing.T) {
 	fail := false
 	m := desktopBoard(t, boardSnapshot())
@@ -689,12 +689,12 @@ func TestPhaseCountsFollowTheDisplayedSnapshot(t *testing.T) {
 	contains(t, styled[1], paint(" Ship 6 ", sgrReverse, sgrFaint))
 	contains(t, styled[1], paint(" Backlog 1 ", sgrFaint))
 
-	// Another phase has no data until it loads, so no counts are shown.
+	// Tab navigation keeps the displayed counts until the phase read completes.
 	cmd := key(m, tea.KeyTab, 0)
 	_, plain = screen(t, m)
-	if strings.Contains(plain[1], "Ship 6") || strings.Contains(plain[1], "Backlog 1") {
-		t.Fatalf("counts shown while the phase is loading: %q", plain[1])
-	}
+	contains(t, plain[0], "Loading…")
+	contains(t, plain[1], " Ship 6 ")
+	contains(t, plain[1], " Backlog 1 ")
 	apply(m, cmd)
 	_, plain = screen(t, m)
 	contains(t, plain[0], "daemon disconnected")

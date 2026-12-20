@@ -625,7 +625,7 @@ func TestSidebarShowsRunOutcomes(t *testing.T) {
 
 func TestPhaseMenuCountsThePageWithoutPhaseCountsAndQuits(t *testing.T) {
 	m, _ := triggerBoard(t, 120, PaletteANSI16)
-	m.counts = nil
+	m.saved.board.PhaseCounts = nil
 	shiftA(m)
 	hasLine(t, m, "  [3] Run watchers now     ./ci_green · 3 cards")
 	quits(t, key(m, 'q', 0))

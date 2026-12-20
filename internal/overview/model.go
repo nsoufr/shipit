@@ -139,10 +139,10 @@ type Model struct {
 	// collapsed statuses show only their header on every tab and page
 	// until they are expanded again. It is display state of this session.
 	collapsed map[tracking.Status]bool
-	// counts are the latest whole-project phase counts of the open project.
-	// They stay visible while another phase of the same project loads.
-	counts     map[tracking.Phase]int
-	flowPhases []tracking.Phase
+	// pendingTabs keeps the displayed labels while a different tab of the
+	// same project loads. The board snapshot is cleared on navigation.
+	pendingTabs tabLabels
+	flowPhases  []tracking.Phase
 	// folds keeps collapsed and expanded Summary sections per task for the
 	// session. It is view state only.
 	folds map[foldKey]bool
@@ -306,6 +306,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		if msg.location != m.selection {
 			return m.load()
 		}
+		m.pendingTabs = tabLabels{}
 		if msg.err != nil {
 			if m.automatic && errors.Is(msg.err, tracking.ErrNotFound) {
 				m.automatic = false
@@ -364,7 +365,6 @@ func (m *Model) save(msg loaded) {
 		}
 		return
 	}
-	m.counts = msg.board.PhaseCounts
 	if first {
 		m.choose(boardCard{})
 		m.heading = ""
@@ -388,8 +388,12 @@ func (m *Model) save(msg loaded) {
 }
 
 func (m *Model) open(next location) tea.Cmd {
+	if next.owner != m.selection.owner || next.phase == m.selection.phase {
+		m.pendingTabs = tabLabels{}
+	} else if m.hasData {
+		m.pendingTabs = m.tabLabels()
+	}
 	if next.owner != m.selection.owner {
-		m.counts = nil
 		m.flowPhases = nil
 		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false

@@ -39,8 +39,7 @@ func TestOverviewCLISmoke(t *testing.T) {
 	expect("A fixture card")
 	expect("Overview Fixture")
 	// The daemon supplies whole-project phase counts for the tabs. The
-	// renderer redraws only changed cells, so the Backlog count is checked
-	// after it changes style below.
+	// renderer redraws only changed cells, so check Shaping's complete label.
 	expect("Shaping 0")
 	expect("7d Phase exits")
 	expect("Queued ")
@@ -59,10 +58,10 @@ func TestOverviewCLISmoke(t *testing.T) {
 	// The detail breadcrumb also names the task, so wait for the expanded
 	// metrics row that only the board draws before sending the next key.
 	expect("ship · ")
-	// The board opens on the Overview tab; Tab moves to Backlog. Whether or
-	// not the frame without counts is drawn, the Overview count before it
-	// changes, so the Backlog label is rewritten in one piece.
+	// The board opens on the Overview tab. Wait for the Backlog metrics
+	// after switching, since tab counts can already be visible while loading.
 	send("\t")
+	expect("backlog · ")
 	expect("Backlog 1")
 	send("\x1b[Z")
 	// Back on the Overview, Shift+F searches every phase. While the input has
