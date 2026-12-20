@@ -574,8 +574,8 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 	assertOnboardingAbsent(t, filepath.Join(repo, "new-directory"))
 	assertOnboardingAbsent(t, filepath.Join(repo, "new-skills"))
 
-	stop := f.startDaemon(t, "daemon")
-	defer stop(syscall.SIGTERM)
+	// These configuration errors are checked by the CLI before contacting a
+	// daemon. Keep malformed configuration away from its periodic readers.
 	if err := os.Mkdir(f.config, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -592,6 +592,8 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 	if err := os.Symlink(external, path); err != nil {
 		t.Fatal(err)
 	}
+	stop := f.startDaemon(t, "daemon")
+	defer stop(syscall.SIGTERM)
 	jsonError(t, call(base...), 1, "configuration_write")
 	if contents, err := os.ReadFile(external); err != nil || string(contents) != `{"version":1}` {
 		t.Fatalf("symlink target was changed: %q, %v", contents, err)
@@ -600,12 +602,15 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 	if len(list.Items) != 0 {
 		t.Fatalf("invalid configuration created a project: %+v", list)
 	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
 
 	foreign := strings.Repeat("c", 64)
-	writeOnboardingFile(t, path, fmt.Sprintf(`{"version":1,"backend":"todoist","global_concurrency":3,"project_concurrency":8,"roles":{"shape":{"harness":"codex","model":"keep"}},"projects":{"%s":{"concurrency":2,"backend":"todoist","roles":{"build":{"harness":"claude-code","model":"other"}}}}}`, foreign))
+	replacement := filepath.Join(f.config, "replacement.json")
+	writeOnboardingFile(t, replacement, fmt.Sprintf(`{"version":1,"backend":"todoist","global_concurrency":3,"project_concurrency":8,"roles":{"shape":{"harness":"codex","model":"keep"}},"projects":{"%s":{"concurrency":2,"backend":"todoist","roles":{"build":{"harness":"claude-code","model":"other"}}}}}`, foreign))
+	// Publish the valid replacement without exposing a partial write to the
+	// daemon. Rename replaces the symlink without writing to its target.
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
 	got = f.call(t, append(base, "--backend", "local", "--role", "build=claude-code:exact:variant")...)
 	if got.code != 0 || !strings.Contains(got.out, "exact:variant") || !strings.Contains(got.out, "local tracking") || got.errOut != "" {
 		t.Fatalf("human successful receipt: %#v", got)

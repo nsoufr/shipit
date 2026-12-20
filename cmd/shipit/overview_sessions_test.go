@@ -51,7 +51,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	cmd.Dir = repo
 	// The person's own tmux session is never joined.
 	cmd.Env = append(cmd.Env, "PATH="+bin, "TMUX=/nonexistent/persons-tmux,1,0")
-	expect, send, resize, wait := runOverviewTTY(t, cmd)
+	expect, send, resize, wait := runOverviewTTYOrdered(t, cmd)
 	// The prefix and d are typed as a person would, once the tmux client has
 	// settled after its terminal queries, which this pty never answers.
 	detach := func() {
@@ -98,7 +98,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	send("r")
 	expect("Shift+← returns to Shipit")
 	send("fail\r")
-	expect("Claude session ended")
+	expect("Claude session ended", "No recorded delivery evidence")
 	if got := listed(); got != "" {
 		t.Fatalf("ended session listed: %q", got)
 	}
@@ -114,7 +114,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("FIXTURE HARNESS codex on a terminal")
 	send("\x03")
-	expect("Codex session ended")
+	expect("Codex session ended", "No recorded delivery evidence")
 	log, err := os.ReadFile(filepath.Join(bin, "codex.log"))
 	sessionOK(t, err)
 	if want := "\n||tui.keymap.global.open_agents=[]\n1|Shipit task " + string(task.ID); !strings.Contains(string(log), want) ||
@@ -148,7 +148,11 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	expect("Codex is still running")
 	sessionOK(t, os.Remove(link))
 	send("r")
-	expect("Shipit could not show the session. Check that tmux is on PATH.")
+	// The failure prints before the asynchronous reload can finish. Require
+	// loaded task evidence after the failure, since a previous detail frame
+	// can still be buffered in the terminal reader.
+	expect("Shipit could not show the session. Check that tmux is on PATH.",
+		"No recorded delivery evidence")
 	send("s")
 	expect("Run shipit-investigate in Codex")
 	send("\r")
