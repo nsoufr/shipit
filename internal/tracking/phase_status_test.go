@@ -155,16 +155,16 @@ func TestPhaseStatusRemovalFencesConcurrentMove(t *testing.T) {
 func TestPhaseStatusRemovalFencesHeldRun(t *testing.T) {
 	f := interruptedAutopilot(t, true)
 	view := FlowView{ProjectID: f.task.ProjectID, Name: "review", Source: "user", Definition: flow.Definition{
-		Phases: []flow.Phase{{Name: "shaping", Statuses: []string{"queued", "running", "failed", "complete", string(reviewStatus)},
+		Phases: []flow.Phase{{Name: "shaping", Statuses: []string{"queued", "running", "failed", "blocked", "complete", string(reviewStatus)},
 			Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex"}}}, Done: "shaping",
 	}}
 	// Adding statuses to an already active phase with the explicit reserved
 	// list is staged once the claim releases. An untouched status list can
 	// be activated while preserving the run's full set of possible outcomes.
-	view.Definition.Phases[0].Statuses = append(view.Definition.Phases[0].Statuses, "waiting_for_user", "blocked")
+	view.Definition.Phases[0].Statuses = append(view.Definition.Phases[0].Statuses, "waiting_for_user")
 	_, err := f.local.ObserveUserFlow(t.Context(), view, true)
 	require(t, err)
-	view.Definition.Phases[0].Statuses = []string{"queued", "running", "failed", "complete", "waiting_for_user", "blocked"}
+	view.Definition.Phases[0].Statuses = []string{"queued", "running", "failed", "blocked", "complete", "waiting_for_user"}
 	refused, err := f.local.ObserveUserFlow(t.Context(), view, true)
 	require(t, err)
 	if !strings.Contains(refused.Problem, string(f.claim.ID)) || !strings.Contains(refused.Problem, string(reviewStatus)) {
@@ -311,7 +311,7 @@ func TestPhaseStatusRemovalRacesRunAdmission(t *testing.T) {
 	l, _ := backendFixture(t)
 	owner := createProject(t, l, projectID(1)).ID
 	enableEligibilityProject(t, l, owner)
-	phase := flow.Phase{Name: "qa", Statuses: []string{"queued", "running", "failed", "complete", string(reviewStatus)},
+	phase := flow.Phase{Name: "qa", Statuses: []string{"queued", "running", "failed", "blocked", "complete", string(reviewStatus)},
 		Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on"}}
 	original := FlowView{ProjectID: owner, Name: "review", Source: "user", Definition: flow.Definition{Phases: []flow.Phase{phase}, Done: "qa"}}
 	registered, err := l.ObserveUserFlow(t.Context(), original, true)
@@ -381,4 +381,38 @@ func TestPhaseStatusRepositoryAcceptanceFailsClosedOnDamagedUsage(t *testing.T) 
 			assertError(t, err, store.ErrCorrupt)
 		})
 	}
+}
+
+func TestPhaseStatusPrerequisiteWriteRejectsRemovedAutopilot(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(57)
+	enableReservations(t, local, owner)
+	phase := flow.Phase{Name: "intake", Statuses: []string{"queued", "running", "failed", "blocked"},
+		Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "off"}}
+	view := FlowView{ProjectID: owner, Name: "fixture", Source: "user",
+		Definition: flow.Definition{Phases: []flow.Phase{phase, {Name: "ship"}}, Done: "ship"}}
+	_, err := local.ObserveUserFlow(t.Context(), view, true)
+	require(t, err)
+	card, err := local.CreateFlowTask(view, NewTask{Title: "Dependent"})
+	require(t, err)
+	prerequisite, err := local.CreateFlowTask(view, NewTask{Title: "Unmet", Phase: "ship"})
+	require(t, err)
+	require(t, local.AddDependency(owner, card.ID, prerequisite.ID))
+	require(t, local.ensureDependencyPlacements())
+
+	next := view
+	phase.Autopilot, phase.Statuses = nil, []string{"queued"}
+	next.Definition.Phases = []flow.Phase{phase, {Name: "ship"}}
+	current, err := local.ObserveUserFlow(t.Context(), next, true)
+	require(t, err)
+	assertEqual(t, current.Problem, "")
+	assertError(t, local.reconcilePrerequisiteCard(t.Context(), view, card, prerequisiteRule(view.Definition), fixtureTime), ErrConflict)
+	got, err := local.GetTask(owner, card.ID)
+	require(t, err)
+	assertEqual(t, got.Status, StatusQueued)
+	assertEqual(t, got.Revision, card.Revision)
+
+	require(t, db.Write([]store.Change{{Namespace: userFlowNamespace, Key: string(owner), Value: []byte("bad")}},
+		[]store.NewEvent{{Namespace: "fixture"}}))
+	assertError(t, local.reconcilePrerequisiteCard(t.Context(), view, card, prerequisiteRule(view.Definition), fixtureTime), store.ErrCorrupt)
 }

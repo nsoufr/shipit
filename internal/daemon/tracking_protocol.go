@@ -297,7 +297,7 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchFlow(ctx, local, configFile, req)
 	case overviewMethod:
 		return track(ctx, req.Params, func(q tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
-			current, err := resolveFlow(ctx, local, configFile, q.ProjectID, "")
+			current, err := effectiveUserFlow(ctx, local, configFile, q.ProjectID)
 			if err != nil {
 				return tracking.OverviewSnapshot{}, err
 			}

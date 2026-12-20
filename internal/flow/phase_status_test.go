@@ -38,12 +38,16 @@ func TestPhaseStatusReservedNamesAndBounds(t *testing.T) {
 		t.Fatal("disabled autopilot accepted without running and failed")
 	}
 	p := &d.Phases[0]
-	p.Statuses = append(p.Statuses, "running", "failed", "INVALID")
+	p.Statuses = append(p.Statuses, "running", "failed")
+	if err := d.Validate(); err == nil {
+		t.Fatal("disabled autopilot accepted without blocked")
+	}
+	p.Statuses = append(p.Statuses, "blocked", "INVALID")
 	if err := d.Validate(); err == nil {
 		t.Fatal("invalid identifier accepted")
 	}
-	p.Statuses = p.Statuses[:4]
-	for i := range 28 {
+	p.Statuses = p.Statuses[:5]
+	for i := range 27 {
 		p.Statuses = append(p.Statuses, fmt.Sprintf("status-%d", i))
 	}
 	if err := d.Validate(); err != nil {

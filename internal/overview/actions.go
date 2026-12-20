@@ -33,7 +33,7 @@ type intent struct {
 	// rename holds the task's current editable fields; only its title
 	// changes.
 	rename     *tracking.TaskDraft
-	moveFlow flow.Definition
+	moveFlow   flow.Definition
 	label      string
 	subject    string
 	at         detailLocation

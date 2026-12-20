@@ -56,3 +56,21 @@ func TestPhaseStatusBoardOrderAndMoveHelp(t *testing.T) {
 		t.Fatalf("custom move = %+v, %v", got.move, err)
 	}
 }
+
+func TestPhaseStatusPinnedCardAndPinnedStatusKeepSeparateSections(t *testing.T) {
+	m := New(t.Context(), nil, "", false)
+	m.saved.board.FlowPhases = []string{"qa"}
+	m.saved.board.PhaseStatuses = map[string][]string{"qa": {"queued", "pinned", "em_revisao"}}
+	m.saved.all = []boardCard{
+		{OverviewCard: tracking.OverviewCard{Status: "em_revisao", Title: "Pinned card", Pinned: true}, phase: "qa"},
+		{OverviewCard: tracking.OverviewCard{Status: "pinned", Title: "Ordinary card"}, phase: "qa"},
+	}
+	sections := m.sections()
+	if len(sections) != 2 || len(sections[0].cards) != 1 || len(sections[1].cards) != 1 ||
+		sections[0].cards[0].Title != "Pinned card" || sections[1].cards[0].Title != "Ordinary card" {
+		t.Fatalf("unexpected sections: %+v", sections)
+	}
+	if got := labelForStatus(sections[0].cards[0].Status); got.name != "em_revisao" {
+		t.Fatalf("pinned custom status label = %+v", got)
+	}
+}

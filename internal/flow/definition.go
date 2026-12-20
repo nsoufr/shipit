@@ -140,7 +140,7 @@ func (p Phase) validate(done bool) error {
 		required = append(required, "complete")
 	}
 	if p.Autopilot != nil {
-		required = append(required, "running", "failed")
+		required = append(required, "running", "failed", "blocked")
 	}
 	for _, status := range required {
 		if !slices.Contains(statuses, status) {

@@ -107,9 +107,10 @@ func TestFlowReadFailsClosedOnDamagedState(t *testing.T) {
 	view := []byte(`{"project_id":"` + string(f.owner) + `","phase":"backlog","after":""}`)
 	cfg := Config{ConfigFile: filepath.Join(f.data, "config.json")}
 	resourceOK(t, os.WriteFile(cfg.ConfigFile, []byte("{}"), 0600))
+	create := []byte(`{"project_id":"` + string(f.owner) + `","title":"Fixture"}`)
 	for method, params := range map[string][]byte{
 		overviewMethod: view,
-		taskCreate:     []byte(`{"project_id":"` + string(f.owner) + `","title":"Fixture"}`),
+		taskCreate:     create,
 	} {
 		if _, code := dispatchTracking(t.Context(), f.local, request{Method: method, Params: params}, cfg); code != "" {
 			t.Fatalf("bad configuration blocked local %s: %s", method, code)

@@ -59,9 +59,8 @@ Set `statuses` on a phase in either configuration source. An explicit list
 replaces the default statuses for that phase and determines section order on
 its tab. Status identifiers follow the phase naming rule. Declare one to 32
 distinct identifiers, including `queued` in every phase and `complete` in
-the done phase. Any declared autopilot requires `running` and `failed`,
-even when switched off. Where automated prerequisite blocking is available,
-the phase needs `blocked`. A watcher can filter on statuses of its phase.
+the done phase. Any declared autopilot requires `running`, `failed`,
+and `blocked`, even when switched off. A watcher can filter on statuses of its phase.
 Omitting its filter or giving an empty list watches all statuses.
 
 The Overview tab keeps its existing default section order and appends

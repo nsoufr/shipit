@@ -294,6 +294,7 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 		}
 		failCard = len(view.Definition.Phases) == 0 || view.Definition.AllowsStatus(string(task.Phase), string(StatusFailed))
 	}
+	if failCard {
 		mutation := cardPosition(task, task.Phase, StatusFailed, "task.run_failed", actor, summary, run, l.now().UTC())
 		mutation.Task.Retry = AutopilotRetry{}
 		if policy.retry != (retryPolicy{}) {

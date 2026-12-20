@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -149,6 +150,13 @@ func (l *Local) reconcilePrerequisiteCard(ctx context.Context, v FlowView, seen 
 		}
 		if err := checkFlowDigest(db, v.ProjectID, v.AcceptedDigest, string(seen.Phase)); err != nil {
 			return nil, nil, err
+		}
+		current, err := readEffectiveFlow(db, v)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !reflect.DeepEqual(current.Definition, v.Definition) {
+			return nil, nil, ErrConflict
 		}
 		task, err := readWorkflowTask(db, v.ProjectID, seen.ID, seen.Revision)
 		if err != nil {

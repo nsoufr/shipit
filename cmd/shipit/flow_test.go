@@ -60,7 +60,7 @@ func TestFlowCLISmoke(t *testing.T) {
 	sessionOK(t, os.Mkdir(filepath.Join(repo, "inspect"), 0700))
 	write(repo, "inspect/SKILL.md", "fixture skill\n")
 	write(repo, "watch", "#!/bin/sh\nexit 91\n")
-	def := `{"phases":[{"name":"intake","statuses":["queued","running","failed","em_revisao"],"skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done","watchers":[{"script":"./watch","interval":"5m"}]}],"done":"done"}`
+	def := `{"phases":[{"name":"intake","statuses":["queued","running","failed","blocked","em_revisao"],"skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done","watchers":[{"script":"./watch","interval":"5m"}]}],"done":"done"}`
 	write(repo, "shipit.flow.json", def)
 	if got := read("show"); got.Source != "user" || got.Repository == nil {
 		t.Fatalf("unaccepted repo displaced user flow: %+v", got)
@@ -81,7 +81,7 @@ func TestFlowCLISmoke(t *testing.T) {
 	if card.Phase != "intake" || card.Status != tracking.StatusQueued {
 		t.Fatalf("new card: %+v", card)
 	}
-	if got := read("show"); !slices.Equal(got.EffectiveStatuses["intake"], []string{"queued", "running", "failed", "em_revisao"}) {
+	if got := read("show"); !slices.Equal(got.EffectiveStatuses["intake"], []string{"queued", "running", "failed", "blocked", "em_revisao"}) {
 		t.Fatalf("effective intake statuses: %+v", got)
 	}
 	move := func(phase string) []string {
