@@ -119,6 +119,12 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	cmd.Dir = repo
 	cmd.Env = append(cmd.Env, "PATH="+bin)
 	expect, send, _, wait := runOverviewTTY(t, cmd)
+	expectReturned := func(status string) {
+		t.Helper()
+		expect(status)
+		// The status can render before the reloaded detail accepts actions.
+		expect("Conversations in this project's worktrees")
+	}
 	detach := func() {
 		t.Helper()
 		time.Sleep(500 * time.Millisecond)
@@ -154,7 +160,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("Shift+← returns to Shipit")
 	send("done\r")
-	expect("Claude session ended")
+	expectReturned("Claude session ended")
 	// The Codex rollout resumes in the linked worktree.
 	send("\x1b[B")
 	send("\r")
@@ -162,7 +168,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("FIXTURE HARNESS codex on a terminal")
 	send("done\r")
-	expect("Codex session ended")
+	expectReturned("Codex session ended")
 	if got := launched("codex"); !reflect.DeepEqual(got, []string{linkedRoot, "", "resume", "-c", "tui.keymap.global.open_agents=[]", codexID}) {
 		t.Fatalf("codex resumed with %q", got)
 	}
@@ -173,7 +179,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("Resume Codex conversation")
 	send("\r")
-	expect("Codex is not on PATH.")
+	expectReturned("Codex is not on PATH.")
 	sessionOK(t, os.Rename(codex+".off", codex))
 	// A directory that is no longer a worktree of the project is refused.
 	sessionOK(t, os.RemoveAll(linked))
@@ -182,7 +188,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("Resume Codex conversation")
 	send("\r")
-	expect("no longer a worktree of this project")
+	expectReturned("no longer a worktree of this project")
 	if _, err := os.Stat(filepath.Join(bin, "codex.log")); !os.IsNotExist(err) {
 		t.Fatalf("codex ran: %v", err)
 	}
