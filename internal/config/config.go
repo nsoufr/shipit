@@ -234,7 +234,7 @@ func (doc configDocument) validate() error {
 			return fmt.Errorf("%w: invalid or reserved flow name", ErrInvalid)
 		}
 		if err := doc.Flows[name].Validate(); err != nil {
-			return fmt.Errorf("%w: flow %s: %v", ErrInvalid, name, err)
+			return fmt.Errorf("%w: flow %s: %w", ErrInvalid, name, err)
 		}
 	}
 	for id, override := range doc.Projects {

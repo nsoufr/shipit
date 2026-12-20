@@ -69,8 +69,12 @@ var userFlowActivation sync.Mutex
 func effectiveUserFlow(ctx context.Context, local *tracking.Local, file string, owner project.ID) (tracking.FlowView, error) {
 	userFlowActivation.Lock()
 	defer userFlowActivation.Unlock()
-	view, err := configuredFlow(file, owner)
-	return local.ObserveUserFlow(ctx, view, err == nil)
+	view, configErr := configuredFlow(file, owner)
+	view, err := local.ObserveUserFlow(ctx, view, configErr == nil)
+	if view.Source == "user" && view.Problem == tracking.InvalidUserFlow && errors.Is(configErr, flow.ErrWatcherStatusMissing) {
+		view.Problem = configErr.Error()
+	}
+	return view, err
 }
 
 func userFlow(cfg config.Config, owner project.ID) tracking.FlowView {

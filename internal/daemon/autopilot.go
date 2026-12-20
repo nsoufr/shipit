@@ -238,7 +238,7 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 		"SHIPIT_RUNTIME_DIR="+w.cfg.RuntimeDir)
 	_, err = w.runner.execute(ctx, run.ProjectID, run.ID, run.Revision, invocation, nil, func(ctx context.Context) error {
 		fresh, err := resolveFlow(ctx, m.local, w.cfg.ConfigFile, run.ProjectID, "")
-		if err != nil {
+		if err != nil || (fresh.Source == "user" && fresh.Problem != "") {
 			return errors.Join(tracking.ErrConflict, err)
 		}
 		sameOrder := slices.Equal(fresh.Definition.Names(), view.Definition.Names())

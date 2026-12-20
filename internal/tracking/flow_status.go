@@ -41,8 +41,8 @@ func (v FlowView) withUserFlow(record userFlowRecord) FlowView {
 	return v
 }
 
-// ObserveUserFlow keeps a recoverable definition once a project opts into
-// explicit status lists. The refusal and all writers inspect the same records.
+// ObserveUserFlow keeps a recoverable definition for a named user flow.
+// The refusal and all writers inspect the same records.
 func (l *Local) ObserveUserFlow(ctx context.Context, view FlowView, usable bool) (FlowView, error) {
 	key := string(view.ProjectID)
 	candidate := userFlowRecord{Name: view.Name, Definition: view.Definition}
@@ -65,7 +65,7 @@ func (l *Local) ObserveUserFlow(ctx context.Context, view FlowView, usable bool)
 			result.Problem = InvalidUserFlow
 			return nil, nil, nil
 		}
-		if previous.Name == "" && !hasExplicitStatuses(candidate.Definition) {
+		if previous.Name == "" && candidate.Name == "default" && !hasExplicitStatuses(candidate.Definition) {
 			return nil, nil, nil
 		}
 		encoded, _ := json.Marshal(candidate)

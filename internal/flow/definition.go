@@ -2,6 +2,7 @@
 package flow
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -11,6 +12,9 @@ import (
 )
 
 const RepositoryFile = "shipit.flow.json"
+
+// ErrWatcherStatusMissing marks a watcher referencing a valid status name absent from its phase.
+var ErrWatcherStatusMissing = errors.New("status is not declared")
 
 type Definition struct {
 	Phases []Phase `json:"phases"`
@@ -182,7 +186,11 @@ func (p Phase) validate(done bool) error {
 			return fmt.Errorf("watcher %d needs a relative script, valid arguments and an interval of at least 10 seconds and a positive timeout", i+1)
 		}
 		for j, status := range w.Statuses {
-			if !slices.Contains(statuses, status) || slices.Contains(w.Statuses[:j], status) {
+			declared := slices.Contains(statuses, status)
+			if !declared && ValidName(status) {
+				return fmt.Errorf("watcher %d requires status %q: %w", i+1, status, ErrWatcherStatusMissing)
+			}
+			if !declared || slices.Contains(w.Statuses[:j], status) {
 				return fmt.Errorf("watcher %d has an invalid or duplicate status %q", i+1, status)
 			}
 		}
