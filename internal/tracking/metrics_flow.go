@@ -99,7 +99,7 @@ func (m *metricReplay) workflow(e metricWorkflow) {
 		t = &metricTask{}
 		m.tasks[e.Task] = t
 	}
-	if !validTADTime(e.At) || !flow.ValidName(string(e.Position)) || !flow.ValidStatus(string(e.Status)) || e.At.Before(t.since) {
+	if !validTADTime(e.At) || !flow.ValidName(string(e.Position)) || !flow.ValidName(string(e.Status)) || e.At.Before(t.since) {
 		t.gap = true
 		t.phase, t.status = "", ""
 		return

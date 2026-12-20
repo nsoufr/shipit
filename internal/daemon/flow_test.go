@@ -121,6 +121,15 @@ func TestFlowReadFailsClosedOnDamagedState(t *testing.T) {
 	write("project.flow.acceptance", []byte("{}"))
 	_, err = resolveFlow(t.Context(), f.local, "", f.owner, "")
 	resourceError(t, err, store.ErrCorrupt)
+	_, err = observeRepositoryFlow(t.Context(), f.local, f.owner)
+	resourceError(t, err, store.ErrCorrupt)
+	move := []byte(`{"project_id":"` + string(f.owner) + `","task_id":"00000000000000000000000000000001","revision":1,"phase":"backlog","status":"queued","actor":"fixture"}`)
+	if _, code := dispatchCard(t.Context(), f.local, cfg.ConfigFile, request{Method: cardMove, Params: move}); code != codeCorruptStore {
+		t.Fatalf("damaged activation permitted card placement: %s", code)
+	}
+	if _, code := dispatchTracking(t.Context(), f.local, request{Method: taskCreate, Params: create}, cfg); code != codeCorruptStore {
+		t.Fatalf("damaged activation permitted card creation: %s", code)
+	}
 	_, code := dispatchTracking(t.Context(), f.local, request{Method: overviewMethod, Params: view})
 	if code != codeCorruptStore {
 		t.Fatalf("invalid acceptance permitted overview: %s", code)

@@ -168,15 +168,11 @@ func (l *Local) QueryMetricsWithFlow(ctx context.Context, q MetricsQuery, config
 		if result.EvidenceWatermark != result.SourceWatermark {
 			return ctx.Err()
 		}
-		definition := configured
-		accepted, _, err := read(view, flowNamespace, string(q.ProjectID), decodeFlowAcceptance)
-		switch {
-		case err == nil:
-			definition = accepted.Manifest.Definition
-		case !errors.Is(err, ErrNotFound):
+		current, err := readEffectiveFlow(view, FlowView{ProjectID: q.ProjectID, Definition: configured})
+		if err != nil {
 			return err
 		}
-		result.MetricsValues, err = projectMetricValues(ctx, view, q, definition)
+		result.MetricsValues, err = projectMetricValues(ctx, view, q, current.Definition)
 		result.CaughtUp = err == nil
 		return err
 	})

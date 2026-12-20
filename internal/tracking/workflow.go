@@ -84,7 +84,7 @@ func validPRIdentifier(value string) bool {
 
 func (t Task) validWorkflow() bool {
 	if t.FlowCard {
-		return flow.ValidName(string(t.Phase)) && t.Phase != "overview" && flow.ValidStatus(string(t.Status)) &&
+		return flow.ValidName(string(t.Phase)) && t.Phase != "overview" && flow.ValidName(string(t.Status)) &&
 			t.Plan.Valid() && t.PR.Valid() && t.DecisionVersion < t.Revision &&
 			t.PRHeadRevision <= t.Revision && t.PRHeadRevision != 1 &&
 			!t.Stopped && t.BuildDecisionVersion == 0 && t.InvestigationFailure == "" &&

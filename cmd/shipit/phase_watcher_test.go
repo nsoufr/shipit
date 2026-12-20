@@ -27,7 +27,7 @@ func TestPhaseWatcherCLI(t *testing.T) {
 	}
 	owner := string(registered.Owner)
 	scope := []string{"--project-id", owner}
-	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"), `{"phases":[{"name":"intake","watchers":[{"script":"./watch","args":["$task_id","prefix=$phase","$project_id","literal; exit 99"],"interval":"10s","timeout":"3s","statuses":["waiting_for_user"]}]},{"name":"done"}],"done":"done"}`)
+	writeOnboardingFile(t, filepath.Join(repo, "shipit.flow.json"), `{"phases":[{"name":"intake","statuses":["queued","em_revisao"],"watchers":[{"script":"./watch","args":["$task_id","prefix=$phase","$project_id","literal; exit 99"],"interval":"10s","timeout":"3s","statuses":["em_revisao"]}]},{"name":"done"}],"done":"done"}`)
 	script := filepath.Join(repo, "watch")
 	content := fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -76,7 +76,7 @@ esac
 			"--revision", fmt.Sprint(task.Revision), "--actor", "fixture", "--phase", "intake", "--status", status)
 	}
 	selected, filtered := create("Watch this card"), create("Filter this card")
-	move(selected, "waiting_for_user")
+	move(selected, "em_revisao")
 	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", owner, "--revision", "0", "--actor", "fixture")
 	log := func(task tracking.Task) string {
 		return filepath.Join(f.data, "phase-watchers", owner, "intake", "1", string(task.ID), "latest.log")
@@ -100,7 +100,7 @@ esac
 		t.Helper()
 		return successJSON[tracking.Task](t, f, "task", "get", "--project-id", owner, "--task-id", string(selected.ID))
 	}
-	if got := current(); got.Phase != "intake" || got.Status != tracking.StatusWaitingForUser {
+	if got := current(); got.Phase != "intake" || got.Status != "em_revisao" {
 		t.Fatalf("watcher output changed the card: %+v", got)
 	}
 	if _, err := os.Stat(log(filtered)); !os.IsNotExist(err) {

@@ -18,7 +18,9 @@ type observedFlow struct {
 	Repository *struct {
 		Digest string `json:"digest"`
 	} `json:"repository"`
-	Paused []string `json:"paused_phases"`
+	Problem           string              `json:"problem"`
+	Paused            []string            `json:"paused_phases"`
+	EffectiveStatuses map[string][]string `json:"effective_statuses"`
 }
 
 func TestFlowCLISmoke(t *testing.T) {
@@ -58,7 +60,7 @@ func TestFlowCLISmoke(t *testing.T) {
 	sessionOK(t, os.Mkdir(filepath.Join(repo, "inspect"), 0700))
 	write(repo, "inspect/SKILL.md", "fixture skill\n")
 	write(repo, "watch", "#!/bin/sh\nexit 91\n")
-	def := `{"phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done","watchers":[{"script":"./watch","interval":"5m"}]}],"done":"done"}`
+	def := `{"phases":[{"name":"intake","statuses":["queued","running","failed","em_revisao"],"skills":{"inspect":"inspect/SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"on"}},{"name":"done","watchers":[{"script":"./watch","interval":"5m"}]}],"done":"done"}`
 	write(repo, "shipit.flow.json", def)
 	if got := read("show"); got.Source != "user" || got.Repository == nil {
 		t.Fatalf("unaccepted repo displaced user flow: %+v", got)
@@ -75,14 +77,29 @@ func TestFlowCLISmoke(t *testing.T) {
 	if got := accept(digest); got.Source != "repository" || len(got.Paused) != 0 {
 		t.Fatalf("accept: %+v", got)
 	}
-	if got := successJSON[tracking.Task](t, f, append(append([]string{"task", "create"}, scope...), "--title", "Custom flow card")...); got.Phase != "intake" || got.Status != tracking.StatusQueued {
-		t.Fatalf("new card: %+v", got)
+	card := successJSON[tracking.Task](t, f, append(append([]string{"task", "create"}, scope...), "--title", "Custom flow card")...)
+	if card.Phase != "intake" || card.Status != tracking.StatusQueued {
+		t.Fatalf("new card: %+v", card)
+	}
+	if got := read("show"); !slices.Equal(got.EffectiveStatuses["intake"], []string{"queued", "running", "failed", "em_revisao"}) {
+		t.Fatalf("effective intake statuses: %+v", got)
+	}
+	move := func(phase string) []string {
+		return append(append([]string{"task", "move"}, scope...), "--task-id", string(card.ID), "--revision", "1", "--actor", "fixture", "--phase", phase, "--status", "em_revisao")
+	}
+	if refused := f.call(t, append([]string{"--json"}, move("done")...)...); refused.code == 0 {
+		t.Fatalf("accepted custom status in wrong phase: %+v", refused)
+	}
+	moved := successJSON[tracking.CardReceipt](t, f, move("intake")...)
+	if moved.Task.Status != "em_revisao" || moved.Audit.PreviousStatus != tracking.StatusQueued {
+		t.Fatalf("custom move receipt: %+v", moved)
 	}
 	board := f.command(t)
 	board.Dir = linked
 	expect, send, resize, wait := runOverviewTTY(t, board)
 	resize(29, 120)
 	expect("Custom flow card")
+	expect("em_revisao")
 	expect("done 0")
 	send("q")
 	wait(0)
@@ -133,6 +150,31 @@ func TestFlowCLISmoke(t *testing.T) {
 		if strings.Contains(entry.Message, "Repository flow") {
 			t.Fatalf("accepted flow left an unresolved notice: %+v", entry)
 		}
+	}
+	withoutReview := strings.Replace(def, `,"em_revisao"`, "", 1)
+	write(repo, "shipit.flow.json", withoutReview)
+	refused := read("show")
+	if !strings.Contains(refused.Problem, "em_revisao") || !strings.Contains(refused.Problem, string(card.ID)) {
+		t.Fatalf("repository status removal lost its diagnostic: %+v", refused)
+	}
+	refuse := append(append([]string{"--json", "flow", "accept"}, scope...), "--digest", refused.Repository.Digest)
+	jsonError(t, f.call(t, refuse...), 6, "conflict")
+	repaired := successJSON[tracking.CardReceipt](t, f, append(append([]string{"task", "move"}, scope...),
+		"--task-id", string(card.ID), "--revision", "2", "--actor", "fixture", "--phase", "intake", "--status", "queued")...)
+	if repaired.Audit.PreviousStatus != "em_revisao" {
+		t.Fatalf("repair lost previous position: %+v", repaired)
+	}
+	accept(refused.Repository.Digest)
+	write(repo, "shipit.flow.json", def)
+	accept(read("validate").Repository.Digest)
+	report := append(append([]string{"task", "report"}, scope...), "--task-id", string(card.ID), "--revision", "3",
+		"--actor", "fixture", "--status", "em_revisao", "--summary", "Manual review", "--to-phase", "done")
+	if got := f.call(t, append([]string{"--json"}, report...)...); got.code == 0 {
+		t.Fatalf("inherited report status accepted outside its declared phase: %+v", got)
+	}
+	reported := successJSON[tracking.CardReceipt](t, f, append(report, "--to-status", "queued")...)
+	if reported.Audit.ReportedStatus != "em_revisao" || reported.Task.Phase != "done" || reported.Task.Status != tracking.StatusQueued {
+		t.Fatalf("report did not preserve both statuses: %+v", reported)
 	}
 	write(repo, "shipit.flow.json", `{"phases":[{"name":"intake","unrecognized":true}],"done":"intake"}`)
 	broken := f.call(t, append([]string{"flow", "show"}, scope...)...)

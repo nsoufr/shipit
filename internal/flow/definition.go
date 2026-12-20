@@ -18,6 +18,7 @@ type Definition struct {
 }
 
 type Phase struct {
+	Statuses  []string          `json:"statuses,omitzero"`
 	Name      string            `json:"name"`
 	Skills    map[string]string `json:"skills,omitempty"`
 	Worktree  string            `json:"worktree,omitempty"`
@@ -59,8 +60,26 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 func ValidName(name string) bool { return namePattern.MatchString(name) }
 
+var defaultStatuses = []string{"queued", "running", "waiting_for_user", "blocked", "failed", "complete"}
+
 func ValidStatus(status string) bool {
-	return slices.Contains([]string{"queued", "running", "waiting_for_user", "blocked", "failed", "complete"}, status)
+	return slices.Contains(defaultStatuses, status)
+}
+
+func (p Phase) EffectiveStatuses() []string {
+	if p.Statuses == nil {
+		return slices.Clone(defaultStatuses)
+	}
+	return slices.Clone(p.Statuses)
+}
+
+func (d Definition) AllowsStatus(phase, status string) bool {
+	for _, p := range d.Phases {
+		if p.Name == phase {
+			return slices.Contains(p.EffectiveStatuses(), status)
+		}
+	}
+	return false
 }
 
 func Default() Definition {
@@ -92,7 +111,7 @@ func (d Definition) Validate() error {
 			return fmt.Errorf("phase %d has an invalid, reserved or duplicate name", i+1)
 		}
 		names[p.Name] = true
-		if err := p.validate(); err != nil {
+		if err := p.validate(p.Name == d.Done); err != nil {
 			return fmt.Errorf("phase %s: %w", p.Name, err)
 		}
 	}
@@ -102,7 +121,28 @@ func (d Definition) Validate() error {
 	return nil
 }
 
-func (p Phase) validate() error {
+func (p Phase) validate(done bool) error {
+	statuses := p.EffectiveStatuses()
+	if len(statuses) < 1 || len(statuses) > 32 {
+		return fmt.Errorf("requires 1 to 32 statuses")
+	}
+	for i, status := range statuses {
+		if !ValidName(status) || slices.Contains(statuses[:i], status) {
+			return fmt.Errorf("invalid or duplicate status %q", status)
+		}
+	}
+	required := []string{"queued"}
+	if done {
+		required = append(required, "complete")
+	}
+	if p.Autopilot != nil {
+		required = append(required, "running", "failed")
+	}
+	for _, status := range required {
+		if !slices.Contains(statuses, status) {
+			return fmt.Errorf("requires status %q", status)
+		}
+	}
 	if p.Worktree != "" && p.Worktree != "isolated" && p.Worktree != "main" {
 		return fmt.Errorf("worktree must be isolated or main")
 	}
@@ -142,8 +182,8 @@ func (p Phase) validate() error {
 			return fmt.Errorf("watcher %d needs a relative script, valid arguments and an interval of at least 10 seconds and a positive timeout", i+1)
 		}
 		for j, status := range w.Statuses {
-			if !ValidStatus(status) || slices.Contains(w.Statuses[:j], status) {
-				return fmt.Errorf("watcher %d has an invalid or duplicate status", i+1)
+			if !slices.Contains(statuses, status) || slices.Contains(w.Statuses[:j], status) {
+				return fmt.Errorf("watcher %d has an invalid or duplicate status %q", i+1, status)
 			}
 		}
 	}

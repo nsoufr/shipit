@@ -131,9 +131,7 @@ func (b *Backend) commit(row connection, kind string, write tracking.TodoistRepl
 		return err
 	}
 	write.Events = append(write.Events, store.NewEvent{Namespace: syncEvents, Data: event})
-	if row.flowCheck.Namespace != "" {
-		write.Conditions = append(write.Conditions, row.flowCheck)
-	}
+	write.Conditions = append(write.Conditions, row.flowChecks...)
 	err = b.db.WriteIf(write.Conditions, write.Changes, write.Events)
 	if errors.Is(err, store.ErrConflict) {
 		return tracking.ErrConflict

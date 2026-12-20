@@ -65,7 +65,9 @@ func (w autopilotWorker) scan(ctx context.Context, attempts *sync.WaitGroup) err
 			if err != nil {
 				return err
 			}
-			if !slices.ContainsFunc(view.Definition.Phases, func(p flow.Phase) bool { return p.Autopilot != nil }) {
+			declaresWorker := func(p flow.Phase) bool { return p.Autopilot != nil }
+			if !slices.ContainsFunc(view.Definition.Phases, declaresWorker) &&
+				!slices.ContainsFunc(definition.Phases, declaresWorker) {
 				blocked, err := local.HasDaemonPrerequisiteBlocks(p.ID)
 				if err != nil || !blocked {
 					w.reportScanFault(p.ID, err)

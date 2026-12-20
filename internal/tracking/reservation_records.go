@@ -279,12 +279,17 @@ func resolveActiveClaim(view recordGetter, head reservationHead, owner project.I
 
 type reservationUsage struct {
 	project uint64
-	phases  map[Phase]int
+	phases  map[Phase]phaseReservationUsage
 	task    ClaimID
 }
 
+type phaseReservationUsage struct {
+	count   int
+	example ClaimID
+}
+
 func readReservationUsage(view store.RecordView, head reservationHead, owner project.ID, task TaskID, firstEnabledAt time.Time) (reservationUsage, error) {
-	usage := reservationUsage{phases: make(map[Phase]int)}
+	usage := reservationUsage{phases: make(map[Phase]phaseReservationUsage)}
 	seen := reservationObservation{active: head.Active}
 	after := ""
 	remaining := head.Active
@@ -310,7 +315,10 @@ func readReservationUsage(view store.RecordView, head reservationHead, owner pro
 				}
 				usage.project++
 				if claim.Autopilot.Phase != "" {
-					usage.phases[claim.Autopilot.Phase]++
+					phase := usage.phases[claim.Autopilot.Phase]
+					phase.count++
+					phase.example = claim.ID
+					usage.phases[claim.Autopilot.Phase] = phase
 				}
 				if rowTask == task {
 					usage.task = claim.ID

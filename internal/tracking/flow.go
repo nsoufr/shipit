@@ -22,6 +22,7 @@ type FlowView struct {
 	Autopilots             map[string]AutopilotState `json:"autopilots,omitempty"`
 	ProjectID              project.ID                `json:"project_id"`
 	Source                 string                    `json:"source"`
+	EffectiveStatuses      map[string][]string       `json:"effective_statuses,omitempty"`
 	Name                   string                    `json:"name"`
 	Definition             flow.Definition           `json:"definition"`
 	RepositoryRoot         string                    `json:"repository_root,omitempty"`
@@ -70,6 +71,7 @@ func (l *Local) reviewFlow(ctx context.Context, view FlowView, observed *flow.Ma
 			return nil, nil, err
 		}
 		next := current
+		problem := view.Problem
 		refusal = nil
 		sameAcceptance := view.AcceptedDigest == current.Manifest.Digest
 		candidateIsCurrent := observed != nil && observed.Digest == current.Manifest.Digest
@@ -77,6 +79,23 @@ func (l *Local) reviewFlow(ctx context.Context, view FlowView, observed *flow.Ma
 			(sameAcceptance || candidateIsCurrent)
 		if digest != "" && !accept {
 			refusal = ErrConflict
+		}
+		if observed != nil && observed.Digest != current.Manifest.Digest {
+			previous, _, err := read(db, userFlowNamespace, key, decodeUserFlow)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return nil, nil, err
+			}
+			prior := view.withUserFlow(previous).withAcceptance(current)
+			blocker, err := statusActivationProblem(db, view.ProjectID, prior.Definition, observed.Definition)
+			if err != nil {
+				return nil, nil, err
+			}
+			if blocker != "" {
+				problem = blocker
+				if accept {
+					refusal, accept = ErrConflict, false
+				}
+			}
 		}
 		switch {
 		case accept:
@@ -91,6 +110,7 @@ func (l *Local) reviewFlow(ctx context.Context, view FlowView, observed *flow.Ma
 			}
 		}
 		result = view.withAcceptance(next)
+		result.Problem = problem
 		if !sameAcceptance && !candidateIsCurrent {
 			result.ObservationUnavailable = true
 		}
@@ -210,14 +230,34 @@ func (l *Local) CurrentFlow(view FlowView) (FlowView, error) {
 	return current, err
 }
 
-// FlowSource returns the effective accepted definition and its store fence.
-func (l *Local) FlowSource(view FlowView) (FlowView, store.Condition, error) {
+// FlowSource returns the effective definition and the records on which it depends.
+func (l *Local) FlowSource(view FlowView) (FlowView, []store.Condition, error) {
+	var current FlowView
+	var conditions []store.Condition
+	err := l.db.ReadRecords(func(db store.RecordView) error {
+		observed := eligibilityRecords{view: db}
+		var err error
+		current, err = readEffectiveFlow(&observed, view)
+		conditions = observed.conditions
+		return err
+	})
+	return current, conditions, err
+}
+
+func readEffectiveFlow(db recordGetter, view FlowView) (FlowView, error) {
 	key := string(view.ProjectID)
-	record, raw, err := read(l.db, flowNamespace, key, decodeFlowAcceptance)
+	record, _, err := read(db, flowNamespace, key, decodeFlowAcceptance)
 	if err != nil && !errors.Is(err, ErrNotFound) {
-		return FlowView{}, store.Condition{}, err
+		return FlowView{}, err
 	}
-	return view.withAcceptance(record), store.Condition{Namespace: flowNamespace, Key: key, Expected: raw}, nil
+	if record.Manifest.Digest != "" {
+		return view.withAcceptance(record), nil
+	}
+	user, _, err := read(db, userFlowNamespace, key, decodeUserFlow)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return FlowView{}, err
+	}
+	return view.withUserFlow(user), nil
 }
 
 func (view FlowView) withAcceptance(record flowAcceptance) FlowView {
@@ -267,11 +307,10 @@ func (l *Local) CreateFlowTask(view FlowView, draft NewTask) (Task, error) {
 		if _, _, err := readProject(db, owner); err != nil {
 			return nil, nil, err
 		}
-		record, _, err := read(db, flowNamespace, string(owner), decodeFlowAcceptance)
-		if err != nil && !errors.Is(err, ErrNotFound) {
+		current, err := readEffectiveFlow(db, view)
+		if err != nil {
 			return nil, nil, err
 		}
-		current := view.withAcceptance(record)
 		phase := draft.Phase
 		if phase == "" {
 			phase = Phase(current.Definition.Phases[0].Name)

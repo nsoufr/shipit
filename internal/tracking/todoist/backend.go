@@ -82,7 +82,7 @@ type connection struct {
 	Retry         bool
 	Phases        []tracking.Phase `json:",omitempty"`
 	FlowCard      bool             `json:",omitempty"`
-	flowCheck     store.Condition
+	flowChecks    []store.Condition
 }
 
 type Backend struct {
@@ -412,7 +412,7 @@ func (b *Backend) advance(ctx context.Context, row connection, raw []byte) error
 		if row.Ready && !slices.Equal(row.phases(), phases) {
 			row.Invalid = true
 		}
-		row.Phases, row.FlowCard, row.flowCheck = phases, view.Source != "default", check
+		row.Phases, row.FlowCard, row.flowChecks = phases, view.Source != "default", check
 		row.Sections = maps.Clone(row.Sections)
 		err = b.advanceFlow(ctx, row, raw)
 	}
@@ -465,12 +465,12 @@ type projectOwner struct {
 	Sections map[tracking.Phase]ResourceID `json:",omitempty"`
 }
 
-func (b *Backend) flowSource(owner project.ID) (tracking.FlowView, store.Condition, error) {
+func (b *Backend) flowSource(owner project.ID) (tracking.FlowView, []store.Condition, error) {
 	view := tracking.FlowView{ProjectID: owner, Source: "default", Definition: flow.Default()}
 	if b.configuredFlow != nil {
 		configured, err := b.configuredFlow(owner)
 		if err != nil {
-			return tracking.FlowView{}, store.Condition{}, err
+			return tracking.FlowView{}, nil, err
 		}
 		view = configured
 	}

@@ -31,7 +31,7 @@ type CardUpdate struct {
 }
 
 func (u CardUpdate) Valid(report bool) bool {
-	if !ValidInboxActor(u.Actor) || !flow.ValidStatus(string(u.Status)) ||
+	if !ValidInboxActor(u.Actor) || !flow.ValidName(string(u.Status)) ||
 		len(u.Summary) > maxDecisionNote || !utf8.ValidString(u.Summary) || u.RunID != "" && !u.RunID.Valid() {
 		return false
 	}
@@ -39,7 +39,7 @@ func (u CardUpdate) Valid(report bool) bool {
 		return flow.ValidName(string(u.Phase)) && u.DestinationStatus == "" && u.RunID == ""
 	}
 	return validText(u.Summary, "") && (u.Phase == "" || flow.ValidName(string(u.Phase))) &&
-		(u.DestinationStatus == "" || u.Phase != "" && flow.ValidStatus(string(u.DestinationStatus)))
+		(u.DestinationStatus == "" || u.Phase != "" && flow.ValidName(string(u.DestinationStatus)))
 }
 
 func (u CardUpdate) TargetStatus() Status {
@@ -86,15 +86,19 @@ func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revisi
 	if err != nil {
 		return CardReceipt{}, nil, err
 	}
-	record, _, err := read(db, flowNamespace, string(owner), decodeFlowAcceptance)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	view, err = readEffectiveFlow(db, view)
+	if err != nil {
 		return CardReceipt{}, nil, err
 	}
-	view = view.withAcceptance(record)
 	phase := input.Phase
 	if phase == "" {
 		phase = task.Phase
-	} else if !slices.Contains(view.Definition.Names(), string(phase)) {
+	}
+	originAllowed := view.Definition.AllowsStatus(string(task.Phase), string(input.Status)) ||
+		!slices.Contains(view.Definition.Names(), string(task.Phase)) && flow.ValidStatus(string(input.Status))
+	targetAllowed := view.Definition.AllowsStatus(string(phase), string(input.TargetStatus())) ||
+		input.Phase == "" && originAllowed
+	if !targetAllowed || report && !originAllowed {
 		return CardReceipt{}, nil, ErrInvalid
 	}
 	kind := CardMoved
@@ -284,6 +288,12 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 		summary = "Skill run was interrupted; its process may still be running."
 	}
 	if failCard {
+		view, err := readEffectiveFlow(db, FlowView{ProjectID: owner})
+		if err != nil {
+			return nil, nil, err
+		}
+		failCard = len(view.Definition.Phases) == 0 || view.Definition.AllowsStatus(string(task.Phase), string(StatusFailed))
+	}
 		mutation := cardPosition(task, task.Phase, StatusFailed, "task.run_failed", actor, summary, run, l.now().UTC())
 		mutation.Task.Retry = AutopilotRetry{}
 		if policy.retry != (retryPolicy{}) {

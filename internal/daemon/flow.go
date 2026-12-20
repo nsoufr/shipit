@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
@@ -43,7 +44,12 @@ func dispatchFlow(ctx context.Context, local *tracking.Local, file string, req r
 		if req.Method == flowAccept && !flow.ValidDigest(p.Digest) || req.Method == flowShow && p.Digest != "" {
 			return tracking.FlowView{}, tracking.ErrInvalid
 		}
-		return resolveFlow(ctx, local, file, p.ProjectID, p.Digest)
+		view, err := resolveFlow(ctx, local, file, p.ProjectID, p.Digest)
+		view.EffectiveStatuses = make(map[string][]string, len(view.Definition.Phases))
+		for _, phase := range view.Definition.Phases {
+			view.EffectiveStatuses[phase.Name] = phase.EffectiveStatuses()
+		}
+		return view, err
 	})
 }
 
@@ -53,12 +59,27 @@ func configuredFlow(file string, owner project.ID) (tracking.FlowView, error) {
 	if file != "" {
 		cfg, err = config.Load(file)
 	}
+	return userFlow(cfg, owner), err
+}
+
+// Serialize configuration reads with activation so an older request cannot
+// reinstall a status declaration after a newer observation has activated.
+var userFlowActivation sync.Mutex
+
+func effectiveUserFlow(ctx context.Context, local *tracking.Local, file string, owner project.ID) (tracking.FlowView, error) {
+	userFlowActivation.Lock()
+	defer userFlowActivation.Unlock()
+	view, err := configuredFlow(file, owner)
+	return local.ObserveUserFlow(ctx, view, err == nil)
+}
+
+func userFlow(cfg config.Config, owner project.ID) tracking.FlowView {
 	name, definition := cfg.Flow(owner)
 	source := "default"
 	if name != "default" {
 		source = "user"
 	}
-	return tracking.FlowView{ProjectID: owner, Name: name, Source: source, Definition: definition}, err
+	return tracking.FlowView{ProjectID: owner, Name: name, Source: source, Definition: definition}
 }
 
 func resolveFlow(ctx context.Context, local *tracking.Local, file string, owner project.ID, digest string) (tracking.FlowView, error) {
@@ -70,13 +91,20 @@ func observeRepositoryFlow(ctx context.Context, local *tracking.Local, owner pro
 }
 
 func resolveFlowObservation(ctx context.Context, local *tracking.Local, file string, owner project.ID, digest string, background bool) (tracking.FlowView, error) {
-	view, err := configuredFlow(file, owner)
-	if err != nil {
-		return tracking.FlowView{}, tracking.ErrInvalid
+	view := userFlow(config.Config{}, owner)
+	if !background {
+		var err error
+		view, err = effectiveUserFlow(ctx, local, file, owner)
+		if err != nil {
+			return tracking.FlowView{}, err
+		}
 	}
 	current, err := local.CurrentFlow(view)
 	if err != nil {
 		return tracking.FlowView{}, err
+	}
+	if current.Source == "default" && current.Problem == tracking.InvalidUserFlow {
+		return tracking.FlowView{}, tracking.ErrInvalid
 	}
 	view.AcceptedDigest = current.AcceptedDigest
 	var observed *flow.Manifest

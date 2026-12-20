@@ -136,3 +136,28 @@ func TestPhaseBindingRejectsMalformedMappings(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomStatusProjectionIsReversible(t *testing.T) {
+	sections := PhaseSections{
+		project: "project", byID: map[ResourceID]tracking.Phase{"qa": tracking.PhaseQA},
+		byPhase: map[tracking.Phase]ResourceID{tracking.PhaseQA: "qa"},
+	}
+	task := Task{ID: "task", ProjectID: "project", SectionID: "qa", Content: "Review", Priority: 1, Checked: ptr(false),
+		Labels: []string{"User + label", "shipit-status-v1-queued"}}
+	for _, status := range []tracking.Status{"em_revisao", "em-revisao", tracking.StatusQueued} {
+		want := Position{Phase: tracking.PhaseQA, Status: status}
+		patch, err := sections.Project(task, nil, want)
+		if err != nil || patch.SectionID != "" || len(patch.Labels) != 2 || patch.Labels[0] != task.Labels[0] || patch.Labels[1] == task.Labels[1] {
+			t.Fatalf("patch for %s = %+v, %v", status, patch, err)
+		}
+		task.Labels = patch.Labels
+		got, err := sections.Observe(task, nil)
+		if err != nil || got != want {
+			t.Fatalf("observation of %s = %+v, %v", status, got, err)
+		}
+		patch, err = sections.Project(task, nil, want)
+		if err != nil || patch.Labels != nil || patch.SectionID != "" {
+			t.Fatalf("repetition of %s = %+v, %v", status, patch, err)
+		}
+	}
+}

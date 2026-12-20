@@ -67,8 +67,9 @@ type OverviewSnapshot struct {
 	// PhaseCounts holds the number of cards each phase displays across all
 	// pages, read in the same transaction as Cards. It is absent from older
 	// daemons and whenever the bounded count read cannot complete.
-	PhaseCounts map[Phase]int `json:"phase_counts,omitempty"`
-	FlowPhases  []string      `json:"flow_phases,omitempty"`
+	PhaseCounts   map[Phase]int       `json:"phase_counts,omitempty"`
+	PhaseStatuses map[string][]string `json:"phase_statuses,omitempty"`
+	FlowPhases    []string            `json:"flow_phases,omitempty"`
 }
 
 func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
@@ -78,9 +79,12 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 	}
 	previous := q.After
 	for _, card := range s.Cards {
+		phase := q.Phase
+		if phase == "overview" {
+			phase = card.Phase
+		}
 		if !card.TaskID.Valid() || card.TaskID <= previous || s.Next != "" && card.TaskID > s.Next ||
-			card.Title == "" || len(card.Title) > overviewTitleBytes || len(card.Summary) > overviewTitleBytes || card.Revision == 0 || !card.Retry.valid() || !card.FailedRuns.Valid() || len(card.PrerequisiteWait) > overviewTitleBytes || !slices.Contains([]Status{
-			StatusQueued, StatusRunning, StatusWaitingForUser, StatusBlocked, StatusFailed, StatusComplete}, card.Status) {
+			card.Title == "" || len(card.Title) > overviewTitleBytes || len(card.Summary) > overviewTitleBytes || card.Revision == 0 || !card.Retry.valid() || !card.FailedRuns.Valid() || len(card.PrerequisiteWait) > overviewTitleBytes || !flow.ValidStatus(string(card.Status)) && !slices.Contains(s.PhaseStatuses[string(phase)], string(card.Status)) {
 			return false
 		}
 		if q.Phase == "overview" && !flow.ValidName(string(card.Phase)) || q.Phase != "overview" && card.Phase != "" {
@@ -125,18 +129,28 @@ func (l *Local) Overview(ctx context.Context, q OverviewRequest) (OverviewSnapsh
 }
 
 func (l *Local) OverviewWithFlow(ctx context.Context, q OverviewRequest, definition flow.Definition) (OverviewSnapshot, error) {
-	return l.overview(ctx, q, definition.Names(), definition)
-}
-
-func (l *Local) overview(ctx context.Context, q OverviewRequest, names []string, definition flow.Definition) (OverviewSnapshot, error) {
-	known := q.Phase == "overview" || slices.Contains(names, string(q.Phase))
-	if !q.Valid() || !known {
+	if !q.Valid() {
 		return OverviewSnapshot{}, ErrInvalid
 	}
-	result := OverviewSnapshot{OverviewRequest: q, FlowPhases: names, At: l.now().UTC(), Cards: []OverviewCard{}}
+	result := OverviewSnapshot{OverviewRequest: q, At: l.now().UTC(), Cards: []OverviewCard{}}
 	boardCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
 	err := l.db.ReadRecords(func(view store.RecordView) error {
+		effective, err := readEffectiveFlow(view, FlowView{ProjectID: q.ProjectID, Definition: definition})
+		if err != nil {
+			return err
+		}
+		definition = effective.Definition
+		names := definition.Names()
+		if q.Phase != "overview" && !slices.Contains(names, string(q.Phase)) {
+			return ErrInvalid
+		}
+		result.FlowPhases, result.PhaseStatuses = names, make(map[string][]string)
+		for _, phase := range definition.Phases {
+			if phase.Statuses != nil {
+				result.PhaseStatuses[phase.Name] = phase.EffectiveStatuses()
+			}
+		}
 		if err := readOverview(boardCtx, view, &result, definition); err != nil {
 			return err
 		}

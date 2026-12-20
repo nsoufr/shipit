@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -32,6 +33,7 @@ type intent struct {
 	// rename holds the task's current editable fields; only its title
 	// changes.
 	rename     *tracking.TaskDraft
+	moveFlow flow.Definition
 	label      string
 	subject    string
 	at         detailLocation
@@ -147,7 +149,11 @@ func (m *Model) actions(d *detailState) *confirmation {
 
 func (m *Model) moveAction(d *detailState) intent {
 	t := d.data.task
-	return intent{label: "Move card", at: d.detailLocation, revision: t.Revision, move: &tracking.CardUpdate{},
+	definition := m.saved.flow.Definition
+	if len(definition.Phases) == 0 {
+		definition = flow.Default()
+	}
+	return intent{moveFlow: definition, label: "Move card", at: d.detailLocation, revision: t.Revision, move: &tracking.CardUpdate{},
 		subject: fmt.Sprintf("Task %s · revision %d · %s/%s", t.ID, t.Revision, safe(string(t.Phase)), safe(string(t.Status)))}
 }
 
@@ -279,6 +285,9 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 				return nil
 			}
 			c.values, c.text = append(c.values, strings.TrimSpace(c.text)), ""
+			if len(c.values) == 2 && c.items[c.index].move != nil {
+				c.inputs[2].prompt = c.items[c.index].moveStatusPrompt(c.values[1])
+			}
 		}
 		return nil
 	}
@@ -327,7 +336,7 @@ func (i intent) fields() []inputField {
 	switch {
 	case i.move != nil:
 		return append(fields, inputField{"Phase", "Destination phase (use its name from the board)"},
-			inputField{"Status", "Status (queued, running, waiting_for_user, blocked, failed, complete)"},
+			inputField{"Status", "Destination status"},
 			inputField{"Summary", "Move summary (optional)"})
 	case i.resolution.Disposition != "":
 		return append(fields, inputField{"Note", "Resolution note (optional)"})
@@ -350,7 +359,7 @@ func (i intent) withInput(values []string) (intent, error) {
 	switch {
 	case i.move != nil:
 		update := tracking.CardUpdate{Actor: actor, Phase: tracking.Phase(values[1]), Status: tracking.Status(values[2]), Summary: values[3]}
-		if !update.Valid(false) {
+		if !update.Valid(false) || !i.acceptsMoveStatus(values[1], values[2]) {
 			return intent{}, errors.New("Enter a phase name and a supported status")
 		}
 		i.move = &update
@@ -429,4 +438,20 @@ func actionOutcome(err error, success string) string {
 	default:
 		return "Action denied or failed. Review current evidence and CLI status."
 	}
+}
+
+func (i intent) moveStatusPrompt(phase string) string {
+	for _, p := range i.moveFlow.Phases {
+		if p.Name == strings.TrimSpace(phase) {
+			return "Status (" + strings.Join(p.EffectiveStatuses(), ", ") + ")"
+		}
+	}
+	return "Status (" + strings.Join((flow.Phase{}).EffectiveStatuses(), ", ") + ")"
+}
+
+func (i intent) acceptsMoveStatus(phase, status string) bool {
+	if !slices.Contains(i.moveFlow.Names(), phase) {
+		return flow.ValidStatus(status)
+	}
+	return i.moveFlow.AllowsStatus(phase, status)
 }

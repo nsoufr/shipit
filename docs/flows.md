@@ -1,6 +1,6 @@
 # Project flows
 
-A flow lists phases in board order and names the phase that counts as done. New cards begin queued in the first phase, or in the phase selected by `task create --phase NAME`. The six statuses are `queued`, `running`, `waiting_for_user`, `blocked`, `failed`, and `complete`.
+A flow lists phases in board order and names the phase that counts as done. New cards begin queued in the first phase, or in the phase selected by `task create --phase NAME`. The default statuses are `queued`, `running`, `waiting_for_user`, `blocked`, `failed`, and `complete`.
 
 ## Choose a flow
 
@@ -28,13 +28,14 @@ Define reusable flows in Shipit's `config.json` and select one in the registered
         {
           "name": "verify",
           "worktree": "main",
+          "statuses": ["queued", "em_revisao", "complete"],
           "watchers": [
             {
               "script": "./watch-review",
               "args": ["$task_id"],
               "interval": "5m",
               "timeout": "30s",
-              "statuses": ["waiting_for_user"]
+              "statuses": ["em_revisao"]
             }
           ]
         }
@@ -51,6 +52,26 @@ Define reusable flows in Shipit's `config.json` and select one in the registered
 Flow, phase, and skill names start with a lowercase ASCII letter and use at most 32 letters, digits, underscores, or hyphens. `default` names the built-in flow and `overview` is reserved for the board tab. A definition has one to 32 uniquely named phases. Each phase can name up to 16 skills and 16 watchers. A skill points to a `SKILL.md` file. The worktree mode defaults to `isolated` and can be set to `main`. An autopilot names a skill of its phase and the `codex` or `claude-code` harness. Concurrency defaults to one, initial state defaults to off, and `script` can name a supervised script.
 
 Paths use relative names and resolve within their source directory. For user flows this is the directory containing `config.json`. For repository flows it is the verified registered worktree. Each file is limited to 1 MiB. Repository review separately bounds the declared references and recursive skill scans to 8 MiB each. JSON field names are case sensitive. Unknown fields, duplicate JSON members, and explicit nulls are rejected.
+
+## Configure phase statuses
+
+Set `statuses` on a phase in either configuration source. An explicit list
+replaces the default statuses for that phase and determines section order on
+its tab. Status identifiers follow the phase naming rule. Declare one to 32
+distinct identifiers, including `queued` in every phase and `complete` in
+the done phase. Any declared autopilot requires `running` and `failed`,
+even when switched off. Where automated prerequisite blocking is available,
+the phase needs `blocked`. A watcher can filter on statuses of its phase.
+Omitting its filter or giving an empty list watches all statuses.
+
+The Overview tab keeps its existing default section order and appends
+custom statuses in the order they first appear in the flow. Projects sharing
+a user flow share its configuration. Activation is checked independently per
+project. If a list change would invalidate a card or active execution, the
+last valid definition remains available after restart. `shipit flow show`
+lists effective statuses and explains blocked changes. Move affected cards
+and update any watcher filters before removing a status. Historical audit and
+time in status remain readable after removal.
 
 ## Review a repository flow
 
@@ -96,7 +117,13 @@ the audit and card together. A revision conflict requires rereading the card
 before retrying. On the board, press `g` with a card selected or choose **Move
 card** under `a` in the task summary, then review and confirm with `y`.
 
-Moves and reports accept any phase and status in the effective flow.
+Moves use the destination phase's status list. Reports validate `--status`
+in the current phase and the resulting status in the destination. For example,
+a report in QA can use `--status em_revisao --to-phase build --to-status queued`
+even if Build has no `em_revisao` status. A custom report status represents
+manual waiting and ends the run's work without completing delivery. Autopilot
+continues to select only queued cards. Update any skill instructions that
+reference a removed status.
 Existing plan, PR, delivery and monitoring evidence and decision history
 remain readable. An interrupted process can hold execution capacity after
 a card move. The claim release operation reconciles process ownership.
@@ -366,3 +393,8 @@ finds live processes. A release frees the phase slot and retains the workspace.
 The flow's `done` phase sets the lead-time endpoint. The board, metrics command
 and daily reports show timing, exits, queue size and autopilot outcomes for
 the configured phases. See [project metrics](metrics.md).
+
+Todoist uses the existing `shipit-status-v1-*` labels for the six default
+statuses and `shipit-status-v2-<status>` for custom ones. The custom
+identifier is carried verbatim, including hyphens and underscores. A
+provider label is placement evidence and carries no workflow authority.

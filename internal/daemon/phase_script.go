@@ -190,9 +190,11 @@ func (w autopilotWorker) desiredScripts(ctx context.Context, prior ...map[phaseS
 				keepProject(p.ID)
 				continue
 			}
-			if !slices.ContainsFunc(current.Definition.Phases, func(phase flow.Phase) bool {
+			declaresWorker := func(phase flow.Phase) bool {
 				return phase.Autopilot != nil && phase.Autopilot.Script != ""
-			}) {
+			}
+			if !slices.ContainsFunc(current.Definition.Phases, declaresWorker) &&
+				!slices.ContainsFunc(definition.Phases, declaresWorker) {
 				continue
 			}
 			view, err := resolveFlow(ctx, local, w.cfg.ConfigFile, p.ID, "")

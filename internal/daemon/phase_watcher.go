@@ -157,7 +157,9 @@ func (w autopilotWorker) desiredWatchers(ctx context.Context, prior ...map[watch
 				keep()
 				continue
 			}
-			if !slices.ContainsFunc(current.Definition.Phases, func(phase flow.Phase) bool { return len(phase.Watchers) > 0 }) {
+			declaresWorker := func(phase flow.Phase) bool { return len(phase.Watchers) > 0 }
+			if !slices.ContainsFunc(current.Definition.Phases, declaresWorker) &&
+				!slices.ContainsFunc(definition.Phases, declaresWorker) {
 				continue
 			}
 			specs := make(map[watcherKey]watcherSpec)

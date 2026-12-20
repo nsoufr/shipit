@@ -104,6 +104,7 @@ func formatFlow(view tracking.FlowView) string {
 		fmt.Fprintf(&output, "Repository digest: %s\n%s\n", view.Repository.Digest, encoded)
 	}
 	for _, phase := range view.Definition.Phases {
+		fmt.Fprintf(&output, "Statuses %s: %s\n", phase.Name, strings.Join(phase.EffectiveStatuses(), ", "))
 		if label := view.AutopilotLabel(tracking.Phase(phase.Name)); label != "" {
 			fmt.Fprintf(&output, "Autopilot %s: %s\n", phase.Name, label)
 		}
@@ -115,7 +116,7 @@ func formatFlow(view tracking.FlowView) string {
 		fmt.Fprintf(&output, "Paused phases: %s\n", strings.Join(view.Paused, ", "))
 	}
 	if view.Problem != "" {
-		fmt.Fprintf(&output, "Repository flow: %s\n", view.Problem)
+		fmt.Fprintf(&output, "Flow problem: %s\n", view.Problem)
 	}
 	return output.String()
 }
