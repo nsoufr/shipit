@@ -63,8 +63,14 @@ func TestAutopilotBoardTogglePersistsCLI(t *testing.T) {
 	}
 	toggle("Turn autopilot on")
 	inspect("paused")
-	send("\t")
+	// Wait for the board to receive the new state before changing tabs.
+	expect("paused")
+	send("\tF")
 	expect("intake · autopilot paused")
+	// The retained label can appear during loading. The search count only
+	// names intake once its cards are loaded. Leave search before opening the menu.
+	expect("1 of 1 in intake")
+	send("\r")
 	toggle("Turn autopilot off")
 	inspect("off")
 	// Bubble Tea repaints just the changed cells on this frame.

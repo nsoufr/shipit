@@ -259,7 +259,7 @@ func (m *Model) openDetailMenu(d *detailState) {
 // phaseCards is the number of cards of a phase on the current data: the
 // whole-project count when the daemon supplied one, else this page.
 func (m *Model) phaseCards(phase tracking.Phase) int {
-	if n, ok := m.counts[phase]; ok {
+	if n, ok := m.saved.board.PhaseCounts[phase]; ok {
 		return n
 	}
 	n := 0
