@@ -455,6 +455,64 @@ func TestAutopilotFailedPreparationAndLegacyMainRejection(t *testing.T) {
 	}
 	_, err = f.local.Reservations(settings).ActiveForTask(f.owner, task.ID)
 	resourceError(t, err, tracking.ErrNotFound)
+	t.Run("unsafe workspace base", func(t *testing.T) {
+		_, err := f.local.EnsureProjectRepository(tree.Identity)
+		resourceOK(t, err)
+		blocked, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Workspace creation is obstructed"})
+		resourceOK(t, err)
+		base := filepath.Join(f.data, workspaceDirectory)
+		const existing = "fixture disk contents\n"
+		resourceOK(t, os.WriteFile(base, []byte(existing), 0600))
+		started := filepath.Join(t.TempDir(), "started")
+		w.cfg.nativeCodexPath = nativeFixturePath(t, autopilotCodexProbe+
+			"printf 'unexpected launch' > "+codexShellLiteral(started)+"\n")
+
+		original := log.Writer()
+		defer log.SetOutput(original)
+		var diagnostic strings.Builder
+		log.SetOutput(&diagnostic)
+		var pending sync.WaitGroup
+		defer pending.Wait()
+		resourceOK(t, w.scan(t.Context(), &pending))
+		pending.Wait()
+
+		card, err := f.local.GetTask(f.owner, blocked.ID)
+		resourceOK(t, err)
+		if card.Phase != blocked.Phase || card.Status != tracking.StatusFailed {
+			t.Fatalf("failed workspace acquisition left the card in an unexpected state: %+v", card)
+		}
+		_, err = f.local.Reservations(settings).ActiveForTask(f.owner, blocked.ID)
+		resourceError(t, err, tracking.ErrNotFound)
+		runs, err := f.local.ListRuns(f.owner, tracking.PageRequest{})
+		resourceOK(t, err)
+		index := slices.IndexFunc(runs.Items, func(run tracking.Run) bool { return run.TaskID == blocked.ID })
+		if index < 0 || runs.Items[index].State != tracking.RunPrepared {
+			t.Fatalf("blocked card should retain its prepared run: %+v", runs.Items)
+		}
+		run := runs.Items[index]
+		if message := "autopilot claim " + string(run.ClaimID) + " needs reconciliation"; strings.Count(diagnostic.String(), message) != 1 {
+			t.Fatalf("missing reconciliation diagnostic for failed acquisition: %q", diagnostic.String())
+		}
+		_, err = os.Stat(started)
+		resourceError(t, err, os.ErrNotExist)
+		_, err = f.local.GetHarnessExecution(f.owner, run.ID)
+		resourceError(t, err, tracking.ErrNotFound)
+		bundle, err := f.resources.Get(f.owner, run.ID)
+		resourceOK(t, err)
+		saved, err := os.ReadFile(base)
+		resourceOK(t, err)
+		if bundle.State != tracking.ResourcesCreating || string(saved) != existing {
+			t.Fatalf("failed cleanup changed the journal or obstructing file: %+v, %q", bundle, saved)
+		}
+
+		resourceOK(t, os.Remove(base))
+		retired, err := f.resources.Release(t.Context(), f.owner, run.ID)
+		resourceOK(t, err)
+		if retired.State != tracking.ResourcesReleased {
+			t.Fatalf("clearing the obstruction did not allow cleanup: %+v", retired)
+		}
+	})
+
 }
 
 func TestAutopilotPreparedSourceChangesBeforeLaunch(t *testing.T) {
