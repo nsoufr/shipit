@@ -13,7 +13,7 @@ import (
 // pinnedSection keys the Pinned section among the status sections for
 // folding and header selection. It is board view state, never a status the
 // daemon records.
-const pinnedSection tracking.Status = "pinned"
+const pinnedSection tracking.Status = "@pinned"
 
 // pinnedLabel heads the section of pinned cards, above every status.
 var pinnedLabel = statusLabel{pinnedSection, "◈", nil, "Pinned"}
@@ -34,13 +34,6 @@ func sectionKey(card boardCard) tracking.Status {
 		return pinnedSection
 	}
 	return card.Status
-}
-
-// statusLabelOf is the label of a card's status. Pinned cards show its
-// glyph because their section no longer names their status.
-func statusLabelOf(card boardCard) statusLabel {
-	i := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == card.Status })
-	return boardStatuses[i]
 }
 
 // pinCard pins the selected card, or unpins a pinned one. A pin covers

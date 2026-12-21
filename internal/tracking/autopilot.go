@@ -224,6 +224,16 @@ func checkAutopilot(db recordGetter, owner project.ID, a autopilotClaim) error {
 	if err := checkFlowDigest(db, owner, a.Digest, string(a.Phase)); err != nil {
 		return err
 	}
+	if a.Digest == "" {
+		user, _, err := read(db, userFlowNamespace, string(owner), decodeUserFlow)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if user.Name != "" && (!user.Definition.AllowsStatus(string(a.Phase), "running") ||
+			!user.Definition.AllowsStatus(string(a.Phase), "failed")) {
+			return ErrConflict
+		}
+	}
 	state, err := readAutopilot(db, owner, string(a.Phase))
 	if err != nil {
 		return err
@@ -343,7 +353,7 @@ func (l *Local) selectAutopilot(v FlowView, name string, requested *TaskID, trig
 		if err != nil {
 			return err
 		}
-		if usage.phases[a.Phase] >= limit {
+		if usage.phases[a.Phase].count >= limit {
 			return ErrReservationCapacity
 		}
 		admission = reservationAdmission{head: head, priorHead: raw, controlTime: control.UpdatedAt,

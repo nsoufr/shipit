@@ -394,7 +394,7 @@ func (b *Backend) persistOperation(row connection, op operation, before []byte, 
 	}
 	write.Put(row.journalNamespace(), op.ID, op)
 	// A receipt is history even if the accepted flow changed in-flight.
-	row.flowCheck = store.Condition{}
+	row.flowChecks = nil
 	return b.commit(row, "operation-receipts", write)
 }
 

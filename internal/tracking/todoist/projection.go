@@ -103,6 +103,18 @@ func BindSections(project ResourceID, binding map[tracking.Phase]ResourceID, obs
 	return result, nil
 }
 
+const customStatusPrefix = statusNamespace + "v2-"
+
+func statusLabel(status tracking.Status) string {
+	if label := statusLabels[status]; label != "" {
+		return label
+	}
+	if flow.ValidName(string(status)) {
+		return customStatusPrefix + string(status)
+	}
+	return ""
+}
+
 func managedStatus(labels []string) (tracking.Status, error) {
 	var found string
 	for _, label := range labels {
@@ -120,6 +132,9 @@ func managedStatus(labels []string) (tracking.Status, error) {
 		if canonical == found {
 			return status, nil
 		}
+	}
+	if name, ok := strings.CutPrefix(found, customStatusPrefix); ok && flow.ValidName(name) && !flow.ValidStatus(name) {
+		return tracking.Status(name), nil
 	}
 	return "", GapStatusUnsupported
 }
@@ -173,7 +188,7 @@ type WorkflowPatch struct {
 // Project computes a patch from local intent and the latest observed resource.
 // Caller reconciliation must guard the snapshot before applying the patch.
 func (b PhaseSections) Project(task Task, parent *Task, desired Position) (WorkflowPatch, error) {
-	desiredSection, desiredLabel := b.byPhase[desired.Phase], statusLabels[desired.Status]
+	desiredSection, desiredLabel := b.byPhase[desired.Phase], statusLabel(desired.Status)
 	if desiredSection == "" || desiredLabel == "" {
 		return WorkflowPatch{}, ErrInvalid
 	}
@@ -194,7 +209,7 @@ func (b PhaseSections) Project(task Task, parent *Task, desired Position) (Workf
 	}
 	if status != desired.Status {
 		labels := slices.Clone(task.Labels)
-		current := statusLabels[status]
+		current := statusLabel(status)
 		if index := slices.Index(labels, current); current != "" && index >= 0 {
 			labels[index] = desiredLabel
 		} else {

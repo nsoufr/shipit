@@ -105,6 +105,15 @@ func TestOverviewCLISmoke(t *testing.T) {
 
 func runOverviewTTY(t *testing.T, cmd *exec.Cmd) (expect, send func(string), resize func(uint16, uint16), wait func(int)) {
 	t.Helper()
+	expectInOrder, send, resize, wait := runOverviewTTYOrdered(t, cmd)
+	return func(fragment string) {
+		t.Helper()
+		expectInOrder(fragment)
+	}, send, resize, wait
+}
+
+func runOverviewTTYOrdered(t *testing.T, cmd *exec.Cmd) (expect func(...string), send func(string), resize func(uint16, uint16), wait func(int)) {
+	t.Helper()
 	// The ANSI-16 palette unless the caller's environment chooses another.
 	cmd.Env = append([]string{"COLORTERM=", "NO_COLOR="}, append(cmd.Env, "TERM=xterm-256color")...)
 	master, slave, err := pty.Open()
@@ -140,18 +149,27 @@ func runOverviewTTY(t *testing.T, cmd *exec.Cmd) (expect, send func(string), res
 		}
 	}()
 	var received strings.Builder
-	expect = func(fragment string) {
+	expect = func(fragments ...string) {
 		t.Helper()
 		deadline := time.NewTimer(8 * time.Second)
 		defer deadline.Stop()
-		for !strings.Contains(received.String(), fragment) {
-			select {
-			case data := <-output:
-				received.Write(data)
-			case <-done:
-				t.Fatalf("overview exited before %q: %q", fragment, received.String())
-			case <-deadline.C:
-				t.Fatalf("overview did not render %q: %q", fragment, received.String())
+		// Keep the transcript for independent calls. Within one assertion,
+		// each marker must follow the preceding one in the terminal stream.
+		offset := 0
+		for _, fragment := range fragments {
+			for {
+				if index := strings.Index(received.String()[offset:], fragment); index >= 0 {
+					offset += index + len(fragment)
+					break
+				}
+				select {
+				case data := <-output:
+					received.Write(data)
+				case <-done:
+					t.Fatalf("overview exited before %q: %q", fragment, received.String())
+				case <-deadline.C:
+					t.Fatalf("overview did not render %q: %q", fragment, received.String())
+				}
 			}
 		}
 	}

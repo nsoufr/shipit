@@ -54,3 +54,9 @@ GitHub reference links for [merge](https://cli.github.com/manual/gh_pr_merge),
 [deployments](https://docs.github.com/en/rest/deployments/deployments),
 [deployment statuses](https://docs.github.com/en/rest/deployments/statuses)
 and [commit statuses](https://docs.github.com/en/rest/commits/statuses).
+
+To try a manual review status, add
+`"statuses": ["queued", "running", "failed", "em_revisao", "complete"]`
+to the QA phase declaration. Keep any additional statuses used by its current
+cards, watchers or skills. Review and accept the resulting repository digest.
+The new status is available in QA and visible in Overview.

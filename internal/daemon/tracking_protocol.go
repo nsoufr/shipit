@@ -297,8 +297,7 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchFlow(ctx, local, configFile, req)
 	case overviewMethod:
 		return track(ctx, req.Params, func(q tracking.OverviewRequest) (tracking.OverviewSnapshot, error) {
-			base, _ := configuredFlow(configFile, q.ProjectID)
-			current, err := local.CurrentFlow(base)
+			current, err := effectiveUserFlow(ctx, local, configFile, q.ProjectID)
 			if err != nil {
 				return tracking.OverviewSnapshot{}, err
 			}
@@ -348,7 +347,10 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return track(ctx, req.Params, func(p newTaskDraft) (tracking.Task, error) {
 			// A broken user config must not prevent local recovery and
 			// intake on the default or last accepted repository flow.
-			view, _ := configuredFlow(configFile, p.ProjectID)
+			view, err := effectiveUserFlow(ctx, local, configFile, p.ProjectID)
+			if err != nil {
+				return tracking.Task{}, err
+			}
 			return local.CreateFlowTask(view, p.NewTask)
 		})
 	case taskSplit:

@@ -107,9 +107,10 @@ func TestFlowReadFailsClosedOnDamagedState(t *testing.T) {
 	view := []byte(`{"project_id":"` + string(f.owner) + `","phase":"backlog","after":""}`)
 	cfg := Config{ConfigFile: filepath.Join(f.data, "config.json")}
 	resourceOK(t, os.WriteFile(cfg.ConfigFile, []byte("{}"), 0600))
+	create := []byte(`{"project_id":"` + string(f.owner) + `","title":"Fixture"}`)
 	for method, params := range map[string][]byte{
 		overviewMethod: view,
-		taskCreate:     []byte(`{"project_id":"` + string(f.owner) + `","title":"Fixture"}`),
+		taskCreate:     create,
 	} {
 		if _, code := dispatchTracking(t.Context(), f.local, request{Method: method, Params: params}, cfg); code != "" {
 			t.Fatalf("bad configuration blocked local %s: %s", method, code)
@@ -121,6 +122,15 @@ func TestFlowReadFailsClosedOnDamagedState(t *testing.T) {
 	write("project.flow.acceptance", []byte("{}"))
 	_, err = resolveFlow(t.Context(), f.local, "", f.owner, "")
 	resourceError(t, err, store.ErrCorrupt)
+	_, err = observeRepositoryFlow(t.Context(), f.local, f.owner)
+	resourceError(t, err, store.ErrCorrupt)
+	move := []byte(`{"project_id":"` + string(f.owner) + `","task_id":"00000000000000000000000000000001","revision":1,"phase":"backlog","status":"queued","actor":"fixture"}`)
+	if _, code := dispatchCard(t.Context(), f.local, cfg.ConfigFile, request{Method: cardMove, Params: move}); code != codeCorruptStore {
+		t.Fatalf("damaged activation permitted card placement: %s", code)
+	}
+	if _, code := dispatchTracking(t.Context(), f.local, request{Method: taskCreate, Params: create}, cfg); code != codeCorruptStore {
+		t.Fatalf("damaged activation permitted card creation: %s", code)
+	}
 	_, code := dispatchTracking(t.Context(), f.local, request{Method: overviewMethod, Params: view})
 	if code != codeCorruptStore {
 		t.Fatalf("invalid acceptance permitted overview: %s", code)

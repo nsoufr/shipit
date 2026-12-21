@@ -130,7 +130,11 @@ func (b *Backend) exportTask(ctx context.Context, client *Client, row connection
 		if graph.ParentID != "" && managedParent == "" {
 			return false, nil
 		}
-		labels := append(slices.Clone(draft.Labels), statusLabels[task.Status])
+		label := statusLabel(task.Status)
+		if label == "" {
+			return true, b.markTaskGap(row, raw, task, binding, GapStatusUnsupported.Error(), checks)
+		}
+		labels := append(slices.Clone(draft.Labels), label)
 		if managedParent != "" {
 			labels = append(labels, managedParent)
 			op.Position.ManagedParent = managedParent + "\x00"

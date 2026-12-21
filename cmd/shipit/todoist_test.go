@@ -251,6 +251,12 @@ func TestTodoistReconciliationCLIRecovery(t *testing.T) {
 	if resumed.Effective != "todoist" {
 		t.Fatalf("retry changed effective backend: %+v", resumed)
 	}
+	// Let the requested scan settle before unbinding its generation.
+	eventuallyTodoist(t, func() bool {
+		settled, err := client.TodoistStatus(t.Context(), owner)
+		return err == nil && settled.Generation == bind.Generation && settled.Problem == "reconciliation-conflict" &&
+			!settled.LastRead.Before(resumed.LastRead) && settled.NextAt.After(time.Now())
+	})
 	unbound := successJSON[todoist.SyncStatus](t, f, todoistCall("unbind", "--generation", bind.Generation)...)
 	if unbound.Effective != "" || unbound.Configured != "todoist" || unbound.Setup != "pending" {
 		t.Fatalf("unbinding activated implicit local execution: %+v", unbound)

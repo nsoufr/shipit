@@ -2,8 +2,12 @@ package tracking
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/contribyard/shipit/internal/flow"
 )
 
 func FormatMetrics(r MetricsReport) string {
@@ -34,9 +38,14 @@ func formatMetricValues(out *strings.Builder, r *MetricsValues) {
 }
 
 func FormatStatusSeconds(seconds map[Status]float64) string {
-	parts := make([]string, 0, len(metricStatuses))
+	parts := make([]string, 0, max(len(metricStatuses), len(seconds)))
 	for _, status := range metricStatuses {
 		parts = append(parts, fmt.Sprintf("%s %.3fs", status, seconds[status]))
+	}
+	for _, status := range slices.Sorted(maps.Keys(seconds)) {
+		if !flow.ValidStatus(string(status)) {
+			parts = append(parts, fmt.Sprintf("%s %.3fs", status, seconds[status]))
+		}
 	}
 	return strings.Join(parts, "  ")
 }

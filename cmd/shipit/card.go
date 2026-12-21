@@ -31,7 +31,7 @@ func cardCommand(ctx context.Context, global globalOptions, action string, args 
 		f.text("phase", (*string)(&input.Phase))
 	}
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
-		return helpText("Usage: shipit [global options] task " + action + " " + decisionHelp + syntax + "\n"), nil
+		return helpText("Usage: shipit [global options] task " + action + " " + decisionHelp + syntax + "\nSee shipit flow show for the statuses allowed in each phase.\n"), nil
 	} else if err != nil || f.NArg() != 0 || !opts.validScopeOptions(f) ||
 		f.emptyValue("to-phase", string(input.Phase)) || f.emptyValue("to-status", string(input.DestinationStatus)) ||
 		f.emptyValue("run-id", string(input.RunID)) || !input.Valid(report) {

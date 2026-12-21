@@ -503,7 +503,7 @@ func (m *Model) cardLine(card boardCard) string {
 	}
 	var status statusLabel
 	if card.Pinned {
-		status = statusLabelOf(card)
+		status = labelForStatus(card.Status)
 		room -= ansi.StringWidth(status.glyph) + 1
 	}
 	gutter, title := "  ", ansi.Truncate(safe(card.Title), max(0, room), "…")

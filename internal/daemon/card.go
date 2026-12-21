@@ -23,7 +23,10 @@ func dispatchCard(ctx context.Context, local *tracking.Local, configFile string,
 		if req.Method == cardReport && p.RunID == "" {
 			p.RunID = req.flowRun
 		}
-		view, _ := configuredFlow(configFile, p.ProjectID)
+		view, err := effectiveUserFlow(ctx, local, configFile, p.ProjectID)
+		if err != nil {
+			return tracking.CardReceipt{}, err
+		}
 		return local.UpdateCard(view, p.TaskID, p.Revision, p.CardUpdate, req.Method == cardReport)
 	})
 }

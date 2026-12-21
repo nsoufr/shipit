@@ -595,7 +595,7 @@ func (m *Model) cards() []boardCard {
 // its title, task ID and summary, and its phase on the Overview tab, where
 // rows show it.
 func (m *Model) matches(card boardCard) bool {
-	text := card.Title + "\n" + string(card.TaskID) + "\n" + card.Summary
+	text := card.Title + "\n" + string(card.TaskID) + "\n" + card.Summary + "\n" + string(card.Status)
 	if m.selection.phase == 0 {
 		text += "\n" + phaseName(card.phase)
 	}
@@ -608,7 +608,7 @@ func (m *Model) matches(card boardCard) bool {
 func (m *Model) sections() []section {
 	var sections []section
 	all := m.cards()
-	for _, label := range append([]statusLabel{pinnedLabel}, boardStatuses...) {
+	for _, label := range append([]statusLabel{pinnedLabel}, m.sectionLabels(all)...) {
 		var cards []boardCard
 		for _, card := range all {
 			if sectionKey(card) == label.status && m.matches(card) {
@@ -620,6 +620,44 @@ func (m *Model) sections() []section {
 		}
 	}
 	return sections
+}
+
+func (m *Model) sectionLabels(cards []boardCard) []statusLabel {
+	labels := slices.Clone(boardStatuses)
+	phaseStatuses := m.saved.board.PhaseStatuses
+	if m.selection.phase != 0 {
+		phase := m.tabPhases()[m.selection.phase-1]
+		if explicit := phaseStatuses[string(phase)]; len(explicit) != 0 {
+			labels = nil
+			for _, name := range explicit {
+				labels = append(labels, labelForStatus(tracking.Status(name)))
+			}
+		}
+	} else {
+		for _, phase := range m.saved.board.FlowPhases {
+			for _, name := range phaseStatuses[phase] {
+				labels = addStatusLabel(labels, tracking.Status(name))
+			}
+		}
+	}
+	for _, card := range cards {
+		labels = addStatusLabel(labels, card.Status)
+	}
+	return labels
+}
+
+func addStatusLabel(labels []statusLabel, status tracking.Status) []statusLabel {
+	if !slices.ContainsFunc(labels, func(l statusLabel) bool { return l.status == status }) {
+		labels = append(labels, labelForStatus(status))
+	}
+	return labels
+}
+
+func labelForStatus(status tracking.Status) statusLabel {
+	if i := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == status }); i >= 0 {
+		return boardStatuses[i]
+	}
+	return statusLabel{status: status, glyph: "○", name: string(status)}
 }
 
 // sequence is every matching card of the page in display order, including
