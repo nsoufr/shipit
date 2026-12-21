@@ -524,10 +524,15 @@ authorize decisions.
 
 ## Native sessions
 
-Use `shipit session status <task>` to inspect the available managed runs and
-the task's last native handoff. Finished runs whose workspace was released,
-such as completed autopilot runs, are listed separately as released runs
-(`released_runs` with `--json`): they are history and cannot be opened.
+Use `shipit session status <task>` to inspect the task's managed runs and last
+native handoff. A phase run appears once the daemon records launch intent.
+The stable run ID follows it from running to a finished outcome or an
+uncertain process state. A verified continuation in an original, ready
+isolated workspace appears under Selectable runs. Released workspaces are
+display-only (`released_runs` with `--json`). Other daemon runs are also
+display-only (`historical_runs`), with `state` in their `candidate_details`
+showing `running`, `process_uncertain` or `continuation_unavailable`.
+Each list shows up to 32 runs. Upgrade the CLI and daemon together.
 Each listed flow skill run shows, when known, its run number in its retry
 series, its outcome (reported, failed or timed out), `manual` for a
 triggered run and a short reason, for example `run 6/6 · failed` followed by

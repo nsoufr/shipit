@@ -43,7 +43,9 @@ esac
 
 func autopilotCodexOutput(report string) string {
 	text, _ := json.Marshal(report)
-	return codexFixtureStart + `{"type":"item.completed","item":{"id":"result","type":"agent_message","text":` + string(text) + "}}\n" + codexFixtureComplete
+	return codexFixtureStart + `{"type":"item.started","item":{"id":"call","type":"tool_call","tool":"apply_patch"}}
+{"type":"item.completed","item":{"id":"call","type":"tool_call","tool":"apply_patch"}}
+{"type":"item.completed","item":{"id":"result","type":"agent_message","text":` + string(text) + "}}\n" + codexFixtureComplete
 }
 
 func TestAutopilotSyntheticRuns(t *testing.T) {
@@ -142,6 +144,14 @@ printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 	resourceOK(t, err)
 	run, err := f.local.RunForClaim(f.owner, claim.ID)
 	resourceOK(t, err)
+	active, err := f.local.GetNativeStatus(f.owner, first.ID)
+	resourceOK(t, err)
+	if !active.Valid() || !slices.Equal(active.RunsByStart(), []tracking.RunID{run.ID}) || len(active.Candidates) != 0 ||
+		active.CandidateDetails[run.ID].State != tracking.DaemonRunRunning {
+		t.Errorf("live daemon run must be visible without a native handoff: %+v", active)
+	}
+	_, _, err = f.local.FindNativeTarget(f.owner, first.ID, run.ID)
+	resourceError(t, err, tracking.ErrNativeBusy)
 	_, err = f.local.UpdateCard(view, second.ID, queued.Revision, tracking.CardUpdate{Status: tracking.StatusComplete,
 		RunID: run.ID, Actor: "fixture", Summary: "Wrong card."}, true)
 	resourceError(t, err, tracking.ErrConflict)
@@ -155,17 +165,18 @@ printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 	if done.Phase != "done" || done.Status != tracking.StatusComplete {
 		t.Fatalf("turning off autopilot interrupted the report: %+v", done)
 	}
-	// Cleanup released the finished run's workspace. The run stays attached
-	// to its card as recorded history without being offered for a handoff.
+	// A verified, stopped isolated run stays attached and can be resumed.
 	attached, err := f.local.GetNativeStatus(f.owner, first.ID)
 	resourceOK(t, err)
-	if !attached.Valid() || len(attached.Candidates) != 0 || !slices.Equal(attached.Released, []tracking.RunID{run.ID}) ||
+	if !attached.Valid() || !slices.Equal(attached.Candidates, []tracking.RunID{run.ID}) || len(attached.Released) != 0 ||
 		attached.CandidateDetails[run.ID].Adapter != "codex" || attached.CandidateDetails[run.ID].Phase != "intake" ||
 		attached.CandidateDetails[run.ID].StartedAt.IsZero() {
-		t.Fatalf("finished autopilot run is not attached to its card: %+v", attached)
+		t.Errorf("finished autopilot run is not attached and resumable: %+v", attached)
 	}
-	_, _, err = f.local.FindNativeTarget(f.owner, first.ID, run.ID)
-	resourceError(t, err, tracking.ErrNativeWorkspace)
+	target, bundle, err := f.local.FindNativeTarget(f.owner, first.ID, run.ID)
+	if err != nil || target.SessionID != codexFixtureThread || describeResources(bundle).Worktree != firstPath {
+		t.Errorf("native handoff did not recover original verified session and checkout: %+v %+v %v", target, bundle, err)
+	}
 	resourceError(t, w.execute(ctx, settings, view, view.Definition.Phases[0], claim, first), tracking.ErrConflict)
 	resourceOK(t, w.scan(ctx, &pending))
 	pending.Wait()
@@ -196,6 +207,15 @@ printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 	resourceOK(t, err)
 	if len(entries.Items) != 1 || entries.Items[0].TaskID != second.ID {
 		t.Fatalf("missing-run notice: %+v", entries)
+	}
+	mainID := tracking.RunID(entries.Items[0].Provenance.Reference)
+	mainStatus, err := f.local.GetNativeStatus(f.owner, second.ID)
+	resourceOK(t, err)
+	mainRun, err := f.local.GetHarnessExecution(f.owner, mainID)
+	resourceOK(t, err)
+	if !slices.Equal(mainStatus.Released, []tracking.RunID{mainID}) || len(mainStatus.Candidates) != 0 ||
+		mainRun.Completion.Result == nil || mainRun.Completion.Result.Continuation.SessionID != codexFixtureThread {
+		t.Fatalf("main-worktree run should stay visible only as history: %+v %+v", mainStatus, mainRun)
 	}
 	_, _, err = f.local.ReleaseInterruptedClaim(f.owner, second.ID, failed.Revision, tracking.ClaimReleaseInput{
 		RunID: tracking.RunID(entries.Items[0].Provenance.Reference), Actor: "fixture", Note: "Inspect stopped run.",
@@ -296,6 +316,12 @@ func TestAutopilotLaunchTrustAndUnknownRestart(t *testing.T) {
 	f.reopen(t)
 	for range 2 {
 		resourceOK(t, f.local.RecoverInterruptedExecutions(t.Context()))
+	}
+	history, err := f.local.GetNativeStatus(f.owner, task.ID)
+	resourceOK(t, err)
+	if !slices.Equal(history.History, []tracking.RunID{run.ID}) || len(history.Candidates) != 0 ||
+		history.CandidateDetails[run.ID].State != tracking.DaemonRunUncertain {
+		t.Fatalf("recovered launch was offered as active or resumable: %+v", history)
 	}
 	failed, err := f.local.GetTask(f.owner, task.ID)
 	resourceOK(t, err)
@@ -429,6 +455,64 @@ func TestAutopilotFailedPreparationAndLegacyMainRejection(t *testing.T) {
 	}
 	_, err = f.local.Reservations(settings).ActiveForTask(f.owner, task.ID)
 	resourceError(t, err, tracking.ErrNotFound)
+	t.Run("unsafe workspace base", func(t *testing.T) {
+		_, err := f.local.EnsureProjectRepository(tree.Identity)
+		resourceOK(t, err)
+		blocked, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Workspace creation is obstructed"})
+		resourceOK(t, err)
+		base := filepath.Join(f.data, workspaceDirectory)
+		const existing = "fixture disk contents\n"
+		resourceOK(t, os.WriteFile(base, []byte(existing), 0600))
+		started := filepath.Join(t.TempDir(), "started")
+		w.cfg.nativeCodexPath = nativeFixturePath(t, autopilotCodexProbe+
+			"printf 'unexpected launch' > "+codexShellLiteral(started)+"\n")
+
+		original := log.Writer()
+		defer log.SetOutput(original)
+		var diagnostic strings.Builder
+		log.SetOutput(&diagnostic)
+		var pending sync.WaitGroup
+		defer pending.Wait()
+		resourceOK(t, w.scan(t.Context(), &pending))
+		pending.Wait()
+
+		card, err := f.local.GetTask(f.owner, blocked.ID)
+		resourceOK(t, err)
+		if card.Phase != blocked.Phase || card.Status != tracking.StatusFailed {
+			t.Fatalf("failed workspace acquisition left the card in an unexpected state: %+v", card)
+		}
+		_, err = f.local.Reservations(settings).ActiveForTask(f.owner, blocked.ID)
+		resourceError(t, err, tracking.ErrNotFound)
+		runs, err := f.local.ListRuns(f.owner, tracking.PageRequest{})
+		resourceOK(t, err)
+		index := slices.IndexFunc(runs.Items, func(run tracking.Run) bool { return run.TaskID == blocked.ID })
+		if index < 0 || runs.Items[index].State != tracking.RunPrepared {
+			t.Fatalf("blocked card should retain its prepared run: %+v", runs.Items)
+		}
+		run := runs.Items[index]
+		if message := "autopilot claim " + string(run.ClaimID) + " needs reconciliation"; strings.Count(diagnostic.String(), message) != 1 {
+			t.Fatalf("missing reconciliation diagnostic for failed acquisition: %q", diagnostic.String())
+		}
+		_, err = os.Stat(started)
+		resourceError(t, err, os.ErrNotExist)
+		_, err = f.local.GetHarnessExecution(f.owner, run.ID)
+		resourceError(t, err, tracking.ErrNotFound)
+		bundle, err := f.resources.Get(f.owner, run.ID)
+		resourceOK(t, err)
+		saved, err := os.ReadFile(base)
+		resourceOK(t, err)
+		if bundle.State != tracking.ResourcesCreating || string(saved) != existing {
+			t.Fatalf("failed cleanup changed the journal or obstructing file: %+v, %q", bundle, saved)
+		}
+
+		resourceOK(t, os.Remove(base))
+		retired, err := f.resources.Release(t.Context(), f.owner, run.ID)
+		resourceOK(t, err)
+		if retired.State != tracking.ResourcesReleased {
+			t.Fatalf("clearing the obstruction did not allow cleanup: %+v", retired)
+		}
+	})
+
 }
 
 func TestAutopilotPreparedSourceChangesBeforeLaunch(t *testing.T) {
@@ -996,5 +1080,158 @@ func TestAutopilotSchedulingNoticeReportsInboxWriteFailure(t *testing.T) {
 	w.reportScanFault(f.owner, store.ErrCorrupt)
 	if strings.Count(diagnostic.String(), "could not record autopilot scheduling notice") != 1 {
 		t.Fatalf("unexpected diagnostic: %s", diagnostic.String())
+	}
+}
+
+func autopilotRetentionFixture(t *testing.T, step time.Duration) (*resourceFixture, autopilotWorker, tracking.Task, func(string, bool) (tracking.Run, OwnedResources)) {
+	t.Helper()
+	f := newResourceFixture(t)
+	now := time.Date(2026, 8, 4, 14, 0, 0, 0, time.UTC)
+	f.local = tracking.NewLocal(f.db, func() time.Time { return now })
+	f.resources.local = f.local
+	tree, err := project.DiscoverWorktree(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(tree.Identity)
+	resourceOK(t, err)
+	configFile := filepath.Join(t.TempDir(), "config.json")
+	resourceOK(t, os.WriteFile(filepath.Join(filepath.Dir(configFile), "SKILL.md"),
+		[]byte("---\nname: inspect\ndescription: Synthetic skill\n---\nInspect.\n"), 0600))
+	resourceOK(t, os.WriteFile(configFile, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","retries":0}}],"done":"intake"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
+	f.resources.configFile = configFile
+	view, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
+	resourceOK(t, err)
+	card, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Keep current continuation"})
+	resourceOK(t, err)
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	worker := autopilotWorker{runner: runner}
+	batch := func(stdout string, alterDirectory bool) (tracking.Run, OwnedResources) {
+		t.Helper()
+		now = now.Add(step)
+		current, err := f.local.GetTask(f.owner, card.ID)
+		resourceOK(t, err)
+		if current.Status != tracking.StatusQueued {
+			receipt, err := f.local.UpdateCard(view, card.ID, current.Revision, tracking.CardUpdate{Phase: current.Phase, Status: tracking.StatusQueued, Actor: "fixture"}, false)
+			resourceOK(t, err)
+			current = receipt.Task
+		}
+		claim, _, err := f.local.TriggerAutopilot(view, "intake", card.ID, current.Revision, "fixture")
+		if err != nil {
+			t.Fatalf("admit synthetic run: %v (%+v)", err, view)
+		}
+		run, err := f.local.BindRun(f.owner, claim.ID, claim.Revision)
+		resourceOK(t, err)
+		workspace, err := f.resources.Acquire(t.Context(), f.owner, run.ID, f.repo, f.commit, nil)
+		if err != nil {
+			t.Fatalf("create synthetic workspace: %v", err)
+		}
+		body := "#!/bin/sh\n"
+		if alterDirectory {
+			body += "chmod 0777 ..\n"
+		}
+		body += "printf '%s' " + codexShellLiteral(stdout) + "\n"
+		invocation := harness.Invocation{Adapter: "codex", Executable: nativeFixturePath(t, body),
+			Timeout: 5 * time.Second, Decode: harness.DecodeJSONEvent}
+		execution, err := runner.Execute(t.Context(), f.owner, run.ID, run.Revision, invocation, nil)
+		if err != nil {
+			t.Fatalf("execute synthetic harness: %v", err)
+		}
+		if alterDirectory && (!execution.Completion.NativeWorkspaceUnavailable ||
+			execution.Completion.Result == nil || execution.Completion.Result.Continuation.SessionID != codexFixtureThread) {
+			t.Fatalf("failed workspace proof lost the validated harness result: %+v", execution.Completion)
+		}
+		return run, workspace
+	}
+	return f, worker, card, batch
+}
+
+func TestAutopilotRetentionUsesCardOrderAcrossDisplayWindows(t *testing.T) {
+	f, worker, card, batch := autopilotRetentionFixture(t, -time.Second)
+	output := fmt.Sprintf(`{"type":"result","status":"success","continuation":{"session_id":%q}}`, codexFixtureThread) + "\n"
+	runs := make(map[tracking.RunID]tracking.Run)
+	var newest tracking.Run
+	var checkout OwnedResources
+	for range tracking.MaxNativeCandidates + 2 {
+		newest, checkout = batch(output, false)
+		runs[newest.ID] = newest
+	}
+	status, err := f.local.GetNativeStatus(f.owner, card.ID)
+	resourceOK(t, err)
+	if !status.MoreCandidates || !status.CandidateDetails[status.Candidates[0]].StartedAt.Equal(status.CandidateDetails[status.Candidates[1]].StartedAt) {
+		t.Fatalf("fixture did not fill the display window with tied launch times: %+v", status)
+	}
+
+	// Cleanup may be delayed until after another run completes. Start
+	// with an older run that the bounded display would sort first.
+	ordered := status.RunsByStart()
+	delayed := ordered[0]
+	if delayed == newest.ID {
+		delayed = ordered[1]
+	}
+	resourceOK(t, worker.cleanupRun(t.Context(), runs[delayed]))
+	_, err = os.Stat(checkout.Worktree)
+	resourceOK(t, err)
+	resourceOK(t, worker.cleanupRun(t.Context(), newest))
+	status, err = f.local.GetNativeStatus(f.owner, card.ID)
+	resourceOK(t, err)
+	if !slices.Equal(status.Candidates, []tracking.RunID{newest.ID}) || status.MoreCandidates {
+		t.Fatalf("expected only the latest card run %s to remain selectable: %+v", newest.ID, status)
+	}
+	_, err = os.Stat(checkout.Worktree)
+	resourceOK(t, err)
+}
+
+func TestAutopilotRetiresOnlySafeSupersededWorkspaces(t *testing.T) {
+	f, worker, card, batch := autopilotRetentionFixture(t, time.Second)
+	output := fmt.Sprintf(`{"type":"result","status":"success","continuation":{"session_id":%q}}`, codexFixtureThread) + "\n"
+	first, old := batch(output, false)
+	resourceOK(t, worker.cleanupRun(t.Context(), first))
+	dangling := first
+	dangling.TaskID = tracking.TaskID(strings.Repeat("f", 32))
+	resourceError(t, worker.cleanupRun(t.Context(), dangling), tracking.ErrNotFound)
+	second, secondPlace := batch(output, false)
+	target, _, err := f.local.FindNativeTarget(f.owner, card.ID, first.ID)
+	resourceOK(t, err)
+	grant, err := f.local.RecordNativeLaunch(target, first.ID)
+	resourceOK(t, err)
+
+	// A held predecessor is preserved even when a newer run is eligible.
+	resourceOK(t, worker.cleanupRun(t.Context(), second))
+	_, err = os.Stat(old.Worktree)
+	resourceOK(t, err)
+	exit := 0
+	_, err = f.local.FinishNativeSession(grant, tracking.NativeExited, &exit)
+	resourceOK(t, err)
+
+	// Preserve tracked edits to the second run while releasing the older
+	// clean one. The dirty original stays usable for an explicit handoff.
+	resourceOK(t, os.WriteFile(filepath.Join(secondPlace.Worktree, "payload"), []byte("keep my edits\n"), 0600))
+	third, _ := batch(output, false)
+	resourceOK(t, worker.cleanupRun(t.Context(), third))
+	_, err = os.Stat(old.Worktree)
+	resourceError(t, err, os.ErrNotExist)
+	saved, err := os.ReadFile(filepath.Join(secondPlace.Worktree, "payload"))
+	resourceOK(t, err)
+	if string(saved) != "keep my edits\n" {
+		t.Fatalf("cleanup changed the older dirty workspace: %q", saved)
+	}
+
+	// An invalid historical result leaves the current continuation intact.
+	bad, abandoned := batch("{bad output}\n", false)
+	resourceOK(t, worker.cleanupRun(t.Context(), bad))
+	_, err = os.Stat(abandoned.Worktree)
+	resourceError(t, err, os.ErrNotExist)
+	damaged, unsafe := batch(output, true)
+	resourceError(t, worker.cleanupRun(t.Context(), damaged), ErrWorkspaceOwnership)
+	resourceOK(t, os.Chmod(unsafe.Directory, 0700))
+	_, _, err = f.local.FindNativeTarget(f.owner, card.ID, damaged.ID)
+	resourceError(t, err, tracking.ErrNativeWorkspace)
+	status, err := f.local.GetNativeStatus(f.owner, card.ID)
+	resourceOK(t, err)
+	if !status.Valid() || !slices.Equal(status.RunsByStart(), []tracking.RunID{damaged.ID, bad.ID, third.ID, second.ID, first.ID}) ||
+		!slices.Contains(status.Released, first.ID) || len(status.Candidates) != 2 ||
+		status.CandidateDetails[bad.ID].State != tracking.DaemonRunUnavailable ||
+		status.CandidateDetails[damaged.ID].State != tracking.DaemonRunUnavailable {
+		t.Fatalf("status did not preserve the history, dirty candidate and current candidate: %+v", status)
 	}
 }

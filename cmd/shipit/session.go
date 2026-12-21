@@ -229,6 +229,15 @@ func formatNativeStatus(status tracking.NativeStatus) string {
 	if status.MoreReleased {
 		text.WriteString("Additional released runs are recorded.\n")
 	}
+	if len(status.History) > 0 {
+		text.WriteString("Other daemon runs\n")
+		for _, id := range status.History {
+			text.WriteString(formatNativeRun(id, status.CandidateDetails[id]))
+		}
+	}
+	if status.MoreHistory {
+		text.WriteString("Additional daemon runs are recorded.\n")
+	}
 	return text.String()
 }
 
@@ -244,6 +253,9 @@ func formatNativeRun(id tracking.RunID, details tracking.NativeCandidateDetails)
 	}
 	if details.Manual {
 		line += " · manual"
+	}
+	if details.State != "" {
+		line += " · " + details.Adapter + " · " + details.State.Label()
 	}
 	line += "\n"
 	if details.Reason != "" {

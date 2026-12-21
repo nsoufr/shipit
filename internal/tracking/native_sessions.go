@@ -102,11 +102,12 @@ type NativeCandidateDetails struct {
 	// empty when unknown. Attempt counts this run within its retry series,
 	// from 1, out of Limit runs. Manual marks an operator-triggered run.
 	// Reason is bounded, single-line display text.
-	Outcome RunOutcome `json:"outcome,omitempty"`
-	Manual  bool       `json:"manual,omitempty"`
-	Attempt int        `json:"attempt,omitempty"`
-	Limit   int        `json:"limit,omitempty"`
-	Reason  string     `json:"reason,omitempty"`
+	Outcome RunOutcome     `json:"outcome,omitempty"`
+	Manual  bool           `json:"manual,omitempty"`
+	Attempt int            `json:"attempt,omitempty"`
+	Limit   int            `json:"limit,omitempty"`
+	Reason  string         `json:"reason,omitempty"`
+	State   DaemonRunState `json:"state,omitempty"`
 }
 
 // RunOutcome is how a finished daemon run ended.
@@ -121,10 +122,34 @@ const (
 	RunTimedOut RunOutcome = "timed_out"
 )
 
+// DaemonRunState describes a display-only managed harness attempt.
+type DaemonRunState string
+
+const (
+	DaemonRunRunning     DaemonRunState = "running"
+	DaemonRunUncertain   DaemonRunState = "process_uncertain"
+	DaemonRunUnavailable DaemonRunState = "continuation_unavailable"
+)
+
+func (s DaemonRunState) Label() string {
+	switch s {
+	case DaemonRunRunning:
+		return "running"
+	case DaemonRunUncertain:
+		return "process status uncertain"
+	case DaemonRunUnavailable:
+		return "continuation unavailable"
+	}
+	return ""
+}
+
 // MaxRunReason bounds NativeCandidateDetails.Reason in bytes.
 const MaxRunReason = 160
 
 func (d NativeCandidateDetails) validOutcome() bool {
+	if d.Outcome != "" && (d.State == DaemonRunRunning || d.State == DaemonRunUncertain) {
+		return false
+	}
 	switch d.Outcome {
 	case "", RunReported, RunFailed, RunTimedOut:
 	default:
@@ -142,15 +167,18 @@ type NativeStatus struct {
 	MoreCandidates   bool                             `json:"more_candidates,omitempty"`
 	// Released lists finished runs whose workspace is no longer ready. They
 	// are recorded history with details, never selectable for a handoff.
-	Released     []RunID        `json:"released_runs,omitempty"`
-	MoreReleased bool           `json:"more_released,omitempty"`
-	Last         *NativeSession `json:"last_attempt,omitempty"`
+	Released     []RunID `json:"released_runs,omitempty"`
+	MoreReleased bool    `json:"more_released,omitempty"`
+	// History lists live attempts and records without a resumable session.
+	History     []RunID        `json:"historical_runs,omitempty"`
+	MoreHistory bool           `json:"more_history,omitempty"`
+	Last        *NativeSession `json:"last_attempt,omitempty"`
 }
 
-// RunsByStart orders the selectable and released runs together for display,
+// RunsByStart orders all listed runs together for display,
 // newest first, without changing the sorted-ID wire reply.
 func (s NativeStatus) RunsByStart() []RunID {
-	ids := slices.Concat(s.Candidates, s.Released)
+	ids := slices.Concat(s.Candidates, s.Released, s.History)
 	slices.SortFunc(ids, s.compareStart)
 	return ids
 }
@@ -161,7 +189,8 @@ func (s NativeStatus) compareStart(a, b RunID) int {
 
 func (s NativeStatus) Valid() bool {
 	if !s.ProjectID.Valid() || !s.TaskID.Valid() || s.Candidates == nil ||
-		!validNativeRuns(s.Candidates, s.MoreCandidates) || !validNativeRuns(s.Released, s.MoreReleased) {
+		!validNativeRuns(s.Candidates, s.MoreCandidates) || !validNativeRuns(s.Released, s.MoreReleased) ||
+		!validNativeRuns(s.History, s.MoreHistory) {
 		return false
 	}
 	for _, id := range s.Released {
@@ -169,10 +198,18 @@ func (s NativeStatus) Valid() bool {
 			return false
 		}
 	}
+	for _, id := range s.History {
+		_, selectable := slices.BinarySearch(s.Candidates, id)
+		_, released := slices.BinarySearch(s.Released, id)
+		if selectable || released || s.CandidateDetails[id].State.Label() == "" {
+			return false
+		}
+	}
 	for id, details := range s.CandidateDetails {
 		_, selectable := slices.BinarySearch(s.Candidates, id)
 		_, released := slices.BinarySearch(s.Released, id)
-		if !selectable && !released ||
+		_, history := slices.BinarySearch(s.History, id)
+		if !selectable && !released && !history || !history && details.State != "" ||
 			details.Adapter != "" && !harness.IsNativeAdapter(details.Adapter) ||
 			details.Phase != "" && !flow.ValidName(string(details.Phase)) ||
 			!details.StartedAt.IsZero() && !validInboxTime(details.StartedAt) || !details.validOutcome() {
@@ -223,34 +260,39 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 		status.Last = last
 		return eachNativeAttempt(view, owner, id, func(row HarnessExecution) (bool, error) {
 			run := row.RunID
-			_, _, details, err := nativeTarget(view, owner, id, run)
-			// A finished run whose workspace is gone stays listed as history.
-			released := errors.Is(err, ErrNativeWorkspace)
-			if !released {
+			_, _, metadata, err := nativeTarget(view, owner, id, run)
+			details := metadata.NativeCandidateDetails
+			released := errors.Is(err, ErrNativeWorkspace) && details.State == ""
+			if !released && details.State == "" && err != nil {
 				if skippableNativeTarget(err) {
 					return false, nil
 				}
-				if err != nil {
-					return false, err
-				}
+				return false, err
 			}
-			if details.Outcome != "" {
-				// Only a terminal card report, recorded with the run's
-				// marker, makes a flow skill run reported.
+			if details.Outcome != "" || details.State == DaemonRunRunning {
 				marker, _, err := read(view, cardRunNamespace(owner, id), string(run), decodeCardRun)
 				if err != nil && !errors.Is(err, ErrNotFound) {
 					return false, err
 				}
-				if marker.TerminalReport || marker.ReportedFailure {
+				if details.State == DaemonRunRunning && marker.Finished {
+					// Startup recovery finalized the card marker but
+					// has no proof of a stopped harness process.
+					details.State = DaemonRunUncertain
+				}
+				if details.Outcome != "" && (marker.TerminalReport || marker.ReportedFailure) {
 					details.Outcome, details.Reason = RunReported, ""
 				}
 			}
 			status.CandidateDetails[run] = details
 			var more bool
-			if released {
+			switch {
+			case details.State != "":
+				status.History, more = status.keepNewest(status.History, run)
+				status.MoreHistory = status.MoreHistory || more
+			case released:
 				status.Released, more = status.keepNewest(status.Released, run)
 				status.MoreReleased = status.MoreReleased || more
-			} else {
+			default:
 				status.Candidates, more = status.keepNewest(status.Candidates, run)
 				status.MoreCandidates = status.MoreCandidates || more
 			}
@@ -259,7 +301,46 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 	})
 	slices.Sort(status.Candidates)
 	slices.Sort(status.Released)
+	slices.Sort(status.History)
 	return status, err
+}
+
+// SupersededAutopilotWorkspaces checks whether the completed run should retain
+// its isolated checkout, and identifies strictly older eligible runs to retire
+// through the normal removal guards. Card revisions order runs even when the
+// launch times tie. This reads all attempts independently of the status windows.
+func (l *Local) SupersededAutopilotWorkspaces(owner project.ID, task TaskID, id RunID) (older []RunID, keep bool, err error) {
+	err = l.db.ReadRecords(func(view store.RecordView) error {
+		if _, _, err := readTask(view, owner, task); err != nil {
+			return err
+		}
+		_, _, current, err := nativeTarget(view, owner, task, id)
+		if skippableNativeTarget(err) {
+			return nil
+		}
+		if err != nil || current.taskRevision == 0 {
+			return err
+		}
+		keep = true
+		return eachNativeAttempt(view, owner, task, func(row HarnessExecution) (bool, error) {
+			_, _, candidate, err := nativeTarget(view, owner, task, row.RunID)
+			if skippableNativeTarget(err) {
+				return false, nil
+			}
+			if err != nil || candidate.taskRevision == 0 {
+				return false, err
+			}
+			if candidate.taskRevision > current.taskRevision {
+				keep = false
+				return true, nil
+			}
+			if candidate.taskRevision < current.taskRevision {
+				older = append(older, row.RunID)
+			}
+			return false, nil
+		})
+	})
+	return older, keep, err
 }
 
 // NativeOpenReview binds a foreground handoff to the displayed task and prior attempt.
@@ -391,41 +472,64 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 	}
 }
 
-func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, NativeCandidateDetails, error) {
+type nativeRunDetails struct {
+	NativeCandidateDetails
+	taskRevision uint64
+}
+
+func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, nativeRunDetails, error) {
 	run, binding, err := readRun(db, owner, id)
 	switch {
 	case errors.Is(err, ErrNotFound), err == nil && (run.TaskID != task || run.HarnessAdapter == "" || run.TAD):
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeMissing
+		return NativeTarget{}, RunResources{}, nativeRunDetails{}, ErrNativeMissing
 	case err != nil:
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, err
+		return NativeTarget{}, RunResources{}, nativeRunDetails{}, err
 	}
 	var bundle RunResources
 	row, err := readHarnessExecutionWithResources(db, run, binding.claim, &bundle)
 	if err != nil {
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, err
+		return NativeTarget{}, RunResources{}, nativeRunDetails{}, err
 	}
 	if !harness.IsNativeAdapter(row.Adapter) {
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeUnsupported
+		return NativeTarget{}, RunResources{}, nativeRunDetails{}, ErrNativeUnsupported
 	}
-	if !row.CapacityReleased || row.Completion.Result == nil || row.Completion.Result.Continuation.SessionID == "" {
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeMissing
+	details := nativeRunDetails{NativeCandidateDetails: NativeCandidateDetails{
+		Adapter: row.Adapter, Phase: run.Phase, StartedAt: row.IntendedAt, Manual: run.Manual,
+	}}
+	if a := binding.claim.Autopilot; a.Attempt > 0 {
+		details.Attempt, details.Limit = a.Attempt, a.Retry.Retries+1
+	}
+	if !row.CapacityReleased {
+		if run.Skill != "" {
+			details.State = DaemonRunUncertain
+			if row.Completion == nil && binding.claim.Revision == 1 {
+				details.State = DaemonRunRunning
+			}
+		}
+		return NativeTarget{}, RunResources{}, details, ErrNativeMissing
+	}
+	if run.Skill != "" {
+		details.taskRevision = run.TaskRevision
+		details.Outcome, details.Reason = processOutcome(*row.Completion)
+		details.State = DaemonRunUnavailable
+	}
+	if row.Completion.Result == nil || row.Completion.Result.Continuation.SessionID == "" {
+		return NativeTarget{}, RunResources{}, details, ErrNativeMissing
 	}
 	continuation := row.Completion.Result.Continuation
 	normalized := harness.NativeSessionID(continuation.SessionID)
 	if normalized == "" || continuation.Context != "" {
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeInvalid
-	}
-	details := NativeCandidateDetails{Adapter: row.Adapter, Phase: run.Phase, StartedAt: row.IntendedAt, Manual: run.Manual}
-	if a := binding.claim.Autopilot; a.Attempt > 0 {
-		details.Attempt, details.Limit = a.Attempt, a.Retry.Retries+1
-	}
-	if run.Skill != "" {
-		details.Outcome, details.Reason = processOutcome(*row.Completion)
+		return NativeTarget{}, RunResources{}, details, ErrNativeInvalid
 	}
 	if bundle.State != ResourcesReady {
-		// The details describe recorded history. Nothing can open this run.
+		details.State = ""
 		return NativeTarget{}, RunResources{}, details, ErrNativeWorkspace
 	}
+	if bundle.Main != "" || row.Completion.NativeWorkspaceUnavailable {
+		// Native ownership requires the reverified, original isolated worktree.
+		return NativeTarget{}, RunResources{}, details, ErrNativeWorkspace
+	}
+	details.State = ""
 	return NativeTarget{owner, task, id, row.Adapter, normalized, row.ResourceRevision}, bundle, details, nil
 }
 
@@ -437,6 +541,8 @@ func processOutcome(c HarnessCompletion) (RunOutcome, string) {
 		return RunTimedOut, "harness timed out"
 	case c.Outcome == HarnessCanceled:
 		return RunFailed, "run was canceled"
+	case c.Outcome == HarnessStartFailed:
+		return RunFailed, "harness could not start"
 	case *c.ExitCode == -1:
 		return RunFailed, "terminated by a signal without a task report"
 	case *c.ExitCode != 0:

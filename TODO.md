@@ -1668,6 +1668,8 @@ The user chose the display-only fix: the native status read returns such runs as
 
 Not in this task: retaining autopilot workspaces so a run can be resumed, resuming a run of a `worktree: main` phase, and listing a run that is still in progress.
 
+The session-link follow-up extends this behavior to live and uncertain runs and to terminal runs with missing or invalid continuations. It retains new eligible isolated workspaces for native handoff. Previously released and main-worktree runs remain history. See PRODUCT.md and the Native sessions section of docs/cli.md.
+
 ### Evidence
 
 - Receipts are in `artifacts/validation/64/claude/`. `red/packages.log` (exit 1) holds the failing tracking, daemon reply, autopilot and overview tests on the unfixed read, including `TestAutopilotSyntheticRuns` reporting the finished run missing from its card. `red/cli.log` (Make exit 2) holds the failing status text test with the foundation smoke passing. Commands are in `red/command.txt`.

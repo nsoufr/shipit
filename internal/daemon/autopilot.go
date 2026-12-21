@@ -186,7 +186,32 @@ func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config,
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	_, err := w.runner.resources.Release(cleanup, run.ProjectID, run.ID)
+	return w.cleanupRun(cleanup, run)
+}
+
+// Keep the newest eligible worktree for a card. An earlier workspace is
+// retired through the same guard used for ordinary cleanup, including clean
+// checkout, process-stop, and native ownership checks.
+func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error {
+	m := w.runner.resources
+	if run.TaskID != "" {
+		olderRuns, keep, err := m.local.SupersededAutopilotWorkspaces(run.ProjectID, run.TaskID, run.ID)
+		if err != nil {
+			return err
+		}
+		if keep {
+			var cleanupErr error
+			for _, older := range olderRuns {
+				_, err := m.Release(ctx, run.ProjectID, older)
+				if !errors.Is(err, tracking.ErrNativeBusy) && !errors.Is(err, ErrWorkspaceDirty) &&
+					!errors.Is(err, ErrWorkspaceFiles) {
+					cleanupErr = errors.Join(cleanupErr, err)
+				}
+			}
+			return cleanupErr
+		}
+	}
+	_, err := m.Release(ctx, run.ProjectID, run.ID)
 	if errors.Is(err, tracking.ErrNotFound) || errors.Is(err, tracking.ErrConflict) {
 		return nil
 	}

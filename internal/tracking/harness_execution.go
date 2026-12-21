@@ -48,6 +48,9 @@ type HarnessCompletion struct {
 	Result       *harness.Result     `json:"result,omitempty"`
 	Stdout       HarnessOutput       `json:"stdout,omitzero"`
 	Stderr       HarnessOutput       `json:"stderr,omitzero"`
+	// A valid harness result remains evidence even if the daemon could not
+	// reverify its original worktree for a native handoff after the batch.
+	NativeWorkspaceUnavailable bool `json:"native_workspace_unavailable,omitempty"`
 }
 
 // HarnessExecution describes the managed attempt. A nil Completion means no
@@ -317,6 +320,10 @@ func validateHarnessCompletion(db recordGetter, row HarnessExecution, c HarnessC
 		}
 	}
 	if c.Result != nil && (results != 1 || invalid || !c.Result.Valid()) {
+		return ErrInvalid
+	}
+	if c.NativeWorkspaceUnavailable && (c.Outcome == HarnessUncertain || c.Result == nil ||
+		!harness.IsNativeAdapter(row.Adapter) || harness.NativeSessionID(c.Result.Continuation.SessionID) == "") {
 		return ErrInvalid
 	}
 	streams := []struct {

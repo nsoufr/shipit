@@ -332,6 +332,17 @@ func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, s
 		if d.data.next != "" {
 			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
 		}
+		if d.panel == summary {
+			running := 0
+			for _, run := range d.data.native.History {
+				if d.data.native.CandidateDetails[run].State == tracking.DaemonRunRunning {
+					running++
+				}
+			}
+			if running > 0 {
+				rows = append([]detailRow{textRow(m.tint(countLabel(running, "daemon run")+" running", toneDim))}, rows...)
+			}
+		}
 		if frame.side != nil {
 			if d.panel == summary {
 				sessions := m.sessionTarget(d)
@@ -723,7 +734,7 @@ func (d *detailState) nativeRows() []detailRow {
 	if status.MoreReleased {
 		rows = append(rows, textRow("More released runs are recorded."))
 	}
-	return rows
+	return append(rows, daemonHistoryRows(status)...)
 }
 
 // confirmationWidth bounds the decision box on wide terminals.

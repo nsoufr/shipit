@@ -20,6 +20,7 @@ type codexDecoder struct {
 
 type codexItemState struct {
 	kind     string
+	tool     string
 	finished bool
 }
 
@@ -113,6 +114,7 @@ func (d *codexDecoder) observeItem(kind string, raw jsontext.Value) bool {
 		ID      string         `json:"id"`
 		Type    string         `json:"type"`
 		Text    *string        `json:"text"`
+		Tool    jsontext.Value `json:"tool"`
 		Message *string        `json:"message"`
 		Status  jsontext.Value `json:"status"`
 	}
@@ -123,6 +125,7 @@ func (d *codexDecoder) observeItem(kind string, raw jsontext.Value) bool {
 	if !d.turnStarted && (kind != "item.completed" || item.Type != "error") {
 		return false
 	}
+	var tool string
 	switch item.Type {
 	case "agent_message", "reasoning":
 		if item.Text == nil {
@@ -139,6 +142,13 @@ func (d *codexDecoder) observeItem(kind string, raw jsontext.Value) bool {
 		if !validCodexItemStatus(kind, item.Type, item.Status) {
 			return false
 		}
+	case "tool_call":
+		// Codex emits a status-less record for these calls. The event
+		// kind is the lifecycle, and both ends must name the same tool.
+		if kind == "item.updated" || len(item.Status) != 0 ||
+			json.Unmarshal(item.Tool, &tool) != nil || tool == "" || !validOpaque(tool, 128) {
+			return false
+		}
 	case "web_search", "todo_list":
 		// Provider-specific item payloads stay in the raw artifact.
 	default:
@@ -146,7 +156,7 @@ func (d *codexDecoder) observeItem(kind string, raw jsontext.Value) bool {
 	}
 
 	previous, seen := d.items[item.ID]
-	if seen && (previous.finished || previous.kind != item.Type) {
+	if seen && (previous.finished || previous.kind != item.Type || previous.tool != tool) {
 		return false
 	}
 	switch kind {
@@ -154,11 +164,14 @@ func (d *codexDecoder) observeItem(kind string, raw jsontext.Value) bool {
 		if seen {
 			return false
 		}
-		d.items[item.ID] = codexItemState{kind: item.Type}
+		d.items[item.ID] = codexItemState{kind: item.Type, tool: tool}
 		d.pending++
 	case "item.updated":
 		return seen
-	default: // item.completed, including items emitted without a start.
+	default: // item.completed
+		if tool != "" && !seen {
+			return false
+		}
 		if seen {
 			d.pending--
 		}

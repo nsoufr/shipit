@@ -149,6 +149,20 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 	for _, run := range status.Released {
 		rows = append(rows, textRow("Released · run "+string(run)+" · workspace released"))
 	}
+	return append(rows, daemonHistoryRows(status)...)
+}
+
+// History rows are display-only. The conversation selection still indexes
+// only discovered transcripts and verified native targets.
+func daemonHistoryRows(status tracking.NativeStatus) []detailRow {
+	var rows []detailRow
+	for _, run := range status.History {
+		details := status.CandidateDetails[run]
+		rows = append(rows, textRow(agentHarness(details.Adapter)+" · "+details.State.Label()+" · run "+string(run)))
+	}
+	if status.MoreHistory {
+		rows = append(rows, textRow("More daemon runs are recorded."))
+	}
 	return rows
 }
 

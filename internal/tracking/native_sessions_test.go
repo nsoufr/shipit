@@ -103,6 +103,30 @@ func TestNativeBindingFaultsAndMutationFences(t *testing.T) {
 	assertError(t, err, ErrInvalid)
 }
 
+func TestNativeStatusAutopilotRetirementRejectsCorruptRunProof(t *testing.T) {
+	local, db, view, owner := triggerFixture(t, `,"retries":0`)
+	task, err := local.CreateFlowTask(view, NewTask{Title: "Keep valid native continuations"})
+	require(t, err)
+	firstClaim, _, err := local.TriggerAutopilot(view, "intake", task.ID, task.Revision, "operator")
+	require(t, err)
+	first := finishNativeBatchFixture(t, local, firstClaim)
+	task, err = local.GetTask(owner, task.ID)
+	require(t, err)
+	receipt, err := local.UpdateCard(view, task.ID, task.Revision, CardUpdate{Phase: task.Phase, Status: StatusQueued, Actor: "operator"}, false)
+	require(t, err)
+	secondClaim, _, err := local.TriggerAutopilot(view, "intake", task.ID, receipt.Task.Revision, "operator")
+	require(t, err)
+	second := finishNativeBatchFixture(t, local, secondClaim)
+
+	// Both the new completion and each proposed predecessor must have
+	// intact canonical ownership records before a retirement can proceed.
+	overwriteHistory(t, db, runNamespace(owner), string(first.RunID), []byte("{}"))
+	for _, id := range []RunID{first.RunID, second.RunID} {
+		_, _, err := local.SupersededAutopilotWorkspaces(owner, task.ID, id)
+		assertError(t, err, store.ErrCorrupt)
+	}
+}
+
 func TestNativeStoredOwnershipCorruptionPreservesWorktree(t *testing.T) {
 	for _, kind := range []string{"missing task row", "bad task row", "bad lease", "wrong generation", "missing lease", "wrong run", "bad batch", "bad run", "bad reservation head"} {
 		t.Run(kind, func(t *testing.T) {
@@ -588,12 +612,26 @@ func TestNativeStatusRejectsImpossibleReleasedRuns(t *testing.T) {
 	}
 	slices.Sort(full.Released)
 	for name, change := range map[string]func(*NativeStatus){
-		"bad id":            func(s *NativeStatus) { s.Released = []RunID{"bad"} },
-		"duplicate":         func(s *NativeStatus) { s.Released = []RunID{first, first} },
-		"unsorted":          func(s *NativeStatus) { s.Released = []RunID{second, first} },
-		"also selectable":   func(s *NativeStatus) { s.Candidates, s.Released = []RunID{first}, []RunID{first} },
-		"more without full": func(s *NativeStatus) { s.Released, s.MoreReleased = []RunID{first}, true },
-		"over the bound":    func(s *NativeStatus) { s.Released = full.Released },
+		"bad id":                  func(s *NativeStatus) { s.Released = []RunID{"bad"} },
+		"duplicate":               func(s *NativeStatus) { s.Released = []RunID{first, first} },
+		"unsorted":                func(s *NativeStatus) { s.Released = []RunID{second, first} },
+		"also selectable":         func(s *NativeStatus) { s.Candidates, s.Released = []RunID{first}, []RunID{first} },
+		"more without full":       func(s *NativeStatus) { s.Released, s.MoreReleased = []RunID{first}, true },
+		"over the bound":          func(s *NativeStatus) { s.Released = full.Released },
+		"history without details": func(s *NativeStatus) { s.History = []RunID{first} },
+		"history without state": func(s *NativeStatus) {
+			s.History = []RunID{first}
+			s.CandidateDetails = map[RunID]NativeCandidateDetails{first: {State: "unknown"}}
+		},
+		"selectable history": func(s *NativeStatus) {
+			s.Candidates, s.History = []RunID{first}, []RunID{first}
+			s.CandidateDetails = map[RunID]NativeCandidateDetails{first: {State: DaemonRunRunning}}
+		},
+		"running candidate": func(s *NativeStatus) {
+			s.Candidates = []RunID{first}
+			s.CandidateDetails = map[RunID]NativeCandidateDetails{first: {State: DaemonRunRunning}}
+		},
+		"short history with more": func(s *NativeStatus) { s.History, s.MoreHistory = []RunID{first}, true },
 		"unlisted details": func(s *NativeStatus) {
 			s.Released = []RunID{first}
 			s.CandidateDetails = map[RunID]NativeCandidateDetails{second: {}}

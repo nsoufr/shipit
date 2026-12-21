@@ -408,3 +408,49 @@ func TestRunOutcomeFromProcessAndDamagedMarker(t *testing.T) {
 	_, err = local.GetNativeStatus(owner, task.ID)
 	assertError(t, err, store.ErrCorrupt)
 }
+
+func TestNativeStatusKeepsHistoryWithoutVerifiedContinuation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome HarnessOutcome
+		session string
+		state   DaemonRunState
+		want    error
+	}{
+		{"start failed", HarnessStartFailed, "", DaemonRunUnavailable, ErrNativeMissing},
+		{"malformed session", HarnessSucceeded, "older-unverified-id", DaemonRunUnavailable, ErrNativeInvalid},
+		{"uncertain stop", HarnessUncertain, nativeFixtureID, DaemonRunUncertain, ErrNativeBusy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local, _, view, owner := triggerFixture(t, "")
+			task, err := local.CreateFlowTask(view, NewTask{Title: "Keep attached history"})
+			require(t, err)
+			claim, _, err := local.TriggerAutopilot(view, "intake", task.ID, task.Revision, "fixture")
+			require(t, err)
+			run, bundle := readyHarnessRun(t, local, claim)
+			_, launch, err := local.RecordHarnessLaunch(owner, run.ID, run.Revision, bundle.Revision, "codex", nil)
+			require(t, err)
+			completion := HarnessCompletion{Outcome: tc.outcome}
+			if tc.session != "" {
+				exit := 0
+				completion.ExitCode = &exit
+				completion.Observations = []harness.EventKind{harness.EventResult}
+				completion.Stdout, completion.Stderr = HarnessOutput{Unavailable: true}, HarnessOutput{Unavailable: true}
+				completion.Result = &harness.Result{Status: harness.ResultSuccess, Continuation: harness.Continuation{SessionID: tc.session}}
+			}
+			_, err = local.FinishHarnessExecution(launch, completion)
+			require(t, err)
+			status, err := local.GetNativeStatus(owner, task.ID)
+			require(t, err)
+			if !status.Valid() || len(status.History) != 1 || status.History[0] != run.ID ||
+				len(status.Candidates) != 0 || status.CandidateDetails[run.ID].State != tc.state {
+				t.Fatalf("historical association missing or resumable: %+v", status)
+			}
+			_, _, err = local.FindNativeTarget(owner, task.ID, run.ID)
+			assertError(t, err, tc.want)
+			if tc.outcome == HarnessStartFailed && status.CandidateDetails[run.ID].Reason != "harness could not start" {
+				t.Fatalf("unexpected start failure details: %+v", status.CandidateDetails[run.ID])
+			}
+		})
+	}
+}

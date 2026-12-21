@@ -380,3 +380,57 @@ func TestInvocationRejectsInputBeyondStdinLimit(t *testing.T) {
 		t.Fatal("runner accepted stdin beyond its limit")
 	}
 }
+
+func TestCodexDecoderAcceptsGenericToolLifecycle(t *testing.T) {
+	decode := testCodexDecoder(t)
+	for _, record := range []string{
+		codexStart(codexThreadA), codexTurnStart,
+		`{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"apply_patch"}}`,
+		`{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"apply_patch"}}`,
+		`{"type":"item.started","item":{"id":"item_2","type":"tool_call","tool":"multi_tool_use.parallel"}}`,
+		`{"type":"item.completed","item":{"id":"item_2","type":"tool_call","tool":"multi_tool_use.parallel"}}`,
+	} {
+		if got := decode([]byte(record)); got.Kind != EventProgress || got.Result != nil {
+			t.Fatalf("progress %s yielded %+v", record, got)
+		}
+	}
+	if got := decode([]byte(codexTurnComplete)); got.Kind != EventResult || got.Result.Continuation.SessionID != codexThreadA {
+		t.Fatalf("terminal continuation: %+v", got)
+	}
+}
+
+func TestCodexDecoderRejectsMalformedGenericToolLifecycle(t *testing.T) {
+	start := `{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"apply_patch"}}`
+	done := strings.Replace(start, "item.started", "item.completed", 1)
+	for _, tc := range []struct {
+		name   string
+		before []string
+		bad    string
+	}{
+		{"missing tool", nil, strings.Replace(start, `,"tool":"apply_patch"`, "", 1)},
+		{"empty tool", nil, strings.Replace(start, `"apply_patch"`, `""`, 1)},
+		{"numeric tool", nil, strings.Replace(start, `"apply_patch"`, "4", 1)},
+		{"status", nil, strings.Replace(start, `"tool":`, `"status":null,"tool":`, 1)},
+		{"orphan completion", nil, done},
+		{"duplicate start", []string{start}, start},
+		{"changed tool", []string{start}, strings.Replace(done, "apply_patch", "different", 1)},
+		{"unexpected update", []string{start}, strings.Replace(done, "item.completed", "item.updated", 1)},
+		{"duplicate completion", []string{start, done}, done},
+		{"missing completion", []string{start}, codexTurnComplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decode := testCodexDecoder(t)
+			for _, record := range append([]string{codexStart(codexThreadA), codexTurnStart}, tc.before...) {
+				if got := decode([]byte(record)); got.Kind != EventProgress {
+					t.Fatalf("progress %s yielded %+v", record, got)
+				}
+			}
+			if got := decode([]byte(tc.bad)); got.Kind != EventMalformed || got.Result != nil {
+				t.Fatalf("invalid lifecycle accepted: %+v", got)
+			}
+			if got := decode([]byte(codexTurnComplete)); got.Kind != EventMalformed || got.Result != nil {
+				t.Fatalf("invalid stream recovered: %+v", got)
+			}
+		})
+	}
+}

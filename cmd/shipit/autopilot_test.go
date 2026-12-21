@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -99,12 +100,27 @@ func TestAutopilotHarnessReportsThroughCLI(t *testing.T) {
 	sessionOK(t, os.Mkdir(evidenceDir, 0700))
 	script := fmt.Sprintf(`#!/bin/sh
 set -eu
+evidence=%s
 case "$*" in
 --version) printf 'codex-cli 0.174.0\n'; exit ;;
 "exec --help")
     printf '%%s\n' 'Usage: codex exec [OPTIONS] [PROMPT]' '  [PROMPT] read from stdin' '  --json JSON output' '  --model <MODEL> Model' '  --sandbox <MODE>' '          [possible values: read-only, workspace-write]' '  --color <COLOR>' '          [possible values: never]'
     exit ;;
+"resume --help")
+    printf '%%s\n' 'Usage: codex resume [OPTIONS] [SESSION_ID] [PROMPT]' '  --cd <DIR> Working root' '  --no-daemon Embedded'
+    exit ;;
 esac
+if [ "$1" = resume ]; then
+    test "$#" = 5
+    test "$2" = --no-daemon
+    test "$3" = --cd
+    test "$4" = "$(cat "$evidence/checkout")"
+    test "$4" = "$(pwd -P)"
+    test "$5" = 00000000-0000-0000-0000-000000000001
+    test -t 0 && test -t 1 && test -t 2
+    printf 'Resumed the autopilot session.\n'
+    exit
+fi
 test "$1" = exec
 test "$4" = -
 test "$SHIPIT_BIN" = %s
@@ -117,7 +133,10 @@ read -r task project revision run <<DATA
 $(awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
 DATA
 test -n "$run"
-evidence=%s
+pwd -P >"$evidence/checkout"
+printf '%%s\n' "$run" >"$evidence/run.tmp"
+mv "$evidence/run.tmp" "$evidence/run"
+while [ ! -f "$evidence/continue" ]; do sleep 0.02; done
 read -r own_artifact other_task other_artifact own_comment other_comment <"$evidence/subjects"
 read_evidence() {
     name=$1
@@ -147,9 +166,9 @@ read_evidence other-comments comment list --task-id "$other_task"
 read_evidence other-comment comment get --task-id "$other_task" --comment-id "$other_comment"
 read_evidence other-decisions decision list --task-id "$other_task"
 "$SHIPIT_BIN" --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status complete --to-phase done --summary "Synthetic skill completed." >%s
-printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":"Reported card progress."}}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}'
-`, quoteBuildFixtureArg(f.binary), quoteBuildFixtureArg(os.Getenv("SHIPIT_COVERAGE_DIR")),
-		quoteBuildFixtureArg(evidenceDir), quoteBuildFixtureArg(receipt))
+printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"item.started","item":{"id":"tool","type":"tool_call","tool":"apply_patch"}}' '{"type":"item.completed","item":{"id":"tool","type":"tool_call","tool":"apply_patch"}}' '{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":"Reported card progress."}}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}'
+`, quoteBuildFixtureArg(evidenceDir), quoteBuildFixtureArg(f.binary),
+		quoteBuildFixtureArg(os.Getenv("SHIPIT_COVERAGE_DIR")), quoteBuildFixtureArg(receipt))
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700))
 	start := func() func(os.Signal) cliResult {
 		daemon := f.command(t, "daemon")
@@ -213,7 +232,26 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 	sessionOK(t, db.Close())
 	stop = start()
 	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", string(registered.Owner), "--revision", "0", "--actor", "fixture")
+	statusArgs := []string{"session", "status", "--project-id", string(registered.Owner), string(task.ID)}
 	deadline := time.Now().Add(8 * time.Second)
+	var runID tracking.RunID
+	for {
+		run, err := os.ReadFile(filepath.Join(evidenceDir, "run"))
+		if err == nil {
+			runID = tracking.RunID(strings.TrimSpace(string(run)))
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("harness never reached the active-run barrier: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	status := successJSON[tracking.NativeStatus](t, f, statusArgs...)
+	if len(status.Candidates) != 0 || status.CandidateDetails[runID].State != tracking.DaemonRunRunning {
+		t.Fatalf("CLI did not show the running batch without a handoff: %+v", status)
+	}
+	sessionOK(t, os.WriteFile(filepath.Join(evidenceDir, "continue"), nil, 0600))
+	deadline = time.Now().Add(8 * time.Second)
 	for {
 		current := successJSON[tracking.Task](t, f, "task", "get", "--project-id", string(registered.Owner), "--task-id", string(task.ID))
 		if current.Phase == "done" && current.Status == tracking.StatusComplete {
@@ -224,6 +262,24 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 			t.Fatalf("synthetic skill did not finish via CLI: %+v, receipt %q", current, data)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	deadline = time.Now().Add(8 * time.Second)
+	for {
+		status = successJSON[tracking.NativeStatus](t, f, statusArgs...)
+		if len(status.Candidates) == 1 && status.Candidates[0] == runID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("completed batch did not offer the same run for native handoff: %+v", status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	resume := f.command(t, "session", "open", "--run-id", string(runID), "--project-id", string(registered.Owner), string(task.ID))
+	terminal, stdout, stderr, wait := runNativeCLI(t, resume)
+	cliReadUntil(t, bufio.NewReader(terminal), "Resumed the autopilot session.")
+	sessionOK(t, wait())
+	if stderr.Len() != 0 || !strings.Contains(stdout.String(), "exited (0)") {
+		t.Fatalf("autopilot resume failed: stdout %q stderr %q", stdout, stderr)
 	}
 	readResult := func(name string) cliResult {
 		read := func(suffix string) string {

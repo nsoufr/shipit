@@ -243,6 +243,11 @@ func TestCodexRunnerSkipsOversizedProgressRecords(t *testing.T) {
 	padded := strings.Replace(codexFixtureComplete, `"usage"`, strings.Repeat(" ", big)+`"usage"`, 1)
 	lateID := strings.Replace(codexCommandItem("item.completed", "cmd", "completed", big), `"item":{`, `"item":{`+strings.Repeat(" ", harness.MaxClassifyPrefixBytes), 1)
 	reordered := `{"item":{"id":"cmd","type":"command_execution","aggregated_output":"` + strings.Repeat("o", big) + `","status":"completed"},"type":"item.completed"}` + "\n"
+	genericStart := `{"type":"item.started","item":{"id":"patch","type":"tool_call","tool":"apply_patch"}}` + "\n"
+	genericResult := func(bytes int) string {
+		return `{"type":"item.completed","item":{"id":"patch","type":"tool_call","tool":"apply_patch","output":"` +
+			strings.Repeat("o", bytes) + `"}}` + "\n"
+	}
 	p, o, x := harness.EventProgress, harness.EventOversizedProgress, harness.EventOversized
 	for _, tc := range []struct {
 		name, output string
@@ -258,6 +263,12 @@ func TestCodexRunnerSkipsOversizedProgressRecords(t *testing.T) {
 			answer + codexFixtureComplete, tracking.HarnessInvalidOutput, []harness.EventKind{p, p, o, p, harness.EventMalformed}},
 		{"oversized record keeps status validation", codexFixtureStart + codexCommandItem("item.completed", "cmd", "in_progress", big) +
 			codexFixtureComplete, tracking.HarnessInvalidOutput, []harness.EventKind{p, p, harness.EventMalformed, harness.EventMalformed}},
+		{"oversized generic tool result", codexFixtureStart + genericStart + genericResult(big) + codexFixtureComplete,
+			tracking.HarnessSucceeded, []harness.EventKind{p, p, p, o, harness.EventResult}},
+		{"oversized generic tool without matching start", codexFixtureStart + genericResult(big) + codexFixtureComplete,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, p, harness.EventMalformed, harness.EventMalformed}},
+		{"generic tool beyond the absolute ceiling", codexFixtureStart + genericStart + genericResult(harness.MaxProgressLineBytes) + codexFixtureComplete,
+			tracking.HarnessInvalidOutput, []harness.EventKind{p, p, p, x, harness.EventMalformed}},
 		{"oversized final answer", codexFixtureStart + tool + oversizedAnswer + codexFixtureComplete,
 			tracking.HarnessInvalidOutput, []harness.EventKind{p, p, p, o, x, harness.EventResult}},
 		{"oversized turn result", codexFixtureStart + answer + padded,
