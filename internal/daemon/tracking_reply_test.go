@@ -513,6 +513,34 @@ func TestNativeStatusReleasedRunsReply(t *testing.T) {
 	}
 }
 
+func TestNativeStatusRequiresConsistentProcessAndOutcome(t *testing.T) {
+	task := tracking.TaskID(strings.Repeat("a", 32))
+	run := tracking.RunID("run_" + strings.Repeat("b", 32))
+	for _, state := range []tracking.DaemonRunState{tracking.DaemonRunRunning, tracking.DaemonRunUncertain} {
+		for _, outcome := range []tracking.RunOutcome{"", tracking.RunReported, tracking.RunFailed, tracking.RunTimedOut} {
+			t.Run(string(state)+"/"+string(outcome), func(t *testing.T) {
+				status := tracking.NativeStatus{ProjectID: projectOne, TaskID: task, Candidates: []tracking.RunID{},
+					History: []tracking.RunID{run}, CandidateDetails: map[tracking.RunID]tracking.NativeCandidateDetails{
+						run: {Adapter: "codex", State: state, Outcome: outcome},
+					}}
+				var out bytes.Buffer
+				check(t, writeTrackingReply(&out, response{Version: protocolVersion, Result: status}, trackingResponseLimit(sessionStatus)))
+				client, done := trackingReplyPeer(t, sessionStatus, out.Bytes())
+				got, err := client.NativeStatus(t.Context(), projectOne, task)
+				done()
+				if outcome == "" {
+					check(t, err)
+					if !reflect.DeepEqual(status, got) {
+						t.Fatalf("reply lost process state: %+v", got)
+					}
+				} else if !errors.Is(err, ErrProtocol) {
+					t.Fatalf("accepted terminal outcome %q for %s: %+v, %v", outcome, state, got, err)
+				}
+			})
+		}
+	}
+}
+
 func TestNativeStatusAcceptsFullDisplayOnlyWindow(t *testing.T) {
 	task := tracking.TaskID(strings.Repeat("a", 32))
 	status := tracking.NativeStatus{ProjectID: projectOne, TaskID: task, CandidateDetails: map[tracking.RunID]tracking.NativeCandidateDetails{},

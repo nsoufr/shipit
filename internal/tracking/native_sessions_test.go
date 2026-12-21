@@ -103,6 +103,30 @@ func TestNativeBindingFaultsAndMutationFences(t *testing.T) {
 	assertError(t, err, ErrInvalid)
 }
 
+func TestNativeStatusAutopilotRetirementRejectsCorruptRunProof(t *testing.T) {
+	local, db, view, owner := triggerFixture(t, `,"retries":0`)
+	task, err := local.CreateFlowTask(view, NewTask{Title: "Keep valid native continuations"})
+	require(t, err)
+	firstClaim, _, err := local.TriggerAutopilot(view, "intake", task.ID, task.Revision, "operator")
+	require(t, err)
+	first := finishNativeBatchFixture(t, local, firstClaim)
+	task, err = local.GetTask(owner, task.ID)
+	require(t, err)
+	receipt, err := local.UpdateCard(view, task.ID, task.Revision, CardUpdate{Phase: task.Phase, Status: StatusQueued, Actor: "operator"}, false)
+	require(t, err)
+	secondClaim, _, err := local.TriggerAutopilot(view, "intake", task.ID, receipt.Task.Revision, "operator")
+	require(t, err)
+	second := finishNativeBatchFixture(t, local, secondClaim)
+
+	// Both the new completion and each proposed predecessor must have
+	// intact canonical ownership records before a retirement can proceed.
+	overwriteHistory(t, db, runNamespace(owner), string(first.RunID), []byte("{}"))
+	for _, id := range []RunID{first.RunID, second.RunID} {
+		_, _, err := local.SupersededAutopilotWorkspaces(owner, task.ID, id)
+		assertError(t, err, store.ErrCorrupt)
+	}
+}
+
 func TestNativeStoredOwnershipCorruptionPreservesWorktree(t *testing.T) {
 	for _, kind := range []string{"missing task row", "bad task row", "bad lease", "wrong generation", "missing lease", "wrong run", "bad batch", "bad run", "bad reservation head"} {
 		t.Run(kind, func(t *testing.T) {

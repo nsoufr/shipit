@@ -48,7 +48,7 @@ func codexOversizedProgress(prefix []byte) bool {
 		return false
 	}
 	switch values[2] {
-	case "command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search", "todo_list", "reasoning":
+	case "command_execution", "file_change", "tool_call", "mcp_tool_call", "collab_tool_call", "web_search", "todo_list", "reasoning":
 		return true
 	}
 	return false

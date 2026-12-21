@@ -30,17 +30,18 @@ progress that never carries the result. The adapter classifies a complete
 record longer than 16 KiB from its first 4 KiB only. For Codex, the leading
 members must be `type` (`item.started`, `item.updated` or `item.completed`),
 then `item` with `id` and `type`, in that order, naming a command, file change,
-MCP or collaboration tool call, web search, to-do list or reasoning item. For
-Claude Code, the leading member must be `type` with `assistant` or `user`, the
-messages that carry tool calls and results. The adapter's ordinary decoder then
-validates the whole record, so status enums, identities and pending items keep
-their rules. An oversized `item.started` still requires its completion before
-the turn can finish. The record is observed as `oversized_progress`, and its
-raw bytes stay in the stdout artifact. Such a record may be at most 512 KiB.
-Stdout capture is limited to 1 MiB and its truncation already invalidates the
-stream, so a ceiling of 1 MiB or more could never apply. 512 KiB is over 30
-times the largest record seen in practice and leaves half the capture for the
-rest of the stream. Anything else above 16 KiB stays invalid: a Codex agent
+generic (`tool_call`), MCP or collaboration tool call, web search, to-do list
+or reasoning item. For Claude Code, the leading member must be `type` with
+`assistant` or `user`, the messages that carry tool calls and results. The
+adapter's ordinary decoder then validates the whole record, so status enums,
+identities and pending items keep their rules. The turn can finish only
+after every oversized `item.started` has completed. A generic tool call
+requires a matching start and completion with the same item ID and tool name.
+The record is observed as `oversized_progress`, and its raw bytes stay in the
+stdout artifact. Such a record may be at most 512 KiB. Stdout capture is
+limited to 1 MiB and its truncation already invalidates the stream, so a
+ceiling of 1 MiB or more could never apply. 512 KiB is over 30 times the largest
+record seen in practice and leaves half the capture for the rest of the stream. Anything else above 16 KiB stays invalid: a Codex agent
 message, error item or turn record, a Claude result or system record, an
 unfinished record, a record whose identity is not within the prefix in that
 order, and any record above the ceiling. The runner adds no buffering,

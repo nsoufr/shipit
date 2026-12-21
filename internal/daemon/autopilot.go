@@ -195,13 +195,13 @@ func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config,
 func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error {
 	m := w.runner.resources
 	if run.TaskID != "" {
-		status, err := m.local.GetNativeStatus(run.ProjectID, run.TaskID)
+		olderRuns, keep, err := m.local.SupersededAutopilotWorkspaces(run.ProjectID, run.TaskID, run.ID)
 		if err != nil {
 			return err
 		}
-		if eligible := resumableFlowRuns(status); len(eligible) > 0 && eligible[0] == run.ID {
+		if keep {
 			var cleanupErr error
-			for _, older := range eligible[1:] {
+			for _, older := range olderRuns {
 				_, err := m.Release(ctx, run.ProjectID, older)
 				if !errors.Is(err, tracking.ErrNativeBusy) && !errors.Is(err, ErrWorkspaceDirty) &&
 					!errors.Is(err, ErrWorkspaceFiles) {
@@ -216,16 +216,6 @@ func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error
 		return nil
 	}
 	return err
-}
-
-func resumableFlowRuns(status tracking.NativeStatus) []tracking.RunID {
-	var ids []tracking.RunID
-	for _, id := range status.RunsByStart() {
-		if status.CandidateDetails[id].Outcome != "" && slices.Contains(status.Candidates, id) {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string) error {

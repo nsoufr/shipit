@@ -147,6 +147,9 @@ func (s DaemonRunState) Label() string {
 const MaxRunReason = 160
 
 func (d NativeCandidateDetails) validOutcome() bool {
+	if d.Outcome != "" && (d.State == DaemonRunRunning || d.State == DaemonRunUncertain) {
+		return false
+	}
 	switch d.Outcome {
 	case "", RunReported, RunFailed, RunTimedOut:
 	default:
@@ -257,7 +260,8 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 		status.Last = last
 		return eachNativeAttempt(view, owner, id, func(row HarnessExecution) (bool, error) {
 			run := row.RunID
-			_, _, details, err := nativeTarget(view, owner, id, run)
+			_, _, metadata, err := nativeTarget(view, owner, id, run)
+			details := metadata.NativeCandidateDetails
 			released := errors.Is(err, ErrNativeWorkspace) && details.State == ""
 			if !released && details.State == "" && err != nil {
 				if skippableNativeTarget(err) {
@@ -299,6 +303,44 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 	slices.Sort(status.Released)
 	slices.Sort(status.History)
 	return status, err
+}
+
+// SupersededAutopilotWorkspaces checks whether the completed run should retain
+// its isolated checkout, and identifies strictly older eligible runs to retire
+// through the normal removal guards. Card revisions order runs even when the
+// launch times tie. This reads all attempts independently of the status windows.
+func (l *Local) SupersededAutopilotWorkspaces(owner project.ID, task TaskID, id RunID) (older []RunID, keep bool, err error) {
+	err = l.db.ReadRecords(func(view store.RecordView) error {
+		if _, _, err := readTask(view, owner, task); err != nil {
+			return err
+		}
+		_, _, current, err := nativeTarget(view, owner, task, id)
+		if skippableNativeTarget(err) {
+			return nil
+		}
+		if err != nil || current.taskRevision == 0 {
+			return err
+		}
+		keep = true
+		return eachNativeAttempt(view, owner, task, func(row HarnessExecution) (bool, error) {
+			_, _, candidate, err := nativeTarget(view, owner, task, row.RunID)
+			if skippableNativeTarget(err) {
+				return false, nil
+			}
+			if err != nil || candidate.taskRevision == 0 {
+				return false, err
+			}
+			if candidate.taskRevision > current.taskRevision {
+				keep = false
+				return true, nil
+			}
+			if candidate.taskRevision < current.taskRevision {
+				older = append(older, row.RunID)
+			}
+			return false, nil
+		})
+	})
+	return older, keep, err
 }
 
 // NativeOpenReview binds a foreground handoff to the displayed task and prior attempt.
@@ -430,23 +472,30 @@ func eachNativeAttempt(view store.RecordView, owner project.ID, task TaskID, vis
 	}
 }
 
-func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, NativeCandidateDetails, error) {
+type nativeRunDetails struct {
+	NativeCandidateDetails
+	taskRevision uint64
+}
+
+func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (NativeTarget, RunResources, nativeRunDetails, error) {
 	run, binding, err := readRun(db, owner, id)
 	switch {
 	case errors.Is(err, ErrNotFound), err == nil && (run.TaskID != task || run.HarnessAdapter == "" || run.TAD):
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeMissing
+		return NativeTarget{}, RunResources{}, nativeRunDetails{}, ErrNativeMissing
 	case err != nil:
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, err
+		return NativeTarget{}, RunResources{}, nativeRunDetails{}, err
 	}
 	var bundle RunResources
 	row, err := readHarnessExecutionWithResources(db, run, binding.claim, &bundle)
 	if err != nil {
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, err
+		return NativeTarget{}, RunResources{}, nativeRunDetails{}, err
 	}
 	if !harness.IsNativeAdapter(row.Adapter) {
-		return NativeTarget{}, RunResources{}, NativeCandidateDetails{}, ErrNativeUnsupported
+		return NativeTarget{}, RunResources{}, nativeRunDetails{}, ErrNativeUnsupported
 	}
-	details := NativeCandidateDetails{Adapter: row.Adapter, Phase: run.Phase, StartedAt: row.IntendedAt, Manual: run.Manual}
+	details := nativeRunDetails{NativeCandidateDetails: NativeCandidateDetails{
+		Adapter: row.Adapter, Phase: run.Phase, StartedAt: row.IntendedAt, Manual: run.Manual,
+	}}
 	if a := binding.claim.Autopilot; a.Attempt > 0 {
 		details.Attempt, details.Limit = a.Attempt, a.Retry.Retries+1
 	}
@@ -460,6 +509,7 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (Nat
 		return NativeTarget{}, RunResources{}, details, ErrNativeMissing
 	}
 	if run.Skill != "" {
+		details.taskRevision = run.TaskRevision
 		details.Outcome, details.Reason = processOutcome(*row.Completion)
 		details.State = DaemonRunUnavailable
 	}

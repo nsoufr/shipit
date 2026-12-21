@@ -1025,7 +1025,8 @@ func TestAutopilotSchedulingNoticeReportsInboxWriteFailure(t *testing.T) {
 	}
 }
 
-func TestAutopilotRetiresOnlySafeSupersededWorkspaces(t *testing.T) {
+func autopilotRetentionFixture(t *testing.T, step time.Duration) (*resourceFixture, autopilotWorker, tracking.Task, func(string, bool) (tracking.Run, OwnedResources)) {
+	t.Helper()
 	f := newResourceFixture(t)
 	now := time.Date(2026, 8, 4, 14, 0, 0, 0, time.UTC)
 	f.local = tracking.NewLocal(f.db, func() time.Time { return now })
@@ -1048,7 +1049,7 @@ func TestAutopilotRetiresOnlySafeSupersededWorkspaces(t *testing.T) {
 	worker := autopilotWorker{runner: runner}
 	batch := func(stdout string, alterDirectory bool) (tracking.Run, OwnedResources) {
 		t.Helper()
-		now = now.Add(time.Second)
+		now = now.Add(step)
 		current, err := f.local.GetTask(f.owner, card.ID)
 		resourceOK(t, err)
 		if current.Status != tracking.StatusQueued {
@@ -1083,6 +1084,47 @@ func TestAutopilotRetiresOnlySafeSupersededWorkspaces(t *testing.T) {
 		}
 		return run, workspace
 	}
+	return f, worker, card, batch
+}
+
+func TestAutopilotRetentionUsesCardOrderAcrossDisplayWindows(t *testing.T) {
+	f, worker, card, batch := autopilotRetentionFixture(t, -time.Second)
+	output := fmt.Sprintf(`{"type":"result","status":"success","continuation":{"session_id":%q}}`, codexFixtureThread) + "\n"
+	runs := make(map[tracking.RunID]tracking.Run)
+	var newest tracking.Run
+	var checkout OwnedResources
+	for range tracking.MaxNativeCandidates + 2 {
+		newest, checkout = batch(output, false)
+		runs[newest.ID] = newest
+	}
+	status, err := f.local.GetNativeStatus(f.owner, card.ID)
+	resourceOK(t, err)
+	if !status.MoreCandidates || !status.CandidateDetails[status.Candidates[0]].StartedAt.Equal(status.CandidateDetails[status.Candidates[1]].StartedAt) {
+		t.Fatalf("fixture did not fill the display window with tied launch times: %+v", status)
+	}
+
+	// Cleanup may be delayed until after another run completes. Start
+	// with an older run that the bounded display would sort first.
+	ordered := status.RunsByStart()
+	delayed := ordered[0]
+	if delayed == newest.ID {
+		delayed = ordered[1]
+	}
+	resourceOK(t, worker.cleanupRun(t.Context(), runs[delayed]))
+	_, err = os.Stat(checkout.Worktree)
+	resourceOK(t, err)
+	resourceOK(t, worker.cleanupRun(t.Context(), newest))
+	status, err = f.local.GetNativeStatus(f.owner, card.ID)
+	resourceOK(t, err)
+	if !slices.Equal(status.Candidates, []tracking.RunID{newest.ID}) || status.MoreCandidates {
+		t.Fatalf("expected only the latest card run %s to remain selectable: %+v", newest.ID, status)
+	}
+	_, err = os.Stat(checkout.Worktree)
+	resourceOK(t, err)
+}
+
+func TestAutopilotRetiresOnlySafeSupersededWorkspaces(t *testing.T) {
+	f, worker, card, batch := autopilotRetentionFixture(t, time.Second)
 	output := fmt.Sprintf(`{"type":"result","status":"success","continuation":{"session_id":%q}}`, codexFixtureThread) + "\n"
 	first, old := batch(output, false)
 	resourceOK(t, worker.cleanupRun(t.Context(), first))
