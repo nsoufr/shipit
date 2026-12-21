@@ -18,7 +18,7 @@ import (
 const (
 	maxTrackingRequest      = 1 << 20
 	maxTrackingResponse     = 4 << 20
-	maxNativeStatusResponse = 16 << 10
+	maxNativeStatusResponse = 64 << 10
 
 	projectCreate = "project.create"
 	projectGet    = "project.get"

@@ -228,6 +228,14 @@ The footer has up to three rows, and no key appears on two of them:
 - **Actions**: each workflow action the daemon offers for the task's current subject as a quieter key block and its name, labelled `a`, `a2`… in the `a` menu's order, meaning `a` then that digit (`a` alone still opens the menu); when they do not fit, those that fit and `a More workflow actions`; a stopping action's name is in the failure colour, and `each asks to confirm` is right-aligned. Every action keeps its review and `y` confirmation. Without an available action the row is omitted.
 - **Keys**: the session keys when sessions run, the tab's own keys, then `? keys  tab view  esc back`.
 
+Daemon-managed phase runs appear in the agent sidebar and in Conversations
+as soon as launch intent is recorded. Running daemon runs have no number
+shortcut. They count as running in the sidebar and on Summary. Conversations
+shows runs with uncertain process status or unavailable continuations as
+display-only rows. Enter on a selectable native run opens the reviewed
+handoff to its original workspace. These rows update with task changes while
+the tab is open.
+
 ### Tabs (Task 61)
 
 Planned.

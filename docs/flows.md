@@ -241,6 +241,14 @@ shows each finished run's outcome (reported, failed or timed out), its run
 number within its retry series, `manual` for triggered runs, and a short
 reason.
 
+A card's run appears in Conversations and session status starting at launch
+intent. Use the native handoff to open an isolated run after Shipit confirms
+the process stopped and verifies its continuation and worktree. Shipit keeps
+the latest eligible workspace for the card and uses the normal cleanup checks
+on older ones. Older workspaces with edits, ambiguous ownership or a held
+native session are preserved. Shared main worktrees and released isolated
+workspaces are display-only.
+
 ### Supervise a phase script
 
 Set `autopilot.script` to a path relative to the flow source, for example

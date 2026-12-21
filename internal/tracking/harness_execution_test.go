@@ -273,6 +273,7 @@ func TestHarnessCompletionRejectsUnsupportedObservationsAndArtifacts(t *testing.
 		{"invalid status", func(c *HarnessCompletion) { c.Outcome = "approved" }, ErrInvalid},
 		{"impossible exit", func(c *HarnessCompletion) { c.ExitCode = &impossible }, ErrInvalid},
 		{"missing result", func(c *HarnessCompletion) { c.Outcome = HarnessSucceeded }, ErrInvalid},
+		{"workspace proof without continuation", func(c *HarnessCompletion) { c.NativeWorkspaceUnavailable = true }, ErrInvalid},
 		{"unobserved result", func(c *HarnessCompletion) {
 			c.Outcome, c.Result = HarnessSucceeded, &harness.Result{Status: harness.ResultSuccess}
 		}, ErrInvalid},

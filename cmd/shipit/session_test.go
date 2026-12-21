@@ -587,3 +587,30 @@ func TestSessionStatusNamesReleasedRunsAsHistory(t *testing.T) {
 		t.Fatalf("released run offered as selectable: %s", text)
 	}
 }
+
+func TestSessionStatusDisplaysManagedRunsWithoutHandoff(t *testing.T) {
+	text := formatNativeStatus(tracking.NativeStatus{
+		TaskID: "task", Candidates: []tracking.RunID{}, History: []tracking.RunID{"live", "ended", "unknown"},
+		MoreHistory: true,
+		CandidateDetails: map[tracking.RunID]tracking.NativeCandidateDetails{
+			"live": {Adapter: "codex", State: tracking.DaemonRunRunning, Manual: true},
+			"ended": {Adapter: "codex", State: tracking.DaemonRunUnavailable, Outcome: tracking.RunFailed,
+				Reason: "harness could not start"},
+			"unknown": {Adapter: "claude", State: tracking.DaemonRunUncertain},
+		},
+	})
+	for _, want := range []string{
+		"Other daemon runs\n",
+		"live · manual · codex · running\n",
+		"ended · failed · codex · continuation unavailable\n    harness could not start\n",
+		"unknown · claude · process status uncertain\n",
+		"Additional daemon runs are recorded.\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("status text misses %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "Selectable runs") {
+		t.Fatalf("display-only evidence offered for handoff: %s", text)
+	}
+}

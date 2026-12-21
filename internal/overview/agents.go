@@ -43,6 +43,7 @@ type agentGroup struct {
 	endedSessions int
 	sessions      int
 	runs          int
+	activeRuns    int
 }
 
 func (g *agentGroup) active(brief bool) []string {
@@ -153,12 +154,18 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		if g == &past {
 			phase = " · " + agentPhase(d.flow, string(run.Phase))
 		}
-		g.ended = append(g.ended, m.runRows(run, phase, now, width)...)
+		rows := m.runRows(run, phase, now, width)
+		if run.State == tracking.DaemonRunRunning {
+			g.activeRuns++
+			g.running = append(g.running, rows...)
+		} else {
+			g.ended = append(g.ended, rows...)
+		}
 	}
 
 	count := "none running"
-	if len(sessions) > 0 {
-		count = fmt.Sprintf("%d running", len(sessions))
+	if active := len(sessions) + current.activeRuns + past.activeRuns; active > 0 {
+		count = fmt.Sprintf("%d running", active)
 	}
 	top := []string{paint("Agents", sgrBold) + m.tint(" · "+count, toneDim)}
 	var metadata []string
@@ -227,7 +234,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 			}
 			rows = append(rows, current.active(brief)...)
 			if foldCurrent && len(current.ended) != 0 {
-				folded := "▸ " + countLabel(current.endedSessions, "ended session") + ", " + countLabel(current.runs, "run")
+				folded := "▸ " + countLabel(current.endedSessions, "ended session") + ", " + countLabel(current.runs-current.activeRuns, "run")
 				if !conversationsKnown || !runsKnown {
 					folded += " listed"
 				}
@@ -316,8 +323,8 @@ func (d *detailState) runTotal() (string, bool) {
 		return "Daemon runs unavailable", false
 	}
 	status := d.data.native
-	runs := len(status.Candidates) + len(status.Released)
-	if status.MoreCandidates || status.MoreReleased {
+	runs := len(status.Candidates) + len(status.Released) + len(status.History)
+	if status.MoreCandidates || status.MoreReleased || status.MoreHistory {
 		return fmt.Sprintf("%d+ daemon runs", runs), false
 	}
 	return countLabel(runs, "daemon run"), true
@@ -599,6 +606,11 @@ func (m *Model) runRows(run tracking.NativeCandidateDetails, phase string, now t
 	case tracking.RunReported:
 		marker, word, outcome = "✓", "reported", toneSuccess
 	}
+	if run.State == tracking.DaemonRunRunning {
+		marker, word, outcome = "●", run.State.Label(), toneSuccess
+	} else if run.State == tracking.DaemonRunUncertain {
+		word = run.State.Label()
+	}
 	age := agentAge(now, run.StartedAt)
 	if wide || run.Outcome == "" {
 		text += " · " + word + " · " + age
@@ -606,7 +618,7 @@ func (m *Model) runRows(run tracking.NativeCandidateDetails, phase string, now t
 		text += " · " + strings.TrimSuffix(age, " ago")
 	}
 	rows := []string{m.tint(marker+" "+text, toneDim)}
-	if run.Outcome != "" {
+	if run.Outcome != "" || run.State == tracking.DaemonRunRunning {
 		rows[0] = m.tint(marker, outcome) + " " + m.tint(text, toneDim)
 	}
 	if wide && run.Reason != "" {

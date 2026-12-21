@@ -588,12 +588,26 @@ func TestNativeStatusRejectsImpossibleReleasedRuns(t *testing.T) {
 	}
 	slices.Sort(full.Released)
 	for name, change := range map[string]func(*NativeStatus){
-		"bad id":            func(s *NativeStatus) { s.Released = []RunID{"bad"} },
-		"duplicate":         func(s *NativeStatus) { s.Released = []RunID{first, first} },
-		"unsorted":          func(s *NativeStatus) { s.Released = []RunID{second, first} },
-		"also selectable":   func(s *NativeStatus) { s.Candidates, s.Released = []RunID{first}, []RunID{first} },
-		"more without full": func(s *NativeStatus) { s.Released, s.MoreReleased = []RunID{first}, true },
-		"over the bound":    func(s *NativeStatus) { s.Released = full.Released },
+		"bad id":                  func(s *NativeStatus) { s.Released = []RunID{"bad"} },
+		"duplicate":               func(s *NativeStatus) { s.Released = []RunID{first, first} },
+		"unsorted":                func(s *NativeStatus) { s.Released = []RunID{second, first} },
+		"also selectable":         func(s *NativeStatus) { s.Candidates, s.Released = []RunID{first}, []RunID{first} },
+		"more without full":       func(s *NativeStatus) { s.Released, s.MoreReleased = []RunID{first}, true },
+		"over the bound":          func(s *NativeStatus) { s.Released = full.Released },
+		"history without details": func(s *NativeStatus) { s.History = []RunID{first} },
+		"history without state": func(s *NativeStatus) {
+			s.History = []RunID{first}
+			s.CandidateDetails = map[RunID]NativeCandidateDetails{first: {State: "unknown"}}
+		},
+		"selectable history": func(s *NativeStatus) {
+			s.Candidates, s.History = []RunID{first}, []RunID{first}
+			s.CandidateDetails = map[RunID]NativeCandidateDetails{first: {State: DaemonRunRunning}}
+		},
+		"running candidate": func(s *NativeStatus) {
+			s.Candidates = []RunID{first}
+			s.CandidateDetails = map[RunID]NativeCandidateDetails{first: {State: DaemonRunRunning}}
+		},
+		"short history with more": func(s *NativeStatus) { s.History, s.MoreHistory = []RunID{first}, true },
 		"unlisted details": func(s *NativeStatus) {
 			s.Released = []RunID{first}
 			s.CandidateDetails = map[RunID]NativeCandidateDetails{second: {}}

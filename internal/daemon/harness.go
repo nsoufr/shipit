@@ -60,10 +60,12 @@ func (r *Runner) execute(ctx context.Context, owner project.ID, id tracking.RunI
 	var pipes harnessPipes
 	defer pipes.close()
 	var run tracking.Run
+	var bundle tracking.RunResources
 	var grant tracking.HarnessLaunch
 	var started bool
 	_, err := m.operate(ctx, func() (OwnedResources, error) {
-		bundle, err := m.local.GetRunResources(owner, id)
+		var err error
+		bundle, err = m.local.GetRunResources(owner, id)
 		if err != nil {
 			return OwnedResources{}, err
 		}
@@ -107,6 +109,13 @@ func (r *Runner) execute(ctx context.Context, owner project.ID, id tracking.RunI
 	completion := tracking.HarnessCompletion{Outcome: tracking.HarnessStartFailed}
 	if started {
 		completion = r.wait(run, process, invocation)
+		if run.Skill != "" && run.TaskID != "" && completion.Outcome != tracking.HarnessUncertain &&
+			completion.Result != nil && harness.NativeSessionID(completion.Result.Continuation.SessionID) != "" {
+			verify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			err := m.verifyContinuationWorkspace(verify, bundle)
+			cancel()
+			completion.NativeWorkspaceUnavailable = err != nil
+		}
 	}
 	return m.local.FinishHarnessExecution(grant, completion)
 }

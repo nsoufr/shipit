@@ -186,11 +186,46 @@ func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config,
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	_, err := w.runner.resources.Release(cleanup, run.ProjectID, run.ID)
+	return w.cleanupRun(cleanup, run)
+}
+
+// Keep the newest eligible worktree for a card. An earlier workspace is
+// retired through the same guard used for ordinary cleanup, including clean
+// checkout, process-stop, and native ownership checks.
+func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error {
+	m := w.runner.resources
+	if run.TaskID != "" {
+		status, err := m.local.GetNativeStatus(run.ProjectID, run.TaskID)
+		if err != nil {
+			return err
+		}
+		if eligible := resumableFlowRuns(status); len(eligible) > 0 && eligible[0] == run.ID {
+			var cleanupErr error
+			for _, older := range eligible[1:] {
+				_, err := m.Release(ctx, run.ProjectID, older)
+				if !errors.Is(err, tracking.ErrNativeBusy) && !errors.Is(err, ErrWorkspaceDirty) &&
+					!errors.Is(err, ErrWorkspaceFiles) {
+					cleanupErr = errors.Join(cleanupErr, err)
+				}
+			}
+			return cleanupErr
+		}
+	}
+	_, err := m.Release(ctx, run.ProjectID, run.ID)
 	if errors.Is(err, tracking.ErrNotFound) || errors.Is(err, tracking.ErrConflict) {
 		return nil
 	}
 	return err
+}
+
+func resumableFlowRuns(status tracking.NativeStatus) []tracking.RunID {
+	var ids []tracking.RunID
+	for _, id := range status.RunsByStart() {
+		if status.CandidateDetails[id].Outcome != "" && slices.Contains(status.Candidates, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string) error {
