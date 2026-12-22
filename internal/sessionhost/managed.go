@@ -49,13 +49,14 @@ func waitManagedProcess(pid int, dir *os.Root, wait4 func(int, *syscall.WaitStat
 	var status syscall.WaitStatus
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
+	group := -pid
 	stopSent := false
 	for {
-		reaped, err := wait4(pid, &status, syscall.WNOHANG, nil)
+		observed, err := wait4(pid, &status, syscall.WNOHANG|syscall.WUNTRACED, nil)
 		if err != nil {
 			return -3, err
 		}
-		if reaped != 0 {
+		if observed != 0 && !stopped(status) {
 			code := status.ExitStatus()
 			if status.Signaled() {
 				return -1, &ExitError{Code: -1, Signal: status.Signal()}
@@ -67,9 +68,12 @@ func waitManagedProcess(pid int, dir *os.Root, wait4 func(int, *syscall.WaitStat
 		}
 		if !stopSent {
 			if _, err := dir.Stat(ManagedStop); err == nil {
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_ = syscall.Kill(group, syscall.SIGKILL)
 				stopSent = true
 			}
+		}
+		if observed != 0 && !stopSent {
+			_ = syscall.Kill(group, syscall.SIGCONT)
 		}
 		<-tick.C
 	}

@@ -129,3 +129,30 @@ func TestManagedTerminalRecordsCleanExit(t *testing.T) {
 	ok(t, runManagedTerminal(cmd, Terminal{null, null, null}, dir))
 	await(t, filepath.Join(dir, ManagedExit), "0")
 }
+
+func TestManagedTerminalContinuesStoppedHarness(t *testing.T) {
+	dir := t.TempDir()
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	ok(t, err)
+	defer null.Close()
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "kill -STOP 0; exit 7")
+	finished := make(chan error, 1)
+	go func() {
+		finished <- runManagedTerminal(cmd, Terminal{null, null, null}, dir)
+	}()
+	select {
+	case err := <-finished:
+		var exit *ExitError
+		if !errors.As(err, &exit) || exit.Code != 7 {
+			t.Fatalf("stopped harness exit = %v, want code 7", err)
+		}
+	case <-time.After(3 * time.Second):
+		ok(t, os.WriteFile(filepath.Join(dir, ManagedStop), nil, 0600))
+		select {
+		case <-finished:
+		case <-time.After(3 * time.Second):
+		}
+		t.Fatal("managed terminal did not continue the stopped harness")
+	}
+	await(t, filepath.Join(dir, ManagedExit), "7")
+}
