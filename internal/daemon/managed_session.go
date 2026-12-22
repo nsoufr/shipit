@@ -37,12 +37,23 @@ func (w autopilotWorker) runInteractive(ctx context.Context, run tracking.Run, o
 	if err := host.Available(); err != nil {
 		return err
 	}
-	dir := filepath.Join(w.cfg.RuntimeDir, managedSessionDirectory, string(run.ID))
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	base := filepath.Join(w.cfg.RuntimeDir, managedSessionDirectory)
+	if err := os.MkdirAll(base, 0700); err != nil {
 		return err
 	}
+	dir := filepath.Join(base, string(run.ID))
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	settled := false
+	defer func() {
+		if settled {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	writes, err := os.OpenRoot(dir)
 	if err != nil {
+		settled = true
 		return err
 	}
 	defer writes.Close()
@@ -87,11 +98,11 @@ func (w autopilotWorker) runInteractive(ctx context.Context, run tracking.Run, o
 		})
 	})
 	if err != nil {
+		settled = true
 		return err
 	}
 	completion := waitInteractive(ctx, host, m.local, grant, pane, writes, startErr)
 	if completion.Outcome != tracking.HarnessUncertain {
-		_ = os.RemoveAll(dir)
 		if reported, _ := m.local.InteractiveRunReported(grant); reported {
 			completion.Outcome = tracking.HarnessInteractiveReported
 			verify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -109,6 +120,7 @@ func (w autopilotWorker) runInteractive(ctx context.Context, run tracking.Run, o
 		}
 	}
 	_, err = m.local.FinishHarnessExecution(grant, completion)
+	settled = err == nil && completion.Outcome != tracking.HarnessUncertain
 	return err
 }
 

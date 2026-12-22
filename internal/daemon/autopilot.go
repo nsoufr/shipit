@@ -159,9 +159,9 @@ func (w autopilotWorker) bind(settings config.Config, claim tracking.Reservation
 	return run, nil
 }
 
-func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string, interactive ...bool) error {
+func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string, interactive bool) error {
 	local := w.runner.resources.local
-	if err := w.launch(ctx, settings, view, phase, run, task, input, interactive...); err != nil {
+	if err := w.launch(ctx, settings, view, phase, run, task, input, interactive); err != nil {
 		if errors.Is(err, errClaudeReport) {
 			_, err := local.CreateInboxEntry(run.ProjectID, tracking.InboxDraft{Kind: tracking.InboxIntegrationFailure,
 				TaskID: run.TaskID, Message: errClaudeReport.Error(), Provenance: tracking.Provenance{
@@ -218,7 +218,7 @@ func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error
 	return err
 }
 
-func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string, interactive ...bool) error {
+func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string, interactive bool) error {
 	m := w.runner.resources
 	repo, err := m.local.GetProjectRepository(run.ProjectID)
 	if err != nil {
@@ -277,7 +277,7 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 		}
 		return nil
 	}
-	if len(interactive) != 0 && interactive[0] && w.cfg.RuntimeDir != "" && phase.Autopilot.Harness == "codex" && run.TaskID != "" {
+	if interactive && w.cfg.RuntimeDir != "" && phase.Autopilot.Harness == "codex" && run.TaskID != "" {
 		return w.runInteractive(ctx, run, workspace, profile, binary, prompt, task.Title, env, before)
 	}
 	invocation, err := w.invocation(ctx, phase.Autopilot.Harness, profile, prompt, binary)

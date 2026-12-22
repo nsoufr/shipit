@@ -54,14 +54,14 @@ func (s phaseRuns) trigger(p phaseTriggerRequest) (PhaseRunReceipt, error) {
 }
 
 // start binds an admitted claim and launches its run in the background.
-func (s phaseRuns) start(settings config.Config, view tracking.FlowView, name string, claim tracking.Reservation, task tracking.Task, input string, interactive ...bool) (PhaseRunReceipt, error) {
+func (s phaseRuns) start(settings config.Config, view tracking.FlowView, name string, claim tracking.Reservation, task tracking.Task, input string, interactive bool) (PhaseRunReceipt, error) {
 	w := s.worker
 	run, err := w.bind(settings, claim)
 	if err == nil {
 		for _, phase := range view.Definition.Phases {
 			if phase.Name == name {
 				s.active.Go(func() {
-					logAutopilotFailure(claim.ID, w.executeRun(s.ctx, settings, view, phase, run, task, input, interactive...))
+					logAutopilotFailure(claim.ID, w.executeRun(s.ctx, settings, view, phase, run, task, input, interactive))
 				})
 				break
 			}
