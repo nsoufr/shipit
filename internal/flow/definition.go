@@ -9,6 +9,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 const RepositoryFile = "shipit.flow.json"
@@ -22,12 +26,25 @@ type Definition struct {
 }
 
 type Phase struct {
-	Statuses  []string          `json:"statuses,omitzero"`
-	Name      string            `json:"name"`
-	Skills    map[string]string `json:"skills,omitempty"`
-	Worktree  string            `json:"worktree,omitempty"`
-	Autopilot *Autopilot        `json:"autopilot,omitempty"`
-	Watchers  []Watcher         `json:"watchers,omitempty"`
+	Statuses     []string               `json:"statuses,omitzero"`
+	StatusStyles map[string]StatusStyle `json:"status_styles,omitempty"`
+	Name         string                 `json:"name"`
+	Skills       map[string]string      `json:"skills,omitempty"`
+	Worktree     string                 `json:"worktree,omitempty"`
+	Autopilot    *Autopilot             `json:"autopilot,omitempty"`
+	Watchers     []Watcher              `json:"watchers,omitempty"`
+}
+
+type StatusStyle struct {
+	Icon  string `json:"icon,omitempty"`
+	Color string `json:"color,omitempty"`
+}
+
+func validStatusIcon(icon string) bool {
+	r, n := utf8.DecodeRuneInString(icon)
+	return n == len(icon) && r != utf8.RuneError && unicode.IsPrint(r) && !unicode.IsSpace(r) &&
+		!unicode.IsMark(r) && r != '\u2800' && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) &&
+		ansi.StringWidth(icon) > 0
 }
 
 type Autopilot struct {
@@ -133,6 +150,22 @@ func (p Phase) validate(done bool) error {
 	for i, status := range statuses {
 		if !ValidName(status) || slices.Contains(statuses[:i], status) {
 			return fmt.Errorf("invalid or duplicate status %q", status)
+		}
+	}
+	for status, style := range p.StatusStyles {
+		if !slices.Contains(statuses, status) {
+			return fmt.Errorf("status_styles refers to undeclared status %q", status)
+		}
+		if style == (StatusStyle{}) {
+			return fmt.Errorf("status %q requires an icon or color", status)
+		}
+		if style.Icon != "" && !validStatusIcon(style.Icon) {
+			return fmt.Errorf("status %q icon must be one visible character", status)
+		}
+		switch style.Color {
+		case "", "dim", "warning", "failure", "success":
+		default:
+			return fmt.Errorf("status %q color must be dim, warning, failure or success", status)
 		}
 	}
 	required := []string{"queued"}

@@ -72,6 +72,50 @@ lists effective statuses and explains blocked changes. Move affected cards
 and update any watcher filters before removing a status. Historical audit and
 time in status remain readable after removal.
 
+### Customize status icons and colors
+
+Add `status_styles` to a phase in your user flow or in `shipit.flow.json`.
+Each key must name a status in that phase. With no explicit `statuses`
+list, you can style any of the six defaults. Set `icon`, `color`, or both.
+Unspecified properties keep their defaults. An icon is one visible Unicode
+character, including wide characters such as ⚡. Colors use the terminal
+palette's `dim`, `warning`, `failure`, or `success` tone. With `NO_COLOR`
+set, icons and status names remain visible.
+
+This example shows a QA phase with custom statuses. When editing a phase
+that already has an autopilot, retain its required statuses, including
+`blocked`, and its other settings.
+
+```json
+{
+  "name": "qa",
+  "statuses": [
+    "queued", "running", "needs_author_action", "merge_conflict",
+    "needs_decision", "verification_blocked", "awaiting_review",
+    "approved_by_peers", "failed", "complete"
+  ],
+  "status_styles": {
+    "queued":               { "icon": "○", "color": "dim" },
+    "running":              { "icon": "◐" },
+    "needs_author_action":  { "icon": "✎", "color": "warning" },
+    "merge_conflict":       { "icon": "⚡", "color": "failure" },
+    "needs_decision":       { "icon": "◆", "color": "warning" },
+    "verification_blocked": { "icon": "■", "color": "warning" },
+    "awaiting_review":      { "icon": "◷", "color": "dim" },
+    "approved_by_peers":    { "icon": "✔", "color": "success" },
+    "failed":               { "icon": "✕", "color": "failure" },
+    "complete":             { "icon": "✓", "color": "success" }
+  }
+}
+```
+
+Phase tabs, pinned cards and task details use the card's phase style.
+On Overview, a section uses the shared style of its visible cards.
+If their styles differ, the heading keeps its default and each card
+with an override shows its own icon. Selection colors take precedence
+on the highlighted row. Remove the matching style when removing a status.
+Repository flow edits follow the regular acceptance process below.
+
 ## Review a repository flow
 
 Place just the definition object (the object containing `phases` and `done`) in `shipit.flow.json` at the root of the repository's main worktree. Run these commands from a checkout of the registered repository or supply `--repo DIR` or `--project-id ID`.

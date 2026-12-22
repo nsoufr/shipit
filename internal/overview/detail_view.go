@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/daemon"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -325,7 +326,7 @@ func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, s
 		body, first, last = d.confirmation.lines(m.width)
 		start, follow = d.confirmation.scroll, true
 	default:
-		rows := d.contents(m.boardName(d))
+		rows := d.contents(m)
 		if d.panel == talks {
 			rows = m.talkRows(d)
 		}
@@ -481,14 +482,14 @@ func (d *detailState) recorded(p tracking.Provenance, at time.Time) detailRow {
 	return fieldRow("Recorded", d.when(at)+" · "+provenanceText(p))
 }
 
-func (d *detailState) contents(boardName string) []detailRow {
+func (d *detailState) contents(m *Model) []detailRow {
 	switch d.panel {
 	case inbox:
 		return d.inboxRows()
 	case inboxEntry:
 		return d.entryRows()
 	case summary:
-		return d.taskRows(boardName)
+		return d.taskRows(m)
 	case monitoring:
 		return d.monitoringRows()
 	case native:
@@ -583,15 +584,16 @@ func taskList(list []tracking.TaskID) string {
 // taskRows is the Summary: identity and state rows that always show, then
 // the collapsible sections: the reports, relationships, release and
 // delivery evidence.
-func (d *detailState) taskRows(boardName string) []detailRow {
+func (d *detailState) taskRows(m *Model) []detailRow {
 	t := d.data.task
+	style := declaredPhase(d.flow, t.Phase).StatusStyles[string(t.Status)]
 	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", t.ID, t.Revision)),
-		fieldRow("Phase", phaseName(t.Phase)), fieldRow("Status", statusName(t.Status))}
+		fieldRow("Phase", phaseName(t.Phase)), fieldRow("Status", m.statusName(t.Status, style))}
 	if t.PRURL != "" {
 		rows = append(rows, fieldRow("Pull request", t.PRURL))
 	}
 	projectID := shortText(string(t.ProjectID))
-	if boardName != "" {
+	if boardName := m.boardName(d); boardName != "" {
 		projectID = boardName + " · " + projectID
 	}
 	rows = append(rows, fieldRow("Project", projectID))
@@ -627,15 +629,15 @@ func phaseName(phase tracking.Phase) string {
 }
 
 // statusName is the board's glyph and name of a status, or the recorded value.
-func statusName(status tracking.Status) string {
-	if i := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == status }); i >= 0 {
-		glyph := boardStatuses[i].glyph
-		if t := boardStatuses[i].tone; t != nil {
-			glyph = paint(glyph, t.fallback...)
-		}
-		return glyph + " " + boardStatuses[i].name
+func (m *Model) statusName(status tracking.Status, style flow.StatusStyle) string {
+	if !flow.ValidStatus(string(status)) && style == (flow.StatusStyle{}) {
+		return safe(string(status))
 	}
-	return safe(string(status))
+	label := labelForStatus(status).styled(style)
+	if label.tone != nil {
+		label.glyph = m.tint(label.glyph, *label.tone)
+	}
+	return label.glyph + " " + label.name
 }
 
 func (d *detailState) historyRows() []detailRow {
