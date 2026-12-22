@@ -195,26 +195,26 @@ func (o LaunchOptions) args(adapter string) ([]string, error) {
 // subcommand, with its agents key unbound when agentsKeyOff. The launch
 // options precede the operands.
 func personCommand(adapter, dir string, subcommand []string, launch LaunchOptions, args []string, agentsKeyOff bool) (*exec.Cmd, error) {
-	return personCommandAt(adapter, "", dir, subcommand, launch, args, agentsKeyOff)
+	return personCommandAt(adapter, adapter, dir, subcommand, launch, args, agentsKeyOff, os.Environ())
 }
 
 func ManagedCodexCommand(path, dir, prompt string, launch LaunchOptions) (*exec.Cmd, error) {
-	return personCommandAt("codex", path, dir, []string{"--no-daemon"}, launch, []string{prompt}, false)
+	if path == "" {
+		path = "codex"
+	}
+	env := nativeCLIEnvironment(os.Environ(), "CODEX_HOME")
+	return personCommandAt("codex", path, dir, []string{"--no-daemon"}, launch, []string{prompt}, false, env)
 }
 
-func personCommandAt(adapter, path, dir string, subcommand []string, launch LaunchOptions, args []string, agentsKeyOff bool) (*exec.Cmd, error) {
+func personCommandAt(adapter, path, dir string, subcommand []string, launch LaunchOptions, args []string, agentsKeyOff bool, env []string) (*exec.Cmd, error) {
 	options, err := launch.args(adapter)
 	if err != nil {
 		return nil, err
-	}
-	if path == "" {
-		path = adapter
 	}
 	path, err = exec.LookPath(path)
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrNativeUnavailable
 	}
-	env := os.Environ()
 	if adapter == "claude" {
 		env = append(slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, claudeAgentViewOff+"=") }),
 			claudeAgentViewOff+"=1")

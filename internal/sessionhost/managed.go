@@ -21,39 +21,16 @@ func runManagedTerminal(cmd *exec.Cmd, terminal Terminal, path string) error {
 		return err
 	}
 	defer dir.Close()
-	done := make(chan struct{})
-	watched := make(chan struct{})
-	var pid int
+	pid, code := 0, -2
 	err = runInTerminalWithStart(cmd, terminal, func() {
 		pid = cmd.Process.Pid
 		_ = dir.WriteFile(ManagedStarted, nil, 0600)
-		go func() {
-			defer close(watched)
-			tick := time.NewTicker(100 * time.Millisecond)
-			defer tick.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-tick.C:
-					if _, err := dir.Stat(ManagedStop); err == nil {
-						_ = cmd.Process.Kill()
-						return
-					}
-				}
-			}
-		}()
 	}, func() error {
-		err := cmd.Wait()
-		close(done)
-		<-watched
+		var err error
+		code, err = waitManagedProcess(pid, dir, syscall.Wait4)
 		return err
 	})
-	code := 0
-	if pid == 0 {
-		code = -2
-	} else {
-		code = cmd.ProcessState.ExitCode()
+	if pid != 0 {
 		deadline := time.Now().Add(2 * time.Second)
 		for !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
 			if time.Now().After(deadline) {
@@ -66,4 +43,34 @@ func runManagedTerminal(cmd *exec.Cmd, terminal Terminal, path string) error {
 		_ = dir.Rename("finished", ManagedExit)
 	}
 	return err
+}
+
+func waitManagedProcess(pid int, dir *os.Root, wait4 func(int, *syscall.WaitStatus, int, *syscall.Rusage) (int, error)) (int, error) {
+	var status syscall.WaitStatus
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	stopSent := false
+	for {
+		reaped, err := wait4(pid, &status, syscall.WNOHANG, nil)
+		if err != nil {
+			return -3, err
+		}
+		if reaped != 0 {
+			code := status.ExitStatus()
+			if status.Signaled() {
+				return -1, &ExitError{Code: -1, Signal: status.Signal()}
+			}
+			if code != 0 {
+				return code, &ExitError{Code: code}
+			}
+			return 0, nil
+		}
+		if !stopSent {
+			if _, err := dir.Stat(ManagedStop); err == nil {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				stopSent = true
+			}
+		}
+		<-tick.C
+	}
 }
