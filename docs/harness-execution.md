@@ -1,6 +1,11 @@
 # Local harness execution
 
-The daemon's trusted runtime constructs a `harness.Invocation` and calls
+Codex autopilot card runs use an interactive terminal on Shipit's tmux server.
+The daemon observes process start and exit, and the skill reports the card
+outcome using its scoped `shipit task report` command. Terminal text has no
+workflow authority. See [phase autopilot](flows.md) for scheduling and attachment.
+
+For batch invocations, the daemon's trusted runtime constructs a `harness.Invocation` and calls
 `daemon.Runner.Execute` with a prepared run and its revision. The runner shares
 the daemon's resource manager and local store for every tracking backend. It
 checks the exact ready worktree's ownership and detached commit, then commits

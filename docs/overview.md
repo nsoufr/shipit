@@ -130,7 +130,7 @@ The board marks a card whose task has running sessions with the newest one's har
 - `r` returns to the session. With several, it lists them newest first; choose one with Up/Down and Enter. Without a running session, `r` reloads the task as before.
 - `x` ends a session after a review naming it: `y` ends the session and its harness, and work the harness has not saved is lost. With several, choose which first.
 
-A task can have several sessions, each dispatched separately. The overview reads the running sessions from tmux on its 5-second refresh cadence; while no session runs, this starts no process. Sessions are not recorded anywhere in Shipit: tmux is their only record, they change no workflow state, and they start no daemon execution. Ending Shipit leaves them running; reopen the overview to return to them.
+A task can have several sessions, each dispatched separately. The overview reads the running sessions from tmux on its 5-second refresh cadence; while no session runs, this starts no process. For manual dispatches, tmux is the only record of the live terminal. Autopilot sessions also carry the recorded daemon run ID. Ending Shipit leaves them running; reopen the overview to return to them.
 
 Sessions run on a tmux server of Shipit's own, at the socket `tmux.sock` in Shipit's runtime directory (`--runtime-dir` or `SHIPIT_RUNTIME_DIR`). Shipit never connects to your own tmux server or sessions, even when you run it inside tmux. The server reads no configuration file and uses the tmux prefix Ctrl-b. Shipit enables tmux mouse support for trackpad and mouse wheel scrolling, sets the session's status line and a 10 ms Escape delay, and binds Shift+Left (sent by xterm-style terminals as `ESC [1;2D` and read by tmux as `S-Left`) to `detach-client` from the root key table, without the prefix. The harness never receives that key, so Shift+← is not available to the harness inside a Shipit session. Shift is Shipit's only command modifier; tmux's own prefix and d still detach as a fallback but are not advertised. The server exits with its last session. The project, task, harness, skill, phase, conversation ID when known, and directory are tmux user options (`@shipit-project`, `@shipit-task`, `@shipit-harness`, `@shipit-kind`, `@shipit-phase`, `@shipit-conversation`, `@shipit-dir`). A session started before the phase option was added appears under Past phases as `phase unknown`.
 
@@ -145,7 +145,7 @@ Claude and Codex each have a view of their own agents that their "back" key open
 - Claude runs with `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` in its environment, replacing any value the person's environment has. This also turns off Claude's background agents, `--bg` and `/background`; Shipit's background sessions take their place. Shipit leaves `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` alone: background shell commands and subagents do not open the agent view, and a person's session keeps them. Daemon-recorded native sessions set both, as before.
 - Codex runs with `-c tui.keymap.global.open_agents=[]`, which unbinds the key: `codex -c tui.keymap.global.open_agents=[] <prompt>`, and `codex resume -c tui.keymap.global.open_agents=[] <id>` for a resume. Codex refuses to start at all on a keymap it cannot read, so the override is passed only to a Codex that takes it: the verified release, `codex-cli 0.174.0`, does; any other must load its configuration with it in `codex -c tui.keymap.global.open_agents=[] features list`, which starts no session and is bounded to 3 seconds. Otherwise Codex starts without the override, and the agent sidebar and the launch and resume reviews say `This Codex does not accept Shipit's keymap override, so its agents key still opens Codex's own agents view.` The overview checks once and again after each dispatch or resume.
 
-Daemon-recorded native sessions (Workflow actions) run in the daemon's own terminal, not in Shipit's tmux server, so their Codex command stays `codex resume --no-daemon --cd <dir> <id>` without the override.
+After a daemon run ends, the reviewed native resume opens in a terminal provided by the daemon. Its Codex command stays `codex resume --no-daemon --cd <dir> <id>` without the override.
 
 ### Session hosts
 
@@ -228,13 +228,13 @@ The footer has up to three rows, and no key appears on two of them:
 - **Actions**: each workflow action the daemon offers for the task's current subject as a quieter key block and its name, labelled `a`, `a2`… in the `a` menu's order, meaning `a` then that digit (`a` alone still opens the menu); when they do not fit, those that fit and `a More workflow actions`; a stopping action's name is in the failure colour, and `each asks to confirm` is right-aligned. Every action keeps its review and `y` confirmation. Without an available action the row is omitted.
 - **Keys**: the session keys when sessions run, the tab's own keys, then `? keys  tab view  esc back`.
 
-Daemon-managed phase runs appear in the agent sidebar and in Conversations
-as soon as launch intent is recorded. Running daemon runs have no number
-shortcut. They count as running in the sidebar and on Summary. Conversations
-shows runs with uncertain process status or unavailable continuations as
-display-only rows. Enter on a selectable native run opens the reviewed
-handoff to its original workspace. These rows update with task changes while
-the tab is open.
+An active Codex autopilot run appears once in the task sidebar with a numbered
+shortcut. Press its number or select the live row in Conversations and press
+Enter. Multiple overview clients can join the same terminal and each detaches
+independently with Shift+Left. The daemon continues supervising the run after
+the last client leaves. Launches awaiting confirmation and runs with uncertain
+process status show their recorded state. After the session ends, selecting a
+verified native continuation opens the reviewed handoff to its original workspace.
 
 ### Tabs (Task 61)
 
