@@ -88,3 +88,39 @@ func TestNativeCommandCompatibility(t *testing.T) {
 		t.Fatalf("canceled probe = %v", err)
 	}
 }
+
+func TestManagedCodexLaunchUsesNativeEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "codex")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	const unrelated = "SHIPIT_TEST_UNINHERITED=private-fixture"
+	t.Setenv("SHIPIT_TEST_UNINHERITED", "private-fixture")
+	profile := LaunchOptions{Model: "fixture-model", Effort: "high", Sandbox: "workspace-write", Approval: "never", AddDirs: []string{dir}}
+	prompt := "Test task\nLiteral prompt"
+	want := []string{path, "--no-daemon", "-m", "fixture-model", "-c", `model_reasoning_effort="high"`, "--sandbox=workspace-write", "-a", "never", "--add-dir", dir, prompt}
+	for _, override := range []string{"", path} {
+		cmd, err := ManagedCodexCommand(override, dir, prompt, profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cmd.Args, want) || cmd.Dir != dir {
+			t.Fatalf("managed Codex used args %q and directory %q, want %q in %q", cmd.Args, cmd.Dir, want, dir)
+		}
+		if slices.Contains(cmd.Env, unrelated) || !slices.Contains(cmd.Env, "PATH="+dir) {
+			t.Fatal("managed Codex did not use the native CLI environment")
+		}
+		if home, ok := os.LookupEnv("CODEX_HOME"); ok && !slices.Contains(cmd.Env, "CODEX_HOME="+home) {
+			t.Fatal("managed Codex did not preserve its native configuration directory")
+		}
+	}
+	manual, err := personCommand("codex", dir, nil, profile, []string{prompt}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(manual.Env, unrelated) {
+		t.Fatal("manual dispatch lost the person's environment")
+	}
+}

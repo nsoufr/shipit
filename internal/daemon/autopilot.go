@@ -146,7 +146,7 @@ func (w autopilotWorker) execute(ctx context.Context, settings config.Config, vi
 	if err != nil {
 		return err
 	}
-	return w.executeRun(ctx, settings, view, phase, run, task, "")
+	return w.executeRun(ctx, settings, view, phase, run, task, "", true)
 }
 
 func (w autopilotWorker) bind(settings config.Config, claim tracking.Reservation) (tracking.Run, error) {
@@ -159,9 +159,9 @@ func (w autopilotWorker) bind(settings config.Config, claim tracking.Reservation
 	return run, nil
 }
 
-func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string) error {
+func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string, interactive bool) error {
 	local := w.runner.resources.local
-	if err := w.launch(ctx, settings, view, phase, run, task, input); err != nil {
+	if err := w.launch(ctx, settings, view, phase, run, task, input, interactive); err != nil {
 		if errors.Is(err, errClaudeReport) {
 			_, err := local.CreateInboxEntry(run.ProjectID, tracking.InboxDraft{Kind: tracking.InboxIntegrationFailure,
 				TaskID: run.TaskID, Message: errClaudeReport.Error(), Provenance: tracking.Provenance{
@@ -218,7 +218,7 @@ func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error
 	return err
 }
 
-func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string) error {
+func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string, interactive bool) error {
 	m := w.runner.resources
 	repo, err := m.local.GetProjectRepository(run.ProjectID)
 	if err != nil {
@@ -251,17 +251,12 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 		return err
 	}
 	prompt := autopilotPrompt(workspace.Worktree, phase, document, run, task, input)
-	invocation, err := w.invocation(ctx, phase.Autopilot.Harness, profile, prompt, binary)
-	if err != nil {
-		return err
-	}
 	credential, revoke := m.flowCredentials.issue(flowGrant{role: flowAgent, owner: run.ProjectID, task: run.TaskID, run: run.ID})
 	defer revoke()
-	invocation.SensitiveValues = append(invocation.SensitiveValues, credential)
-	invocation.Env = append(invocation.Env, FlowLeaseEnv+"="+credential, "SHIPIT_BIN="+binary,
-		"SHIPIT_CONFIG_DIR="+filepath.Dir(w.cfg.ConfigFile), "SHIPIT_DATA_DIR="+m.dataDir,
-		"SHIPIT_RUNTIME_DIR="+w.cfg.RuntimeDir)
-	_, err = w.runner.execute(ctx, run.ProjectID, run.ID, run.Revision, invocation, nil, func(ctx context.Context) error {
+	env := []string{FlowLeaseEnv + "=" + credential, "SHIPIT_BIN=" + binary,
+		"SHIPIT_CONFIG_DIR=" + filepath.Dir(w.cfg.ConfigFile), "SHIPIT_DATA_DIR=" + m.dataDir,
+		"SHIPIT_RUNTIME_DIR=" + w.cfg.RuntimeDir}
+	before := func(ctx context.Context) error {
 		fresh, err := resolveFlow(ctx, m.local, w.cfg.ConfigFile, run.ProjectID, "")
 		if err != nil || (fresh.Source == "user" && fresh.Problem != "") {
 			return errors.Join(tracking.ErrConflict, err)
@@ -281,7 +276,17 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 			return errors.Join(tracking.ErrConflict, err)
 		}
 		return nil
-	})
+	}
+	if interactive && w.cfg.RuntimeDir != "" && phase.Autopilot.Harness == "codex" && run.TaskID != "" {
+		return w.runInteractive(ctx, run, workspace, profile, binary, prompt, task.Title, env, before)
+	}
+	invocation, err := w.invocation(ctx, phase.Autopilot.Harness, profile, prompt, binary)
+	if err != nil {
+		return err
+	}
+	invocation.SensitiveValues = append(invocation.SensitiveValues, credential)
+	invocation.Env = append(invocation.Env, env...)
+	_, err = w.runner.execute(ctx, run.ProjectID, run.ID, run.Revision, invocation, nil, before)
 	return err
 }
 

@@ -744,16 +744,16 @@ func TestAutopilotRefusesUnusablePreparedOffer(t *testing.T) {
 
 	detour := filepath.Join(filepath.Dir(f.repo), "displaced")
 	resourceOK(t, os.Rename(f.repo, detour))
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), project.ErrNoWorktree)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, "", false), project.ErrNoWorktree)
 	resourceOK(t, os.Rename(detour, f.repo))
 	originalRef := fixtureGit(t, f.repo, "symbolic-ref", "HEAD")
 	fixtureGit(t, f.repo, "symbolic-ref", "HEAD", "refs/heads/no-commit")
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), ErrWorkspaceGit)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, "", false), ErrWorkspaceGit)
 	fixtureGit(t, f.repo, "symbolic-ref", "HEAD", originalRef)
 	resourceOK(t, os.WriteFile(skillFile, []byte("invalid skill metadata"), 0600))
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), skills.ErrBundle)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, "", false), skills.ErrBundle)
 	resourceOK(t, os.WriteFile(skillFile, []byte(skill), 0600))
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), harness.ErrCodexUnavailable)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, "", false), harness.ErrCodexUnavailable)
 
 	missing := view
 	missing.Source = "repository"
@@ -885,13 +885,13 @@ func TestCorrectionClaudeRefusalRecordsSettingsInInbox(t *testing.T) {
 	executable := localScriptHost.executable
 	localScriptHost.executable = func() (string, error) { return "", os.ErrNotExist }
 	defer func() { localScriptHost.executable = executable }()
-	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, ""), os.ErrNotExist)
+	resourceError(t, w.launch(t.Context(), settings, view, phase, run, task, "", false), os.ErrNotExist)
 	localScriptHost.executable = executable
 
 	badRun := run
 	badRun.TaskID = tracking.TaskID(strings.Repeat("f", 32))
-	resourceError(t, w.executeRun(t.Context(), settings, view, phase, badRun, task, ""), tracking.ErrNotFound)
-	resourceOK(t, w.executeRun(t.Context(), settings, view, phase, run, task, ""))
+	resourceError(t, w.executeRun(t.Context(), settings, view, phase, badRun, task, "", false), tracking.ErrNotFound)
+	resourceOK(t, w.executeRun(t.Context(), settings, view, phase, run, task, "", false))
 	page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
 	resourceOK(t, err)
 	for _, item := range page.Items {

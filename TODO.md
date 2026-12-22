@@ -1791,3 +1791,11 @@ The focused tests passed in `green` (exit 0). The package tests in
 hits. Combining it with `cross` covered all 1,324 statements across the
 five changed production files (`exact`, exit 0). `security` reported zero
 gosec findings (exit 0).
+
+## Task 72 — Open a running Codex autopilot session from its card
+
+The daemon owns the queue, the phase limit and each Codex card run. Launch interactive Codex with the card’s skill, workspace and configured profile on Shipit’s tmux server. Starting the overview is optional. Each overview can attach to the same run while it works and detach independently.
+
+Acceptance requires a queued card to start with all overviews closed, enter Running with an attachable session, and report its outcome against its original run. Opening two overviews must leave one harness and one claim. Verify detach, terminal report, process exit, launch failure and ownership recovery with isolated fixtures. Keep existing run history readable.
+
+The CLI fixtures exercise a real tmux server with synthetic Codex executables. One starts a card before any overview opens, attaches two independent terminals, detaches both, delivers the card report, and checks native continuation and metrics. Another fills five phase slots, checks each pane's task and run IDs, and waits for the sixth card to start after a slot is released. Validation receipts are under `artifacts/validation/72/`.

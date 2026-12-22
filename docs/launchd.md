@@ -18,6 +18,10 @@ directory does not isolate the label. The default directory is searched by launc
 An override outside that search directory requires an explicit install
 in the new session.
 
+On macOS the daemon also searches `/opt/homebrew/bin` and `/usr/local/bin`
+after the directories on its inherited PATH. This lets the LaunchAgent find
+tmux and Codex installed through Homebrew.
+
 The agent has no launch triggers. Registration and later GUI login leave
 the process stopped until an explicit start. The definition contains the
 absolute executable and literal, saved configuration, data and runtime

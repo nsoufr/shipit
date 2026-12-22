@@ -146,7 +146,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		g.ended = append(g.ended, titleLines(conversationTitle(c))...)
 	}
 	status := d.data.native
-	for _, id := range status.RunsByStart() {
+	for _, id := range d.talkRunIDs(status.RunsByStart()) {
 		run := status.CandidateDetails[id]
 		g := group(string(run.Phase))
 		g.runs++

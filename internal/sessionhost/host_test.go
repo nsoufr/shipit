@@ -535,7 +535,7 @@ func TestTmuxArgumentsStayWhole(t *testing.T) {
 	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Shift+← returns to Shipit ") {
 		t.Fatalf("options %q", args)
 	}
-	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 17 {
+	if n := strings.Count(strings.Join(args, "\x00"), "\x00;\x00"); n != 18 {
 		t.Fatalf("%d separators in %q", n, args)
 	}
 }
@@ -641,4 +641,36 @@ func TestLaunchRunsTheLaunchFile(t *testing.T) {
 		t.Fatalf("launch: %v", err)
 	}
 	await(t, log, "screen|/r/tmux.sock,1,0|unset|yes")
+}
+
+func TestManagedTmuxSessionRecordsStartAndConfirmedExit(t *testing.T) {
+	host, runtime := newTmux(t)
+	dir := filepath.Join(runtime, "managed")
+	ok(t, os.Mkdir(dir, 0700))
+	script := harness(t, runtime, "interactive", "exec /bin/sleep 60")
+	managed := labels
+	managed.Run = "run_0123456789abcdef0123456789abcdef"
+	spec := Spec{Dir: runtime, Argv: []string{script}, Labels: managed, StatusDir: dir}
+	pane, err := host.Start(t.Context(), spec)
+	ok(t, err)
+	await(t, filepath.Join(dir, ManagedStarted), "")
+	listed, err := host.List(t.Context())
+	ok(t, err)
+	if len(listed) != 1 || listed[0].ID != pane.ID || listed[0].Labels != managed {
+		t.Fatalf("unexpected live sessions: %+v", listed)
+	}
+	ok(t, os.WriteFile(filepath.Join(dir, ManagedStop), nil, 0600))
+	await(t, filepath.Join(dir, ManagedExit), "-1")
+}
+
+func TestManagedTmuxRejectedExecutable(t *testing.T) {
+	host, runtime := newTmux(t)
+	dir := filepath.Join(runtime, "managed")
+	ok(t, os.Mkdir(dir, 0700))
+	_, err := host.Start(t.Context(), Spec{Dir: runtime, Argv: []string{filepath.Join(runtime, "missing")}, Labels: labels, StatusDir: dir})
+	ok(t, err)
+	await(t, filepath.Join(dir, ManagedExit), "-2")
+	if _, err := os.Stat(filepath.Join(dir, ManagedStarted)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
 }

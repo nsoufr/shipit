@@ -19,15 +19,12 @@ func TestManualTriggersCLI(t *testing.T) {
 	repo, _ := prepareOnboardingRepo(t, f)
 	bin := filepath.Join(f.root, "providers")
 	sessionOK(t, os.Mkdir(bin, 0700))
+	exitHarness := filepath.Join(f.root, "exit-harness")
 	harness := `#!/bin/sh
-case "$*" in
---version) printf 'codex-cli 0.174.0\n'; exit ;;
-"exec --help")
-    printf '%s\n' 'Usage: codex exec [OPTIONS] [PROMPT]' '  [PROMPT] read from stdin' '  --json JSON output' '  --model <MODEL> Model' '  --sandbox <MODE>' '          [possible values: read-only, workspace-write, danger-full-access]' '  --color <COLOR>' '          [possible values: never]'
-    exit ;;
-esac
-cat >/dev/null
-printf '%s\n' '{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a65"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"result","type":"agent_message","text":"done"}}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}'
+set -eu
+test "$1" = --no-daemon
+test -t 0
+while [ ! -f ` + quoteBuildFixtureArg(exitHarness) + ` ]; do sleep 0.05; done
 `
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(harness), 0700))
 	stop := func() func(os.Signal) cliResult {
@@ -96,6 +93,8 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bba
 	jsonError(t, runConfirmedCommand(t, leased), 4, "flow_credential_denied")
 	jsonError(t, f.call(t, "--json", "flow", "trigger", "--project-id", owner, "--phase", "intake", "--task-id", strings.Repeat("f", 32)), 5, "not_found")
 	receipt := successJSON[daemon.PhaseRunReceipt](t, f, trigger[1:]...)
+	waitCLITask(t, f, registered.Owner, card.ID, tracking.StatusRunning, 8*time.Second)
+	writeOnboardingFile(t, exitHarness, "")
 	deadline := time.Now().Add(8 * time.Second)
 	for {
 		current := successJSON[tracking.Task](t, f, "task", "get", "--project-id", owner, "--task-id", string(card.ID))
@@ -114,7 +113,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bba
 		t.Fatalf("session status lacks the manual run outcome: %+v", status)
 	}
 	if got := f.call(t, "session", "status", "--project-id", owner, string(card.ID)); got.code != 0 ||
-		!strings.Contains(got.out, string(receipt.RunID)+" · run 1/1 · failed · manual\n    exited without a task report\n") {
+		!strings.Contains(got.out, string(receipt.RunID)+" · run 1/1 · failed · manual · codex · continuation unavailable\n    exited without a task report\n") {
 		t.Fatalf("session status text: %+v", got)
 	}
 

@@ -121,8 +121,12 @@ if [ "$1" = resume ]; then
     printf 'Resumed the autopilot session.\n'
     exit
 fi
-test "$1" = exec
-test "$4" = -
+test -t 0 && test -t 1 && test -t 2
+test -n "$TMUX_PANE"
+for prompt do
+    test "$prompt" != exec
+    test "$prompt" != --json
+done
 test "$SHIPIT_BIN" = %s
 test -n "$SHIPIT_FLOW_CREDENTIAL"
 coverage=%s
@@ -130,20 +134,22 @@ if [ -n "$coverage" ]; then
     export GOCOVERDIR="$coverage"
 fi
 read -r task project revision run <<DATA
-$(awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
+$(printf '%%s\n' "$prompt" | awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
 DATA
 test -n "$run"
 pwd -P >"$evidence/checkout"
+printf '%%s' "$prompt" >"$evidence/prompt"
 printf '%%s\n' "$run" >"$evidence/run.tmp"
 mv "$evidence/run.tmp" "$evidence/run"
+printf 'Interactive fixture ready\n'
 while [ ! -f "$evidence/continue" ]; do sleep 0.02; done
 read -r own_artifact other_task other_artifact own_comment other_comment <"$evidence/subjects"
+export GORACE="${GORACE:-} atexit_sleep_ms=0"
 read_evidence() {
     name=$1
     shift
     code=0
-    # Keep race detection active without its one-second delay on each CLI exit.
-    GORACE="${GORACE:-} atexit_sleep_ms=0" "$SHIPIT_BIN" --json task "$@" --project-id "$project" >"$evidence/$name.out" 2>"$evidence/$name.err" || code=$?
+    "$SHIPIT_BIN" --json task "$@" --project-id "$project" >"$evidence/$name.out" 2>"$evidence/$name.err" || code=$?
     printf '%%s\n' "$code" >"$evidence/$name.code"
 }
 read_evidence own-artifact artifact get --task-id "$task" --artifact-id "$own_artifact" --version 1
@@ -166,7 +172,7 @@ read_evidence other-comments comment list --task-id "$other_task"
 read_evidence other-comment comment get --task-id "$other_task" --comment-id "$other_comment"
 read_evidence other-decisions decision list --task-id "$other_task"
 "$SHIPIT_BIN" --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status complete --to-phase done --summary "Synthetic skill completed." >%s
-printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000001"}' '{"type":"turn.started"}' '{"type":"item.started","item":{"id":"tool","type":"tool_call","tool":"apply_patch"}}' '{"type":"item.completed","item":{"id":"tool","type":"tool_call","tool":"apply_patch"}}' '{"type":"item.completed","item":{"id":"answer","type":"agent_message","text":"Reported card progress."}}' '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}'
+exec sleep 45
 `, quoteBuildFixtureArg(evidenceDir), quoteBuildFixtureArg(f.binary),
 		quoteBuildFixtureArg(os.Getenv("SHIPIT_COVERAGE_DIR")), quoteBuildFixtureArg(receipt))
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700))
@@ -246,10 +252,48 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	waitCLITask(t, f, registered.Owner, task.ID, tracking.StatusRunning, 8*time.Second)
 	status := successJSON[tracking.NativeStatus](t, f, statusArgs...)
 	if len(status.Candidates) != 0 || status.CandidateDetails[runID].State != tracking.DaemonRunRunning {
-		t.Fatalf("CLI did not show the running batch without a handoff: %+v", status)
+		t.Fatalf("CLI did not show the live run: %+v", status)
 	}
+	dir, err := os.ReadFile(filepath.Join(evidenceDir, "checkout"))
+	sessionOK(t, err)
+	prompt, err := os.ReadFile(filepath.Join(evidenceDir, "prompt"))
+	sessionOK(t, err)
+	const id = "00000000-0000-0000-0000-000000000001"
+	writeManagedCodexTranscript(t, f, id, strings.TrimSpace(string(dir)), string(prompt))
+	attach := func() (func(string), func(int)) {
+		t.Helper()
+		cmd := f.command(t)
+		cmd.Dir = repo
+		expect, send, resize, wait := runOverviewTTY(t, cmd)
+		resize(36, 140)
+		expect("CLI skill card")
+		send("F")
+		expect("2 of 2 in Overview")
+		send(string(task.ID))
+		expect("1 of 2 in Overview")
+		send("\r")
+		send("\r")
+		expect("Comments")
+		expect("[1]")
+		send("1")
+		expect("Interactive fixture ready")
+		return send, wait
+	}
+	detach := func(send func(string), wait func(int)) {
+		t.Helper()
+		time.Sleep(500 * time.Millisecond)
+		send("\x1b[1;2D")
+		time.Sleep(100 * time.Millisecond)
+		send("q")
+		wait(0)
+	}
+	first, waitFirst := attach()
+	second, waitSecond := attach()
+	detach(first, waitFirst)
+	detach(second, waitSecond)
 	sessionOK(t, os.WriteFile(filepath.Join(evidenceDir, "continue"), nil, 0600))
 	deadline = time.Now().Add(8 * time.Second)
 	for {
@@ -270,7 +314,7 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("completed batch did not offer the same run for native handoff: %+v", status)
+			t.Fatalf("completed interactive session did not offer the same run for native handoff: %+v", status)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -361,4 +405,17 @@ printf '%%s\n' '{"type":"thread.started","thread_id":"00000000-0000-0000-0000-00
 		reported.Audit.PreviousPhase != "intake" || reported.Audit.Actor != "fixture" {
 		t.Fatalf("missing audit linkage: %+v", reported)
 	}
+}
+
+func writeManagedCodexTranscript(t *testing.T, f cliFixture, id, dir, prompt string) {
+	t.Helper()
+	now := time.Now().UTC()
+	rollouts := filepath.Join(f.root, "stores", "codex", "sessions", now.Format("2006/01/02"))
+	sessionOK(t, os.MkdirAll(rollouts, 0700))
+	transcript, err := os.Create(filepath.Join(rollouts, "rollout-"+id+".jsonl"))
+	sessionOK(t, err)
+	enc := json.NewEncoder(transcript)
+	sessionOK(t, enc.Encode(map[string]any{"type": "session_meta", "timestamp": now, "payload": map[string]string{"id": id, "cwd": dir}}))
+	sessionOK(t, enc.Encode(map[string]any{"type": "event_msg", "payload": map[string]string{"type": "user_message", "message": prompt}}))
+	sessionOK(t, transcript.Close())
 }

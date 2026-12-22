@@ -50,18 +50,18 @@ func (s phaseRuns) trigger(p phaseTriggerRequest) (PhaseRunReceipt, error) {
 		return PhaseRunReceipt{}, err
 	}
 	log.Printf("shipit: %q triggered a manual %s run on task %s in project %s", p.Actor, p.Phase, p.TaskID, p.ProjectID)
-	return s.start(settings, view, p.Phase, claim, task, "")
+	return s.start(settings, view, p.Phase, claim, task, "", true)
 }
 
 // start binds an admitted claim and launches its run in the background.
-func (s phaseRuns) start(settings config.Config, view tracking.FlowView, name string, claim tracking.Reservation, task tracking.Task, input string) (PhaseRunReceipt, error) {
+func (s phaseRuns) start(settings config.Config, view tracking.FlowView, name string, claim tracking.Reservation, task tracking.Task, input string, interactive bool) (PhaseRunReceipt, error) {
 	w := s.worker
 	run, err := w.bind(settings, claim)
 	if err == nil {
 		for _, phase := range view.Definition.Phases {
 			if phase.Name == name {
 				s.active.Go(func() {
-					logAutopilotFailure(claim.ID, w.executeRun(s.ctx, settings, view, phase, run, task, input))
+					logAutopilotFailure(claim.ID, w.executeRun(s.ctx, settings, view, phase, run, task, input, interactive))
 				})
 				break
 			}

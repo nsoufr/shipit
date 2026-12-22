@@ -91,9 +91,12 @@ func (t *Tmux) Start(ctx context.Context, spec Spec) (Session, error) {
 		}
 	}
 	name := base + strconv.Itoa(n)
+	if spec.Labels.Run != "" {
+		name = namePrefix + spec.Labels.Run
+	}
 	launch := filepath.Join(t.specs, name+".json")
 	// The spec holds only strings, so it always encodes.
-	data, _ := json.Marshal(launchSpec{Dir: spec.Dir, Argv: spec.Argv, Env: spec.Env})
+	data, _ := json.Marshal(launchSpec{Dir: spec.Dir, Argv: spec.Argv, Env: spec.Env, StatusDir: spec.StatusDir})
 	err = os.MkdirAll(t.specs, 0o700)
 	if err == nil {
 		err = os.WriteFile(launch, data, 0o600)
@@ -128,6 +131,7 @@ func startArgs(name string, spec Spec, command []string) []string {
 		{"set-option", "-t", target, "@shipit-phase", spec.Labels.Phase},
 		{"set-option", "-t", target, "@shipit-conversation", spec.Labels.Conversation},
 		{"set-option", "-t", target, "@shipit-dispatch-token", spec.Labels.DispatchToken},
+		{"set-option", "-t", target, "@shipit-run", spec.Labels.Run},
 		{"set-option", "-t", target, "@shipit-dir", spec.Dir},
 		{"set-option", "-t", target, "mouse", "on"},
 		{"set-option", "-t", target, "status-style", "bg=cyan,fg=black"},
@@ -167,7 +171,7 @@ func tmuxArg(arg string) string {
 
 // listFormat separates fields with |, which no name, time or label holds:
 // tmux before 3.4 prints a tab as _. The directory comes last and may.
-const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-phase}|#{@shipit-conversation}|#{@shipit-dispatch-token}|#{@shipit-dir}"
+const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-phase}|#{@shipit-conversation}|#{@shipit-dispatch-token}|#{@shipit-run}|#{@shipit-dir}"
 
 // List reports the labelled sessions on Shipit's server, newest first.
 // Without a server there are none, and no tmux process is started.
@@ -185,16 +189,16 @@ func (t *Tmux) List(ctx context.Context) ([]Session, error) {
 	}
 	var sessions []Session
 	for line := range strings.Lines(out) {
-		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 10)
-		if len(field) != 10 || !strings.HasPrefix(field[0], namePrefix) {
+		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 11)
+		if len(field) != 11 || !strings.HasPrefix(field[0], namePrefix) {
 			continue
 		}
 		created, err := strconv.ParseInt(field[1], 10, 64)
-		labels := Labels{Project: field[2], Task: field[3], Harness: field[4], Kind: field[5], Phase: field[6], Conversation: field[7], DispatchToken: field[8]}
+		labels := Labels{Project: field[2], Task: field[3], Harness: field[4], Kind: field[5], Phase: field[6], Conversation: field[7], DispatchToken: field[8], Run: field[9]}
 		if err != nil || !labels.valid() {
 			continue
 		}
-		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[9], Started: time.Unix(created, 0)})
+		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[10], Started: time.Unix(created, 0)})
 	}
 	slices.SortFunc(sessions, newestFirst)
 	return sessions, nil
@@ -285,9 +289,10 @@ func clientEnv() []string {
 
 // launchSpec is the launch file: what the launcher runs.
 type launchSpec struct {
-	Dir  string   `json:"dir"`
-	Argv []string `json:"argv"`
-	Env  []string `json:"env"`
+	Dir       string   `json:"dir"`
+	Argv      []string `json:"argv"`
+	Env       []string `json:"env"`
+	StatusDir string   `json:"status_dir,omitempty"`
 }
 
 // paneVariables come from the tmux pane, not the launch file.
@@ -319,5 +324,9 @@ func Launch(path string, term Terminal) error {
 			env = append(env, key+"="+value)
 		}
 	}
-	return runInTerminal(command(context.Background(), spec.Argv, env, spec.Dir), term)
+	cmd := command(context.Background(), spec.Argv, env, spec.Dir)
+	if spec.StatusDir != "" {
+		return runManagedTerminal(cmd, term, spec.StatusDir)
+	}
+	return runInTerminal(cmd, term)
 }

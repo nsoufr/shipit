@@ -60,7 +60,8 @@ func (m *metricReplay) countRun(view store.RecordView, run Run, budget *metricRe
 	if !m.contains(execution.FinishedAt) {
 		return nil
 	}
-	failed := execution.Completion.Outcome != HarnessSucceeded
+	outcome := execution.Completion.Outcome
+	failed := outcome != HarnessSucceeded && outcome != HarnessInteractiveReported
 	if !failed && run.TaskID != "" {
 		marker, raw, err := read(view, cardRunNamespace(run.ProjectID, run.TaskID), string(run.ID), decodeCardRun)
 		if err != nil || !marker.Finished {

@@ -58,6 +58,10 @@ func TestPhaseStatusBoardOrderAndMoveHelp(t *testing.T) {
 	if err != nil || got.move.Status != "em_revisao" {
 		t.Fatalf("custom move = %+v, %v", got.move, err)
 	}
+	got, err = move.withInput([]string{"operator", "elsewhere", "queued", "Awaiting assignment"})
+	if err != nil || got.move.Status != tracking.StatusQueued {
+		t.Fatalf("unknown phase move = %+v, %v", got.move, err)
+	}
 }
 
 func TestPhaseStatusPinnedCardAndPinnedStatusKeepSeparateSections(t *testing.T) {

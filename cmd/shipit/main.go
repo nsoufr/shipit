@@ -7,7 +7,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -211,6 +214,16 @@ func daemonCommand(ctx context.Context, opts globalOptions, platform, name strin
 		settings.OnReady = func(ctx context.Context) error {
 			return service.NotifyReady(ctx, os.Getenv("NOTIFY_SOCKET"))
 		}
+	}
+	if launchdIdentity != "" && platform == "darwin" {
+		// Extend the launchd environment here so existing LaunchAgents remain valid.
+		paths := filepath.SplitList(os.Getenv("PATH"))
+		for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
+			if !slices.Contains(paths, dir) {
+				paths = append(paths, dir)
+			}
+		}
+		_ = os.Setenv("PATH", strings.Join(paths, string(os.PathListSeparator)))
 	}
 	settings.ServiceID = launchdIdentity
 	err = daemon.Run(ctx, settings)

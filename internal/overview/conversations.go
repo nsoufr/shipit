@@ -68,7 +68,12 @@ func (m *Model) acceptConversations(msg conversationsListed) {
 	for i := range m.details {
 		d := &m.details[i]
 		if d.owner == msg.owner && d.task == msg.task {
+			var old string
+			if d.panel == talks && d.index >= len(d.talkItems()) {
+				old = d.selectedID()
+			}
 			d.talks = &msg
+			d.restoreSelection(old)
 		}
 	}
 }
@@ -140,10 +145,18 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 		rows = append(rows, textRow("Native ownership is held. Inspect shipit session status."))
 	}
 	offset := len(d.talkItems())
+	for i, session := range d.liveRuns {
+		line := sessionHarness(session) + " · " + paint("live", sgrGreen) + " · run " + safe(session.Labels.Run)
+		rows = append(rows, recordRow(offset+i == d.index, line))
+	}
+	offset += len(d.liveRuns)
+	status.Candidates = d.talkRunIDs(status.Candidates)
+	status.Released = d.talkRunIDs(status.Released)
+	status.History = d.talkRunIDs(status.History)
 	for i, run := range status.Candidates {
 		rows = append(rows, recordRow(offset+i == d.index, "Native · run "+string(run)))
 	}
-	if len(status.Candidates) == 0 {
+	if len(status.Candidates)+len(d.liveRuns) == 0 {
 		rows = append(rows, textRow("No verified continuation with a ready workspace"))
 	}
 	for _, run := range status.Released {
@@ -178,6 +191,10 @@ func (d *detailState) talkItems() []conversations.Conversation {
 // in a new session; a native run takes its verified native review.
 func (m *Model) talkKey(d *detailState) tea.Cmd {
 	items := d.talkItems()
+	if live := d.index - len(items); live >= 0 && live < len(d.liveRuns) {
+		m.attach = d.liveRuns[live]
+		return tea.Quit
+	}
 	if d.index >= len(items) {
 		d.confirmation = m.actions(d)
 		if len(d.confirmation.items) > 0 {

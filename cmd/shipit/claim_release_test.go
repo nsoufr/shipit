@@ -56,24 +56,27 @@ case "$*" in
     printf '%s\n' 'Usage: codex resume [OPTIONS] [SESSION_ID]' '  --cd <DIR> Working root' '  --no-daemon Embedded'
     exit ;;
 esac
-test "$1" = exec
+test "$1" = --no-daemon
+test -t 0
+for prompt do :; done
 read -r task project revision run <<DATA
-$(awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
+$(printf '%s\n' "$prompt" | awk '/^\$inspect Shipit task/ {gsub(/[,).]/,""); print $4, $7, $11, $13}')
 DATA
 test -n "$run"
-printf 'batch\n' >> '` + batches + `'
-if [ ! -e '` + marker + `' ]; then
-    : > '` + marker + `'
+pwd -P >` + quoteBuildFixtureArg(filepath.Join(f.root, "launch-dir-")) + `"$task"
+prompt_file=` + quoteBuildFixtureArg(filepath.Join(f.root, "launch-prompt-")) + `"$task"
+printf '%s' "$prompt" >"$prompt_file.tmp"
+mv "$prompt_file.tmp" "$prompt_file"
+printf 'batch\n' >> ` + quoteBuildFixtureArg(batches) + `
+while [ ! -e ` + quoteBuildFixtureArg(filepath.Join(f.root, "proceed")) + `-"$task" ]; do sleep 0.05; done
+if [ ! -e ` + quoteBuildFixtureArg(marker) + ` ]; then
+    : > ` + quoteBuildFixtureArg(marker) + `
+    trap '' HUP
     sleep 300 </dev/null >/dev/null 2>&1 &
-    printf '%s' "$!" > '` + pidFile + `'
-else
-    ` + quoteBuildFixtureArg(f.binary) + ` --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status waiting_for_user --summary "Second skill reported." >/dev/null
+    printf '%s' "$!" > ` + quoteBuildFixtureArg(pidFile) + `
+    exit 1
 fi
-/bin/cat <<'JSONL'
-{"type":"thread.started","thread_id":"` + cliNativeUUID + `"}
-{"type":"turn.started"}
-{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}
-JSONL
+exec ` + quoteBuildFixtureArg(f.binary) + ` --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status waiting_for_user --summary "Second skill reported." >/dev/null
 `
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700))
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 99\n"), 0700))
@@ -87,6 +90,8 @@ JSONL
 	})
 	task := successJSON[tracking.Task](t, f, "task", "create", "--repo", linked, "--title", "Interrupted phase skill")
 	_ = successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--repo", linked, "--revision", "0", "--actor", "fixture operator")
+	waitCLITask(t, f, identity.ID, task.ID, tracking.StatusRunning, 10*time.Second)
+	writeOnboardingFile(t, filepath.Join(f.root, "proceed-"+string(task.ID)), "")
 	task = waitCLITask(t, f, identity.ID, task.ID, tracking.StatusFailed, 30*time.Second)
 	return f, linked, identity.ID, task, pidFile, batches, stop
 }
@@ -181,6 +186,20 @@ func TestClaimReleaseCLISmoke(t *testing.T) {
 	reject(6, "claim_release_recorded", stale...)
 
 	// The freed slot admits the waiting task, and shaping continues on the parent.
+	waitCLITask(t, f, owner, other.ID, tracking.StatusRunning, 30*time.Second)
+	promptPath := filepath.Join(f.root, "launch-prompt-"+string(other.ID))
+	var prompt []byte
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		prompt, err = os.ReadFile(promptPath)
+		if err == nil || time.Now().After(deadline) {
+			sessionOK(t, err)
+			break
+		}
+	}
+	dir, err := os.ReadFile(filepath.Join(f.root, "launch-dir-"+string(other.ID)))
+	sessionOK(t, err)
+	writeManagedCodexTranscript(t, f, cliNativeUUID, strings.TrimSpace(string(dir)), string(prompt))
+	writeOnboardingFile(t, filepath.Join(f.root, "proceed-"+string(other.ID)), "")
 	admitted := waitCLITask(t, f, owner, other.ID, tracking.StatusWaitingForUser, 30*time.Second)
 	if admitted.Phase != tracking.PhaseBacklog {
 		t.Fatalf("freed capacity did not admit the waiting task: %+v", admitted)
@@ -193,11 +212,6 @@ func TestClaimReleaseCLISmoke(t *testing.T) {
 	waitCLIStoppedCandidate(t, f, owner, other.ID)
 }
 
-// waitCLIStoppedCandidate waits for the reported run's verified native
-// continuation. A run can report its card before its harness exits. Stopping the
-// daemon in between kills the harness and orphans its report command to this
-// container's PID 1, the test binary, which never reaps it. The daemon then
-// spends its whole five-second group probe on that zombie.
 func waitCLIStoppedCandidate(t *testing.T, f cliFixture, owner project.ID, id tracking.TaskID) {
 	t.Helper()
 	client := daemon.Client{RuntimeDir: f.run}

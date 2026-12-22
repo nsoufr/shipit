@@ -214,6 +214,16 @@ checkout. If the current project skill is missing, the harness receives its
 text inline. The prompt identifies the run so the skill can associate
 `shipit task report --run-id RUN` with it.
 
+For Codex card runs, including an explicit phase run, the daemon opens interactive
+Codex in Shipit's private tmux server. This requires tmux 3 or later on the
+daemon's PATH. The daemon marks the card running after the harness starts and
+its pane is visible. Open the card in any Shipit overview using the same
+runtime directory and press the numbered session shortcut to join it.
+Shift+Left detaches that client. The session also runs with every TUI closed.
+A terminal card report tells the daemon to stop Codex. The run occupies its
+phase slot until Shipit confirms the process stopped. Afterward, Conversations
+can resume Codex when Shipit identifies its transcript and verifies its workspace.
+
 After an automatically selected card’s process crashes or exits without a
 terminal task report, Shipit returns the
 card to `queued` in the same phase and waits before launching it again. The

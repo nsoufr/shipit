@@ -80,6 +80,9 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 
+	if err := stopOrphanedInteractiveSessions(cfg.RuntimeDir); err != nil {
+		return fmt.Errorf("stop interrupted interactive sessions: %w", err)
+	}
 	local := tracking.NewLocal(db, nil)
 	if err := local.RecoverInterruptedExecutions(ctx); err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {

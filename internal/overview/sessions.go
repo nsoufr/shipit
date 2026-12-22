@@ -57,7 +57,33 @@ func (m *Model) listSessions() tea.Cmd {
 func (m *Model) acceptSessions(msg sessionsListed) {
 	if msg.err == nil {
 		m.live = msg.items
+		m.refreshLiveRunViews()
 	}
+}
+
+func (m *Model) refreshLiveRunViews() {
+	for i := range m.details {
+		m.refreshLiveRuns(&m.details[i])
+	}
+}
+
+func (m *Model) refreshLiveRuns(d *detailState) {
+	old := d.selectedID()
+	d.liveRuns = slices.DeleteFunc(m.taskSessions(d.owner, d.task), func(s sessionhost.Session) bool {
+		return s.Labels.Run == ""
+	})
+	d.restoreSelection(old)
+}
+
+func (d *detailState) talkRunIDs(ids []tracking.RunID) []tracking.RunID {
+	if len(d.liveRuns) == 0 {
+		return ids
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(run tracking.RunID) bool {
+		return slices.ContainsFunc(d.liveRuns, func(s sessionhost.Session) bool {
+			return s.Labels.Run == string(run)
+		})
+	})
 }
 
 // taskSessions are the running sessions of one task, newest first.
@@ -149,6 +175,7 @@ func (m *Model) acceptEnded(msg sessionEnded) tea.Cmd {
 	}
 	if msg.err == nil || errors.Is(msg.err, sessionhost.ErrNotFound) {
 		m.live = slices.DeleteFunc(m.live, func(s sessionhost.Session) bool { return s.ID == msg.session.ID })
+		m.refreshLiveRunViews()
 	}
 	return m.listSessions()
 }
@@ -163,6 +190,7 @@ func (m *Model) ReturnDetached(s sessionhost.Session) {
 	m.ReturnFromNative(nil, sessionHarness(s)+" is still running · "+shortcut)
 	if !slices.ContainsFunc(m.live, func(l sessionhost.Session) bool { return l.ID == s.ID }) {
 		m.live = append([]sessionhost.Session{s}, m.live...)
+		m.refreshLiveRunViews()
 	}
 	m.detail().returnTo = s.ID
 }

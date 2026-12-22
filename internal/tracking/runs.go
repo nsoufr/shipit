@@ -33,6 +33,7 @@ const (
 // durable before launch and carries no process acknowledgement or result.
 type Run struct {
 	Skill                  string            `json:"skill,omitempty"`
+	Interactive            bool              `json:"interactive,omitempty"`
 	Manual                 bool              `json:"manual,omitempty"`
 	ID                     RunID             `json:"id"`
 	ProjectID              project.ID        `json:"project_id"`
@@ -182,6 +183,9 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		if err != nil {
 			return err
 		}
+		if launch != nil && launch.interactive && (run.Skill == "" || run.TaskID == "" || launch.adapter != "codex") {
+			return ErrConflict
+		}
 		if run.Skill != "" {
 			task, controlTime = binding.task, binding.control.UpdatedAt
 			return checkAutopilotLaunch(&observed, binding, graph, launch)
@@ -211,10 +215,11 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	run.LaunchIntentAt, run.Revision, run.State = at, 2, RunLaunchIntended
 	if launch != nil {
 		run.HarnessAdapter = launch.adapter
+		run.Interactive = launch.interactive
 	}
 	var changes []store.Change
 	var events []store.NewEvent
-	if run.Skill != "" && run.TaskID != "" {
+	if run.Skill != "" && run.TaskID != "" && !run.Interactive {
 		m := cardPosition(task, task.Phase, StatusRunning, "task.run_started", "shipit", run.Skill, run.ID, l.now().UTC())
 		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), m.Task)
 		audit, _ := json.Marshal(m.Audit)

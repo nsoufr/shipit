@@ -183,7 +183,7 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 	var claim Reservation
 	var priorHead, priorClaim []byte
 	var observed eligibilityRecords
-	err := r.local.db.ReadRecords(func(view store.RecordView) error {
+	observe := func(view store.RecordView) error {
 		var err error
 		claim, priorClaim, err = readClaim(view, owner, id)
 		if err != nil {
@@ -211,7 +211,7 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 			}
 			return seen.validate(head)
 		}
-		observed.view = view
+		observed = eligibilityRecords{view: view}
 		runID := runIDForClaim(claim.ID)
 		managed, err := observed.Get(harnessNamespace(owner), string(runID))
 		if err != nil || managed != nil {
@@ -235,8 +235,8 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 			return ErrConflict
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	if err := r.local.db.ReadRecords(observe); err != nil {
 		return Reservation{}, err
 	}
 	if revision == 2 {
@@ -247,8 +247,27 @@ func (r *Reservations) Release(owner project.ID, id ClaimID, revision uint64, ac
 	if err != nil {
 		return Reservation{}, err
 	}
-	head, claim = releaseReservation(head, claim, at, actor)
-	return r.publish(head, priorHead, claim, priorClaim, observed.conditions, CardReceipt{})
+	next, released := releaseReservation(head, claim, at, actor)
+	released, err = r.publish(next, priorHead, released, priorClaim, observed.conditions, CardReceipt{})
+	if !errors.Is(err, ErrConflict) || claim.Autopilot.Phase == "" {
+		return released, err
+	}
+
+	// Independent reservation changes can race with prepared-run cleanup.
+	// Recheck the exact claim under the writer so the shared head cannot
+	// change again before publication. The clock was sampled before locking.
+	err = r.local.db.WriteFromView(func(view store.RecordView) ([]store.Change, []store.NewEvent, error) {
+		if err := observe(view); err != nil {
+			return nil, nil, err
+		}
+		next, released = releaseReservation(head, claim, laterTime(at, head.UpdatedAt), actor)
+		changes, event, err := reservationWrite(next, released, false)
+		return changes, []store.NewEvent{event}, err
+	})
+	if err != nil {
+		return Reservation{}, err
+	}
+	return released, nil
 }
 
 func releaseReservation(head reservationHead, claim Reservation, at time.Time, actor string) (reservationHead, Reservation) {

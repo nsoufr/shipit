@@ -118,11 +118,55 @@ func TestDefaultGroupWaitProbesARealExitedGroup(t *testing.T) {
 // Regression for the first native macOS run: the harness exits successfully
 // while a same-group descendant (a stdio MCP server) is still shutting down.
 func TestNativeWaitConfirmsADescendantThatExitsShortlyAfterTheChild(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 0.02 & exit 0")
-	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
-	resourceOK(t, cmd.Start())
-	state, code := waitNativeChild(cmd)
-	if state != tracking.NativeExited || code == nil || *code != 0 {
-		t.Fatalf("briefly lingering descendant left ownership uncertain: %s %v", state, code)
+	leader := exec.CommandContext(t.Context(), "/bin/cat")
+	leader.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
+	leaderGate, err := leader.StdinPipe()
+	resourceOK(t, err)
+	resourceOK(t, leader.Start())
+	leaderPID := leader.Process.Pid
+	exited := make(chan bool, 1)
+	go func() {
+		state, code := waitNativeChild(leader)
+		exited <- state == tracking.NativeExited && code != nil && *code == 0
+	}()
+	t.Cleanup(func() { _ = leaderGate.Close() })
+
+	sibling := exec.CommandContext(t.Context(), "/bin/cat")
+	sibling.SysProcAttr = &unix.SysProcAttr{Setpgid: true, Pgid: leaderPID}
+	siblingGate, err := sibling.StdinPipe()
+	resourceOK(t, err)
+	resourceOK(t, sibling.Start())
+	reaped := false
+	defer func() {
+		_ = siblingGate.Close()
+		if !reaped {
+			_ = sibling.Wait()
+		}
+	}()
+
+	resourceOK(t, leaderGate.Close())
+	deadline := time.NewTimer(200 * time.Millisecond)
+	defer deadline.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for !errors.Is(unix.Kill(leaderPID, 0), unix.ESRCH) {
+		select {
+		case <-deadline.C:
+			t.Fatal("private process leader was not reaped")
+		case <-tick.C:
+		}
+	}
+	resourceOK(t, unix.Kill(-leaderPID, 0))
+	select {
+	case <-exited:
+		t.Fatal("private process group settled while a same-group process was alive")
+	case <-time.After(30 * time.Millisecond):
+	}
+	resourceOK(t, siblingGate.Close())
+	err = sibling.Wait()
+	reaped = true
+	resourceOK(t, err)
+	if !<-exited {
+		t.Fatal("briefly lingering same-group process left ownership uncertain")
 	}
 }

@@ -221,3 +221,101 @@ func TestTask60TokenMatchesRunningClaudeWithoutConversationLabel(t *testing.T) {
 	quits(t, key(m, tea.KeyEnter, 0))
 	equal(t, m.Reattach().ID, live.ID)
 }
+
+func TestConversationsAttachDaemonSessionBeforeTranscript(t *testing.T) {
+	f := newInteractionFixture(t)
+	live := running(f.value.ID, Codex, "shipit-daemon", time.Minute)
+	live.Labels.Run = "run-live"
+	f.status = tracking.NativeStatus{
+		TaskID:     f.value.ID,
+		Candidates: []tracking.RunID{"run-ready"},
+		History:    []tracking.RunID{"run-live", "run-ended"},
+		CandidateDetails: map[tracking.RunID]tracking.NativeCandidateDetails{
+			"run-live":  {Adapter: "codex", State: tracking.DaemonRunRunning},
+			"run-ended": {Adapter: "codex"},
+		},
+	}
+	m, _ := talking(t, f, taskTalks()[1:], nil, live)
+	for _, shortcut := range []rune{'r', '1'} {
+		quits(t, key(m, shortcut, 0))
+		if m.Reattach() != live {
+			t.Fatalf("reattach with %q: %+v", shortcut, m.Reattach())
+		}
+		m.ReturnDetached(live)
+		drain(m, m.resume)
+	}
+	contains(t, visible(m), "Agents · 1 running")
+	mark := m.boardSession(f.value.ID)
+	if mark != "● Codex" {
+		t.Fatalf("card mark = %q", mark)
+	}
+	drain(m, m.showTab(m.detail(), talks))
+	m.Update(sessionsListed{items: []sessionhost.Session{live}})
+	m.Update(sessionsListed{items: []sessionhost.Session{live}})
+	screen := visible(m)
+	contains(t, screen, "Codex · live · run run-live")
+	contains(t, screen, "run run-ended")
+	if strings.Count(screen, "run run-live") != 1 {
+		t.Fatalf("live run is duplicated:\n%s", screen)
+	}
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyEnter, 0)
+	if items := m.detail().confirmation.items; len(items) != 1 || items[0].session.RunID != "run-ready" {
+		t.Fatalf("native review: %+v", items)
+	}
+	key(m, tea.KeyEsc, 0)
+	key(m, tea.KeyUp, 0)
+	quits(t, key(m, tea.KeyEnter, 0))
+	if m.Reattach() != live {
+		t.Fatalf("reattach %+v", m.Reattach())
+	}
+	m.Update(sessionsListed{})
+	if m.detail().selectedID() != "" {
+		t.Fatal("an ended session selection moved to another row")
+	}
+}
+
+func TestConversationsReturnAfterDetachingFromDaemonSession(t *testing.T) {
+	f := newInteractionFixture(t)
+	live := running(f.value.ID, Codex, "shipit-daemon", time.Minute)
+	live.Labels.Run = "run_live"
+	m, _ := talking(t, f, nil, nil, live)
+	drain(m, m.showTab(m.detail(), talks))
+	quits(t, key(m, tea.KeyEnter, 0))
+	m.ReturnDetached(live)
+	if m.detail().output != "Codex is still running · ⏎ to return to this session" {
+		t.Fatalf("detach result: %q", m.detail().output)
+	}
+	quits(t, key(m, tea.KeyEnter, 0))
+	if m.Reattach() != live {
+		t.Fatalf("reattach %+v", m.Reattach())
+	}
+}
+
+func TestConversationRefreshKeepsManualPositionAndManagedIdentity(t *testing.T) {
+	f := newInteractionFixture(t)
+	live := running(f.value.ID, Codex, "shipit-daemon", time.Minute)
+	live.Labels.Run = "run-live"
+	m, _ := talking(t, f, taskTalks()[:1], nil, live)
+	drain(m, m.showTab(m.detail(), talks))
+
+	newest := taskTalks()[1]
+	newest.Updated = fakeNow
+	msg := conversationsListed{owner: owner, task: f.value.ID, items: []conversations.Conversation{newest, taskTalks()[0]}}
+	m.Update(msg)
+	key(m, 'r', 0)
+	if got := m.detail().confirmation.items[0].reopen.Conversation.ID; got != codexTalk {
+		t.Fatalf("latest conversation shortcut selected %q, want %q", got, codexTalk)
+	}
+
+	key(m, tea.KeyEsc, 0)
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyDown, 0)
+	msg.items = msg.items[:1]
+	m.Update(msg)
+	quits(t, key(m, 'r', 0))
+	if m.Reattach() != live {
+		t.Fatalf("attach after transcript refresh: %+v", m.Reattach())
+	}
+}

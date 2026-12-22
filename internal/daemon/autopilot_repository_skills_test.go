@@ -55,7 +55,7 @@ func TestCorrectionIsolatedAutopilotUsesCommittedReviewedSkill(t *testing.T) {
 			runner, err := NewRunner(f.resources)
 			resourceOK(t, err)
 			w := autopilotWorker{Config{nativeCodexPath: filepath.Join(f.data, "missing")}, runner}
-			err = w.launch(ctx, config.Config{}, view, view.Definition.Phases[0], run, task, "")
+			err = w.launch(ctx, config.Config{}, view, view.Definition.Phases[0], run, task, "", false)
 			if mode == "matching checkout" || mode == "main worktree" {
 				resourceError(t, err, harness.ErrCodexUnavailable)
 			} else {

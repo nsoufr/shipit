@@ -502,7 +502,7 @@ func nativeTarget(db recordGetter, owner project.ID, task TaskID, id RunID) (Nat
 	if !row.CapacityReleased {
 		if run.Skill != "" {
 			details.State = DaemonRunUncertain
-			if row.Completion == nil && binding.claim.Revision == 1 {
+			if row.Completion == nil && binding.claim.Revision == 1 && (!run.Interactive || row.InteractiveStarted) {
 				details.State = DaemonRunRunning
 			}
 		}

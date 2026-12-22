@@ -128,6 +128,12 @@ func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revisi
 		if marker.Finished {
 			return CardReceipt{}, nil, ErrConflict
 		}
+		if run.Interactive {
+			row, err := readHarnessRow(db, owner, run.ID)
+			if err != nil || !row.InteractiveStarted {
+				return CardReceipt{}, nil, errors.Join(ErrConflict, err)
+			}
+		}
 		marker.ReportRevision = mutation.Task.Revision
 		marker.TerminalReport = marker.TerminalReport || input.Status != StatusRunning || input.TargetStatus() != StatusRunning
 		changes = append(changes, cardRunChange(namespace, key, marker))
@@ -198,12 +204,21 @@ func (l *Local) FinishCardRun(owner project.ID, taskID TaskID, run RunID, starte
 // launch whose process state cannot be recovered after daemon restart.
 func (l *Local) FinishAutopilotCard(run Run, uncertain bool) error {
 	revision, notice := autopilotCompletionSubject(run, uncertain)
+	if run.Interactive {
+		row, err := l.GetHarnessExecution(run.ProjectID, run.ID)
+		if err != nil {
+			return err
+		}
+		if row.InteractiveStarted {
+			revision++
+		}
+	}
 	return l.finishCardRun(run.ProjectID, run.TaskID, run.ID, revision, true, notice)
 }
 
 func autopilotCompletionSubject(run Run, uncertain bool) (uint64, InboxID) {
 	revision := run.TaskRevision
-	if run.State == RunLaunchIntended {
+	if run.State == RunLaunchIntended && !run.Interactive {
 		revision++
 	}
 	var notice InboxID
