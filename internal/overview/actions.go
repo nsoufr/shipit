@@ -115,7 +115,8 @@ func (m *Model) actions(d *detailState) *confirmation {
 		// conversations.
 		status, run := d.data.native, d.index
 		if d.panel == talks {
-			run -= len(d.talkItems())
+			status.Candidates = d.talkRunIDs(status.Candidates)
+			run -= len(d.talkItems()) + len(d.liveRuns)
 		}
 		if d.selectedID() != "" && run >= 0 && (status.Last == nil || !status.Last.Held()) {
 			base.label = "Open native session"

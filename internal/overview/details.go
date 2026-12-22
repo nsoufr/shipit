@@ -105,8 +105,9 @@ type detailState struct {
 	// now is the display clock for relative ages; tests inject a fake.
 	now func() time.Time
 	// talks is the task's latest conversation list, nil until read.
-	talks  *conversationsListed
-	skills skillPreview
+	talks    *conversationsListed
+	liveRuns []sessionhost.Session
+	skills   skillPreview
 }
 
 const previewLimit = 32 * 1024
@@ -201,6 +202,7 @@ func (m *Model) openDetail(at detailLocation) tea.Cmd {
 		m.folds = map[foldKey]bool{}
 	}
 	m.details = append(m.details, detailState{detailLocation: at, now: now, folds: m.folds, flow: m.saved.flow})
+	m.refreshLiveRuns(m.detail())
 	return m.loadDetail()
 }
 
@@ -267,13 +269,18 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 			}
 		}
 	}
-	if old != "" {
-		d.index = -1
-		for index := range d.itemCount() {
-			if d.itemID(index) == old {
-				d.index = index
-				break
-			}
+	d.restoreSelection(old)
+}
+
+func (d *detailState) restoreSelection(old string) {
+	if old == "" {
+		return
+	}
+	d.index = -1
+	for index := range d.itemCount() {
+		if d.itemID(index) == old {
+			d.index = index
+			break
 		}
 	}
 }
@@ -293,7 +300,7 @@ func (d *detailState) itemCount() int {
 	case native:
 		return len(d.data.native.Candidates)
 	case talks:
-		return len(d.talkItems()) + len(d.data.native.Candidates)
+		return len(d.talkItems()) + len(d.liveRuns) + len(d.talkRunIDs(d.data.native.Candidates))
 	case summary:
 		// A reload keeps the previous sections until it lands, so the
 		// selected header is restored by name.
@@ -330,7 +337,11 @@ func (d *detailState) itemID(index int) string {
 		if items := d.talkItems(); index < len(items) {
 			return "conversation/" + items[index].Harness + "/" + items[index].ID
 		}
-		return "native/" + string(d.data.native.Candidates[index-len(d.talkItems())])
+		index -= len(d.talkItems())
+		if index < len(d.liveRuns) {
+			return "live/" + d.liveRuns[index].ID
+		}
+		return "native/" + string(d.talkRunIDs(d.data.native.Candidates)[index-len(d.liveRuns)])
 	default: // native
 		return string(d.data.native.Candidates[index])
 	}
