@@ -68,7 +68,10 @@ func (m *Model) acceptConversations(msg conversationsListed) {
 	for i := range m.details {
 		d := &m.details[i]
 		if d.owner == msg.owner && d.task == msg.task {
-			old := d.selectedID()
+			var old string
+			if d.panel == talks && d.index >= len(d.talkItems()) {
+				old = d.selectedID()
+			}
 			d.talks = &msg
 			d.restoreSelection(old)
 		}

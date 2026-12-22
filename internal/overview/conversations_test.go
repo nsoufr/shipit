@@ -292,3 +292,30 @@ func TestConversationsReturnAfterDetachingFromDaemonSession(t *testing.T) {
 		t.Fatalf("reattach %+v", m.Reattach())
 	}
 }
+
+func TestConversationRefreshKeepsManualPositionAndManagedIdentity(t *testing.T) {
+	f := newInteractionFixture(t)
+	live := running(f.value.ID, Codex, "shipit-daemon", time.Minute)
+	live.Labels.Run = "run-live"
+	m, _ := talking(t, f, taskTalks()[:1], nil, live)
+	drain(m, m.showTab(m.detail(), talks))
+
+	newest := taskTalks()[1]
+	newest.Updated = fakeNow
+	msg := conversationsListed{owner: owner, task: f.value.ID, items: []conversations.Conversation{newest, taskTalks()[0]}}
+	m.Update(msg)
+	key(m, 'r', 0)
+	if got := m.detail().confirmation.items[0].reopen.Conversation.ID; got != codexTalk {
+		t.Fatalf("latest conversation shortcut selected %q, want %q", got, codexTalk)
+	}
+
+	key(m, tea.KeyEsc, 0)
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyDown, 0)
+	msg.items = msg.items[:1]
+	m.Update(msg)
+	quits(t, key(m, 'r', 0))
+	if m.Reattach() != live {
+		t.Fatalf("attach after transcript refresh: %+v", m.Reattach())
+	}
+}
