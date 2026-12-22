@@ -88,6 +88,49 @@ func TestAutopilotSelectionAndRestart(t *testing.T) {
 	assertError(t, err, ErrConflict)
 }
 
+func TestAutopilotReleaseRechecksClaimAfterCompetingReplacement(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := projectID(55)
+	enableReservations(t, local, owner)
+	phase := flow.Phase{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{
+		Skill: "inspect", Harness: "codex", Default: "on",
+	}}
+	view, err := local.ObserveAutopilots(t.Context(), FlowView{ProjectID: owner, Source: "user", Definition: flow.Definition{
+		Phases: []flow.Phase{phase}, Done: phase.Name,
+	}}, "", 0)
+	require(t, err)
+	task, err := local.CreateFlowTask(view, NewTask{Title: "Queued fixture"})
+	require(t, err)
+	claim, _, err := local.SelectAutopilot(view, phase.Name)
+	require(t, err)
+	_, err = local.BindRun(owner, claim.ID, claim.Revision)
+	require(t, err)
+	ledger := local.Reservations(config.Config{})
+	var released, replacement Reservation
+	competing := NewLocal(db, func() time.Time {
+		if replacement.ID != "" {
+			t.Fatal("retried a superseded release")
+		}
+		var err error
+		released, err = ledger.Release(owner, claim.ID, claim.Revision, "operator")
+		require(t, err)
+		replacement, _, err = local.SelectAutopilot(view, phase.Name)
+		require(t, err)
+		return fixtureTime
+	}).Reservations(config.Config{})
+	result, err := competing.Release(owner, claim.ID, claim.Revision, "Shipit autopilot")
+	assertError(t, err, ErrConflict)
+	assertEqual(t, result, Reservation{})
+	active, err := ledger.ActiveForTask(owner, task.ID)
+	require(t, err)
+	if active != replacement || active.ID == claim.ID {
+		t.Fatalf("superseded release changed replacement claim: %+v", active)
+	}
+	replayed, err := ledger.Release(owner, claim.ID, released.Revision, "operator")
+	require(t, err)
+	assertEqual(t, replayed, released)
+}
+
 func TestAutopilotMigratedProjectDefaultsOff(t *testing.T) {
 	local, db := backendFixture(t)
 	owner := projectID(56)

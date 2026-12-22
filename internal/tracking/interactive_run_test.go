@@ -175,3 +175,40 @@ func TestPreparedRunCannotCarryInteractiveLaunchProof(t *testing.T) {
 	_, err = local.GetRun(task.ProjectID, run.ID)
 	assertError(t, err, store.ErrCorrupt)
 }
+
+func TestPreparedAutopilotReleaseSurvivesIndependentRelease(t *testing.T) {
+	local, db, view, task, run, _ := interactiveRunFixture(t)
+	settings := reservationSettings(t, "")
+	ledger := local.Reservations(settings)
+	otherOwner := projectID(56)
+	enableReservations(t, local, otherOwner)
+	other := createTask(t, local, otherOwner)
+	competing := takeReservation(t, ledger, other)
+	require(t, local.FinishAutopilotCard(run, false))
+
+	const actor = "Shipit autopilot"
+	releasedAt := fixtureTime.Add(time.Minute)
+	releaseClock := NewLocal(db, func() time.Time { return releasedAt })
+	contended := NewLocal(db, func() time.Time {
+		_, err := releaseClock.Reservations(settings).Release(otherOwner, competing.ID, competing.Revision, "operator")
+		require(t, err)
+		return fixtureTime
+	})
+	released, err := contended.Reservations(settings).Release(task.ProjectID, run.ClaimID, 1, actor)
+	require(t, err)
+	assertEqual(t, released.Revision, uint64(2))
+	assertEqual(t, released.ReleasedAt, releasedAt)
+	_, err = ledger.ActiveForTask(task.ProjectID, task.ID)
+	assertError(t, err, ErrNotFound)
+	failed, err := local.GetTask(task.ProjectID, task.ID)
+	require(t, err)
+	assertEqual(t, failed.Status, StatusFailed)
+	_, err = local.UpdateCard(view, task.ID, failed.Revision, CardUpdate{Phase: failed.Phase, Status: StatusQueued, Actor: "operator"}, false)
+	require(t, err)
+	replacement, picked, err := local.SelectAutopilot(view, string(run.Phase))
+	require(t, err)
+	assertEqual(t, picked.ID, task.ID)
+	if replacement.ID == "" || replacement.ID == run.ClaimID {
+		t.Fatalf("expected new claim after requeue, got %+v", replacement)
+	}
+}
