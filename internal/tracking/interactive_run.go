@@ -41,3 +41,5 @@ func (l *Local) InteractiveRunReported(grant HarnessLaunch) (bool, error) {
 	}
 	return marker.TerminalReport, err
 }
+
+func (grant HarnessLaunch) Run() Run { return grant.run }

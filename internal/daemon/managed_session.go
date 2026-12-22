@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,43 +30,49 @@ func (w autopilotWorker) interactiveCodex(dir, prompt string, profile config.Lau
 
 func (w autopilotWorker) runInteractive(ctx context.Context, run tracking.Run, owned OwnedResources, profile config.LaunchProfile,
 	binary, prompt, title string, env []string, before func(context.Context) error) error {
+	host := sessionhost.NewTmux(w.cfg.RuntimeDir, []string{binary, "session-exec"})
+	return w.runInteractiveOn(ctx, host, run, owned, profile, prompt, title, env, before)
+}
+
+func (w autopilotWorker) runInteractiveOn(ctx context.Context, host sessionhost.Host, run tracking.Run, owned OwnedResources, profile config.LaunchProfile,
+	prompt, title string, env []string, before func(context.Context) error) error {
 	cmd, err := w.interactiveCodex(owned.Worktree, prompt, profile)
 	if err != nil {
 		return err
 	}
-	host := sessionhost.NewTmux(w.cfg.RuntimeDir, []string{binary, "session-exec"})
 	if err := host.Available(); err != nil {
 		return err
 	}
-	base := filepath.Join(w.cfg.RuntimeDir, managedSessionDirectory)
-	if err := os.MkdirAll(base, 0700); err != nil {
+	root, err := os.OpenRoot(w.cfg.RuntimeDir)
+	if err != nil {
 		return err
 	}
-	dir := filepath.Join(base, string(run.ID))
-	if err := os.Mkdir(dir, 0700); err != nil {
+	defer root.Close()
+	if err := root.MkdirAll(managedSessionDirectory, 0700); err != nil {
 		return err
 	}
+	dir := filepath.Join(managedSessionDirectory, string(run.ID))
+	if err := root.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	files := managedSessionFiles{root, dir}
 	settled := false
 	defer func() {
 		if settled {
-			_ = os.RemoveAll(dir)
+			_ = root.RemoveAll(dir)
 		}
 	}()
-	writes, err := os.OpenRoot(dir)
-	if err != nil {
-		settled = true
-		return err
-	}
-	defer writes.Close()
 	labels := sessionhost.Labels{Project: string(run.ProjectID), Task: string(run.TaskID), Phase: string(run.Phase),
 		Harness: "codex", Kind: run.Skill, Run: string(run.ID)}
-	spec := sessionhost.Spec{Dir: owned.Worktree, Argv: cmd.Args, Env: append(cmd.Env, env...), Labels: labels, Title: title, StatusDir: dir}
+	spec := sessionhost.Spec{Dir: owned.Worktree, Argv: cmd.Args, Env: append(cmd.Env, env...), Labels: labels, Title: title, StatusDir: filepath.Join(root.Name(), dir)}
 	m := w.runner.resources
 	var grant tracking.HarnessLaunch
 	var pane sessionhost.Session
 	var startErr error
+	var bundle tracking.RunResources
 	_, err = m.operate(ctx, func() (OwnedResources, error) {
-		bundle, err := m.local.GetRunResources(run.ProjectID, run.ID)
+		var err error
+		bundle, err = m.local.GetRunResources(run.ProjectID, run.ID)
 		if err != nil || bundle.State != tracking.ResourcesReady {
 			return owned, errors.Join(tracking.ErrConflict, err)
 		}
@@ -101,21 +108,20 @@ func (w autopilotWorker) runInteractive(ctx context.Context, run tracking.Run, o
 		settled = true
 		return err
 	}
-	completion := waitInteractive(ctx, host, m.local, grant, pane, writes, startErr)
+	live, cancel := context.WithTimeout(ctx, autopilotTimeout)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	completion := waitInteractive(ctx, live, host, m.local, grant, pane, files, startErr, tick.C, time.Now)
 	if completion.Outcome != tracking.HarnessUncertain {
 		if reported, _ := m.local.InteractiveRunReported(grant); reported {
 			completion.Outcome = tracking.HarnessInteractiveReported
 			verify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			current, readErr := m.local.GetRun(run.ProjectID, run.ID)
-			if readErr != nil {
-				return readErr
-			}
-			if continuation := interactiveContinuation(verify, current, owned.Worktree, prompt); continuation.SessionID != "" {
+			if continuation := interactiveContinuation(verify, grant.Run(), owned.Worktree, prompt); continuation.SessionID != "" {
 				completion.Result = &harness.Result{Status: harness.ResultSuccess, Continuation: continuation}
 				completion.Observations = []harness.EventKind{harness.EventResult}
-				bundle, err := m.local.GetRunResources(run.ProjectID, run.ID)
-				completion.NativeWorkspaceUnavailable = err != nil || m.verifyContinuationWorkspace(verify, bundle) != nil
+				completion.NativeWorkspaceUnavailable = m.verifyContinuationWorkspace(verify, bundle) != nil
 			}
 		}
 	}
@@ -124,19 +130,15 @@ func (w autopilotWorker) runInteractive(ctx context.Context, run tracking.Run, o
 	return err
 }
 
-func waitInteractive(ctx context.Context, host sessionhost.Host, local *tracking.Local, grant tracking.HarnessLaunch,
-	pane sessionhost.Session, dir *os.Root, startErr error) tracking.HarnessCompletion {
-	live, cancel := context.WithTimeout(ctx, autopilotTimeout)
-	defer cancel()
-	startDeadline := time.Now().Add(10 * time.Second)
-	nextPresenceCheck := time.Now()
+func waitInteractive(ctx, live context.Context, host sessionhost.Host, local *tracking.Local, grant tracking.HarnessLaunch,
+	pane sessionhost.Session, files managedSessionFiles, startErr error, ticks <-chan time.Time, now func() time.Time) tracking.HarnessCompletion {
+	startDeadline := now().Add(10 * time.Second)
+	nextPresenceCheck := now()
 	var stopDeadline time.Time
 	var stop tracking.HarnessOutcome
 	started := false
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
 	for {
-		if raw, err := dir.ReadFile(sessionhost.ManagedExit); err == nil {
+		if raw, err := files.root.ReadFile(files.path(sessionhost.ManagedExit)); err == nil {
 			code, err := strconv.Atoi(string(raw))
 			if err == nil {
 				return interactiveCompletion(code, stop)
@@ -148,10 +150,10 @@ func waitInteractive(ctx context.Context, host sessionhost.Host, local *tracking
 				stop = tracking.HarnessTimedOut
 			case live.Err() != nil:
 				stop = tracking.HarnessCanceled
-			case startErr != nil || !started && time.Now().After(startDeadline):
+			case startErr != nil || !started && now().After(startDeadline):
 				stop = tracking.HarnessStartFailed
 			case !started:
-				if _, err := dir.Stat(sessionhost.ManagedStarted); err == nil {
+				if _, err := files.root.Stat(files.path(sessionhost.ManagedStarted)); err == nil {
 					sessions, err := host.List(live)
 					if err == nil && slices.ContainsFunc(sessions, func(candidate sessionhost.Session) bool {
 						return candidate.ID == pane.ID && candidate.Labels == pane.Labels
@@ -167,8 +169,8 @@ func waitInteractive(ctx context.Context, host sessionhost.Host, local *tracking
 				reported, err := local.InteractiveRunReported(grant)
 				if reported || err != nil {
 					stop = tracking.HarnessExitFailed
-				} else if time.Now().After(nextPresenceCheck) {
-					nextPresenceCheck = time.Now().Add(time.Second)
+				} else if now().After(nextPresenceCheck) {
+					nextPresenceCheck = now().Add(time.Second)
 					sessions, err := host.List(live)
 					if err == nil && !slices.ContainsFunc(sessions, func(candidate sessionhost.Session) bool {
 						return candidate.ID == pane.ID && candidate.Labels == pane.Labels
@@ -178,13 +180,13 @@ func waitInteractive(ctx context.Context, host sessionhost.Host, local *tracking
 				}
 			}
 			if stop != "" {
-				_ = dir.WriteFile(sessionhost.ManagedStop, nil, 0600)
-				stopDeadline = time.Now().Add(4 * time.Second)
+				_ = files.requestStop()
+				stopDeadline = now().Add(4 * time.Second)
 			}
-		} else if time.Now().After(stopDeadline) {
+		} else if now().After(stopDeadline) {
 			return interactiveCompletion(-3, "")
 		}
-		<-tick.C
+		<-ticks
 	}
 }
 
@@ -209,23 +211,35 @@ func interactiveCompletion(code int, stop tracking.HarnessOutcome) tracking.Harn
 	return completion
 }
 
+type managedSessionFiles struct {
+	root *os.Root
+	dir  string
+}
+
+func (f managedSessionFiles) path(name string) string {
+	return filepath.Join(f.dir, name)
+}
+
+func (f managedSessionFiles) requestStop() error {
+	return f.root.WriteFile(f.path(sessionhost.ManagedStop), nil, 0600)
+}
+
 func stopOrphanedInteractiveSessions(runtime string) error {
-	base := filepath.Join(runtime, managedSessionDirectory)
-	entries, err := os.ReadDir(base)
+	root, err := os.OpenRoot(runtime)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), managedSessionDirectory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(base)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
 	for _, entry := range entries {
 		if entry.IsDir() && tracking.RunID(entry.Name()).Valid() {
-			if err := root.WriteFile(filepath.Join(entry.Name(), sessionhost.ManagedStop), nil, 0600); err != nil {
+			if err := (managedSessionFiles{root, filepath.Join(managedSessionDirectory, entry.Name())}).requestStop(); err != nil {
 				return err
 			}
 		}
