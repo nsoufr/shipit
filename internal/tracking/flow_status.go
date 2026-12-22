@@ -78,6 +78,7 @@ func (l *Local) ObserveUserFlow(ctx context.Context, view FlowView, usable bool)
 			old.Phases = slices.Clone(old.Phases)
 			for i := range old.Phases {
 				old.Phases[i].Statuses = nil
+				old.Phases[i].StatusStyles = nil
 				watchers := slices.Clone(old.Phases[i].Watchers)
 				old.Phases[i].Watchers = slices.DeleteFunc(watchers, func(w flow.Watcher) bool {
 					return slices.ContainsFunc(w.Statuses, func(status string) bool { return !flow.ValidStatus(status) })

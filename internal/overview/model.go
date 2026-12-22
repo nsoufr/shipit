@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/skills"
@@ -38,6 +39,25 @@ var boardStatuses = []statusLabel{
 	{tracking.StatusRunning, "◐", nil, "Running"},
 	{tracking.StatusQueued, "○", &toneDim, "Queued"},
 	{tracking.StatusComplete, "✓", &toneSuccess, "Complete"},
+}
+
+var statusTones = map[string]*tone{
+	"dim": &toneDim, "warning": &toneWarning, "failure": &toneFailure, "success": &toneSuccess,
+}
+
+func (l statusLabel) styled(style flow.StatusStyle) statusLabel {
+	if style.Icon != "" {
+		l.glyph = style.Icon
+	}
+	if style.Color != "" {
+		l.tone = statusTones[style.Color]
+	}
+	return l
+}
+
+func (m *Model) cardStatus(card boardCard) statusLabel {
+	phase := declaredPhase(m.saved.flow, card.phase)
+	return labelForStatus(card.Status).styled(phase.StatusStyles[string(card.Status)])
 }
 
 // boardCard is one displayed card with the phase whose snapshot supplied it.
@@ -616,6 +636,14 @@ func (m *Model) sections() []section {
 			}
 		}
 		if len(cards) > 0 {
+			// On Overview the same status can have different styles. Keep
+			// the default header then and show overrides on individual cards.
+			if label.status != pinnedSection {
+				first := m.cardStatus(cards[0])
+				if !slices.ContainsFunc(cards[1:], func(card boardCard) bool { return m.cardStatus(card) != first }) {
+					label = first
+				}
+			}
 			sections = append(sections, section{label, cards})
 		}
 	}

@@ -440,7 +440,7 @@ func (m *Model) boardRows(space int) []string {
 			if m.selected(card) {
 				focus = len(rows)
 			}
-			rows = append(rows, m.cardLine(card))
+			rows = append(rows, m.cardLine(card, s.statusLabel))
 		}
 	}
 	start := max(0, focus-space+1)
@@ -480,7 +480,7 @@ func (m *Model) sectionHeader(s section) string {
 // tone on the Overview tab. Titles are regular weight. The selected row
 // sits on the selection band across the full width with the accent ▌ in
 // its first cell, and is faint while the board is stale.
-func (m *Model) cardLine(card boardCard) string {
+func (m *Model) cardLine(card boardCard, header statusLabel) string {
 	id, phase, room := shortID(card.TaskID), "", m.width-14
 	if m.selection.phase == 0 {
 		w := m.phaseWidth()
@@ -502,8 +502,8 @@ func (m *Model) cardLine(card boardCard) string {
 		room -= ansi.StringWidth(mark)
 	}
 	var status statusLabel
-	if card.Pinned {
-		status = labelForStatus(card.Status)
+	if label := m.cardStatus(card); label != header {
+		status = label
 		room -= ansi.StringWidth(status.glyph) + 1
 	}
 	gutter, title := "  ", ansi.Truncate(safe(card.Title), max(0, room), "…")

@@ -191,6 +191,7 @@ func TestPhaseStatusUpgradeRetainsLegacyPlacement(t *testing.T) {
 	view := legacy
 	view.Definition = flow.Default()
 	view.Definition.Phases[3].Statuses = []string{"queued", "em_revisao"}
+	view.Definition.Phases[3].StatusStyles = map[string]flow.StatusStyle{"em_revisao": {Icon: "◷"}}
 	view.Definition.Phases[3].Watchers = []flow.Watcher{
 		{Script: "watch", Interval: "10s", Statuses: []string{"em_revisao"}},
 		{Script: "watch-default", Interval: "10s", Statuses: []string{"queued"}},
@@ -198,6 +199,7 @@ func TestPhaseStatusUpgradeRetainsLegacyPlacement(t *testing.T) {
 	blocked, err := l.ObserveUserFlow(t.Context(), view, true)
 	require(t, err)
 	assertEqual(t, blocked.Definition.AllowsStatus("qa", "waiting_for_user"), true)
+	require(t, blocked.Definition.Validate())
 	assertEqual(t, len(blocked.Definition.Phases[3].Watchers), 1)
 	if !strings.Contains(blocked.Problem, string(card.ID)) {
 		t.Fatalf("missing upgrade diagnostic: %+v", blocked)

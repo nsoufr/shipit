@@ -24,7 +24,7 @@ func TestBoardRetryAndPrerequisiteMarkers(t *testing.T) {
 		if err := json.Unmarshal([]byte(tc.card), &card); err != nil {
 			t.Fatal(err)
 		}
-		line := m.cardLine(boardCard{card, tracking.PhaseBuild})
+		line := m.cardLine(boardCard{card, tracking.PhaseBuild}, labelForStatus(card.Status))
 		contains(t, line, tc.want)
 		if strings.Contains(line, "1m0s") {
 			t.Fatalf("inconsistent minute format: %s", line)

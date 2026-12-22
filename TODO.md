@@ -1773,3 +1773,21 @@ User request (2026-12-19): release v0.1.0, then fix what its gate reports. The g
 - Receipts are in ignored `artifacts/validation/70/`. `red.log` (exit 2): the runner tests fail on the unsharded suite. `green.log` (exit 0): they pass, including that a failed shard fails the target after the remaining shards run.
 - Implemented directly in the user's session rather than by a Sol subagent, without an Astra review.
 - The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/70/validate` on `d9eccfa` exited **0**. The four race shards ran 44, 44, 43 and 43 of the 174 listed CLI tests and passed. Coverage was **21,968 covered, 0 uncovered, 21,968 total statements**, with 39 smoke receipts and gosec at zero issues over 243 files with the six existing annotations.
+
+## Task 71 — Customize status icons and colors per phase
+
+Requested 2026-12-22. A user or repository flow can set `status_styles` for
+built-in and custom statuses. The board, pinned cards and task details use
+the effective flow. Overview keeps one section per status, even when two
+phases style it differently. See the [QA example](docs/flows.md#customize-status-icons-and-colors).
+
+### Focused evidence
+
+Receipts are in ignored `artifacts/validation/71/`. Foundation smoke passed
+with each probe. The parser, board and blocked activation regression tests
+failed as expected in `red`, `red-board` and `red-upgrade2` (exit 1).
+The focused tests passed in `green` (exit 0). The package tests in
+`coverage` passed, though their standalone profile lacked cross-package
+hits. Combining it with `cross` covered all 1,324 statements across the
+five changed production files (`exact`, exit 0). `security` reported zero
+gosec findings (exit 0).

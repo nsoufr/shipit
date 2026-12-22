@@ -59,9 +59,9 @@ func TestPinnedCardsLeadTheBoard(t *testing.T) {
 	}
 	// A pinned card shows its status, which its section no longer does.
 	cards := m.cards()
-	contains(t, ansi.Strip(m.cardLine(cards[0])), "◆ Pinned waiting")
-	contains(t, ansi.Strip(m.cardLine(cards[2])), "✓ Pinned complete")
-	if line := m.cardLine(cards[1]); strings.Contains(line, "◆") {
+	contains(t, ansi.Strip(m.cardLine(cards[0], pinnedLabel)), "◆ Pinned waiting")
+	contains(t, ansi.Strip(m.cardLine(cards[2], pinnedLabel)), "✓ Pinned complete")
+	if line := m.cardLine(cards[1], labelForStatus(cards[1].Status)); strings.Contains(line, "◆") {
 		t.Fatalf("unpinned card shows a status glyph: %q", line)
 	}
 
