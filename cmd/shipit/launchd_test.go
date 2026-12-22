@@ -53,6 +53,38 @@ func TestLaunchdCLIRejectsRelativeAgentDirectory(t *testing.T) {
 	}
 }
 
+func TestLaunchdDaemonToolPath(t *testing.T) {
+	const launchdPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+	const tools = "/opt/homebrew/bin:/usr/local/bin"
+	identity := "--launchd-identity=" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, platform, path, want string
+		args                       []string
+	}{
+		{"standard launchd PATH", "darwin", launchdPath, launchdPath + ":" + tools, []string{identity}},
+		{"preserve existing priority", "darwin", "/fixture/bin:/usr/local/bin:/usr/bin", "/fixture/bin:/usr/local/bin:/usr/bin:/opt/homebrew/bin", []string{identity}},
+		{"both already present", "darwin", tools + ":" + launchdPath, tools + ":" + launchdPath, []string{identity}},
+		{"empty launchd PATH", "darwin", "", tools, []string{identity}},
+		{"foreground macOS", "darwin", launchdPath, launchdPath, nil},
+		{"Linux daemon", "linux", launchdPath, launchdPath, []string{"--systemd-notify"}},
+		{"identity on Linux", "linux", launchdPath, launchdPath, []string{identity}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path)
+			root := t.TempDir()
+			opts := globalOptions{configDir: filepath.Join(root, "config"), dataDir: filepath.Join(root, "data"), runtimeDir: filepath.Join(root, "run")}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := daemonCommand(ctx, opts, tc.platform, "daemon", tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if got := os.Getenv("PATH"); got != tc.want {
+				t.Fatalf("daemon PATH = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 type launchctlFixture struct {
 	mu       sync.Mutex
 	t        *testing.T

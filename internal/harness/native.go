@@ -195,11 +195,22 @@ func (o LaunchOptions) args(adapter string) ([]string, error) {
 // subcommand, with its agents key unbound when agentsKeyOff. The launch
 // options precede the operands.
 func personCommand(adapter, dir string, subcommand []string, launch LaunchOptions, args []string, agentsKeyOff bool) (*exec.Cmd, error) {
+	return personCommandAt(adapter, "", dir, subcommand, launch, args, agentsKeyOff)
+}
+
+func ManagedCodexCommand(path, dir, prompt string, launch LaunchOptions) (*exec.Cmd, error) {
+	return personCommandAt("codex", path, dir, []string{"--no-daemon"}, launch, []string{prompt}, false)
+}
+
+func personCommandAt(adapter, path, dir string, subcommand []string, launch LaunchOptions, args []string, agentsKeyOff bool) (*exec.Cmd, error) {
 	options, err := launch.args(adapter)
 	if err != nil {
 		return nil, err
 	}
-	path, err := exec.LookPath(adapter)
+	if path == "" {
+		path = adapter
+	}
+	path, err = exec.LookPath(path)
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, ErrNativeUnavailable
 	}

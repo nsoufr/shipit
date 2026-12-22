@@ -50,6 +50,7 @@ type Labels struct {
 	Conversation string
 	// DispatchToken identifies a fresh launch independently of the harness.
 	DispatchToken string
+	Run           string
 }
 
 // Spec is one session to start: the exact argument vector, environment and
@@ -60,7 +61,8 @@ type Spec struct {
 	Env    []string
 	Labels Labels
 	// Title is shown where the host has a status line.
-	Title string
+	Title     string
+	StatusDir string
 }
 
 // Session is one session a host started.
@@ -117,7 +119,8 @@ func validLabel(s string) bool {
 }
 
 func (l Labels) valid() bool {
-	return validLabel(l.Project) && validLabel(l.Task) && validLabel(l.Harness) && validLabel(l.Kind) &&
+	return validLabel(l.Project) && validLabel(l.Task) && validLabel(l.Harness) && (validLabel(l.Kind) || l.Run != "" && flow.ValidName(l.Kind)) &&
+		(l.Run == "" || strings.HasPrefix(l.Run, "run_") && validLabel(strings.TrimPrefix(l.Run, "run_"))) &&
 		(l.Conversation == "" || validLabel(l.Conversation)) &&
 		(l.DispatchToken == "" || validLabel(l.DispatchToken)) && (l.Phase == "" || flow.ValidName(l.Phase))
 }

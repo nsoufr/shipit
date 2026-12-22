@@ -20,15 +20,16 @@ const (
 type HarnessOutcome string
 
 const (
-	HarnessSucceeded       HarnessOutcome = "succeeded"
-	HarnessReportedFailure HarnessOutcome = "reported_failure"
-	HarnessExitFailed      HarnessOutcome = "exit_failed"
-	HarnessMissingResult   HarnessOutcome = "missing_result"
-	HarnessInvalidOutput   HarnessOutcome = "invalid_output"
-	HarnessStartFailed     HarnessOutcome = "start_failed"
-	HarnessCanceled        HarnessOutcome = "canceled"
-	HarnessTimedOut        HarnessOutcome = "timed_out"
-	HarnessUncertain       HarnessOutcome = "uncertain"
+	HarnessSucceeded           HarnessOutcome = "succeeded"
+	HarnessInteractiveReported HarnessOutcome = "interactive_reported"
+	HarnessReportedFailure     HarnessOutcome = "reported_failure"
+	HarnessExitFailed          HarnessOutcome = "exit_failed"
+	HarnessMissingResult       HarnessOutcome = "missing_result"
+	HarnessInvalidOutput       HarnessOutcome = "invalid_output"
+	HarnessStartFailed         HarnessOutcome = "start_failed"
+	HarnessCanceled            HarnessOutcome = "canceled"
+	HarnessTimedOut            HarnessOutcome = "timed_out"
+	HarnessUncertain           HarnessOutcome = "uncertain"
 )
 
 type HarnessOutput struct {
@@ -57,16 +58,17 @@ type HarnessCompletion struct {
 // durable process outcome is available. Capacity is released in the same
 // transaction as a completion other than uncertain. Resources are independent.
 type HarnessExecution struct {
-	ProjectID        project.ID         `json:"project_id"`
-	RunID            RunID              `json:"run_id"`
-	TaskID           TaskID             `json:"task_id"`
-	ClaimID          ClaimID            `json:"claim_id"`
-	Adapter          string             `json:"adapter"`
-	ResourceRevision uint64             `json:"resource_revision"`
-	IntendedAt       time.Time          `json:"intended_at"`
-	FinishedAt       time.Time          `json:"finished_at,omitzero"`
-	Completion       *HarnessCompletion `json:"completion,omitempty"`
-	CapacityReleased bool               `json:"capacity_released,omitempty"`
+	ProjectID          project.ID         `json:"project_id"`
+	RunID              RunID              `json:"run_id"`
+	TaskID             TaskID             `json:"task_id"`
+	ClaimID            ClaimID            `json:"claim_id"`
+	Adapter            string             `json:"adapter"`
+	ResourceRevision   uint64             `json:"resource_revision"`
+	IntendedAt         time.Time          `json:"intended_at"`
+	FinishedAt         time.Time          `json:"finished_at,omitzero"`
+	Completion         *HarnessCompletion `json:"completion,omitempty"`
+	InteractiveStarted bool               `json:"interactive_started,omitempty"`
+	CapacityReleased   bool               `json:"capacity_released,omitempty"`
 }
 
 // HarnessLaunch is a one-time grant delivered only to the code that committed
@@ -79,16 +81,26 @@ type HarnessLaunch struct {
 type harnessLaunchSpec struct {
 	adapter          string
 	resourceRevision uint64
+	interactive      bool
 }
 
 // RecordHarnessLaunch adds the exact managed attempt to the launch-intent
 // transaction. The caller must verify the ready bundle and consume a granted
 // launch immediately. No replay returns a grant.
 func (l *Local) RecordHarnessLaunch(owner project.ID, id RunID, revision, resourceRevision uint64, adapter string, proofs DependencyProofReader) (Run, HarnessLaunch, error) {
+	return l.recordHarnessLaunch(owner, id, revision, resourceRevision, adapter, proofs, false)
+}
+
+func (l *Local) RecordInteractiveLaunch(owner project.ID, id RunID, revision, resourceRevision uint64) (HarnessLaunch, error) {
+	_, grant, err := l.recordHarnessLaunch(owner, id, revision, resourceRevision, "codex", nil, true)
+	return grant, err
+}
+
+func (l *Local) recordHarnessLaunch(owner project.ID, id RunID, revision, resourceRevision uint64, adapter string, proofs DependencyProofReader, interactive bool) (Run, HarnessLaunch, error) {
 	if !harness.ValidAdapter(adapter) || resourceRevision == 0 {
 		return Run{}, HarnessLaunch{}, ErrInvalid
 	}
-	run, granted, err := l.recordLaunchIntent(owner, id, revision, proofs, &harnessLaunchSpec{adapter, resourceRevision})
+	run, granted, err := l.recordLaunchIntent(owner, id, revision, proofs, &harnessLaunchSpec{adapter, resourceRevision, interactive})
 	if err != nil {
 		return Run{}, HarnessLaunch{}, err
 	}
@@ -247,6 +259,9 @@ func (l *Local) finishHarnessExecution(launch HarnessLaunch, completion HarnessC
 			crashed := completion.ExitCode == nil || *completion.ExitCode != 0 || uncertain ||
 				completion.Outcome == HarnessCanceled || completion.Outcome == HarnessTimedOut
 			revision, notice := autopilotCompletionSubject(run, uncertain)
+			if row.InteractiveStarted {
+				revision++
+			}
 			policy := cardExitPolicy{knownExit: !uncertain, phase: run.Phase}
 			// A harness result describes the process. Only task report can
 			// supply the terminal card outcome checked by cardRunWrites.
@@ -297,6 +312,9 @@ func laterTime(first, second time.Time) time.Time {
 }
 
 func validateHarnessCompletion(db recordGetter, row HarnessExecution, c HarnessCompletion) error {
+	if c.Outcome == HarnessInteractiveReported && (!row.InteractiveStarted || c.Result != nil && c.Result.Status != harness.ResultSuccess) {
+		return ErrInvalid
+	}
 	count := len(c.Observations)
 	if !validHarnessOutcome(c) || count > harness.MaxObservations+1 ||
 		count > harness.MaxObservations && c.Observations[count-1] != harness.EventLimit {
@@ -368,7 +386,7 @@ func validHarnessOutcome(c HarnessCompletion) bool {
 		return false
 	}
 	switch c.Outcome {
-	case HarnessUncertain, HarnessCanceled, HarnessTimedOut:
+	case HarnessUncertain, HarnessCanceled, HarnessTimedOut, HarnessInteractiveReported:
 		return true
 	case HarnessExitFailed:
 		return exit != 0

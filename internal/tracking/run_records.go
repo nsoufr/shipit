@@ -55,7 +55,7 @@ func decodeRun(namespace, key string, data []byte) (Run, error) {
 		return Run{}, store.ErrCorrupt
 	}
 	switch {
-	case run.State == RunPrepared && run.Revision == 1 && row.LaunchIntentAt == nil && run.HarnessAdapter == "":
+	case run.State == RunPrepared && run.Revision == 1 && row.LaunchIntentAt == nil && run.HarnessAdapter == "" && !run.Interactive:
 		return run, nil
 	case run.State == RunLaunchIntended && run.Revision == 2 &&
 		decodeExecutionTime(row.LaunchIntentAt, &run.LaunchIntentAt) && !run.LaunchIntentAt.Before(run.CreatedAt) &&
@@ -139,7 +139,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 	}
 	if run.Skill != "" {
 		if run.Phase != claim.Autopilot.Phase || run.TAD || run.Build || run.Investigation || run.qaStage() ||
-			run.State == RunLaunchIntended && (run.HarnessAdapter != claim.Autopilot.adapter() || run.TaskID != "" && current.Revision <= run.TaskRevision) {
+			run.State == RunLaunchIntended && (run.HarnessAdapter != claim.Autopilot.adapter() || run.TaskID != "" && !run.Interactive && current.Revision <= run.TaskRevision) {
 			return runClaimObservation{}, store.ErrCorrupt
 		}
 		return binding, nil

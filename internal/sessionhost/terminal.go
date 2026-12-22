@@ -27,6 +27,10 @@ func command(ctx context.Context, argv, env []string, dir string) *exec.Cmd {
 // the controlling terminal of a new session for cmd. Otherwise cmd runs in
 // its own process group.
 func runInTerminal(cmd *exec.Cmd, t Terminal) error {
+	return runInTerminalWithStart(cmd, t, func() {}, func() error { return wait(cmd.Process.Pid) })
+}
+
+func runInTerminalWithStart(cmd *exec.Cmd, t Terminal, started func(), finish func() error) error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = t.In, t.Out, t.Err
 	fd := int(t.In.Fd())
 	switch group, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP); {
@@ -45,7 +49,8 @@ func runInTerminal(cmd *exec.Cmd, t Terminal) error {
 		return err
 	}
 	defer func() { _ = cmd.Process.Release() }()
-	return wait(cmd.Process.Pid)
+	started()
+	return finish()
 }
 
 // stopped reports a stop by any signal. Darwin's WaitStatus.Stopped
