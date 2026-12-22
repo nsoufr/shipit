@@ -144,12 +144,12 @@ mv "$evidence/run.tmp" "$evidence/run"
 printf 'Interactive fixture ready\n'
 while [ ! -f "$evidence/continue" ]; do sleep 0.02; done
 read -r own_artifact other_task other_artifact own_comment other_comment <"$evidence/subjects"
+export GORACE="${GORACE:-} atexit_sleep_ms=0"
 read_evidence() {
     name=$1
     shift
     code=0
-    # Keep race detection active without its one-second delay on each CLI exit.
-    GORACE="${GORACE:-} atexit_sleep_ms=0" "$SHIPIT_BIN" --json task "$@" --project-id "$project" >"$evidence/$name.out" 2>"$evidence/$name.err" || code=$?
+    "$SHIPIT_BIN" --json task "$@" --project-id "$project" >"$evidence/$name.out" 2>"$evidence/$name.err" || code=$?
     printf '%%s\n' "$code" >"$evidence/$name.code"
 }
 read_evidence own-artifact artifact get --task-id "$task" --artifact-id "$own_artifact" --version 1
@@ -314,7 +314,7 @@ exec sleep 45
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("completed batch did not offer the same run for native handoff: %+v", status)
+			t.Fatalf("completed interactive session did not offer the same run for native handoff: %+v", status)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
