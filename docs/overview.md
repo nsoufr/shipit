@@ -171,19 +171,24 @@ Background sessions sit behind a small interface, `sessionhost.Host` in `interna
 The task's Conversations tab, after Native (until [Task 61](#tabs-task-61) removes it), lists every Claude and Codex conversation of the task, newest first, whether Shipit dispatched it, resumed it, you started it yourself, or an autopilot run of the daemon started it; `v` opens it from any other task tab but Artifacts. The agent sidebar counts the conversations alongside the daemon runs.
 
 ```
-Conversations in this project's worktrees
+Conversations · 4
 › ● Claude · 12m ago · live
     “shipit-shape”
     /home/you/dev/project · 0199a213-81c0-7800-8aa1-bbab2a035a53
-  Codex · 1h ago · autopilot · workspace released
+  ◇ Codex · autopilot · 40m ago · ready
     “shipit-delegate”
-    <data dir>/workspaces/<project-id>/run_3c4d…/checkout-run_3c4d… · 0199c1a7-…
-  Codex · 2d ago
+    run run_b1da5536 · 0199c1a7-…
+  ◇ Codex · autopilot · 1h ago · released
+    “shipit-delegate”
+    cannot be resumed · workspace released
+    Codex · 2d ago
     “Why does Shipit task 1a2b… fail?”
     /home/you/dev/project-linked · 0199b8f0-…
 Daemon-recorded native runs
-  Native · run 3c4d…
+  Native · run run_7e8f…
 ```
+
+The heading counts the listed conversations, ` · N` in the faint tone. While the list is still loading, partial, failed or unavailable the heading is `Conversations` alone. Without any conversation the tab says `No Claude or Codex conversation names this task.`
 
 A conversation belongs to the task when its first user message names it with the dispatch marker, `Shipit task <task-id>` (every dispatch includes it, and a prompt you type can include it), and the harness recorded it in one of two places:
 
@@ -207,12 +212,21 @@ Each fresh dispatch includes a unique session token in the dispatch line of its 
 
 A compatible Claude Code 2.x release (2.1.337 or later) whose help offers `--session-id` also gets a conversation UUID up front. That UUID and the UUID of a resumed conversation use `@shipit-conversation`. The token or the conversation UUID ties the transcript to the running session after the harness writes it. The sidebar uses its title on the running row and Conversations marks it `● … · live`.
 
-An autopilot conversation is a row of the same list, in the same order and shape. Its first line adds ` · autopilot`, and ` · workspace released` only when the daemon's native status lists its run as released and the run has no running session. A run in any other state (process status uncertain, continuation unavailable, still recorded as running, not listed by the status, or one that borrowed the main checkout and is not listed as released) shows just ` · autopilot`. It is live, `● … · autopilot · live`, while a running session carries the same run and harness.
+An autopilot conversation is a row of the same list, in the same order. The two columns before the harness name say where a row comes from: a dim `◇` for an autopilot conversation, nothing for a dispatched one, and the green `●` for a live conversation of either origin, so the harness names stay aligned. An autopilot conversation reads `<Harness> · autopilot · <age>`, also while it is live (`● Codex · autopilot · 1m ago · live`), and a dispatched one `<Harness> · <age>`. The title and the last line sit under the harness name. An autopilot conversation's last line is `run <first 12 characters of the run ID> · <session ID>` instead of the directory, which for a run checkout is long and may no longer exist; a dispatched conversation keeps `directory · session ID`.
 
-- Enter or `r` on a live conversation returns to its session at once.
-- Enter or `r` on an autopilot conversation that is not live opens the **Open native session** review of its run, exactly as selecting that run's `Native · run` row below does, when the run is a verified native candidate and native ownership is not held. Otherwise it offers nothing: `This run's workspace was released, so its conversation cannot be resumed.` for a run the daemon lists as released, and the native tab's `A verified run and available native ownership are required.` for every other run, also while ownership is held. An autopilot conversation never takes the plain resume review, which would bypass the native ownership checks. The Keys row follows the selected autopilot conversation: `⏎ / r return` while it is live, `⏎ / r native session` when the review is offered, and no Enter hint when nothing is.
+It is live while a running session carries the same run and harness. Otherwise its first line ends with one state word:
+
+| State | First line ends | Meaning | Enter or `r` |
+|---|---|---|---|
+| ready | ` · ready`, the word in cyan | The run is a current verified native candidate and native ownership is not held | Opens the run's **Open native session** review |
+| released | ` · released`, faint | The daemon's native status lists the run as released | Nothing; the last line reads `cannot be resumed · workspace released` |
+| no continuation | ` · no continuation`, faint | Every other run: process status uncertain, continuation unavailable, still recorded as running, not listed by the status, one that borrowed the main checkout and is not listed as released, or a candidate while native ownership is held | Says `A verified run and available native ownership are required.` |
+
+- Enter or `r` on a live conversation attaches to its session at once.
+- Enter or `r` on a ready autopilot conversation opens the **Open native session** review of its run, the same review a `Native · run` row opens. On a released one Enter, `r` and `a` open nothing: no action box and no confirmation, because the row already says why. For every other run, also while ownership is held, it offers nothing and says the native tab's `A verified run and available native ownership are required.` An autopilot conversation never takes the plain resume review, which would bypass the native ownership checks.
+- The Keys row names what Enter does on the selected row: `⏎ / r attach` on a live conversation, whatever started it, and on a live run row; `⏎ / r open run` on a ready autopilot conversation and on a `Native · run` row whose review is offered; `⏎ / r resume` only on an ended dispatched conversation; and no Enter hint when nothing is offered or nothing is selected.
 - Enter or `r` on any other conversation reviews `Resume Claude conversation`, naming the conversation and its directory; Enter or `y` resumes it in a new background session (foreground without tmux) in the directory it was recorded in: `claude --resume <id>` or `codex resume <id>`, with the harness's view off as for a dispatch (see [Harness views](#harness-views)). The launch first checks with Git that the directory is still the top level of a worktree of this project and refuses otherwise: `The conversation's directory is no longer a worktree of this project, so Shipit will not resume it there.` Detaching, returning and ending work as for a dispatch. A resume records nothing and starts no daemon execution.
-- The daemon-recorded native runs listed below the conversations are the authoritative record and keep their verified path, whether or not a run's conversation is listed above: Enter reviews **Open native session** with the same ownership checks as the Native tab, and held ownership offers nothing. A run whose workspace was released follows them as a `Released · run <id> · workspace released` line that cannot be selected; the Native tab lists the same runs under **Released runs**.
+- **Daemon-recorded native runs**, below the conversations, lists only the runs that have no conversation in the list: a run whose conversation is listed above is not repeated there as a live run row, a `Native · run` row, a `Released · run` line or a history line, and its conversation stands for it with the same verified path. The runs that remain keep theirs: Enter attaches to a live run and reviews **Open native session** for a verified run with the same ownership checks as the Native tab, and held ownership offers nothing. A run whose workspace was released follows them as a `Released · run <id> · workspace released` line that cannot be selected; the Native tab lists the same runs under **Released runs**. When every run of the task has its conversation above and ownership is not held, the section has nothing to show and is omitted with its heading; `Native ownership is held. Inspect shipit session status.` keeps it. While the conversation list is partial, failed, still loading or unavailable, every run is listed there as before. When the list arrives while a run's row is selected, the selection moves to that run's conversation. The daemon's records are unchanged, and the agent sidebar keeps one row per daemon run.
 
 
 A dispatch is an interactive session started for you. Shipit records nothing about it and it changes no task, decision or native session record. It does not enable or start daemon execution. `shipit` can be started from any directory. The agent sidebar names the directory, home-abbreviated, as `In ~/dev/project`, and the review says `Opens Claude in ~/dev/project and returns on exit.` The overview checks up front, without recording anything, that the project has a registered repository it can verify and that the harness is on `PATH`. A project without one shows `This project has no registered repository. Run shipit init in its Git worktree.` A registered repository that is gone shows `project's registered repository at ~/dev/project is missing. Restore it there to dispatch.`, and one whose worktrees are all gone or replaced shows `... has no working tree that Git confirms. Restore one to dispatch.` When a check fails, the board’s Run row and the task footer’s Skills row show the reason in place of `s` and `c`. Pressing either key explains the failure before review. `h` still switches to the other harness. The `s` action opens the review directly for a phase with one skill. With several skills, it opens a picker with the declared autopilot skill first and the rest in name order. The picker does not turn on autopilot. A phase with no skills still offers `c` for a custom prompt. Shipit reads the phase's current source and checks for its exact installed copy in the selected harness's project skills directory in the launch worktree. An intact copy runs by name. A missing, edited or older copy shows `sent inline` and Shipit sends the entire authored skill. Run `shipit skills sync` from the project to install its skills in the main worktree. A changed repository flow skill requires acceptance before dispatch. The overview resolves the directory once per project and again after each dispatch. The launch resolves and verifies it again, refuses a directory other than the reviewed one, re-checks `PATH`, and the overview also reports and stays open when the harness cannot start or exits with a failure.
