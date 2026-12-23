@@ -538,14 +538,10 @@ func (m *Model) workflowKey(key string) string {
 
 func (m *Model) workflowFooter(items []intent) string {
 	note := m.tint("each asks to confirm", toneDim)
+	if slices.ContainsFunc(items, func(item intent) bool { return item.move }) {
+		note = m.tint("g moves too · the others ask to confirm", toneDim)
+	}
 	more := m.workflowKey("a") + " More workflow actions"
-	if m.width-footerLabelWidth-ansi.StringWidth(note)-2 < ansi.StringWidth(more) {
-		note = ""
-	}
-	room := m.width - footerLabelWidth
-	if note != "" {
-		room -= ansi.StringWidth(note) + 2
-	}
 	keys := make([]string, len(items))
 	for i, item := range items {
 		label := item.label
@@ -555,6 +551,11 @@ func (m *Model) workflowFooter(items []intent) string {
 		keys[i] = m.workflowKey(ordinalKey("a", i)) + " " + label
 	}
 	joined := strings.Join(keys, "  ")
+	// The note yields before the first action folds under More.
+	room := m.width - footerLabelWidth - ansi.StringWidth(note) - 2
+	if ansi.StringWidth(joined) > room && ansi.StringWidth(keys[0]+"  "+more) > room {
+		note, room = "", m.width-footerLabelWidth
+	}
 	if ansi.StringWidth(joined) > room {
 		for len(keys) > 0 && ansi.StringWidth(strings.Join(keys, "  ")+"  "+more) > room {
 			keys = keys[:len(keys)-1]

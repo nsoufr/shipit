@@ -755,6 +755,8 @@ func TestMovePickerUsesTheDefaultFlowWithoutOne(t *testing.T) {
 
 func TestTaskMovePickerOpensInTheBox(t *testing.T) {
 	m, c := openTriggerDetail(t, 120)
+	contains(t, visible(m), "Actions  [a] Move card  [a2] Rename task  [a] More workflow actions")
+	contains(t, visible(m), "g moves too · the others ask to confirm")
 	if key(m, 'g', 0) != nil {
 		t.Fatal("g sent a request")
 	}
@@ -902,13 +904,15 @@ func TestTaskMovePickerOffersOnlyWhatActionsOffer(t *testing.T) {
 	key(m, 'g', 0)
 	lacks(t, visible(m), "┌─ Move card")
 
-	// A client that cannot move cards does not have the key.
+	// A client that cannot move cards has neither the key nor the note.
 	m = New(t.Context(), renameOnly{f}, owner, false)
 	m.height, m.width = 40, 120
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
 	key(m, 'g', 0)
 	lacks(t, visible(m), "Move card")
+	lacks(t, visible(m), "g moves too")
 	contains(t, visible(m), "Actions  [a] Rename task")
+	contains(t, visible(m), "each asks to confirm")
 }
 
 // renameOnly hides the embedded daemon client's MoveCard.

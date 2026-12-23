@@ -495,8 +495,10 @@ func openTriggerDetail(t *testing.T, width int) (*Model, *triggerClient) {
 
 func TestTaskDetailsListTheCardTriggers(t *testing.T) {
 	m, c := openTriggerDetail(t, 120)
-	// Move card and Rename task come first; the rest fold under More.
-	contains(t, visible(m), "Actions  [a] Move card  [a2] Rename task  [a3] Run delegate now  [a] More workflow actions")
+	// Move card and Rename task come first; the rest fold under More,
+	// beside the note that g moves without the menu.
+	contains(t, visible(m), "Actions  [a] Move card  [a2] Rename task  [a] More workflow actions")
+	contains(t, visible(m), "g moves too · the others ask to confirm")
 	key(m, 'a', 0)
 	key(m, '3', 0)
 	contains(t, visible(m), "┌─ Run delegate now")
@@ -511,11 +513,12 @@ func TestTaskDetailsListTheCardTriggers(t *testing.T) {
 	apply(m, m.loadDetail())
 	contains(t, visible(m), "Actions  [a] Move card  [a2] Rename task  [a3] Run watchers now   ")
 
-	// Narrow terminals list the triggers first.
+	// Narrow terminals list the triggers first, and drop the note rather
+	// than fold the first action under More.
 	n, _ := openTriggerDetail(t, 80)
 	rows := detailScreen(n)
 	i := slices.IndexFunc(rows, func(row string) bool { return strings.HasPrefix(row, "Actions") })
-	if i < 0 || !strings.HasPrefix(rows[i], "Actions  [a] Run delegate now  [a] More workflow actions") {
+	if i < 0 || rows[i] != "Actions  [a] Run delegate now  [a2] Requeue in Build  [a] More workflow actions" {
 		t.Fatalf("narrow Actions row: %q", rows)
 	}
 	key(n, 'a', 0)

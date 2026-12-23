@@ -157,21 +157,40 @@ func TestAgentSidebarFoldsNonRunningRowsAndKeepsNineKeys(t *testing.T) {
 func TestWorkflowFooterFitsAvailableChoices(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
-	offered := []intent{
-		{label: "Move card"},
-		{label: "Stop session", end: sessionhost.Session{ID: "active"}},
-		{label: "Review a detailed action taking more room"},
-	}
+	// The first offered action of the summary is Move card.
+	offered := append(m.actions(m.detail()).items[:1],
+		intent{label: "Stop session", end: sessionhost.Session{ID: "active"}},
+		intent{label: "Review a detailed action taking more room"})
+	equal(t, offered[0].label, "Move card")
+	m.width = 140
 	wide := m.workflowFooter(offered)
 	contains(t, wide, m.workflowKey("a2")+" "+m.tint("Stop session", toneFailure))
 	contains(t, ansi.Strip(wide), "[a3] Review a detailed action taking more room")
-	contains(t, wide, "each asks to confirm")
-	m.width = 76
+	contains(t, wide, m.tint("g moves too · the others ask to confirm", toneDim))
+	m.width = 95
 	narrow := ansi.Strip(m.workflowFooter(offered))
 	contains(t, narrow, "[a] Move card  [a] More workflow actions")
+	contains(t, narrow, "g moves too · the others ask to confirm")
 	if strings.Contains(narrow, "Stop session") {
 		t.Fatalf("overflowed action remained in %q", narrow)
 	}
+	// The note yields before the first action folds under More.
+	m.width = 76
+	narrow = ansi.Strip(m.workflowFooter(offered))
+	contains(t, narrow, "[a] Move card  [a2] Stop session  [a] More workflow actions")
+	lacks(t, narrow, "g moves too")
+	lacks(t, narrow, "Review a detailed action")
+
+	// Without Move card every offered action asks to confirm.
+	m.width = 120
+	rest := m.workflowFooter(offered[1:])
+	contains(t, rest, m.tint("each asks to confirm", toneDim))
+	lacks(t, ansi.Strip(rest), "g moves too")
+	m.width = 76
+	narrow = ansi.Strip(m.workflowFooter(offered[1:]))
+	contains(t, narrow, "[a] Stop session  [a] More workflow actions")
+	contains(t, narrow, "each asks to confirm")
+	lacks(t, narrow, "Review a detailed action")
 }
 
 func TestAgentFooterDigitReviewsAndArtifacts(t *testing.T) {
