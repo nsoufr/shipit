@@ -102,6 +102,7 @@ func (t *Tmux) Start(ctx context.Context, spec Spec) (Session, error) {
 		err = os.WriteFile(launch, data, 0o600)
 	}
 	if err == nil {
+		t.clean(ctx)
 		_, err = t.run(ctx, startArgs(name, spec, append(slices.Clone(t.launcher), launch))...)
 	}
 	if err != nil {
@@ -279,12 +280,55 @@ func (t *Tmux) run(ctx context.Context, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// inheritedOverrides are the only SHIPIT_ variables that leave the process
+// that holds them: the directory overrides, which a shipit command run
+// inside a session needs to reach the same daemon and harness stores.
+var inheritedOverrides = []string{"SHIPIT_CONFIG_DIR", "SHIPIT_DATA_DIR", "SHIPIT_RUNTIME_DIR", "SHIPIT_CLAUDE_CONFIG_DIR", "SHIPIT_CODEX_HOME"}
+
+// Inherited reports whether a variable of the process that starts a
+// session, or Shipit's tmux server, may reach them. Shipit reads its own
+// settings and secrets from SHIPIT_ variables, such as a run-scoped
+// SHIPIT_FLOW_CREDENTIAL and a released-build token SHIPIT_BUILD_TOKEN_*:
+// none of them is inherited but the directory overrides.
+func Inherited(name string) bool {
+	return !strings.HasPrefix(name, "SHIPIT_") || slices.Contains(inheritedOverrides, name)
+}
+
+// Environment is env without the variables that are not Inherited. It is
+// the one rule for the environment of a session the daemon starts for a
+// dispatch and for the tmux client, whose environment the server it starts
+// keeps as the global environment of every pane.
+func Environment(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return !Inherited(name)
+	})
+}
+
 // clientEnv is this environment without the person's tmux session, so tmux
-// neither refuses to nest nor connects to their server.
+// neither refuses to nest nor connects to their server, and without what
+// is not Inherited, so the server a client starts never holds it.
 func clientEnv() []string {
-	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	return slices.DeleteFunc(Environment(os.Environ()), func(kv string) bool {
 		return strings.HasPrefix(kv, "TMUX=") || strings.HasPrefix(kv, "TMUX_PANE=")
 	})
+}
+
+// clean removes from a running server's global environment the variables
+// that are not Inherited. A server started by an earlier Shipit, or by a
+// client that held them, keeps them for as long as it has sessions; this
+// keeps them from the panes started from now on. Without a server there is
+// nothing to do, and a server that cannot be asked is left as it is.
+func (t *Tmux) clean(ctx context.Context) {
+	if _, err := os.Lstat(t.socket); err != nil {
+		return
+	}
+	out, _ := t.run(ctx, "show-environment", "-g")
+	for line := range strings.Lines(out) {
+		if name, _, set := strings.Cut(strings.TrimSuffix(line, "\n"), "="); set && !Inherited(name) {
+			_, _ = t.run(ctx, "set-environment", "-g", "-u", name)
+		}
+	}
 }
 
 // launchSpec is the launch file: what the launcher runs.

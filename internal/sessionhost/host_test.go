@@ -674,3 +674,104 @@ func TestManagedTmuxRejectedExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// tmuxGlobal is the global environment of the host's tmux server, which
+// every pane starts with.
+func tmuxGlobal(t *testing.T, host *Tmux) string {
+	t.Helper()
+	out, err := host.run(t.Context(), "show-environment", "-g")
+	ok(t, err)
+	return out
+}
+
+// windowEnv is the environment of a new window in a session: what the
+// server gives a pane, and so the session's launcher.
+func windowEnv(t *testing.T, host *Tmux, dir, session string) string {
+	t.Helper()
+	dump := harness(t, dir, "dump-"+session, "env > "+filepath.Join(dir, "window-"+session+".tmp")+
+		"\nmv "+filepath.Join(dir, "window-"+session+".tmp")+" "+filepath.Join(dir, "window-"+session)+"\n")
+	_, err := host.run(t.Context(), "new-window", "-d", "-t", "="+session+":", dump)
+	ok(t, err)
+	await(t, filepath.Join(dir, "window-"+session), "PATH=")
+	data, err := os.ReadFile(filepath.Join(dir, "window-"+session))
+	ok(t, err)
+	return string(data)
+}
+
+func TestEnvironmentKeepsShipitsOwnVariablesFromSessions(t *testing.T) {
+	got := Environment([]string{"SHIPIT_BUILD_TOKEN_FIXTURE=secret", "SHIPIT_FLOW_CREDENTIAL=run", "SHIPIT_CONFIG_DIR=/c", "SHIPIT_DATA_DIR=/d",
+		"SHIPIT_RUNTIME_DIR=/r", "SHIPIT_CLAUDE_CONFIG_DIR=/cc", "SHIPIT_CODEX_HOME=/ch", "SHIPIT_BIN=/b", "SHIPIT_RUNTIME_DIRX=x", "SHIPIT_=empty",
+		"SHIPITX=kept", "shipit_lower=kept", "HOME=/h", "TMUX=kept here"})
+	if want := []string{"SHIPIT_CONFIG_DIR=/c", "SHIPIT_DATA_DIR=/d", "SHIPIT_RUNTIME_DIR=/r", "SHIPIT_CLAUDE_CONFIG_DIR=/cc", "SHIPIT_CODEX_HOME=/ch",
+		"SHIPITX=kept", "shipit_lower=kept", "HOME=/h", "TMUX=kept here"}; !slices.Equal(got, want) {
+		t.Fatalf("environment %q, want %q", got, want)
+	}
+	if !Inherited("SHIPIT_RUNTIME_DIR") || !Inherited("HOME") || Inherited("SHIPIT_BUILD_TOKEN_FIXTURE") || Inherited("SHIPIT_FLOW_CREDENTIAL") {
+		t.Fatal("the names a session inherits are wrong")
+	}
+}
+
+// The process that starts Shipit's tmux server holds variables of its own:
+// a released-build token, a run credential. The server copies its first
+// client's environment into its global environment, which every pane and
+// the launcher start with, so the client is given none of them.
+func TestTmuxServerGetsNoVariableShipitKeepsToItself(t *testing.T) {
+	t.Setenv("SHIPIT_BUILD_TOKEN_FIXTURE", "build-secret")
+	t.Setenv("SHIPIT_FLOW_CREDENTIAL", "run-credential")
+	t.Setenv("SHIPIT_RUNTIME_DIR", "/run/kept")
+	t.Setenv("TASK76_SHELL", "kept")
+	host, _ := newTmux(t)
+	dir := shortDir(t)
+	out := filepath.Join(dir, "session-env")
+	session, err := host.Start(t.Context(), Spec{Dir: dir, Labels: labels, Env: []string{"PATH=" + os.Getenv("PATH"), "FROM_SPEC=1"},
+		Argv: []string{harness(t, dir, "harness", "env > "+out+".tmp\nmv "+out+".tmp "+out+"\nexec sleep 60\n")}})
+	ok(t, err)
+	await(t, out, "FROM_SPEC=1")
+	started, err := os.ReadFile(out)
+	ok(t, err)
+	for name, env := range map[string]string{"the server's global environment": tmuxGlobal(t, host),
+		"a pane of the session": windowEnv(t, host, dir, session.ID), "the session's process": string(started)} {
+		if strings.Contains(env, "SHIPIT_BUILD_TOKEN") || strings.Contains(env, "build-secret") ||
+			strings.Contains(env, "SHIPIT_FLOW_CREDENTIAL") || strings.Contains(env, "run-credential") {
+			t.Errorf("%s holds a variable Shipit keeps to itself:\n%s", name, env)
+		}
+	}
+	// What the person's shell exported and the directory overrides stay.
+	for _, env := range []string{tmuxGlobal(t, host), windowEnv(t, host, dir, session.ID)} {
+		if !strings.Contains(env, "SHIPIT_RUNTIME_DIR=/run/kept\n") || !strings.Contains(env, "TASK76_SHELL=kept\n") {
+			t.Errorf("the server lost the shell's variables:\n%s", env)
+		}
+	}
+	// The session's process has exactly its spec's environment and the pane's.
+	if strings.Contains(string(started), "TASK76_SHELL") || !strings.Contains(string(started), "TMUX_PANE=") {
+		t.Errorf("the session's process environment:\n%s", started)
+	}
+}
+
+// A server that an earlier Shipit started, or one whose first client had
+// such a variable, holds it until it exits, which may be long after an
+// upgrade. Starting a session removes them from its global environment
+// first, so no new pane gets them.
+func TestTmuxStartCleansAServerThatHoldsShipitsVariables(t *testing.T) {
+	host, _ := newTmux(t)
+	dir := shortDir(t)
+	argv, err := host.argv("new-session", "-d", "-s", "earlier", "sleep 60")
+	ok(t, err)
+	server := exec.Command(argv[0], argv[1:]...)
+	server.Env = append(clientEnv(), "SHIPIT_BUILD_TOKEN_FIXTURE=build-secret", "SHIPIT_FLOW_CREDENTIAL=run-credential",
+		"SHIPIT_RUNTIME_DIR=/run/kept", "TASK76_SHELL=kept")
+	if out, err := server.CombinedOutput(); err != nil {
+		t.Fatalf("starting the earlier server: %v %s", err, out)
+	}
+	if before := tmuxGlobal(t, host); !strings.Contains(before, "SHIPIT_BUILD_TOKEN_FIXTURE=build-secret\n") {
+		t.Fatalf("the earlier server does not hold the variable: %s", before)
+	}
+	session, err := host.Start(t.Context(), Spec{Dir: dir, Labels: labels, Argv: []string{harness(t, dir, "sleeper", "exec sleep 60\n")}})
+	ok(t, err)
+	for name, env := range map[string]string{"the server's global environment": tmuxGlobal(t, host), "a pane of the session": windowEnv(t, host, dir, session.ID)} {
+		if strings.Contains(env, "SHIPIT_BUILD_TOKEN") || strings.Contains(env, "SHIPIT_FLOW_CREDENTIAL") || strings.Contains(env, "secret") ||
+			!strings.Contains(env, "SHIPIT_RUNTIME_DIR=/run/kept\n") || !strings.Contains(env, "TASK76_SHELL=kept\n") {
+			t.Errorf("%s after a start:\n%s", name, env)
+		}
+	}
+}

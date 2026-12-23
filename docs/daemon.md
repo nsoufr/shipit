@@ -306,7 +306,20 @@ to reach the same daemon and stores. So a session never has a run-scoped
 `SHIPIT_FLOW_CREDENTIAL`, a released-build token `SHIPIT_BUILD_TOKEN_*` or
 any other variable the daemon reads for itself. `PWD` and `OLDPWD` are
 replaced by `PWD` set to the session's directory. The harness command adds
-what it adds today (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude). The daemon's working
+what it adds today (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude).
+
+The same rule, `sessionhost.Environment`, applies to every tmux client
+Shipit runs, in the daemon and in the overview. tmux copies the
+environment of the client that starts its server into the server's global
+environment, which every pane and the `shipit session-exec` launcher start
+with, so no `SHIPIT_*` variable but the five overrides reaches the server.
+Before it creates a session Shipit also removes such variables from the
+global environment of a server that is already running (`set-environment
+-g -u`), because a server started by an earlier version, or from a shell
+that exported a build token, lives as long as its sessions. Panes that
+were already running keep what they started with. The harness of a daemon
+run still gets exactly the environment of its launch file and the pane's
+`TERM`, `TMUX` and `TMUX_PANE`. The daemon's working
 directory is not the session's.
 
 A record is stored under `tracking.dispatch_sessions.<project>` with the

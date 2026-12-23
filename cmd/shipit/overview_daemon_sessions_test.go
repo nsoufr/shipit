@@ -134,6 +134,13 @@ func TestDispatchSessionsBelongToTheDaemon(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(overviewBin, "claude.log")); !os.IsNotExist(err) {
 		t.Fatalf("the overview's harness ran: %v", err)
 	}
+	// Nor does the tmux server the daemon started hold them for its panes.
+	global, err := exec.Command(tmux, "-S", socket, "show-environment", "-g").Output()
+	sessionOK(t, err)
+	if strings.Contains(string(global), "SHIPIT_BUILD_TOKEN") || strings.Contains(string(global), daemon.FlowLeaseEnv) ||
+		!strings.Contains(string(global), "SHIPIT_RUNTIME_DIR="+f.run+"\n") || !strings.Contains(string(global), "TASK76_SHELL=the daemon's shell\n") {
+		t.Fatalf("the tmux server's global environment:\n%s", global)
+	}
 	leave(send)
 	expect("Claude is still running · ⏎ or r to return")
 	// The daemon recorded the session it started.

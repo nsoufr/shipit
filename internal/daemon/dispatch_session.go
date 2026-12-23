@@ -201,21 +201,17 @@ func dispatchHarnessName(adapter string) string {
 	return "Claude"
 }
 
-// dispatchSessionEnv are the only SHIPIT_ variables a session inherits:
-// the directory overrides that a shipit command run inside the session
-// needs to reach this daemon and the same harness stores.
-var dispatchSessionEnv = []string{"SHIPIT_CONFIG_DIR", "SHIPIT_DATA_DIR", "SHIPIT_RUNTIME_DIR", "SHIPIT_CLAUDE_CONFIG_DIR", "SHIPIT_CODEX_HOME"}
-
 // dispatchEnvironment is a session's environment: the given one, which is
 // this process's with what the harness command adds, with the session's
-// own directory as PWD and without any SHIPIT_ variable but the directory
-// overrides. Like a phase script, a session therefore gets no run-scoped
-// flow credential, no released-build token (SHIPIT_BUILD_TOKEN_*) and no
-// other variable the daemon reads for itself.
+// own directory as PWD and without what sessionhost.Environment removes:
+// every SHIPIT_ variable but the directory overrides. Like a phase script,
+// a session therefore gets no run-scoped flow credential, no
+// released-build token (SHIPIT_BUILD_TOKEN_*) and no other variable the
+// daemon reads for itself. The tmux client and server follow the same rule.
 func dispatchEnvironment(env []string, dir string) []string {
-	kept := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+	kept := slices.DeleteFunc(sessionhost.Environment(env), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return key == "PWD" || key == "OLDPWD" || strings.HasPrefix(key, "SHIPIT_") && !slices.Contains(dispatchSessionEnv, key)
+		return key == "PWD" || key == "OLDPWD"
 	})
 	return append(kept, "PWD="+dir)
 }
