@@ -99,14 +99,32 @@ func matchesConversation(s sessionhost.Session, c conversations.Conversation) bo
 			s.Labels.Run != "" && s.Labels.Run == c.Run)
 }
 
-// talkReleased reports an autopilot conversation whose run has no session,
-// is not a verified native candidate and is not recorded as running: its
-// workspace was released, so nothing can resume it.
+// talkReleased reports an autopilot conversation whose run the daemon's
+// native status lists as released and that has no session. Nothing else
+// is evidence that a workspace was released: not a run that is merely no
+// candidate, nor one the status does not list.
 func (m *Model) talkReleased(d *detailState, c conversations.Conversation) bool {
-	run := tracking.RunID(c.Run)
 	_, live := m.liveSession(d, c)
-	return c.Run != "" && !live && !slices.Contains(d.data.native.Candidates, run) &&
-		d.data.native.CandidateDetails[run].State != tracking.DaemonRunRunning
+	return c.Run != "" && !live && slices.Contains(d.data.native.Released, tracking.RunID(c.Run))
+}
+
+// talkHint names what Enter and r do on the selected row of the
+// Conversations tab, or nothing when an autopilot conversation is offered
+// nothing.
+func (m *Model) talkHint(d *detailState) []keyHint {
+	action := "resume"
+	if items := d.talkItems(); d.index >= 0 && d.index < len(items) && items[d.index].Run != "" {
+		_, live := m.liveSession(d, items[d.index])
+		switch {
+		case live:
+			action = "return"
+		case len(m.actions(d).items) != 0:
+			action = "native session"
+		default:
+			return nil
+		}
+	}
+	return []keyHint{{"⏎ / r", action}}
 }
 
 func (c conversationsListed) partial() bool {

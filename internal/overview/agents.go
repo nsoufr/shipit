@@ -429,7 +429,7 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 	case monitoring:
 		hints = append(hints, keyHint{"e", "report"})
 	case talks:
-		hints = append(hints, keyHint{"⏎ / r", "resume"})
+		hints = append(hints, m.talkHint(d)...)
 	case summary:
 		hints = append(hints, keyHint{"↑↓", "section"}, keyHint{"space", "fold"})
 	}
