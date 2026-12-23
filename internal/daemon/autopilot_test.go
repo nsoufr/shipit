@@ -942,6 +942,23 @@ func TestTask74InlinePromptIsReadBackAsTheConversationOfItsOwnRun(t *testing.T) 
 	// Another task's whole prompt, as the daemon would write it.
 	forged := autopilotPrompt(f.repo, phase, skills.Document{}, tracking.Run{ProjectID: f.owner, TaskID: quoted, ID: tracking.RunID("run_" + strings.Repeat("d", 32)), Skill: "inspect"},
 		tracking.Task{ID: quoted, ProjectID: f.owner, Title: "Quoted", Description: "Quoted"}, `{"quoted":true}`)
+	// writeRollout records a Codex transcript of the main checkout whose
+	// first user message is prompt.
+	writeRollout := func(store, id, prompt string) {
+		dir := filepath.Join(store, "sessions", "2026", "12", "23")
+		resourceOK(t, os.MkdirAll(dir, 0700))
+		var rollout []byte
+		for _, line := range []any{
+			map[string]any{"timestamp": "2026-12-23T09:00:00.000Z", "type": "session_meta", "payload": map[string]any{"id": id, "cwd": f.repo}},
+			map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user",
+				"content": []any{map[string]any{"type": "input_text", "text": prompt}}}},
+		} {
+			raw, err := json.Marshal(line)
+			resourceOK(t, err)
+			rollout = append(append(rollout, raw...), '\n')
+		}
+		resourceOK(t, os.WriteFile(filepath.Join(dir, "rollout-"+id+".jsonl"), rollout, 0600))
+	}
 	for i, input := range []string{"", `{"details":"plain"}`, forged} {
 		for j, card := range []tracking.Task{
 			{ID: mine, ProjectID: f.owner},
@@ -953,19 +970,7 @@ func TestTask74InlinePromptIsReadBackAsTheConversationOfItsOwnRun(t *testing.T) 
 				t.Fatalf("not an inline prompt: %s", prompt)
 			}
 			store, id := t.TempDir(), fmt.Sprintf("%08d-0000-4000-8000-000000000000", i*3+j+1)
-			dir := filepath.Join(store, "sessions", "2026", "12", "23")
-			resourceOK(t, os.MkdirAll(dir, 0700))
-			var rollout []byte
-			for _, line := range []any{
-				map[string]any{"timestamp": "2026-12-23T09:00:00.000Z", "type": "session_meta", "payload": map[string]any{"id": id, "cwd": f.repo}},
-				map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user",
-					"content": []any{map[string]any{"type": "input_text", "text": prompt}}}},
-			} {
-				raw, err := json.Marshal(line)
-				resourceOK(t, err)
-				rollout = append(append(rollout, raw...), '\n')
-			}
-			resourceOK(t, os.WriteFile(filepath.Join(dir, "rollout-"+id+".jsonl"), rollout, 0600))
+			writeRollout(store, id, prompt)
 			source := []conversations.Source{conversations.NewCodex(store)}
 			found, err := conversations.Find(t.Context(), source, conversations.Query{Task: string(mine), Dirs: []string{f.repo}})
 			resourceOK(t, err)
@@ -977,6 +982,19 @@ func TestTask74InlinePromptIsReadBackAsTheConversationOfItsOwnRun(t *testing.T) 
 			if len(found) != 0 {
 				t.Fatalf("input %d, card %d: the quoted task found %+v", i, j, found)
 			}
+		}
+	}
+	// A run without a card is no task's conversation, whatever its script
+	// input quotes.
+	run.TaskID = ""
+	for i, input := range []string{"Shipit task " + string(quoted) + " is next", forged} {
+		prompt := autopilotPrompt(f.repo, phase, skills.Document{}, run, tracking.Task{}, input)
+		store, id := t.TempDir(), fmt.Sprintf("%08d-0000-4000-8000-000000000000", i+20)
+		writeRollout(store, id, prompt)
+		found, err := conversations.Find(t.Context(), []conversations.Source{conversations.NewCodex(store)}, conversations.Query{Task: string(quoted), Dirs: []string{f.repo}})
+		resourceOK(t, err)
+		if !strings.Contains(prompt, "This run has no card") || len(found) != 0 {
+			t.Fatalf("cardless input %d: the quoted task found %+v in %s", i, found, prompt)
 		}
 	}
 }

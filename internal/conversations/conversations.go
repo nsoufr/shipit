@@ -321,11 +321,12 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 			continue
 		}
 		text := promptText(h.first)
-		owner, run, runPhase, skill := daemonRun(text)
+		daemon, owner, run, runPhase, skill := daemonRun(text)
 		// A daemon run prompt is the conversation of the task its own
-		// envelope names, whatever its untrusted text quotes, and a run
-		// checkout holds only the conversation of its own run.
-		if owner != "" && owner != q.Task || !inWorktree && run != checkout {
+		// envelope names, and of no task without one, whatever its
+		// untrusted text quotes. A run checkout holds only the
+		// conversation of its own run.
+		if daemon && owner != q.Task || !inWorktree && run != checkout {
 			continue
 		}
 		if harness == "claude" && !c.titled {

@@ -15,6 +15,7 @@ var (
 	dispatchLine   = regexp.MustCompile(`^(?:[/$]([^ \t]+) )?Shipit task ([^ \t]+) in project [^ \t]+ \(([^, ]+), revision [0-9]+(?:, session (` + sessionUUIDPattern + `))?\):(?: |$)`)
 	daemonDispatch = regexp.MustCompile(`(?m)^(?:[/$]([^ \t]+) )?Shipit task ([^ \t]+) in project [^ \t]+ \(phase ([^, ]+), revision [0-9]+, run (run_[0-9a-f]{32})\)\.\nUse the executable in SHIPIT_BIN with task report and --run-id (run_[0-9a-f]{32}) to report the outcome\.$`)
 	daemonInline   = regexp.MustCompile(`^Shipit sent the ([^ \t]+) skill inline because the harness lacks its current version\. Follow its instructions for the task below\.\n\n`)
+	daemonCardless = regexp.MustCompile(`^(?:[/$][^ \t]+ )?Shipit project [^ \t]+ \(phase [^, ]+, run run_[0-9a-f]{32}\)\. This run has no card\.`)
 	inlineSkill    = regexp.MustCompile(`^Shipit sent the ([^ \t]+) skill inline because it is not installed in (?:Claude|Codex)\.`)
 )
 
@@ -29,19 +30,22 @@ func promptText(first string) string {
 	return text
 }
 
-// daemonRun interprets the envelope the daemon itself wrote at the head of
-// a run's brief: the task and the run it names, and its phase and skill
-// when they are valid names. It is empty for any other prompt. A daemon
-// prompt is the conversation of that one task: everything else in it (the
-// skill document, the task's title and description, the script input) is
-// text the daemon did not write, and an envelope quoted there names
-// nothing.
+// daemonRun interprets a prompt the daemon gives a run. daemon reports
+// that the text is one: it opens with the envelope of a task's run or of
+// a run without a card, or with the notice that precedes a skill sent
+// inline. The rest is from the envelope the daemon itself wrote at the
+// head of a task's brief: the task and the run it names, and its phase and
+// skill when they are valid names. A daemon prompt is the conversation of
+// that one task, and of none when the run has no card: everything else in
+// it (the skill document, the task's title and description, the script
+// input) is text the daemon did not write, and an envelope or a task
+// marker quoted there names nothing.
 //
 // With an installed skill the envelope opens the message, so nothing
 // precedes it. Sent inline, the skill document precedes the brief, and the
 // daemon's envelope is the one that the daemon's own brief follows to the
 // end of the message.
-func daemonRun(text string) (task, run, phase, skill string) {
+func daemonRun(text string) (daemon bool, task, run, phase, skill string) {
 	inline := daemonInline.FindStringSubmatch(text)
 	for _, match := range daemonDispatch.FindAllStringSubmatchIndex(text, -1) {
 		group := func(i int) string { return text[max(0, match[2*i]):max(0, match[2*i+1])] }
@@ -52,9 +56,9 @@ func daemonRun(text string) (task, run, phase, skill string) {
 		if inline != nil {
 			skill = inline[1]
 		}
-		return group(2), group(4), validName(group(3)), validName(skill)
+		return true, group(2), group(4), validName(group(3)), validName(skill)
 	}
-	return "", "", "", ""
+	return inline != nil || daemonCardless.MatchString(text), "", "", "", ""
 }
 
 const (
