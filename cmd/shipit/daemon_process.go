@@ -252,6 +252,7 @@ func startDaemon(ctx context.Context, client daemon.Client, executable string, c
 	if configDir == "" {
 		configDir = "/"
 	}
+	// #nosec G204 -- Re-exec this command's own executable with the fixed daemon subcommand and its resolved directories as separate operands, without a shell.
 	cmd := exec.Command(executable, "--config-dir", configDir, "--data-dir", cfg.DataDir, "--runtime-dir", cfg.RuntimeDir, "daemon", "--detached")
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
