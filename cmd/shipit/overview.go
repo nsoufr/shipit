@@ -346,8 +346,11 @@ func harnessStores(getenv func(string) string) (*conversations.Claude, *conversa
 }
 
 // conversationFinder finds a task's conversations in the Claude and Codex
-// stores, among transcripts recorded in a worktree Git lists for the
-// project's registered repository.
+// stores: transcripts recorded in a worktree Git lists for the project's
+// registered repository, and the transcripts of the daemon's own runs in
+// the project's run checkouts, which Git stops listing once a run's
+// workspace is released. A conversation a person started in a run checkout
+// is not listed.
 func (session overviewSession) conversationFinder(claude *conversations.Claude, codex *conversations.Codex) overview.ConversationFinder {
 	sources := []conversations.Source{claude, codex}
 	return func(ctx context.Context, owner project.ID, task tracking.TaskID) ([]conversations.Conversation, error) {
@@ -355,11 +358,14 @@ func (session overviewSession) conversationFinder(claude *conversations.Claude, 
 		if err != nil {
 			return nil, err
 		}
+		// Harnesses record the physical directory. An unresolved data
+		// directory leaves a relative root, which matches no transcript.
 		physical, _ := filepath.EvalSymlinks(session.dataDir)
+		roots := []string{daemon.RunCheckoutRoot(session.dataDir, owner), daemon.RunCheckoutRoot(physical, owner)}
 		dirs = slices.DeleteFunc(dirs, func(dir string) bool {
 			return daemon.IsRunCheckout(session.dataDir, owner, dir) || daemon.IsRunCheckout(physical, owner, dir)
 		})
-		return conversations.Find(ctx, sources, conversations.Query{Task: string(task), Dirs: dirs})
+		return conversations.Find(ctx, sources, conversations.Query{Task: string(task), Dirs: dirs, RunRoots: roots})
 	}
 }
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,7 +15,8 @@ import (
 // Claude reads Claude Code transcripts: one JSON-lines file per
 // conversation, named by its session ID, in projects/<directory slug>
 // beneath the Claude configuration directory. Only the slug directories of
-// the queried worktrees are read.
+// the queried worktrees and of the run checkouts beneath the queried roots
+// are read.
 type Claude struct{ store *store }
 
 // NewClaude reads the store at root, the Claude configuration directory.
@@ -31,6 +34,34 @@ func claudeSlug(dir string) string {
 	}, dir)
 }
 
+var checkoutSlug = regexp.MustCompile(`^(.*)-run-([0-9a-f]{32})-checkout-run-([0-9a-f]{32})$`)
+
+// claudeSlugs names the slug directories to read: those of the queried
+// worktrees, then those in the store shaped as a run checkout beneath a
+// queried root. A released run's checkout is no longer a directory Git
+// lists, so its slug can only be found in the store.
+func claudeSlugs(root *os.Root, q Query) []string {
+	var slugs []string
+	for _, dir := range q.Dirs {
+		slugs = append(slugs, claudeSlug(dir))
+	}
+	if len(q.RunRoots) == 0 {
+		return slugs
+	}
+	var roots []string
+	for _, dir := range q.RunRoots {
+		roots = append(roots, claudeSlug(dir))
+	}
+	_, dirs := entries(root, "projects")
+	for _, d := range dirs {
+		shape := checkoutSlug.FindStringSubmatch(d.Name())
+		if shape != nil && shape[2] == shape[3] && slices.Contains(roots, shape[1]) && !slices.Contains(slugs, d.Name()) {
+			slugs = append(slugs, d.Name())
+		}
+	}
+	return slugs
+}
+
 func (c *Claude) Find(ctx context.Context, q Query) ([]Conversation, error) {
 	root, err := c.store.open()
 	if err != nil {
@@ -38,11 +69,11 @@ func (c *Claude) Find(ctx context.Context, q Query) ([]Conversation, error) {
 	}
 	defer root.Close()
 	var files []file
-	for _, dir := range q.Dirs {
+	for _, name := range claudeSlugs(root, q) {
 		if ctx.Err() != nil {
 			break
 		}
-		slug := path.Join("projects", claudeSlug(dir))
+		slug := path.Join("projects", name)
 		list, _ := entries(root, slug)
 		for _, e := range list {
 			id, ok := strings.CutSuffix(e.Name(), ".jsonl")

@@ -13,8 +13,8 @@ import (
 
 var (
 	dispatchLine   = regexp.MustCompile(`^(?:[/$]([^ \t]+) )?Shipit task ([^ \t]+) in project [^ \t]+ \(([^, ]+), revision [0-9]+(?:, session (` + sessionUUIDPattern + `))?\):(?: |$)`)
-	daemonDispatch = regexp.MustCompile(`(?m)^(?:[/$][^ \t]+ )?Shipit task ([^ \t]+) in project [^ \t]+ \(phase [^, ]+, revision [0-9]+, run (run_[0-9a-f]{32})\)\.\nUse the executable in SHIPIT_BIN with task report and --run-id (run_[0-9a-f]{32}) to report the outcome\.$`)
-	daemonInline   = regexp.MustCompile(`^Shipit sent the [^ \t]+ skill inline because the harness lacks its current version\. Follow its instructions for the task below\.\n\n`)
+	daemonDispatch = regexp.MustCompile(`(?m)^(?:[/$]([^ \t]+) )?Shipit task ([^ \t]+) in project [^ \t]+ \(phase ([^, ]+), revision [0-9]+, run (run_[0-9a-f]{32})\)\.\nUse the executable in SHIPIT_BIN with task report and --run-id (run_[0-9a-f]{32}) to report the outcome\.$`)
+	daemonInline   = regexp.MustCompile(`^Shipit sent the ([^ \t]+) skill inline because the harness lacks its current version\. Follow its instructions for the task below\.\n\n`)
 	inlineSkill    = regexp.MustCompile(`^Shipit sent the ([^ \t]+) skill inline because it is not installed in (?:Claude|Codex)\.`)
 )
 
@@ -29,17 +29,29 @@ func promptText(first string) string {
 	return text
 }
 
-// daemonPrompt recognizes Shipit's batch envelope for runs that borrowed
-// a main checkout. These transcripts belong to daemon runs too.
-func daemonPrompt(text, task string) bool {
-	inline := daemonInline.MatchString(text)
+// daemonRun interprets the envelope the daemon gives a run of the task:
+// the run it names, and its phase and skill when they are valid names. It
+// is empty for any other prompt, also one that only quotes an envelope.
+func daemonRun(text, task string) (run, phase, skill string) {
+	inline := daemonInline.FindStringSubmatch(text)
 	for _, match := range daemonDispatch.FindAllStringSubmatchIndex(text, -1) {
-		if (match[0] == 0 || inline) && text[match[2]:match[3]] == task &&
-			text[match[4]:match[5]] == text[match[6]:match[7]] {
-			return true
+		group := func(i int) string { return text[max(0, match[2*i]):max(0, match[2*i+1])] }
+		if (match[0] == 0 || inline != nil) && group(2) == task && group(4) == group(5) {
+			skill = group(1)
+			if inline != nil {
+				skill = inline[1]
+			}
+			return group(4), validName(group(3)), validName(skill)
 		}
 	}
-	return false
+	return "", "", ""
+}
+
+func validName(name string) string {
+	if !flow.ValidName(name) {
+		return ""
+	}
+	return name
 }
 
 // dispatchTitle interprets only the dispatch envelope Shipit sends. A task
