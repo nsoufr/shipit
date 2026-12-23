@@ -297,10 +297,16 @@ credential is denied all three with `flow_credential_denied`.
 These requests have a 30-second budget on both sides in place of the usual
 2 seconds, since the daemon asks Git, probes the harness and runs tmux.
 
-The session's environment is the daemon's own, without
-`SHIPIT_FLOW_CREDENTIAL`, `PWD` and `OLDPWD`, with `PWD` set to the
-session's directory and what the harness command adds
-(`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude). The daemon's working
+The session's environment is the daemon's own with three changes. Every
+variable whose name starts with `SHIPIT_` is removed, as for a phase
+script, except the five directory overrides `SHIPIT_CONFIG_DIR`,
+`SHIPIT_DATA_DIR`, `SHIPIT_RUNTIME_DIR`, `SHIPIT_CLAUDE_CONFIG_DIR` and
+`SHIPIT_CODEX_HOME`, which a `shipit` command run inside the session needs
+to reach the same daemon and stores. So a session never has a run-scoped
+`SHIPIT_FLOW_CREDENTIAL`, a released-build token `SHIPIT_BUILD_TOKEN_*` or
+any other variable the daemon reads for itself. `PWD` and `OLDPWD` are
+replaced by `PWD` set to the session's directory. The harness command adds
+what it adds today (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude). The daemon's working
 directory is not the session's.
 
 A record is stored under `tracking.dispatch_sessions.<project>` with the
@@ -308,13 +314,13 @@ key `<task>/<start in nanoseconds>-<session>`, and an index of the open
 records by session name under `tracking.dispatch_sessions_open`; each
 write carries an event in the audit namespace `tracking.dispatch_sessions`,
 which wakes the project's change waits and which metrics and the workflow
-do not read. Starting a session whose name has a record still open closes
-that record as `unobserved`, since tmux gives a name to one live session
-at a time. Every 2 seconds, and once at startup, the daemon reads the open
-records and, only when there are any, asks tmux which sessions are live:
+do not read. Every 2 seconds, once at startup and before it starts a
+session, the daemon reads the open records and, only when there are any, asks tmux which sessions are live:
 it closes the records of the others, as `exited` when this daemon process
 had seen the session running and as `unobserved` otherwise. It concludes
-nothing when tmux cannot be asked.
+nothing when tmux cannot be asked. Recording a session whose name has a
+record still open closes that record as `unobserved`, since tmux gives a
+name to one live session at a time.
 
 ## Project change waits
 

@@ -312,6 +312,37 @@ func TestTask76DaemonEnvironmentNeverCarriesARunCredential(t *testing.T) {
 	}
 }
 
+// The daemon reads secrets and its own settings from SHIPIT_ variables: a
+// released-build token, test and fixture switches. A session gets none of
+// them. It keeps the five directory overrides, which a shipit command run
+// inside the session needs to reach the same daemon and stores, as it did
+// when the overview started the session.
+func TestTask76DaemonEnvironmentKeepsDaemonOnlyVariablesToItself(t *testing.T) {
+	t.Setenv("SHIPIT_BUILD_TOKEN_FIXTURE", "build-secret")
+	t.Setenv("SHIPIT_TODOIST_OAUTH_FIXTURE", "fixture")
+	t.Setenv("SHIPIT_RUNTIME_DIR", "/run/shipit")
+	t.Setenv("TASK76_SHELL", "kept")
+	f := newDispatchFixture(t, false)
+	_, err := f.sessions.start(t.Context(), f.dispatch())
+	resourceOK(t, err)
+	env := f.host.spec(t).Env
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "SHIPIT_") && entry != "SHIPIT_RUNTIME_DIR=/run/shipit" {
+			t.Fatalf("session environment holds %q", entry)
+		}
+	}
+	if !slices.Contains(env, "SHIPIT_RUNTIME_DIR=/run/shipit") || !slices.Contains(env, "TASK76_SHELL=kept") {
+		t.Fatalf("session environment lost the shell's variables: %q", env)
+	}
+	got := dispatchEnvironment([]string{"SHIPIT_BUILD_TOKEN_FIXTURE=secret", "SHIPIT_CONFIG_DIR=/c", "SHIPIT_DATA_DIR=/d", "SHIPIT_RUNTIME_DIR=/r",
+		"SHIPIT_CLAUDE_CONFIG_DIR=/cc", "SHIPIT_CODEX_HOME=/ch", "SHIPIT_BIN=/b", "SHIPIT_PROJECT_ID=p", "SHIPIT_TASK_ID=t", "SHIPIT_PHASE=build",
+		"SHIPIT_FLOW_DIR=/f", "SHIPIT_COVERAGE_DIR=/cov", "SHIPIT_RUNTIME_DIRX=x", "SHIPIT_=empty", "SHIPITX=kept", "shipit_lower=kept", "HOME=/h"}, "/work")
+	if want := []string{"SHIPIT_CONFIG_DIR=/c", "SHIPIT_DATA_DIR=/d", "SHIPIT_RUNTIME_DIR=/r", "SHIPIT_CLAUDE_CONFIG_DIR=/cc", "SHIPIT_CODEX_HOME=/ch",
+		"SHIPITX=kept", "shipit_lower=kept", "HOME=/h", "PWD=/work"}; !slices.Equal(got, want) {
+		t.Fatalf("environment %q, want %q", got, want)
+	}
+}
+
 func TestTask76DaemonResumesAConversation(t *testing.T) {
 	f := newDispatchFixture(t, true)
 	ctx := t.Context()
@@ -814,5 +845,34 @@ func TestTask76ClientRejectsMisshapenReplies(t *testing.T) {
 		if tc.valid != (err == nil) || !tc.valid && (!errors.Is(err, ErrProtocol) || got.Sessions != nil) {
 			t.Errorf("list reply %s: %+v, %v", name, got, err)
 		}
+	}
+}
+
+// tmux reuses the name of a session that ended. A start that follows the
+// exit of a watched session, before the next look at tmux, still records
+// that exit as observed.
+func TestTask76StartSettlesTheSessionsThatExited(t *testing.T) {
+	f := newDispatchFixture(t, false)
+	ctx := t.Context()
+	f.host.name = "shipit-00000000-claude-1"
+	first, err := f.sessions.start(ctx, f.dispatch())
+	resourceOK(t, err)
+	f.host.exit(t, first.Session)
+	second, err := f.sessions.start(ctx, f.dispatch())
+	resourceOK(t, err)
+	records := f.records(t)
+	if open := f.open(t); len(open) != 1 || open[0].ID != second.ID || second.Session != first.Session ||
+		records[1].ID != first.ID || records[1].End != tracking.DispatchEndExited {
+		t.Fatalf("after the reuse: open %+v, records %+v", open, records)
+	}
+	// When tmux cannot be listed the start goes on, and the record that
+	// the name's reuse closes says only that its end was not observed.
+	f.host.exit(t, second.Session)
+	f.host.lists = errors.New("tmux failed")
+	third, err := f.sessions.start(ctx, f.dispatch())
+	resourceOK(t, err)
+	records = f.records(t)
+	if open := f.open(t); len(open) != 1 || open[0].ID != third.ID || records[1].ID != second.ID || records[1].End != tracking.DispatchEndUnobserved {
+		t.Fatalf("after the reuse without a listing: open %+v, records %+v", open, records)
 	}
 }

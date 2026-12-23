@@ -201,13 +201,21 @@ func dispatchHarnessName(adapter string) string {
 	return "Claude"
 }
 
+// dispatchSessionEnv are the only SHIPIT_ variables a session inherits:
+// the directory overrides that a shipit command run inside the session
+// needs to reach this daemon and the same harness stores.
+var dispatchSessionEnv = []string{"SHIPIT_CONFIG_DIR", "SHIPIT_DATA_DIR", "SHIPIT_RUNTIME_DIR", "SHIPIT_CLAUDE_CONFIG_DIR", "SHIPIT_CODEX_HOME"}
+
 // dispatchEnvironment is a session's environment: the given one, which is
-// this process's with what the harness command adds, without a run-scoped
-// flow credential and with the session's own directory as PWD.
+// this process's with what the harness command adds, with the session's
+// own directory as PWD and without any SHIPIT_ variable but the directory
+// overrides. Like a phase script, a session therefore gets no run-scoped
+// flow credential, no released-build token (SHIPIT_BUILD_TOKEN_*) and no
+// other variable the daemon reads for itself.
 func dispatchEnvironment(env []string, dir string) []string {
 	kept := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return key == FlowLeaseEnv || key == "PWD" || key == "OLDPWD"
+		return key == "PWD" || key == "OLDPWD" || strings.HasPrefix(key, "SHIPIT_") && !slices.Contains(dispatchSessionEnv, key)
 	})
 	return append(kept, "PWD="+dir)
 }
@@ -271,6 +279,9 @@ func (d *dispatchSessions) start(ctx context.Context, p DispatchRequest) (tracki
 	if d.host.Available() != nil {
 		return tracking.DispatchSession{}, ErrDispatchHost
 	}
+	// tmux gives the new session the name of one that ended, so the ends
+	// this daemon can observe are recorded before the name is reused.
+	d.settle(ctx)
 	started, err := d.host.Start(ctx, spec)
 	if err != nil {
 		return tracking.DispatchSession{}, errors.Join(ErrDispatchHost, err)
@@ -324,11 +335,16 @@ func (d *dispatchSessions) end(ctx context.Context, session string) (DispatchEnd
 }
 
 // reconcile closes the open records whose sessions tmux no longer lists.
-// It asks tmux only while records are open, and concludes nothing from a
-// store or a tmux it cannot read.
 func (d *dispatchSessions) reconcile(ctx context.Context) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.settle(ctx)
+}
+
+// settle is reconcile for a caller that holds the lock. It asks tmux only
+// while records are open, and concludes nothing from a store or a tmux it
+// cannot read.
+func (d *dispatchSessions) settle(ctx context.Context) {
 	open, err := d.local.OpenDispatchSessions()
 	if err != nil || len(open) == 0 {
 		return

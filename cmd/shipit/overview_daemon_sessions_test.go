@@ -28,7 +28,8 @@ case "$1" in
 --version|--help) exit 0;;
 -c) [ "$3" = features ] && exit 0;;
 esac
-{ pwd -P; printf '%s\n' "$PWD" "${TASK76_SHELL-unset}" "${SHIPIT_FLOW_CREDENTIAL-unset}" "${CLAUDE_CODE_DISABLE_AGENT_VIEW-}"; } > "$0.log"
+{ pwd -P; printf '%s\n' "$PWD" "${TASK76_SHELL-unset}" "${SHIPIT_FLOW_CREDENTIAL-unset}" "${SHIPIT_BUILD_TOKEN_FIXTURE-unset}" \
+	"${SHIPIT_RUNTIME_DIR-unset}" "${CLAUDE_CODE_DISABLE_AGENT_VIEW-}"; } > "$0.log"
 [ -t 0 ] && echo "FIXTURE HARNESS ${0##*/} OWNER on a terminal"
 read line
 exit 0
@@ -73,7 +74,8 @@ func TestDispatchSessionsBelongToTheDaemon(t *testing.T) {
 		t.Helper()
 		cmd := f.command(t, "daemon")
 		cmd.Dir = f.root
-		cmd.Env = append(cmd.Env, "PATH="+daemonBin, "TASK76_SHELL=the daemon's shell", daemon.FlowLeaseEnv+"=run-credential")
+		cmd.Env = append(cmd.Env, "PATH="+daemonBin, "TASK76_SHELL=the daemon's shell", daemon.FlowLeaseEnv+"=run-credential",
+			"SHIPIT_BUILD_TOKEN_FIXTURE=build-secret")
 		startCLIDaemon(t, cmd, f.run)
 	}
 	kill := func() {
@@ -120,11 +122,13 @@ func TestDispatchSessionsBelongToTheDaemon(t *testing.T) {
 	expect("Run shipit-investigate in Claude")
 	send("\r")
 	expect("FIXTURE HARNESS claude of the daemon on a terminal")
-	// The harness has the daemon's environment without the run credential,
-	// and its own directory, not the daemon's.
+	// The harness has the daemon's environment without the run credential
+	// or a secret the daemon holds for itself, with the runtime directory a
+	// shipit command inside the session needs, and its own directory, not
+	// the daemon's.
 	log, err := os.ReadFile(filepath.Join(daemonBin, "claude.log"))
 	sessionOK(t, err)
-	if want := root + "\n" + root + "\nthe daemon's shell\nunset\n1\n"; string(log) != want {
+	if want := root + "\n" + root + "\nthe daemon's shell\nunset\nunset\n" + f.run + "\n1\n"; string(log) != want {
 		t.Fatalf("session started with %q, want %q", log, want)
 	}
 	if _, err := os.Stat(filepath.Join(overviewBin, "claude.log")); !os.IsNotExist(err) {
