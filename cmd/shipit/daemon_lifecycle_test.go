@@ -335,6 +335,7 @@ func TestDaemonLifecycleCLISmoke(t *testing.T) {
 
 	// A forced kill interrupts the run; the next daemon's startup recovery
 	// reconciles it.
+	sessionOK(t, os.Remove(exitHarness))
 	card, _ = trigger("Card interrupted")
 	activity(1)
 	forced := successJSON[observedKill](t, f, "daemon", "kill", "--force")
