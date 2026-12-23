@@ -23,6 +23,10 @@ be focused and opened. The product owner approved all three as product direction
 split the work, and each task lists the decisions still open before it starts. The canvas's other board frames now carry the tab menu too; section 5
 says how a selected phase tab and a stale board look.
 
+**Addendum, 2026-12-23:** section 12 replaces the Move card form with a picker opened
+by `g`. The product owner approved the design; it is not in PRODUCT.md and no task
+covers it.
+
 Base the work on `origin/main` (`8b07abb` when this was written). The local `main`
 checkout was at `24cedc5`, 19 commits behind, and lacks the dispatch keys, search and
 the Overview tab that the design assumes.
@@ -594,3 +598,182 @@ Open questions:
   `xdg-open` on Linux) and what the screen says when neither works.
 - Which of today's ID-only rows become references, and which stay plain text (graph
   revisions, run IDs)?
+
+## 12. Move a card: the picker
+
+Approved by the product owner on 2026-12-23. Not yet in PRODUCT.md; no task covers it.
+Canvas, row 6: https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-Move
+
+**Why.** Moving a card is the slowest thing a person does on the board. On `origin/main`
+(`13b7c34`) `g` opens the task and a form with four typed fields and a confirmation:
+
+```text
+g → Actor (audit label) ⏎ → Destination phase, typed by name ⏎ → Destination status, typed ⏎
+  → Move summary (optional) ⏎ → y
+```
+
+The person has to remember the phase and status names and type them exactly. The
+picker replaces the form: nothing is typed, and one Enter moves the card.
+
+### What changes
+
+1. `g` opens a picker in place, on the board and in an open task. It no longer opens
+   the task first.
+2. Phase and status are chosen from lists. The lists come from the project's flow, so
+   only valid destinations can be chosen.
+3. The audit label is not asked for. The overview sends `triggerActor` (`overview`), as
+   run and requeue already do.
+4. The note is optional and hidden behind `n`.
+5. There is no `y` step. The picker shows the move as `from → to` with what autopilot
+   will do at the destination, and Enter applies it.
+6. After a move the result line offers `u undo`.
+
+### Target screen: the picker on the board
+
+The picker takes the place of the board rows, where the Shift+R menu is drawn today.
+The header, tabs, metrics and bottom strip stay.
+
+```text
+Move Preparar compatibilidade para hash no Doorkeeper d7a93600
+Phase     Backlog   Shaping   Build now   ▌QA▐   Ship   TAD
+Status    › [1] ○ Queued
+            [2] ◐ Running
+            [3] ◆ Waiting for user
+            [4] ■ Blocked
+            [5] ✕ Failed
+            [6] ✓ Complete
+Note      none   n adds one
+
+Build · Queued  →  QA · Queued
+QA autopilot is off · nothing starts by itself
+⏎ move   ← → phase   ↑ ↓ 1–6 status   n note   esc cancel
+```
+
+- Heading: `Move <title>` bold, then the short ID dim, as the run menu's `Run for`.
+- Labels `Phase`, `Status`, `Note` are dim and 10 wide, the strip's label width.
+- Phase row: the flow's phases in order, three spaces apart, each in its tab colour. The
+  chosen phase is drawn reversed on the accent (`▌QA▐` above stands for that). The
+  card's own phase carries a dim ` now`.
+- Status rows: the statuses the chosen phase allows (`EffectiveStatuses`), numbered,
+  with the board's glyphs and colours. The chosen row has the accent `›` and number and
+  a bold name; the other numbers are dim bold. On the card's own phase its current
+  status carries a dim ` · now`.
+- `from → to`: the source dim, the destination bold. With nothing changed it reads
+  `Build · Queued · pick another phase or status`, all dim.
+- The line under it is dim and says what happens at the destination (table below).
+- Bottom strip while the picker is open: `Keys      ⏎ move   esc cancel   ? all keys`.
+
+### Target screen: the note
+
+`n` puts the cursor in the Note row. Typed text goes to the note, so digits and `?`
+are text there.
+
+```text
+Note      > Respondi no comentário: SHA-256, sem pepper▮
+
+Shaping · Waiting for user  →  Shaping · Queued
+Shaping has no autopilot · nothing starts by itself
+⏎ move with this note   esc back to the picker   ^U clear
+```
+
+### Target screen: after the move
+
+The board comes back with the card still selected and a result line under the tabs,
+where trigger results go:
+
+```text
+✓ Moved to QA · Queued · Preparar compatibilidade para hash no Doorkeeper   u undo
+```
+
+`✓` and `Moved to QA · Queued` take the success colour, the title is dim, `u` is bold.
+
+### Target screen: in an open task
+
+The same picker in the 66-column box the form uses today, titled `Move card`. The
+first two inner rows are the task title and a dim `<short id> · rev N`; the phase row
+uses two spaces between phases so it fits 62 columns. `g` opens it from any task tab
+that offers Move card, and `[a] Move card` opens the same box. The footer's note
+beside Actions changes from `each asks to confirm` to
+`g moves too · the others ask to confirm`.
+
+### Keys
+
+| Key | In the picker |
+|---|---|
+| `← →` | Previous or next phase. Stops at the ends |
+| `↑ ↓` | Previous or next status |
+| `1`–`9` | Choose that status. It does not move the card |
+| `⏎` | Move the card. Does nothing when the destination is where the card is |
+| `n` | Edit the note. `⏎` moves with it, `Esc` returns to the picker and keeps the text, `Ctrl+U` clears it |
+| `Esc` | Close without moving |
+| `?` | Keys overlay, except while typing the note |
+
+On the board, `u` right after a move moves the card back. The board's Keys row gains
+`g move` after `⏎ open task` whenever a card is selected and the daemon is live. The
+Keys overlay reads `g  Move the selected card: pick its phase and status` and
+`u  Right after a move: move the card back`.
+
+### Rules
+
+- **Where it opens.** On the card's own phase and status, so `g ⏎` changes nothing.
+  Advancing a card is `g → ⏎`; changing only its status is `g`, a digit, `⏎`. Opening
+  on the next phase would save a key, but a stray Enter could then start an agent where
+  autopilot is on.
+- **Status when the phase changes.** `Queued` when the phase allows it, else the phase's
+  first status. Back on the card's own phase the choice returns to the card's status.
+- **What is sent.** `MoveCard` at the displayed revision with
+  `CardUpdate{Phase, Status, Actor: triggerActor, Summary}`. `Summary` is the note, or
+  `Moved from the overview.` when there is none. The note keeps the existing summary
+  limit (`maxDecisionNote`).
+- **Undo.** `u` is offered only while the result line shows, which is until the next
+  key. It sends `MoveCard` back to the previous phase and status at the receipt's
+  revision, with the summary `Undo the move from the overview.` It does not stop a run
+  that already started. If the card changed in between, the revision check fails and
+  the usual conflict line shows.
+
+The line under `from → to`:
+
+| Destination | Line |
+|---|---|
+| Phase with autopilot on, status Queued | `<Phase> autopilot is on · waits for autopilot order` |
+| Phase with autopilot off or paused | `<Phase> autopilot is off · nothing starts by itself` (or `is paused`) |
+| Phase with no autopilot | `<Phase> has no autopilot · nothing starts by itself` |
+| Any status other than Queued | `Nothing starts: only queued cards are picked up` |
+
+### States and edge cases
+
+- **Nothing to move.** No card selected (a collapsed status has focus), the board is
+  stale or failed to load, or a move is still pending: `g` does nothing, and the Keys
+  row does not offer it.
+- **Search.** The picker works on the selected match. The query is kept.
+- **More than nine statuses in a phase.** Digits reach the first nine, the arrows the rest.
+- **A card in a phase the flow no longer has.** The phase row starts with that phase,
+  dim, marked ` now`. It can be left but not chosen again.
+- **Phases wider than the row.** The row scrolls with `← →`; a dim `‹` or `›` at the
+  edge says more are hidden.
+- **Conflict or failure.** The picker closes and the result line shows `✕` with the
+  existing `actionOutcome` text, for example `Subject changed or was removed. Review
+  refreshed evidence and choose again.` The board reloads.
+- **No colour.** The chosen phase is reversed video and the chosen status has `›`, so
+  both read without colour.
+
+### Where the code changes
+
+- `internal/overview/actions.go`: the move no longer goes through `fields()`,
+  `withInput()` and the `y` review. `moveStatusPrompt` and `acceptsMoveStatus` give way
+  to the lists. Rename task and the inbox actions keep the form.
+- `internal/overview/details.go`: `acceptDetail` no longer needs the pending `g`.
+- `internal/overview/model.go`: `g` opens the picker for the selected card; `u` undoes.
+- `internal/overview/triggers.go`: the picker is drawn where `m.menu` is drawn, and the
+  result line reuses `m.result`.
+- `internal/overview/help.go`: the two key lines above, and a `Move` key list.
+- Tests that pin the form: `detail_view_test.go` (`┌─ Move card`), `agents_test.go`,
+  `rename_test.go`, `triggers_test.go`.
+
+### Open questions
+
+- One audit label, `overview`, for every move a person makes from the TUI: is that
+  enough for the audit trail, or should it be the OS user or a configured name?
+- `Running` is offered because the flow allows it. Should a person be able to set it
+  by hand?
+- The board's Keys row still prints `^F` for search although the key is Shift+F.
