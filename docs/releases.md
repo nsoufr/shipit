@@ -93,14 +93,17 @@ upgrade unless `--force`. It then runs the installed executable's
 `shipit daemon kill`, adding `--force` when it was given, and
 `--runtime-dir` when that option was given. That command asks the daemon
 that answers on the runtime socket to shut down and waits until it is
-gone; the installer signals no process and reads no PID. Its outcomes:
+gone; the installer signals no process and reads no PID. The command exits
+0 only when the runtime lock is free. A daemon that is starting or shutting
+down holds that lock without answering: `daemon kill` then waits, and exits
+7 if the lock is still held after its wait. Its outcomes:
 
 | `daemon kill` exit | The installer |
 | --- | --- |
 | 0 | Continues: the daemon stopped, or none was running. |
 | 6 | Stops: daemon runs are in progress. `shipit daemon ps` lists them. |
-| 2 | The executable predates `daemon kill`. Continues when `shipit health` shows no daemon, otherwise stops and asks you to stop the old service by hand. |
-| other | Stops: the daemon was not stopped. |
+| 2 | The executable predates `daemon kill`, so it cannot say whether a daemon owns the runtime directory. The installer stops when `shipit health` answers. Otherwise it asks the new, already verified executable with `shipit daemon ps`, and continues only on its exit 3: nothing answers and the runtime lock is free. On any other exit it stops and asks you to stop the old service by hand. |
+| other | Stops: the daemon was not stopped. Exit 7 is a daemon that still holds the runtime lock. |
 
 It then takes the snapshot, stages and renames the executable and prints
 the rollback steps. It restarts nothing and ends by telling you to run

@@ -119,10 +119,12 @@ shipit daemon ps    # the running daemon: PID, start, version, directories, runs
 shipit daemon kill  # ask it to shut down and wait until it is gone
 ```
 
-Only bare `shipit` on a terminal starts a daemon. Every other command
-reports that the daemon is unavailable and tells you to run `shipit` in a
-terminal. An agent session never starts one. `shipit daemon` alone still
-runs the daemon in the foreground. See [daemon lifecycle](docs/cli.md#daemon-lifecycle).
+Only bare `shipit` and `shipit init`, on an interactive terminal, start a
+daemon. Every other command reports that the daemon is unavailable and
+tells you to run `shipit` in a terminal. An agent session may start it the
+same way; the daemon then has that session's environment, without its
+run-scoped flow credential. `shipit daemon` alone still runs the daemon in
+the foreground. See [daemon lifecycle](docs/cli.md#daemon-lifecycle).
 
 ### Moving from the user service
 
@@ -159,8 +161,9 @@ shipit project execution get
 ```
 
 The role options are examples. Select the harnesses and optional exact model
-aliases available to you. Init needs a running daemon and does not start
-one: run `shipit` in a terminal first. It registers
+aliases available to you. Init needs a running daemon. On an interactive
+terminal it starts one from your shell when none is running, exactly as
+bare `shipit` does; elsewhere, run `shipit` in a terminal first. It registers
 the repository with execution paused, and installs the flow's skills in its
 main worktree. Use `--skill-target codex` or `--skill-target claude` to select
 one harness. Run `shipit skills sync` from the repository to update the
@@ -271,7 +274,9 @@ installed at its target. It uses the configuration, data and runtime
 directories that Shipit itself resolves; pass `--config-dir`, `--data-dir`
 and `--runtime-dir` for others. It stops a running daemon with the
 installed executable's `shipit daemon kill`, which asks the daemon that
-answers on the runtime socket to shut down and waits until it is gone. Like
+answers on the runtime socket to shut down and waits until it is gone. A
+daemon that is still starting or shutting down holds the runtime lock, and
+the installer snapshots and replaces nothing until that lock is free. Like
 that command, it refuses while daemon runs are in progress, and it also
 refuses while Shipit's background harness sessions are running on its own
 tmux server, unless you pass `--force`. `shipit daemon ps` lists the runs

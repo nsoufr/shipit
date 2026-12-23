@@ -96,11 +96,20 @@ route replaces that route in its scope. The omission of a model selects
 the harness default, and a supplied model is retained exactly. Route
 settings use the harness name `claude-code`.
 
-Shipit first contacts the daemon at the selected runtime directory. Init
-never starts a daemon. On an absent or refused socket it exits 3 with
-`No Shipit daemon is running for the selected directories. Run shipit in a
-terminal to start it, then rerun init.` The daemon verifies its own
-directory settings before configuring or registering the project.
+Shipit first contacts the daemon at the selected runtime directory. On an
+interactive terminal, with no daemon there, init starts one from your shell
+exactly as bare `shipit` does: the same detached start, the same wait and
+the same errors (see [Automatic start](#automatic-start)). It does so after
+its own checks of the worktree, the options and the configuration, and
+then proceeds. "Interactive terminal" means the same as for bare `shipit`:
+standard output is a terminal, and standard input is a terminal with a
+known window size whose foreground process group is init's. `--json` does
+not change that. Anywhere else init starts nothing: with no daemon it
+exits 3 with `No Shipit daemon is running for the selected directories.
+Run shipit in a terminal to start it, then rerun init.`, and while a daemon
+is starting or shutting down it exits 7 with code `daemon_transition`. The
+daemon verifies its own directory settings before configuring or
+registering the project.
 
 By default init attempts the project skill install for both Codex and
 Claude. Use repeated `--skill-target codex` or `--skill-target claude`
@@ -134,6 +143,7 @@ installs no launchd or systemd service.
 
 ```sh
 shipit                     # starts the daemon when none is running, then the overview
+shipit init                # in a worktree: starts it too, then registers the project
 shipit daemon ps           # the daemon that answers for the runtime directory
 shipit --json daemon ps
 shipit daemon kill         # ask it to shut down and wait until it is gone
@@ -143,44 +153,79 @@ shipit daemon              # run the daemon in the foreground instead
 
 ### Automatic start
 
-Bare `shipit` on an interactive terminal checks the runtime socket. When no
-daemon listens there (the socket is absent or refuses connections), it
-starts its own executable as `daemon` with the same resolved
-`--config-dir`, `--data-dir` and `--runtime-dir`, waits up to 30 seconds
-for it to answer `health`, and opens the overview.
+Bare `shipit` and `shipit init` on an interactive terminal check the
+runtime socket. When no daemon listens there (the socket is absent or
+refuses connections), the command starts its own executable as `daemon`
+with the same resolved `--config-dir`, `--data-dir` and `--runtime-dir`,
+waits up to 30 seconds for a daemon to answer `health`, and goes on: bare
+`shipit` opens the overview and init registers the project.
+
+An interactive terminal is one a person is at: standard output is a
+terminal, and standard input is a terminal with a known window size whose
+foreground process group is the command's. Bare `shipit` starts the daemon
+only after these checks, which are the ones the overview needs to open, so
+a `shipit` that cannot open the overview (exit 4) leaves no daemon behind.
+
+- When the start begins, one line goes to standard error if that is a
+  terminal, before the overview's first frame and apart from any `--json`
+  result: `Starting the Shipit daemon. Its log is <data dir>/daemon.log.`
 
 - The daemon runs in its own session, without a controlling terminal, so
   closing the terminal, its hangup and Ctrl-C in the overview do not reach
-  it. Its standard input is the null device.
+  it. Its standard input is the null device. It gets no other open
+  descriptor of the shell: one left open as in `shipit 3>file` does not
+  reach it.
 - Its standard output and error are appended to `daemon.log` in the data
   directory. Shipit creates the file with mode `0600` and refuses a file
   that is not a regular file owned by you, has more than one link or is
-  accessible to group or other. Shipit does not rotate or truncate it.
-- It inherits the starting shell's environment and working directory
-  unchanged. `PATH` and every other variable are the shell's, so harness
-  sessions find the tools your shell finds. To change the daemon's
-  environment, stop it and run `shipit` from a shell that has the new one.
-- When two terminals start at once, the single-instance runtime lock
-  admits one daemon. The other started process exits with status 75 and
-  its shell waits for the first daemon and uses it.
+  accessible to group or other. Such a file, a FIFO included, is refused
+  at once with `The daemon data directory, runtime directory or socket
+  path is unsafe.` (exit 1), and nothing is started. Shipit does not rotate
+  or truncate the log.
+- It inherits the starting shell's working directory and its environment,
+  with one exception: `SHIPIT_FLOW_CREDENTIAL`, the run-scoped credential
+  of an agent session, is dropped, so a daemon never carries a run's
+  credential into the sessions it starts. `PATH` and every other variable
+  are the shell's, so harness sessions find the tools your shell finds. To
+  change the daemon's environment, stop it and run `shipit` from a shell
+  that has the new one.
+- The single-instance runtime lock says whether a daemon owns the runtime
+  directory. A daemon holds it from before it opens the database until
+  after it has removed its socket and closed the database. While the lock
+  is held and nothing answers, a daemon is starting or shutting down: the
+  command starts nothing against it and waits. Once the lock is free and
+  still nothing answers, it starts the daemon, without waiting out the 30
+  seconds.
+- When two terminals start at once, the lock admits one daemon. The other
+  started process exits with status 75 and its shell waits for the first
+  daemon and uses it. Should that daemon be gone again before it answers,
+  the shell starts the daemon itself, at most three times in one command.
 - When the daemon does not become ready, `shipit` exits 3 with
   `The Shipit daemon did not become ready. See <data dir>/daemon.log.`
   (JSON code `daemon_start`) and opens nothing.
 
-Only bare `shipit` on a terminal starts a daemon. Every other command,
-and bare `shipit` without a terminal, leaves it alone: a command that needs
-the daemon exits 3 with `The local daemon is unavailable. Run shipit in a
-terminal to start it.` A process that carries a run-scoped flow credential
-(`SHIPIT_FLOW_CREDENTIAL`), which is an agent session, never starts one,
-also on a terminal: it exits 4 with code `daemon_autostart_refused` and
-`The Shipit daemon is not running, and an agent session may not start it.
-Run shipit in your own terminal.` An overview that loses its daemon shows
-`daemon disconnected` and does not start another.
+Only bare `shipit` and `shipit init` on an interactive terminal start a
+daemon. Every other command, and these two anywhere else, leave it alone: a
+command that needs the daemon exits 3 with `The local daemon is
+unavailable. Run shipit in a terminal to start it.` An overview that loses
+its daemon shows `daemon disconnected` and does not start another.
+
+An agent session, a process that carries a run-scoped flow credential
+(`SHIPIT_FLOW_CREDENTIAL`), may start the daemon under the same rules, and
+may run `shipit daemon`. The daemon then has that session's environment
+(its `PATH` and any sandbox variables) without the credential. `shipit
+daemon --detached` is the internal hand-off of the automatic start: run by
+hand it is an invalid argument (exit 2), because the daemon would report a
+log file that it does not write.
 
 ### `shipit daemon ps`
 
 `ps` asks the daemon that answers on the runtime socket to describe
-itself (`daemon.process`). Nothing is read from a PID file.
+itself (`daemon.process`). Nothing is read from a PID file. The text output
+shows a value that holds a control or formatting character as a quoted Go
+string with that character escaped, for example
+`Started in   "/work/odd\x1b[2Kname"`, so what the daemon reports cannot
+forge lines on the terminal. `--json` carries the exact values, encoded.
 
 ```text
 Shipit daemon is running (PID 4242)
@@ -211,22 +256,31 @@ are not counted.
 
 When no daemon is running, `ps` exits 3, the status of every unavailable
 daemon, with `No Shipit daemon is running for <runtime dir>. Run shipit in
-a terminal to start it.` (JSON code `unavailable`).
+a terminal to start it.` (JSON code `unavailable`). It says so only when
+the runtime lock is free. While a daemon holds the lock and does not
+answer, `ps` exits 7 with `A Shipit daemon holds <runtime dir> and does not
+answer: it is starting or shutting down. Try again in a moment.` (JSON code
+`daemon_transition`).
 
 ### `shipit daemon kill`
 
 `kill` sends the daemon that answers on the runtime socket a shutdown
 request (`daemon.stop`) and waits up to 60 seconds until it is gone: the
 daemon closes the connection only after it released the socket, the
-database and the runtime lock. Shipit never signals a process and never
-uses a PID read from disk, so it can only stop the daemon that answered.
+database and the runtime lock, and `kill` returns only once that lock is
+free. Shipit never signals a process and never uses a PID read from disk,
+so it can only stop the daemon that answered. When nothing answers while a
+daemon holds the lock, one is starting or shutting down: `kill` waits
+within the same 60 seconds, stops a daemon that becomes ready, and reports
+"no daemon" only after the lock was released.
 
 | Outcome | Exit | Output |
 | --- | --- | --- |
 | Stopped | 0 | `Stopped the Shipit daemon (PID N).` JSON `{"status":"stopped","runtime_dir":…,"pid":N}` |
 | No daemon | 0 | `No Shipit daemon is running for <runtime dir>.` JSON `{"status":"not_running","runtime_dir":…}` |
+| A daemon was starting or shutting down and is gone | 0 | `No Shipit daemon is running for <runtime dir>. One that was starting or shutting down has released the runtime directory.` JSON adds `"waited":true` |
 | Runs in progress | 6 | `The Shipit daemon (PID N) has 1 run in progress: build · task … · run …. Let it finish, or rerun with --force to interrupt it.` JSON error code `daemon_busy` with the same `runs` array as `ps` |
-| Still shutting down after the wait | 7 | JSON error code `daemon_stop_pending`. Check `shipit daemon ps` before starting another. |
+| Still shutting down after the wait | 7 | JSON error code `daemon_stop_pending`. Check `shipit daemon ps` before starting another. The same when a daemon that never answered still holds the lock: `A Shipit daemon still holds <runtime dir> and does not answer: it is starting or shutting down.` |
 
 With `--force` the daemon shuts down as it does on an interrupt while its
 runs are in progress. The output adds `N daemon runs were interrupted; the
@@ -391,7 +445,7 @@ both modes. A failed command returns a JSON object such as
 | 4 | `invalid_input`, `request_too_large` | Rejected tracking input |
 | 5 | `not_found` | Record absent in the requested scope |
 | 6 | `conflict` | Record already exists or an expected revision, subject or parent differs |
-| 7 | `uncertain_write` | A write may have committed without a usable reply |
+| 7 | `uncertain_write`, `daemon_stop_pending`, `daemon_transition` | A write may have committed without a usable reply; or a daemon is starting or shutting down and its outcome is not known yet |
 | 130 | `canceled` | Command interrupted without an uncertain write |
 
 An uncertain write is never retried by the CLI. Read the current records

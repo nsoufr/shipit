@@ -125,10 +125,15 @@ start kind and log file are what the starting command supplied in
 `Config.Start`; the daemon only reports them. `active_runs` counts the daemon
 runs between the start of their execution and its return, held in memory.
 `managed_sessions` counts those that reached an interactive session on
-Shipit's tmux server. `runs` lists at most 32 of them in start order, each
-with `project_id`, `task_id`, `phase`, `run_id` and `managed_session`. The
-client rejects a reply for another runtime directory or with inconsistent
-counts.
+Shipit's tmux server. `runs` lists at most 32 of them, sorted by run ID,
+each with `project_id`, `task_id`, `phase`, `run_id` and `managed_session`.
+`Client.Process` checks the reply's shape and rejects one for another
+runtime directory, with inconsistent counts, with a version or phase that
+is not plain printable text, with a relative path, a path holding NUL or no
+data directory, with a task ID that is not one, or whose log file is not
+`data_dir/daemon.log` for an automatic start and empty for a foreground
+one. A directory name may hold any other character, so a reader that
+prints these values must escape them, as `shipit daemon ps` does.
 
 `{"version":1,"method":"daemon.stop","params":{"force":false}}` asks the
 daemon to shut down. With runs in progress and `force` false it replies
@@ -136,19 +141,41 @@ daemon to shut down. With runs in progress and `force` false it replies
 Otherwise it replies `"stopping":true`, begins the same graceful shutdown as
 an interrupt and keeps the requester's connection open. It closes that
 connection after serving ended, the socket was unlinked, the store was
-closed and the runtime lock was explicitly unlocked. `Client.Stop` reads
-until that close, then confirms the socket path is gone, within the caller's
-wait; otherwise it returns `daemon.ErrStopPending`. No signal is sent and no
+closed and the runtime lock was explicitly unlocked. A concurrent interrupt
+or a second stop can end that connection earlier, so its end alone proves
+nothing: `Client.Stop` reads until the close and then waits until the
+socket path is gone and the runtime lock is free, within the caller's wait;
+otherwise it returns `daemon.ErrStopPending`. No signal is sent and no
 PID from disk is used, so a stop can only reach the process that answered
 on this runtime directory's socket.
 
 A daemon from before these methods answers `unknown_method`.
 
+`Client.RuntimeHeld` says whether a daemon owns the runtime directory. The
+daemon holds the exclusive runtime lock from before it opens the store
+until after it has removed the socket and closed the store, so a refused or
+absent socket alone does not mean that no daemon is there: with the lock
+held, one is starting or shutting down. Only a free lock means none. The
+question opens the existing lock file read-only, takes the lock shared
+without waiting and releases it at once; it creates nothing and refuses a
+lock file that is not a private regular file. Because that momentary
+shared lock could meet a daemon's own attempt, a daemon asks for its
+exclusive lock up to four times, ten milliseconds apart, before it reports
+the runtime in use. The `shipit` commands rest on this: "no daemon" is
+reported, a daemon is started and an executable is replaced only when the
+lock is free.
+
+`shipit daemon` removes `SHIPIT_FLOW_CREDENTIAL` from its own environment
+before it runs the daemon, and the automatic start does not pass that
+variable on, so no session the daemon starts later inherits a run's
+credential. Every other variable is inherited unchanged.
+
 An automatically started daemon writes its output to `DataDir/daemon.log`.
 `daemon.OpenLog` creates it with mode `0600`, append-only and without
 following a symbolic link, after the same directory checks as startup, and
 refuses a file that is not regular, not owned by the effective user, linked
-more than once or accessible to group or other.
+more than once or accessible to group or other. The open does not block: a
+FIFO at that path is refused whether or not it has a reader.
 
 ## Project and task API## Project and task API
 
