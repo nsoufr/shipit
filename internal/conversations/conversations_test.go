@@ -325,7 +325,7 @@ func TestTask74MainWorktreeDaemonPromptsAreListedWithTheirRun(t *testing.T) {
 	brief := "Shipit task " + task + " in project p (phase build, revision 2, run " + run +
 		").\nUse the executable in SHIPIT_BIN with task report and --run-id " + run + " to report the outcome."
 	claudeFile(t, root, work, idA, now, claudeUser(t, work, "/shipit-build "+brief, nil))
-	claudeFile(t, root, work, idB, now, claudeUser(t, work, "Shipit sent the shipit-build skill inline because the harness lacks its current version. Follow its instructions for the task below.\n\n# Skill\n\n"+brief, nil))
+	claudeFile(t, root, work, idB, now, claudeUser(t, work, inlineRun("shipit-build", "# Skill", runBrief(task, "build", run, nonce, "Fix login", "Detail", "")), nil))
 	claudeFile(t, root, work, idC, now, claudeUser(t, work, "Review this prior prompt:\n"+brief, nil))
 	found, err := NewClaude(root).Find(t.Context(), Query{Task: task, Dirs: []string{work}})
 	ok(t, err)
