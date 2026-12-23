@@ -24,8 +24,9 @@ split the work, and each task lists the decisions still open before it starts. T
 says how a selected phase tab and a stale board look.
 
 **Addendum, 2026-12-23:** section 12 replaces the Move card form with a picker opened
-by `g`. The product owner approved the design; it is not in PRODUCT.md and no task
-covers it.
+by `g`. The product owner approved the design; PRODUCT.md "Move card picker" states
+the contract and TODO.md Task 73 covers it. One deviation: Ctrl-U clears the note but
+is not advertised, because PRODUCT.md keeps Control keys silent.
 
 Base the work on `origin/main` (`8b07abb` when this was written). The local `main`
 checkout was at `24cedc5`, 19 commits behind, and lacks the dispatch keys, search and
@@ -601,7 +602,9 @@ Open questions:
 
 ## 12. Move a card: the picker
 
-Approved by the product owner on 2026-12-23. Not yet in PRODUCT.md; no task covers it.
+Approved by the product owner on 2026-12-23. PRODUCT.md "Move card picker" and TODO.md
+Task 73 record it. Where this section shows `^U clear`, the implementation keeps Ctrl-U
+working but does not print it (PRODUCT.md: Control keys are silent fallbacks).
 Canvas, row 6: https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-Move
 
 **Why.** Moving a card is the slowest thing a person does on the board. On `origin/main`
