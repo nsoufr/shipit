@@ -1817,3 +1817,23 @@ Not in this task: sections 9–11 of the handoff, the `^F` hint on the board's K
 - The review found no defect in the core contract and reproduced three defects around undo and selection: `u` still undid after a trigger or pin reply replaced the result line; the `u undo` hint was clipped at 80 columns while `u` still undid; and on the Overview tab the moved card lost the selection when a board snapshot crossed the move reply. The correction (`11a2ed9`, `ec95c0e`, `50c4578`) fixes them with eight regression tests that fail on `a335cbc` (`fix1/red.log`, exit 1), and also keeps the task picker closed while a move is pending, holds push reloads while the picker is open and ignores a paste outside the note. `fix1/` holds its passing focused runs.
 - The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/73/validate` on `50c4578` exited **2**. Lint, build, the CLI runner checks, the normal suite, the four race CLI shards (177 tests), coverage (**22,931 covered, 0 uncovered, 22,931 total statements**), every smoke and gosec (250 files, zero issues, six existing annotations) passed. The one failing stage was `test-race-packages`: `TestInboxMaximumEscapedPage` in `internal/daemon` timed out reading the daemon socket, in a package this task does not change, which took 433 s in that run. `race-replay/` repeats only that stage on the same commit and exited **0** (`internal/daemon` in 92 s). The timeout is recorded as not reproduced, not as explained; no test or budget was altered.
 - Left as built and open for a product decision: on a phase tab a card moved to another phase leaves the tab, so nothing is selected afterwards although `u undo` is still offered; and with the longer footer note, a 120-column task folds its third action under `More workflow actions`, while the note is dropped when the first action would not fit beside it.
+
+## Task 74 — Project sessions: dispatch a skill or a prompt without a card
+
+User request (2026-12-11): call a harness with a prompt or a skill, unattached from a task, as a kind of global session. Contract: "Project sessions" in PRODUCT.md. First built and reviewed on `worktree-project-sessions` (base 997323c) as Task 60, then ported to current main, where that number was taken.
+
+Coordinator decisions, to be confirmed by the user:
+
+- "Global" means cardless, inside one project. A harness needs a working directory and skills belong to a project's flow, so Shipit starts no session outside a registered project.
+- `Shift+S` on the board opens the Sessions panel; inside it `s`, `c`, `h`, `r`, `x` and `v` mean what they mean on a card. No existing key changes.
+- The seed brief is `Shipit session in project <project id>. This session has no card.`; its first sentence is the whole-word marker that attributes conversations, together with a recorded directory in one of the project's worktrees.
+- Session labels allow an empty task. Cardless tmux sessions are named `shipit-session-<harness>-<n>`; the status-line title names the project and the skill or `custom`.
+- A project session never appears on a card, and a card's sessions never appear in the Sessions panel.
+- Token accounting is unchanged; project sessions are not counted. Recorded as a follow-up decision, not built here.
+- `shipit session start` only starts; returning to and ending a detached session happen in the overview.
+
+Scope: `internal/sessionhost` labels and naming, `internal/overview` Sessions panel, picker, review and return paths, `internal/conversations` project-session query, `cmd/shipit` launch gate, `session start` and help, docs/overview.md, docs/cli.md. No daemon method, no persisted state, no change to autopilot, scripts, watchers or metrics.
+
+Test-first: the label and naming rules on a real tmux with a temporary socket and in the foreground host; the panel with no flow skill, one and several, the same skill name in two phases, an untrusted repository-flow phase, no verifiable repository and a harness missing from PATH; prompt building for an installed skill, the inline fallback and a custom prompt, for both harnesses; launch, detach, return and end; cardless and carded sessions kept apart in both directions; conversation attribution and its negatives (another project's marker, a task marker, a directory outside the project); the CLI flags, refusals and the printed profile; an actual PTY overview check. Synthetic harnesses, temporary repositories and isolated harness stores only.
+
+Process: Codex `gpt-6.2-sol` (medium) implements; one fresh Claude agent reviews adversarially; Codex corrects; checks through Make on OrbStack, with the full `make validate` on the frozen candidate. The port to current main keeps the reviewed behaviour and its regression tests.
