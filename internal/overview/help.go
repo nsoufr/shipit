@@ -134,8 +134,9 @@ func (m *Model) helpKeys() (string, []string) {
 	case monitoring:
 		keys = append(keys, "e", "Preview the linked QA report")
 	case talks:
-		keys = append(keys, "⏎ / r", "Return to the selected conversation while it runs, else review resuming it",
-			"", "An autopilot conversation takes its run's native session review, if offered")
+		keys = append(keys, "⏎ / r", "Attach to the selected conversation while it runs, else review resuming it",
+			"", "An autopilot conversation opens its run's review when ready, and nothing when released",
+			"", "A native run row attaches while it runs, else opens its run's review")
 	}
 	if d.panel != artifacts {
 		keys = append(keys, "v", "Open Conversations from every task tab except Artifacts")

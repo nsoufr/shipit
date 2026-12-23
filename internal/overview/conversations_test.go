@@ -62,14 +62,14 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 	drain(m, key(m, 'v', 0))
 	screen := visible(m)
 	contains(t, screen, " Conversations ")
-	contains(t, screen, "Conversations in this project's worktrees")
+	contains(t, screen, "Conversations · 2")
 	contains(t, screen, "› ● Claude · 12m ago · live")
 	contains(t, screen, "“/shipit-shape Shipit task task-1  [31mred”")
 	contains(t, screen, "/work/repo · "+claudeTalk)
 	contains(t, screen, "  Codex · 2d ago")
 	contains(t, screen, "Daemon-recorded native runs")
 	contains(t, screen, "No verified continuation with a ready workspace")
-	contains(t, screen, "⏎ / r resume")
+	contains(t, screen, "⏎ / r attach")
 	assertOnlyStyles(t, m.View().Content)
 	// Enter on a live conversation returns to its session at once.
 	quits(t, key(m, tea.KeyEnter, 0))
@@ -142,7 +142,7 @@ func TestConversationsTabStates(t *testing.T) {
 	}
 	m, _ = talking(t, f, nil, nil)
 	drain(m, m.showTab(m.detail(), talks))
-	contains(t, visible(m), "No Claude or Codex conversation names this task in the project's worktrees")
+	contains(t, visible(m), "No Claude or Codex conversation names this task.")
 	m.detail().talks = nil
 	contains(t, visible(m), "Looking for conversations…")
 	// A list for another task changes nothing; one conversation is singular.
@@ -170,7 +170,7 @@ func TestConversationsHelp(t *testing.T) {
 	drain(m, m.showTab(m.detail(), talks))
 	key(m, '?', 0)
 	contains(t, visible(m), "Keys · Conversations")
-	contains(t, visible(m), "Return to the selected conversation while it runs, else review resuming it")
+	contains(t, visible(m), "Attach to the selected conversation while it runs, else review resuming it")
 	key(m, '?', 0)
 	key(m, tea.KeyEnter, 0)
 	key(m, '?', 0)

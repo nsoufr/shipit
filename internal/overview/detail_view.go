@@ -221,7 +221,7 @@ func (d *detailState) hints() string {
 	case monitoring:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"e", "report"}, workflow, {"esc", "back"}}
 	case talks:
-		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"⏎", "resume"}, {"esc", "back"}}
+		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"esc", "back"}}
 	case summary:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"↑↓", "section"}, {"space", "fold"}, workflow, {"esc", "back"}}
 	default:

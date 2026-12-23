@@ -53,40 +53,41 @@ func TestTask74AutopilotConversationsAreRowsOfTheConversationsList(t *testing.T)
 	screen := visible(m)
 	for _, want := range []string{
 		"“Live autopilot title”",
-		"/data/workspaces/p/run-live/checkout-run-live · live-talk",
+		"run run-live · live-talk",
 		"“Ready autopilot title”",
 		"“Released autopilot title”",
-		// The daemon's own record is unchanged.
-		"Daemon-recorded native runs",
-		"Codex · live · run run-live",
-		"Native · run run-ready",
-		"Released · run run-gone · workspace released",
-		"Claude · running · run run-batch",
 	} {
 		contains(t, screen, want)
+	}
+	// A run whose conversation is listed is not repeated as a daemon run.
+	for _, gone := range []string{"Daemon-recorded native runs", "Codex · live · run run-live", "Native · run run-ready",
+		"Released · run run-gone", "Claude · running · run run-batch"} {
+		if strings.Contains(screen, gone) {
+			t.Fatalf("%q repeats a listed conversation:\n%s", gone, screen)
+		}
 	}
 	// Each conversation's first line, whole.
 	lines := tabLines(screen)
 	for _, want := range []string{
-		"› ● Codex · 1m ago · autopilot · live",
-		"Codex · 5m ago · autopilot",
-		"Claude · 7m ago · autopilot",
-		"Claude · 2h ago · autopilot · workspace released",
+		"› ● Codex · autopilot · 1m ago · live",
+		"◇ Codex · autopilot · 5m ago · ready",
+		"◇ Claude · autopilot · 7m ago · no continuation",
+		"◇ Claude · autopilot · 2h ago · released",
 		"Codex · 2d ago",
 	} {
 		if !slices.Contains(lines, want) {
 			t.Fatalf("no row %q in:\n%s", want, screen)
 		}
 	}
-	order := []string{"Live autopilot title", "Ready autopilot title", "Batch autopilot title", "Released autopilot title", "Dispatched title", "Daemon-recorded native runs"}
+	order := []string{"Live autopilot title", "Ready autopilot title", "Batch autopilot title", "Released autopilot title", "Dispatched title"}
 	left := strings.Join(lines, "\n")
 	for i := 1; i < len(order); i++ {
 		if strings.Index(left, order[i-1]) >= strings.Index(left, order[i]) {
 			t.Fatalf("%q is not listed before %q:\n%s", order[i-1], order[i], screen)
 		}
 	}
-	// Five conversations, the live run and the verified candidate.
-	equal(t, m.detail().itemCount(), 7)
+	// Five conversations; their runs are no rows of their own.
+	equal(t, m.detail().itemCount(), 5)
 	assertOnlyStyles(t, m.View().Content)
 
 	// Enter on a live autopilot conversation returns to its session.
@@ -102,7 +103,7 @@ func TestTask74AutopilotConversationsAreRowsOfTheConversationsList(t *testing.T)
 	m, _ = talking(t, f, autopilotTalks()[:1], nil, other)
 	drain(m, m.showTab(m.detail(), talks))
 	screen = visible(m)
-	if !slices.Contains(tabLines(screen), "› Codex · 1m ago · autopilot") {
+	if !slices.Contains(tabLines(screen), "› ◇ Codex · autopilot · 1m ago · no continuation") {
 		t.Fatalf("another harness made the conversation live:\n%s", screen)
 	}
 }
@@ -132,12 +133,12 @@ func enterTalk(t *testing.T, m *Model, index int, press rune) tea.Cmd {
 func TestTask74EnterOnAnAutopilotCandidateOpensTheNativeReview(t *testing.T) {
 	f, live := autopilotFixture(t)
 	for _, press := range []rune{tea.KeyEnter, 'r'} {
-		// The review of the run's own Native row.
+		// The review of the run's own Native row, which is listed while
+		// the conversations are not.
 		m, _ := talking(t, f, autopilotTalks(), nil, live)
 		drain(m, m.showTab(m.detail(), talks))
-		for range 6 {
-			key(m, tea.KeyDown, 0)
-		}
+		m.detail().talks = nil
+		key(m, tea.KeyDown, 0)
 		equal(t, m.detail().selectedID(), "native/run-ready")
 		key(m, tea.KeyEnter, 0)
 		row := *m.detail().confirmation
@@ -190,19 +191,15 @@ func TestTask74EnterOnAReleasedAutopilotConversationOffersNothing(t *testing.T) 
 		if cmd := enterTalk(t, m, 3, press); cmd != nil {
 			t.Fatal("a released autopilot conversation opened a session")
 		}
-		c := m.detail().confirmation
-		if c == nil || c.chosen || len(c.items) != 0 {
-			t.Fatalf("released run offered %+v", c)
+		// Its row already says why: nothing opens, not even an explanation.
+		if c := m.detail().confirmation; c != nil {
+			t.Fatalf("released run opened %+v", c)
 		}
-		contains(t, visible(m), "This run's workspace was released, so its conversation cannot be resumed.")
+		contains(t, visible(m), "cannot be resumed · workspace released")
 		for _, next := range []rune{tea.KeyEnter, 'y'} {
 			if key(m, next, 0) != nil || m.Reopen().TaskID != "" || m.Handoff().TaskID != "" || m.Reattach().ID != "" {
 				t.Fatal("a released autopilot conversation resumed")
 			}
-		}
-		key(m, tea.KeyEsc, 0)
-		if m.detail().confirmation != nil {
-			t.Fatal("esc kept the explanation")
 		}
 	}
 
@@ -300,27 +297,29 @@ func TestTask74OnlyARunTheDaemonListsAsReleasedIsCalledReleased(t *testing.T) {
 	screen := visible(m)
 	lines := tabLines(screen)
 	for _, want := range []string{
-		"› Codex · 1m ago · autopilot",
-		"Codex · 2m ago · autopilot",
-		"Codex · 3m ago · autopilot",
-		"Codex · 4m ago · autopilot",
-		"Codex · 5m ago · autopilot",
-		"Codex · 6m ago · autopilot · workspace released",
-		"Codex · 7m ago · autopilot · workspace released",
-		// The daemon's own record is unchanged.
-		"Released · run run-gone · workspace released",
-		"Released · run run-main-gone · workspace released",
-		"Codex · process status uncertain · run run-uncertain",
-		"Codex · continuation unavailable · run run-unavailable",
-		"Codex · running · run run-batch",
+		"› ◇ Codex · autopilot · 1m ago · no continuation",
+		"◇ Codex · autopilot · 2m ago · no continuation",
+		"◇ Codex · autopilot · 3m ago · no continuation",
+		"◇ Codex · autopilot · 4m ago · no continuation",
+		"◇ Codex · autopilot · 5m ago · no continuation",
+		"◇ Codex · autopilot · 6m ago · released",
+		"◇ Codex · autopilot · 7m ago · released",
 	} {
 		if !slices.Contains(lines, want) {
 			t.Fatalf("no row %q in:\n%s", want, screen)
 		}
 	}
-	equal(t, strings.Count(strings.Join(lines, "\n"), "workspace released"), 4)
+	// Only the two released conversations say so, each once on its first
+	// line and once in its explanation; their runs are not repeated below.
+	left := strings.Join(lines, "\n")
+	equal(t, strings.Count(left, "· released"), 2)
+	equal(t, strings.Count(left, "cannot be resumed · workspace released"), 2)
+	equal(t, strings.Count(left, "workspace released"), 2)
+	if strings.Contains(left, "Daemon-recorded native runs") {
+		t.Fatalf("the daemon section repeats listed conversations:\n%s", screen)
+	}
 
-	const neutral, released = "A verified run and available native ownership are required.", "This run's workspace was released, so its conversation cannot be resumed."
+	const neutral = "A verified run and available native ownership are required."
 	for i, c := range items {
 		for _, press := range []rune{tea.KeyEnter, 'r', 'a'} {
 			m, _ := talking(t, f, items, nil)
@@ -333,17 +332,17 @@ func TestTask74OnlyARunTheDaemonListsAsReleasedIsCalledReleased(t *testing.T) {
 			if cmd := key(m, press, 0); cmd != nil {
 				t.Fatalf("%s opened a session", c.ID)
 			}
-			want := neutral
-			if i >= 5 {
-				want = released
-			}
 			got := m.detail().confirmation
-			if got == nil || got.chosen || len(got.items) != 0 || got.output != want {
-				t.Fatalf("%s offered %+v, want %q", c.ID, got, want)
-			}
-			contains(t, visible(m), want)
-			if other := map[string]string{neutral: released, released: neutral}[want]; strings.Contains(visible(m), other) {
-				t.Fatalf("%s also says %q", c.ID, other)
+			if i >= 5 {
+				// A released conversation opens nothing.
+				if got != nil || strings.Contains(visible(m), neutral) {
+					t.Fatalf("%s opened %+v", c.ID, got)
+				}
+			} else {
+				if got == nil || got.chosen || len(got.items) != 0 || got.output != neutral {
+					t.Fatalf("%s offered %+v, want %q", c.ID, got, neutral)
+				}
+				contains(t, visible(m), neutral)
 			}
 			for _, next := range []rune{tea.KeyEnter, 'y'} {
 				if key(m, next, 0) != nil || m.Reopen().TaskID != "" || m.Handoff().TaskID != "" || m.Reattach().ID != "" {
@@ -359,7 +358,7 @@ func TestTask74OnlyARunTheDaemonListsAsReleasedIsCalledReleased(t *testing.T) {
 	m, _ = talking(t, f, items, nil, live)
 	m.height = 80
 	drain(m, m.showTab(m.detail(), talks))
-	if lines := tabLines(visible(m)); !slices.Contains(lines, "● Codex · 6m ago · autopilot · live") {
+	if lines := tabLines(visible(m)); !slices.Contains(lines, "● Codex · autopilot · 6m ago · live") {
 		t.Fatalf("a live run is called released:\n%s", visible(m))
 	}
 }
@@ -384,8 +383,8 @@ func TestTask74KeysRowSaysWhatEnterDoesOnAnAutopilotConversation(t *testing.T) {
 	for i, want := range []string{
 		// The live run, the verified candidate, the batch run, the
 		// released run and the dispatched conversation.
-		"Keys 1 session x end ⏎ / r return ? keys tab view esc back",
-		"Keys 1 session x end ⏎ / r native session ? keys tab view esc back",
+		"Keys 1 session x end ⏎ / r attach ? keys tab view esc back",
+		"Keys 1 session x end ⏎ / r open run ? keys tab view esc back",
 		"Keys 1 session x end ? keys tab view esc back",
 		"Keys 1 session x end ? keys tab view esc back",
 		"Keys 1 session x end ⏎ / r resume ? keys tab view esc back",
@@ -403,6 +402,6 @@ func TestTask74KeysRowSaysWhatEnterDoesOnAnAutopilotConversation(t *testing.T) {
 	equal(t, keysRow(t, m), "Keys 1 session x end ? keys tab view esc back")
 
 	key(m, '?', 0)
-	contains(t, visible(m), "Return to the selected conversation while it runs, else review resuming it")
-	contains(t, visible(m), "An autopilot conversation takes its run's native session review, if offered")
+	contains(t, visible(m), "Attach to the selected conversation while it runs, else review resuming it")
+	contains(t, visible(m), "An autopilot conversation opens its run's review when ready")
 }
