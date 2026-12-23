@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -332,21 +333,44 @@ func TestDaemonStartsFromAnAgentSession(t *testing.T) {
 	}
 }
 
-// The foreground daemon drops the run credential from its own environment,
-// which the sessions it starts inherit, and nothing else.
+// A foreground daemon started with a run credential replaces itself with
+// the same command and an environment that lacks only that variable, so the
+// daemon never runs with it.
 func TestDaemonDropsTheRunCredentialFromItsEnvironment(t *testing.T) {
 	root := shortTempDir(t)
-	t.Setenv(daemon.FlowLeaseEnv, "agent-fixture")
-	t.Setenv("SHIPIT_TEST_SHELL_MARKER", "inherited from the shell")
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	opts := globalOptions{configDir: filepath.Join(root, "config"), dataDir: filepath.Join(root, "data"), runtimeDir: filepath.Join(root, "run")}
-	if got, err := daemonCommand(canceled, opts, "daemon", nil); err != nil || got != (daemonStatus{Status: "stopped"}) {
-		t.Fatalf("daemon = %v, %v", got, err)
+	replace := replaceProcess
+	t.Cleanup(func() { replaceProcess = replace })
+	replaced := errors.New("replaced")
+	var executable string
+	var arguments, environment []string
+	replaceProcess = func(path string, argv, env []string) error {
+		executable, arguments, environment = path, argv, env
+		return replaced
 	}
-	if _, set := os.LookupEnv(daemon.FlowLeaseEnv); set || os.Getenv("SHIPIT_TEST_SHELL_MARKER") != "inherited from the shell" {
-		t.Fatalf("daemon environment: credential set %t, marker %q", set, os.Getenv("SHIPIT_TEST_SHELL_MARKER"))
+	// Without the credential nothing is replaced.
+	if got, err := daemonCommand(canceled, opts, "daemon", nil); err != nil || got != (daemonStatus{Status: "stopped"}) || executable != "" {
+		t.Fatalf("daemon = %v, %v, replaced by %q", got, err, executable)
 	}
+	t.Setenv(daemon.FlowLeaseEnv, "agent-fixture")
+	t.Setenv("SHIPIT_TEST_SHELL_MARKER", "inherited from the shell")
+	if _, err := daemonCommand(canceled, opts, "daemon", nil); err != replaced {
+		t.Fatalf("daemon with a run credential: %v", err)
+	}
+	self, err := os.Executable()
+	sessionOK(t, err)
+	if executable != self || !slices.Equal(arguments, os.Args) || !slices.Contains(environment, "SHIPIT_TEST_SHELL_MARKER=inherited from the shell") ||
+		len(environment) != len(os.Environ())-1 || slices.ContainsFunc(environment, func(v string) bool { return strings.HasPrefix(v, daemon.FlowLeaseEnv+"=") }) {
+		t.Fatalf("replacement: %q %q, %d of %d variables", executable, arguments, len(environment), len(os.Environ()))
+	}
+	// Health and the control commands are the caller's own and replace nothing.
+	executable = ""
+	if _, err := daemonCommand(canceled, opts, "health", nil); !errors.Is(err, context.Canceled) || executable != "" {
+		t.Fatalf("health with a run credential: %v, replaced by %q", err, executable)
+	}
+	sessionOK(t, os.Unsetenv(daemon.FlowLeaseEnv))
 	// Run by hand in this process, the hand-off flag is refused: neither
 	// without the log nor with a log that is not this process's output.
 	for range 2 {

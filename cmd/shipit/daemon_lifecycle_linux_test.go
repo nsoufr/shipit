@@ -273,8 +273,10 @@ func TestDaemonLifecycleCLISmoke(t *testing.T) {
 	}
 
 	// shipit daemon still runs in the foreground, and kill ends it too.
+	// Started from an agent session it is the same process, without the
+	// run credential in its environment.
 	foreground := f.command(t, "daemon")
-	foreground.Env = append(foreground.Env, "PATH="+shellPath)
+	foreground.Env = append(foreground.Env, "PATH="+shellPath, daemon.FlowLeaseEnv+"=agent-fixture", "SHIPIT_TEST_SHELL_MARKER=inherited from the agent session")
 	var stdout, stderr bytes.Buffer
 	foreground.Stdout, foreground.Stderr = &stdout, &stderr
 	sessionOK(t, foreground.Start())
@@ -294,6 +296,12 @@ func TestDaemonLifecycleCLISmoke(t *testing.T) {
 	}
 	if manual.PID != foreground.Process.Pid || manual.Start != "foreground" || manual.LogFile != "" || manual.WorkingDir != f.root {
 		t.Fatalf("foreground daemon: %+v", manual)
+	}
+	environ, err = os.ReadFile(filepath.Join("/proc", strconv.Itoa(manual.PID), "environ"))
+	sessionOK(t, err)
+	if inherited := "\x00" + string(environ); strings.Contains(inherited, "\x00"+daemon.FlowLeaseEnv+"=") ||
+		!strings.Contains(inherited, "\x00SHIPIT_TEST_SHELL_MARKER=inherited from the agent session\x00") || !strings.Contains(inherited, "\x00PATH="+shellPath+"\x00") {
+		t.Fatalf("foreground daemon environment: %q", environ)
 	}
 	if got := f.call(t, "daemon", "ps"); got.code != 0 || !strings.Contains(got.out, ", in the foreground\n") ||
 		!strings.Contains(got.out, "  Log          none: its output goes to its own terminal\n") {

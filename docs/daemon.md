@@ -165,10 +165,12 @@ the runtime in use. The `shipit` commands rest on this: "no daemon" is
 reported, a daemon is started and an executable is replaced only when the
 lock is free.
 
-`shipit daemon` removes `SHIPIT_FLOW_CREDENTIAL` from its own environment
-before it runs the daemon, and the automatic start does not pass that
-variable on, so no session the daemon starts later inherits a run's
-credential. Every other variable is inherited unchanged.
+A daemon never has `SHIPIT_FLOW_CREDENTIAL` in its environment, so no
+session it starts later inherits a run's credential. The automatic start
+does not pass that variable on. `shipit daemon` started with it replaces
+itself (`exec`) with the same command and arguments and an environment that
+lacks only that variable, keeping its PID, descriptors and terminal; if
+that fails, no daemon runs. Every other variable is inherited unchanged.
 
 An automatically started daemon writes its output to `DataDir/daemon.log`.
 `daemon.OpenLog` creates it with mode `0600`, append-only and without

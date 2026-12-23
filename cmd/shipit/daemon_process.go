@@ -108,6 +108,17 @@ func daemonCommand(ctx context.Context, opts globalOptions, name string, args []
 	if name == "health" {
 		return (daemon.Client{RuntimeDir: settings.RuntimeDir}).Health(ctx)
 	}
+	if os.Getenv(daemon.FlowLeaseEnv) != "" {
+		// A daemon never carries a run credential into the sessions it
+		// starts. Removing the variable inside this process would leave it
+		// in the environment the system shows for the daemon, so the same
+		// command replaces itself, with everything else unchanged.
+		executable, err := os.Executable()
+		if err == nil {
+			err = replaceProcess(executable, os.Args, environmentWithoutRunCredential())
+		}
+		return nil, err
+	}
 	settings.Start = daemon.Start{Version: version, Automatic: detached}
 	settings.Start.Executable, _ = os.Executable()
 	settings.Start.WorkingDir, _ = os.Getwd()
@@ -119,8 +130,6 @@ func daemonCommand(ctx context.Context, opts globalOptions, name string, args []
 			return nil, argumentError
 		}
 	}
-	// A daemon never carries a run credential into the sessions it starts.
-	_ = os.Unsetenv(daemon.FlowLeaseEnv)
 	err = daemon.Run(ctx, settings)
 	if detached && errors.Is(err, daemon.ErrSocketInUse) {
 		return nil, daemonRuntimeBusy
@@ -209,6 +218,19 @@ func stopDaemon(ctx context.Context, client daemon.Client, force bool) (daemon.S
 		case <-time.After(daemonPoll):
 		}
 	}
+}
+
+// replaceProcess replaces this process with executable, keeping its PID,
+// descriptors and terminal.
+var replaceProcess = syscall.Exec
+
+// environmentWithoutRunCredential is this process's environment without the
+// run-scoped flow credential of an agent session. A daemon gets everything
+// else unchanged.
+func environmentWithoutRunCredential() []string {
+	return slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		return strings.HasPrefix(variable, daemon.FlowLeaseEnv+"=")
+	})
 }
 
 // detachedHandOff reports whether this process is the daemon the automatic
@@ -416,10 +438,7 @@ func startDaemon(ctx context.Context, client daemon.Client, executable string, c
 		cmd := exec.Command(executable, "--config-dir", configDir, "--data-dir", cfg.DataDir, "--runtime-dir", cfg.RuntimeDir, "daemon", "--detached")
 		cmd.Stdout, cmd.Stderr = log, log
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		// A daemon never carries a run credential into the sessions it starts.
-		cmd.Env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
-			return strings.HasPrefix(variable, daemon.FlowLeaseEnv+"=")
-		})
+		cmd.Env = environmentWithoutRunCredential()
 		if err := cmd.Start(); err != nil {
 			fmt.Fprintf(log, "shipit: could not start the daemon: %v\n", err)
 			return notReady
