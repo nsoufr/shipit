@@ -330,6 +330,9 @@ func (m *Model) acceptMove(msg moveDone) tea.Cmd {
 		}
 		m.fitMoved()
 	}
+	// A reload already in flight may have read the board before the move:
+	// another one follows it.
+	m.push.dirty = m.push.dirty || m.inFlight
 	cmd := m.load()
 	if len(m.details) != 0 {
 		cmd = tea.Batch(cmd, m.refreshDetail())

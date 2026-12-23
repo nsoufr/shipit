@@ -405,10 +405,18 @@ func (m *Model) save(msg loaded) {
 		}
 		return
 	}
-	// A refresh keeps the selection by task and phase. A card that moved
-	// into a collapsed status hands the selection to that status header.
+	// A refresh keeps the selection by task and phase. On the Overview tab
+	// it follows a card that moved to another phase, whichever of the move's
+	// reply and the board arrives first. A card that moved into a collapsed
+	// status hands the selection to that status header.
 	cards := m.sequence()
-	if i := slices.IndexFunc(cards, m.selected); i < 0 {
+	i := slices.IndexFunc(cards, m.selected)
+	if i < 0 && m.selection.phase == 0 && m.card != "" {
+		if i = slices.IndexFunc(cards, func(card boardCard) bool { return card.TaskID == m.card }); i >= 0 {
+			m.cardPhase = cards[i].phase
+		}
+	}
+	if i < 0 {
 		m.choose(boardCard{})
 	} else if status := sectionKey(cards[i]); m.collapsed[status] {
 		m.choose(boardCard{})

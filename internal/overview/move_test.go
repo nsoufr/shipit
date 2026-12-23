@@ -1106,3 +1106,94 @@ func TestMoveResultLineFitsAgainAfterAResize(t *testing.T) {
 	hasLine(t, m, "✕ Action denied or failed. Review current evidence and CLI s")
 	lacks(t, visible(m), "Moved to")
 }
+
+// overviewSnapshot is a reload of the Overview tab with the given cards.
+func overviewSnapshot(m *Model, cards ...boardCard) loaded {
+	return loaded{location: m.selection, all: cards, flow: triggerFlow(), board: tracking.OverviewSnapshot{
+		OverviewRequest: tracking.OverviewRequest{ProjectID: owner}, Name: "Fixture project", At: boardAt}}
+}
+
+func TestMoveKeepsTheCardSelectedWhenAStaleSnapshotFollowsTheReply(t *testing.T) {
+	other := boardCard{tracking.OverviewCard{TaskID: "other-card", Revision: 1, Title: "Other", Status: tracking.StatusQueued, Phase: tracking.PhaseQA}, tracking.PhaseQA}
+	m, _ := overviewMoves(t, brokenCard(tracking.PhaseBuild), other)
+	// A reload is in flight when Enter sends the move.
+	m.inFlight = true
+	key(m, 'g', 0)
+	key(m, tea.KeyRight, 0)
+	send(t, m, tea.KeyEnter)
+	equal(t, selection(m), string(brokenID)+"/qa")
+	// It returns the board from before the move after the reply.
+	m.Update(overviewSnapshot(m, brokenCard(tracking.PhaseBuild), other))
+	equal(t, selection(m), string(brokenID)+"/build")
+	hasLine(t, m, movableKeys)
+	hasLine(t, m, "✓ Moved to QA · Queued · Broken build   u undo")
+	// The reload the reply asked for still happens.
+	if !m.inFlight || m.push.dirty {
+		t.Fatal("the board was not reloaded after the stale snapshot")
+	}
+	moved := brokenCard(tracking.PhaseQA)
+	moved.Status, moved.Revision = tracking.StatusQueued, 8
+	m.Update(overviewSnapshot(m, moved, other))
+	equal(t, selection(m), string(brokenID)+"/qa")
+	hasLine(t, m, movableKeys)
+	contains(t, visible(m), "Task      f1e2d3c4 · QA · Queued · rev 8")
+	hasLine(t, m, "✓ Moved to QA · Queued · Broken build   u undo")
+	if m.inFlight {
+		t.Fatal("the board reloaded again without a change")
+	}
+
+	// A failed move reloads after the snapshot in flight too.
+	m, c := overviewMoves(t, brokenCard(tracking.PhaseBuild), other)
+	c.writeErr = tracking.ErrConflict
+	m.inFlight = true
+	key(m, 'g', 0)
+	key(m, tea.KeyRight, 0)
+	send(t, m, tea.KeyEnter)
+	m.Update(overviewSnapshot(m, brokenCard(tracking.PhaseBuild), other))
+	if !m.inFlight {
+		t.Fatal("the board was not reloaded after a refused move")
+	}
+}
+
+func TestMoveKeepsTheCardSelectedWhenTheSnapshotPrecedesTheReply(t *testing.T) {
+	other := boardCard{tracking.OverviewCard{TaskID: "other-card", Revision: 1, Title: "Other", Status: tracking.StatusQueued, Phase: tracking.PhaseQA}, tracking.PhaseQA}
+	moved := brokenCard(tracking.PhaseQA)
+	moved.Status, moved.Revision = tracking.StatusQueued, 8
+	m, _ := overviewMoves(t, brokenCard(tracking.PhaseBuild), other)
+	key(m, 'g', 0)
+	key(m, tea.KeyRight, 0)
+	cmd := key(m, tea.KeyEnter, 0)
+	// The push reload shows the moved card before the reply arrives.
+	m.Update(overviewSnapshot(m, moved, other))
+	equal(t, selection(m), string(brokenID)+"/qa")
+	contains(t, visible(m), "Task      f1e2d3c4 · QA · Queued · rev 8")
+	feed(m, settle(cmd))
+	equal(t, selection(m), string(brokenID)+"/qa")
+	hasLine(t, m, movableKeys)
+	hasLine(t, m, "✓ Moved to QA · Queued · Broken build   u undo")
+	if !m.inFlight {
+		t.Fatal("the board did not reload after the move")
+	}
+	m.Update(overviewSnapshot(m, moved, other))
+	equal(t, selection(m), string(brokenID)+"/qa")
+	hasLine(t, m, movableKeys)
+	contains(t, visible(m), "Task      f1e2d3c4 · QA · Queued · rev 8")
+
+	// A card that arrives in a collapsed status hands the selection to
+	// that status header, as a card that stays in its phase does.
+	m, _ = overviewMoves(t, brokenCard(tracking.PhaseBuild), other)
+	m.collapsed = map[tracking.Status]bool{tracking.StatusQueued: true}
+	m.Update(overviewSnapshot(m, moved, other))
+	equal(t, selection(m), "/")
+	equal(t, m.heading, tracking.StatusQueued)
+
+	// A card that left the board, or a phase tab, has nothing to follow.
+	m, _ = overviewMoves(t, brokenCard(tracking.PhaseBuild), other)
+	m.Update(overviewSnapshot(m, other))
+	equal(t, selection(m), "/")
+	m, _ = triggerBoard(t, 120, PaletteANSI16)
+	gone := triggerSnapshot()
+	gone.Cards = gone.Cards[1:]
+	m.Update(loaded{location: m.selection, activePhase: m.selection.phase, board: gone, flow: triggerFlow()})
+	equal(t, selection(m), "/")
+}
