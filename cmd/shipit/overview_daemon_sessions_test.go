@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -365,6 +367,37 @@ func TestOverviewAsksTheDaemonForBackgroundSessions(t *testing.T) {
 		t.Fatalf("record after the end: %+v", listed.Sessions[2])
 	}
 
+	// Without tmux the overview starts the session itself, as before, and
+	// keeps its own checks: the harness on its PATH, the reviewed phase and
+	// a host that cannot start.
+	foreground := &recordingHost{}
+	reopen.Phase = tracking.PhaseBacklog
+	if _, _, err := runReopen(t.Context(), client, config.Config{}, foreground, &codexKeys{}, reopen); !errors.As(err, &known) ||
+		known.Code != "dispatch_cli" || known.Message != "Codex is not on PATH. Install it or add it to PATH, then try again." {
+		t.Fatalf("foreground resume without the harness: %v", err)
+	}
+	t.Setenv("PATH", dispatchPath(t, f, "foreground-bin", map[string]string{"claude": conversationHarness, "codex": conversationHarness}))
+	reopen.Phase = tracking.PhaseBuild
+	if _, _, err := runReopen(t.Context(), client, config.Config{}, foreground, &codexKeys{}, reopen); !errors.As(err, &known) || known != reopenPhase {
+		t.Fatalf("foreground resume in another phase: %v", err)
+	}
+	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request, ""); err != nil {
+		t.Fatal(err)
+	}
+	if spec := foreground.specs[len(foreground.specs)-1]; len(foreground.specs) != 1 || !slices.Contains(spec.Argv, "--session-id") ||
+		spec.Labels.Conversation == "" || !slices.Contains(spec.Argv, spec.Labels.Conversation) {
+		t.Fatalf("foreground dispatch: %+v", foreground.specs)
+	}
+	if _, _, err := runDispatch(t.Context(), client, config.Config{}, refusingHost{foreground}, &codexKeys{}, request, ""); !errors.As(err, &known) ||
+		known.Code != "dispatch_start" || known.Message != "Shipit could not start a session for Claude. Check tmux and try again." {
+		t.Fatalf("a host that cannot start: %v", err)
+	}
+	listed, err = client.DispatchSessions(t.Context(), owner.ID, task.ID)
+	sessionOK(t, err)
+	if len(listed.Sessions) != 3 {
+		t.Fatalf("a foreground session was recorded: %+v", listed.Sessions)
+	}
+
 	// Without a daemon nothing is started, by a skill dispatch or another,
 	// from the project's worktree as from elsewhere.
 	stop(syscall.SIGTERM)
@@ -414,4 +447,11 @@ func TestOverviewAsksTheDaemonForBackgroundSessions(t *testing.T) {
 			t.Errorf("refusal of %v: %+v", tt.err, got)
 		}
 	}
+}
+
+// refusingHost is a host that cannot start a session.
+type refusingHost struct{ *recordingHost }
+
+func (refusingHost) Start(context.Context, sessionhost.Spec) (sessionhost.Session, error) {
+	return sessionhost.Session{}, sessionhost.ErrUnavailable
 }
