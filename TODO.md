@@ -1940,3 +1940,12 @@ Not in this task: Claude autopilot in an interactive session; resuming a convers
 - `TERM`, `COLORTERM` and the locale of the session's environment are the daemon's shell's, not those of the terminal that attaches. tmux translates the terminal; a harness that reads `COLORTERM` sees the daemon's value.
 - No surface lists the records. The Conversations tab still links rows to live sessions through the tmux labels.
 - A daemon started before a harness was installed does not see it until it is restarted; the refusal says how.
+
+### Evidence
+
+Ignored `artifacts/validation/76/`. Every log starts with the commit and the dirty files and ends with the command's exit code.
+
+- Red, before each implementation: `red/packages.log` (exit 1) and `red/cli.log` (exit 2) on the stubs; `red/overview-review.log` (exit 1) for the review sentence; `red/start-settles.log` (exit 1) for the exit observed before a name is reused; `red/env-packages.log` (exit 1) and `red/env-cli.log` (exit 2) for the daemon-only variables in a session, where the harness printed the build token; `red/tmux-env.log` (exit 1) for the tmux server, where tmux 3.3a's `show-environment -g` and a new pane listed the build token and the flow credential.
+- Green, all on `138bd5f` *Cover the foreground dispatch checks that background sessions no longer reach*, whose production code is that of `9fdfb0b` *Give Shipit's tmux server and its panes no SHIPIT variable but the directory overrides*; `green/summary.txt` lists each log with exit 0: coverage (22,805 covered, 0 uncovered, 22,805 statements), the Task 76 package and CLI regressions, the touched packages with and without `-race`, lint, security (gosec, 0 issues, no new annotation), the foundation, daemon, CLI, overview, overview-interactions and daemon-lifecycle smokes, the CLI runner test, the overview, dispatch, daemon, session, native and conversation CLI tests with and without `-race`, and the Darwin vet and build for arm64 and amd64.
+- `green/first-9fdfb0b/` keeps the first full run, on `9fdfb0b`: every check passed except coverage (exit 2), which counted 4 uncovered statements in the foreground branches of `cmd/shipit/overview.go` that the background sessions used to reach. `138bd5f` adds their test and changes no production code.
+- The full `make validate` was not run, as the task directs.
