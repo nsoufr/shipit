@@ -146,8 +146,13 @@ func (m *Model) openBoardMove() {
 	}
 }
 
-// openTaskMove opens the picker for the open task.
+// openTaskMove opens the picker for the open task in place of its action
+// menu, unless a board move is pending.
 func (m *Model) openTaskMove(d *detailState) {
+	if m.movePending {
+		return
+	}
+	d.confirmation = nil
 	t := d.data.task
 	m.move = newMovePicker(d.flow, cardSubject{d.owner, t.ID, safe(t.Title), t.Phase, t.Status, t.Revision}, true)
 }
@@ -200,11 +205,6 @@ func (m *Model) moveKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	return nil
-}
-
-// typingNote reports whether the picker's note is collecting text.
-func (m *Model) typingNote() bool {
-	return m.move != nil && m.move.editing
 }
 
 // addNote adds typed or pasted text to the note while it is edited.

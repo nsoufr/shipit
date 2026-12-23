@@ -141,10 +141,10 @@ func (m *Model) flush() tea.Cmd {
 	return tea.Batch(load, m.refreshDetail())
 }
 
-// holding reports open input: the search, or an action being chosen,
-// reviewed, typed or run.
+// holding reports open input: the search, the Move card picker, or an
+// action being chosen, reviewed, typed or run.
 func (m *Model) holding() bool {
-	if m.searching || m.menu != nil {
+	if m.searching || m.menu != nil || m.move != nil {
 		return true
 	}
 	if len(m.details) == 0 {

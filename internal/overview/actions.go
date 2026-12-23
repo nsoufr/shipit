@@ -235,7 +235,6 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 				return nil
 			}
 			if c.items[c.index].move {
-				d.confirmation = nil
 				m.openTaskMove(d)
 				return nil
 			}

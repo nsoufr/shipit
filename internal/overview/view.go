@@ -49,8 +49,10 @@ func (m *Model) View() tea.View {
 	}
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
-	// A paste is text for a task's inputs and for the move note.
-	v.DisableBracketedPasteMode = len(m.details) == 0 && !m.typingNote()
+	// A paste is text for a task's inputs and for the move note. The open
+	// picker takes it whole, so that it never arrives as keys that choose
+	// and send a move.
+	v.DisableBracketedPasteMode = len(m.details) == 0 && m.move == nil
 	return v
 }
 

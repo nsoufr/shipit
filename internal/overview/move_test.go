@@ -259,9 +259,13 @@ func TestMovePickerNote(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 	hasLine(t, m, "Note      see 42?q")
 	hasLine(t, m, pickerKeys)
-	if !m.View().DisableBracketedPasteMode {
-		t.Fatal("the board kept bracketed paste outside the note")
+	// The open picker keeps bracketed paste, so a paste outside the note
+	// stays one message and is never read as keys.
+	if m.View().DisableBracketedPasteMode {
+		t.Fatal("a paste would reach the open picker as key presses")
 	}
+	m.Update(tea.PasteMsg{Content: "ignored"})
+	hasLine(t, m, "Note      see 42?q")
 	key(m, 'n', 0)
 	enterText(m, "é")
 	hasLine(t, m, "Note      >  see 42?qé")
@@ -1196,4 +1200,68 @@ func TestMoveKeepsTheCardSelectedWhenTheSnapshotPrecedesTheReply(t *testing.T) {
 	gone.Cards = gone.Cards[1:]
 	m.Update(loaded{location: m.selection, activePhase: m.selection.phase, board: gone, flow: triggerFlow()})
 	equal(t, selection(m), "/")
+}
+
+func TestTaskMovePickerWaitsForAPendingBoardMove(t *testing.T) {
+	m, c := triggerBoard(t, 120, PaletteANSI16)
+	c.value.ID = brokenID
+	key(m, 'g', 0)
+	key(m, tea.KeyRight, 0)
+	cmd := key(m, tea.KeyEnter, 0)
+	apply(m, key(m, tea.KeyEnter, 0))
+	equal(t, len(m.details), 1)
+	if key(m, 'g', 0) != nil || m.move != nil {
+		t.Fatal("g opened the picker while a move was pending")
+	}
+	key(m, 'a', 0)
+	contains(t, visible(m), "› [1] Move card")
+	if key(m, tea.KeyEnter, 0) != nil || m.move != nil {
+		t.Fatal("Move card opened the picker while a move was pending")
+	}
+	lacks(t, visible(m), "┌─ Move card")
+	key(m, tea.KeyEscape, 0)
+	// Both open it once the reply arrived.
+	feed(m, settle(cmd))
+	equal(t, len(c.writes), 1)
+	key(m, 'g', 0)
+	contains(t, visible(m), "┌─ Move card")
+}
+
+func TestPushWaitsForTheMovePickerToClose(t *testing.T) {
+	m, _ := triggerBoard(t, 120, PaletteANSI16)
+	key(m, 'g', 0)
+	m.push.dirty = true
+	if key(m, tea.KeyRight, 0) != nil || m.inFlight || !m.push.dirty {
+		t.Fatal("a change reloaded the board under the open picker")
+	}
+	hasLine(t, m, "Build · Failed  →  QA · Queued")
+	key(m, tea.KeyEscape, 0)
+	if !m.inFlight || m.push.dirty {
+		t.Fatal("closing the picker did not start the deferred reload")
+	}
+}
+
+func TestMovePickerIgnoresAPasteOutsideTheNote(t *testing.T) {
+	m, c := triggerBoard(t, 120, PaletteANSI16)
+	if !m.View().DisableBracketedPasteMode {
+		t.Fatal("the board asked for bracketed paste")
+	}
+	key(m, 'g', 0)
+	if m.View().DisableBracketedPasteMode {
+		t.Fatal("a paste would reach the open picker as key presses")
+	}
+	before := visible(m)
+	for _, text := range []string{"1\r", "\x1b[C2\n", "n note", "q"} {
+		if _, cmd := m.Update(tea.PasteMsg{Content: text}); cmd != nil {
+			t.Fatalf("pasting %q sent a request", text)
+		}
+	}
+	equal(t, visible(m), before)
+	if len(c.writes) != 0 || m.movePending || m.move == nil || m.move.note != "" || m.move.editing {
+		t.Fatalf("a paste changed the picker or moved the card: %+v", c.writes)
+	}
+	key(m, tea.KeyEscape, 0)
+	if !m.View().DisableBracketedPasteMode {
+		t.Fatal("the board kept bracketed paste after the picker closed")
+	}
 }
