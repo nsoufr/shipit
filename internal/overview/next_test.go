@@ -15,28 +15,34 @@ func TestStoppedCardCanMoveWithoutALegacyDecision(t *testing.T) {
 	f.value.Plan = tracking.PlanVersion{ArtifactID: "plan", Version: 1}
 	m := dispatchBoard(t, f, 3, nil)
 	m.height = 40
-	apply(m, key(m, 'g', 0))
-	if items := m.detail().confirmation.items; len(items) != 1 || items[0].move == nil {
-		t.Fatalf("board shortcut did not open a canonical move: %+v", items)
+	// g picks the destination on the board; it no longer opens the task.
+	if key(m, 'g', 0) != nil || len(m.details) != 0 {
+		t.Fatal("the board shortcut opened the task instead of the picker")
 	}
+	hasLine(t, m, "          › [4] ■ Blocked · now")
 	key(m, tea.KeyEscape, 0)
+	apply(m, key(m, tea.KeyEnter, 0))
 	contains(t, visible(m), "Task stopped")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 2 || items[0].move == nil || items[1].rename == nil {
+	if len(items) != 2 || items[0].label != "Move card" || items[1].rename == nil {
 		t.Fatalf("stopped card actions = %+v", items)
 	}
-	if before, err := items[0].withInput([]string{"operator", "ship", "missing", "Invalid status"}); err == nil || before.move != nil {
-		t.Fatalf("move accepted unsupported status: %+v, %v", before, err)
-	}
+	// The picker lists only what the flow declares, so an unsupported
+	// status cannot be chosen.
 	key(m, tea.KeyEnter, 0)
-	for _, value := range []string{"operator", "ship", "complete", "Delivered on main"} {
-		enterText(m, value)
-		key(m, tea.KeyEnter, 0)
-	}
+	key(m, tea.KeyRight, 0)
+	key(m, tea.KeyRight, 0)
+	contains(t, visible(m), "[6] ✓ Complete")
+	lacks(t, visible(m), "[7]")
+	key(m, '7', 0)
+	contains(t, visible(m), "Build · Blocked  →  Ship · Queued")
+	key(m, '6', 0)
+	key(m, 'n', 0)
+	enterText(m, "Delivered on main")
 	contains(t, visible(m), "Delivered on main")
-	apply(m, apply(m, key(m, 'y', 0)))
-	want := tracking.CardUpdate{Actor: "operator", Phase: tracking.PhaseShip, Status: tracking.StatusComplete, Summary: "Delivered on main"}
+	apply(m, apply(m, key(m, tea.KeyEnter, 0)))
+	want := tracking.CardUpdate{Actor: "overview", Phase: tracking.PhaseShip, Status: tracking.StatusComplete, Summary: "Delivered on main"}
 	if len(f.writes) != 1 || f.writes[0].move == nil || *f.writes[0].move != want || f.writes[0].revision != f.value.Revision {
 		t.Fatalf("move of stopped card = %+v", f.writes)
 	}

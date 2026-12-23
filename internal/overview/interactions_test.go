@@ -68,10 +68,17 @@ type interactionFixture struct {
 	exportMeta  tracking.ArtifactVersion
 	artifactErr error
 	requests    []tracking.PageRequest
-	writes      []intent
+	writes      []write
 	pins        []tracking.CardPin
 	writeErr    error
 	noEntries   bool
+}
+
+// write is one decision the fixture received: the intent as the overview
+// submits it, or the card update of a move.
+type write struct {
+	intent
+	move *tracking.CardUpdate
 }
 
 func newInteractionFixture(t *testing.T) *interactionFixture {
@@ -102,7 +109,7 @@ func newInteractionFixture(t *testing.T) *interactionFixture {
 }
 
 func (f *interactionFixture) MoveCard(_ context.Context, owner project.ID, task tracking.TaskID, revision uint64, input tracking.CardUpdate) (tracking.CardReceipt, error) {
-	f.writes = append(f.writes, intent{move: &input, at: detailLocation{owner: owner, task: task}, revision: revision})
+	f.writes = append(f.writes, write{move: &input, intent: intent{at: detailLocation{owner: owner, task: task}, revision: revision}})
 	return tracking.CardReceipt{Task: tracking.Task{Revision: revision + 1}}, f.writeErr
 }
 
@@ -159,13 +166,13 @@ func (f *interactionFixture) GetInboxEntry(context.Context, project.ID, tracking
 }
 
 func (f *interactionFixture) AcknowledgeInboxEntry(_ context.Context, projectID project.ID, id tracking.InboxID, rev uint64, actor string) (tracking.InboxEntry, error) {
-	f.writes = append(f.writes, intent{at: detailLocation{owner: projectID, entry: id}, revision: rev, read: true,
-		resolution: tracking.InboxResolutionInput{Actor: actor}})
+	f.writes = append(f.writes, write{intent: intent{at: detailLocation{owner: projectID, entry: id}, revision: rev, read: true,
+		resolution: tracking.InboxResolutionInput{Actor: actor}}})
 	return f.item, f.writeErr
 }
 
 func (f *interactionFixture) ResolveInboxEntry(_ context.Context, projectID project.ID, id tracking.InboxID, rev uint64, input tracking.InboxResolutionInput) (tracking.InboxEntry, error) {
-	f.writes = append(f.writes, intent{at: detailLocation{owner: projectID, entry: id}, revision: rev, resolution: input})
+	f.writes = append(f.writes, write{intent: intent{at: detailLocation{owner: projectID, entry: id}, revision: rev, resolution: input}})
 	return f.item, f.writeErr
 }
 
@@ -304,7 +311,7 @@ func TestInboxDetailsKeepImmutableEvidenceAndIndependentDecisions(t *testing.T) 
 	contains(t, visible(m), "Outcome uncertain")
 	want := intent{at: detailLocation{owner: owner, entry: f.item.ID}, revision: 3,
 		resolution: tracking.InboxResolutionInput{Actor: "actor", Note: "exact note", Disposition: tracking.InboxDismissed}}
-	if !reflect.DeepEqual(f.writes, []intent{want}) {
+	if !reflect.DeepEqual(f.writes, []write{{intent: want}}) {
 		t.Fatalf("displayed resolution lost its audit fields or repeated: %+v", f.writes)
 	}
 	f.item.Read = &tracking.InboxRead{Actor: "reader"}
@@ -332,7 +339,7 @@ func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
 	// The default 80-column terminal lists the requeue trigger first.
-	if len(items) != 3 || items[0].trigger.kind != requeue || items[1].move == nil || items[1].revision != f.value.Revision ||
+	if len(items) != 3 || items[0].trigger.kind != requeue || items[1].label != "Move card" || items[1].revision != f.value.Revision ||
 		items[2].rename == nil || items[2].revision != f.value.Revision {
 		t.Fatalf("historical external review did not offer the reviewed generic move and rename: %+v", items)
 	}
@@ -454,7 +461,7 @@ func TestHistoricalPlanPreviewPreservesItsEvidence(t *testing.T) {
 	contains(t, visible(m), "Verified preview")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
-	if len(items) != 1 || items[0].move == nil || len(f.writes) != 0 {
+	if len(items) != 1 || items[0].label != "Move card" || len(f.writes) != 0 {
 		t.Fatalf("an artifact preview still offers a release: %+v", items)
 	}
 	key(m, tea.KeyEscape, 0)
@@ -500,31 +507,25 @@ func TestDetailFailuresAndMissingSelectionRemainReadOnly(t *testing.T) {
 	f.err = nil
 	f.writeErr = daemon.ErrUnavailable
 	apply(m, key(m, 'r', 0))
+	// A review keeps its input within 256 bytes, pasted or typed.
 	key(m, 'a', 0)
-	key(m, tea.KeyEnter, 0)
+	key(m, '2', 0)
+	key(m, 'u', tea.ModCtrl)
 	_, _ = m.Update(tea.PasteMsg{Content: strings.Repeat("a", 257)})
 	if got := m.detail().confirmation.text; len(got) != 256 {
-		t.Fatalf("unbounded actor input: %d bytes", len(got))
+		t.Fatalf("unbounded title input: %d bytes", len(got))
 	}
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "qa")
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "queued")
-	key(m, tea.KeyEnter, 0)
-	key(m, tea.KeyEnter, 0)
-	apply(m, apply(m, key(m, 'y', 0)))
-	contains(t, visible(m), "Reconnect and review current evidence")
-	f.writeErr = tracking.ErrTransition
+	key(m, tea.KeyEscape, 0)
+	// A move the daemon cannot reach or refuses names its outcome.
 	key(m, 'a', 0)
 	key(m, tea.KeyEnter, 0)
-	enterText(m, "actor")
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "qa")
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "queued")
-	key(m, tea.KeyEnter, 0)
-	key(m, tea.KeyEnter, 0)
-	apply(m, apply(m, key(m, 'y', 0)))
+	key(m, '1', 0)
+	apply(m, apply(m, key(m, tea.KeyEnter, 0)))
+	contains(t, visible(m), "Reconnect and review current evidence")
+	f.writeErr = tracking.ErrTransition
+	key(m, 'g', 0)
+	key(m, '1', 0)
+	apply(m, apply(m, key(m, tea.KeyEnter, 0)))
 	contains(t, visible(m), "Action denied or failed")
 	apply(m, key(m, tea.KeyTab, tea.ModShift))
 	contains(t, visible(m), "No verified continuation")
@@ -566,7 +567,7 @@ func TestHistoricalPRSubjectsEscapeTerminalFormatting(t *testing.T) {
 	f.value.PR.Identity = strings.Repeat("o", 4097)
 	apply(m, key(m, 'r', 0))
 	key(m, 'a', 0)
-	if items := m.detail().confirmation.items; len(items) != 2 || items[0].move == nil || items[1].rename == nil {
+	if items := m.detail().confirmation.items; len(items) != 2 || items[0].label != "Move card" || items[1].rename == nil {
 		t.Fatal("historical PR data changed the available card move and rename")
 	}
 }

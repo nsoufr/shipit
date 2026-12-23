@@ -141,11 +141,17 @@ type Model struct {
 	help         bool
 	metricsOpen  bool
 	// menu is the open card or phase automation menu; triggerPending fences
-	// a confirmed trigger until its reply; result is the last trigger's
-	// result line, shown until the next key.
+	// a confirmed trigger until its reply; result is the result line of the
+	// last trigger or move, shown until the next key.
 	menu           *triggerMenu
 	triggerPending bool
 	result         string
+	// move is the open Move card picker; movePending fences a board move
+	// until its reply; undo is the move back the result line offers until
+	// the next key.
+	move        *movePicker
+	movePending bool
+	undo        *boardMove
 	// pinning fences a pin write until its reply.
 	pinning bool
 	// palette is how the board draws colour.
@@ -342,6 +348,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.loadUsage()
 	case triggerDone:
 		return m.acceptTrigger(msg)
+	case moveDone:
+		return m.acceptMove(msg)
 	case cardPinned:
 		return m.acceptPin(msg)
 	case usageLoaded:
@@ -364,7 +372,9 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		return tea.Batch(tick(), m.listSessions())
 	case tea.PasteMsg:
-		if len(m.details) != 0 {
+		if m.move != nil {
+			m.move.addNote(msg.Content)
+		} else if len(m.details) != 0 {
 			m.detail().inputText(msg.Content)
 		}
 	case tea.KeyPressMsg:
@@ -502,9 +512,7 @@ func (m *Model) boardKey(key string) tea.Cmd {
 	case "P", "shift+p", "shift+P":
 		return m.pinCard()
 	case "g":
-		if _, ok := m.interactions.(cardMover); ok {
-			return m.boardDispatch(key)
-		}
+		m.openBoardMove()
 	case "s", "c", "h":
 		return m.boardDispatch(key)
 	case "tab", "shift+tab":

@@ -11,7 +11,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/daemon"
-	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -29,11 +28,11 @@ type taskUpdater interface {
 }
 
 type intent struct {
-	move *tracking.CardUpdate
+	// move opens the Move card picker instead of a review.
+	move bool
 	// rename holds the task's current editable fields; only its title
 	// changes.
 	rename     *tracking.TaskDraft
-	moveFlow   flow.Definition
 	label      string
 	subject    string
 	at         detailLocation
@@ -131,7 +130,9 @@ func (m *Model) actions(d *detailState) *confirmation {
 		c.output = "A verified run and available native ownership are required."
 	case summary, preview:
 		if _, ok := m.interactions.(cardMover); ok {
-			c.items = append(c.items, m.moveAction(d))
+			move := base
+			move.label, move.move = "Move card", true
+			c.items = append(c.items, move)
 		}
 		if _, ok := m.interactions.(taskUpdater); ok && d.panel == summary {
 			c.items = append(c.items, renameAction(d))
@@ -146,16 +147,6 @@ func (m *Model) actions(d *detailState) *confirmation {
 		c.output = "Open the task summary or a specific evidence subject to choose an action."
 	}
 	return c
-}
-
-func (m *Model) moveAction(d *detailState) intent {
-	t := d.data.task
-	definition := m.saved.flow.Definition
-	if len(definition.Phases) == 0 {
-		definition = flow.Default()
-	}
-	return intent{moveFlow: definition, label: "Move card", at: d.detailLocation, revision: t.Revision, move: &tracking.CardUpdate{},
-		subject: fmt.Sprintf("Task %s · revision %d · %s/%s", t.ID, t.Revision, safe(string(t.Phase)), safe(string(t.Status)))}
 }
 
 // renameAction changes only the title. The other editable fields are the
@@ -184,6 +175,9 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
 	if key == "ctrl+c" {
 		return tea.Quit
+	}
+	if m.move != nil {
+		return m.moveKey(msg)
 	}
 	if m.menu != nil {
 		return m.menuKey(key)
@@ -240,6 +234,11 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 				d.confirmation, m.menu = nil, &triggerMenu{items: []trigger{*t}, chosen: true}
 				return nil
 			}
+			if c.items[c.index].move {
+				d.confirmation = nil
+				m.openTaskMove(d)
+				return nil
+			}
 			if c.skillPicker {
 				item := c.items[c.index]
 				if !m.prepareSkill(d, &item.dispatch) {
@@ -286,9 +285,6 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 				return nil
 			}
 			c.values, c.text = append(c.values, strings.TrimSpace(c.text)), ""
-			if len(c.values) == 2 && c.items[c.index].move != nil {
-				c.inputs[2].prompt = c.items[c.index].moveStatusPrompt(c.values[1])
-			}
 		}
 		return nil
 	}
@@ -334,16 +330,10 @@ func (i intent) fields() []inputField {
 		return []inputField{{"Title", "New title"}}
 	}
 	fields := []inputField{{"Actor", "Actor (audit label)"}}
-	switch {
-	case i.move != nil:
-		return append(fields, inputField{"Phase", "Destination phase (use its name from the board)"},
-			inputField{"Status", "Destination status"},
-			inputField{"Summary", "Move summary (optional)"})
-	case i.resolution.Disposition != "":
-		return append(fields, inputField{"Note", "Resolution note (optional)"})
-	default:
-		return fields
+	if i.resolution.Disposition != "" {
+		fields = append(fields, inputField{"Note", "Resolution note (optional)"})
 	}
+	return fields
 }
 
 func (i intent) withInput(values []string) (intent, error) {
@@ -357,18 +347,9 @@ func (i intent) withInput(values []string) (intent, error) {
 	if !tracking.ValidInboxActor(actor) {
 		return intent{}, errors.New("Enter a nonempty actor audit label")
 	}
-	switch {
-	case i.move != nil:
-		update := tracking.CardUpdate{Actor: actor, Phase: tracking.Phase(values[1]), Status: tracking.Status(values[2]), Summary: values[3]}
-		if !update.Valid(false) || !i.acceptsMoveStatus(values[1], values[2]) {
-			return intent{}, errors.New("Enter a phase name and a supported status")
-		}
-		i.move = &update
-	case i.resolution.Disposition != "":
-		i.resolution.Actor, i.resolution.Note = actor, values[1]
-	case i.read:
-		i.resolution.Actor = actor
-
+	i.resolution.Actor = actor
+	if i.resolution.Disposition != "" {
+		i.resolution.Note = values[1]
 	}
 	return i, nil
 }
@@ -387,23 +368,16 @@ func (i intent) withTitle(title string) (intent, error) {
 }
 
 func (i intent) success() string {
-	switch {
-	case i.move != nil:
-		return "Card moved"
-	case i.rename != nil:
+	if i.rename != nil {
 		return "Task renamed"
-	default:
-		return "Decision recorded"
 	}
+	return "Decision recorded"
 }
 
 func (i intent) submit(ctx context.Context, client interactions) error {
 	switch {
 	case i.rename != nil:
 		_, err := client.(taskUpdater).UpdateTask(ctx, i.at.owner, i.at.task, i.revision, *i.rename)
-		return err
-	case i.move != nil:
-		_, err := client.(cardMover).MoveCard(ctx, i.at.owner, i.at.task, i.revision, *i.move)
 		return err
 	case i.read:
 		_, err := client.AcknowledgeInboxEntry(ctx, i.at.owner, i.at.entry, i.revision, i.resolution.Actor)
@@ -439,20 +413,4 @@ func actionOutcome(err error, success string) string {
 	default:
 		return "Action denied or failed. Review current evidence and CLI status."
 	}
-}
-
-func (i intent) moveStatusPrompt(phase string) string {
-	for _, p := range i.moveFlow.Phases {
-		if p.Name == strings.TrimSpace(phase) {
-			return "Status (" + strings.Join(p.EffectiveStatuses(), ", ") + ")"
-		}
-	}
-	return "Status (" + strings.Join((flow.Phase{}).EffectiveStatuses(), ", ") + ")"
-}
-
-func (i intent) acceptsMoveStatus(phase, status string) bool {
-	if !slices.Contains(i.moveFlow.Names(), phase) {
-		return flow.ValidStatus(status)
-	}
-	return i.moveFlow.AllowsStatus(phase, status)
 }

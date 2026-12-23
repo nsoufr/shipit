@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -45,22 +45,22 @@ func TestPhaseStatusBoardOrderAndMoveHelp(t *testing.T) {
 	}
 	sectionOrder("em_revisao", "queued", "review-other")
 
-	move := intent{move: &tracking.CardUpdate{}, moveFlow: flow.Definition{
-		Phases: []flow.Phase{{Name: "qa", Statuses: m.saved.board.PhaseStatuses["qa"]}}, Done: "qa",
-	}}
-	if got := move.moveStatusPrompt("qa"); got != "Status (em_revisao, queued, review-other)" {
-		t.Fatalf("status help = %q", got)
+	// The move picker offers the statuses the chosen phase declares, in its
+	// order, and moves to a custom one.
+	b, client := triggerBoard(t, 120, PaletteANSI16)
+	b.saved.flow.Definition.Phases[3].Statuses = m.saved.board.PhaseStatuses["qa"]
+	key(b, 'g', 0)
+	key(b, tea.KeyRight, 0)
+	for _, want := range []string{"Status      [1] ○ em_revisao", "          › [2] ○ Queued", "            [3] ○ review-other",
+		"⏎ move   ← → phase   ↑ ↓ 1–3 status   n note   esc cancel"} {
+		hasLine(t, b, want)
 	}
-	if got := move.moveStatusPrompt("elsewhere"); got != "Status (queued, running, waiting_for_user, blocked, failed, complete)" {
-		t.Fatalf("unknown phase help = %q", got)
-	}
-	got, err := move.withInput([]string{"operator", "qa", "em_revisao", "Awaiting review"})
-	if err != nil || got.move.Status != "em_revisao" {
-		t.Fatalf("custom move = %+v, %v", got.move, err)
-	}
-	got, err = move.withInput([]string{"operator", "elsewhere", "queued", "Awaiting assignment"})
-	if err != nil || got.move.Status != tracking.StatusQueued {
-		t.Fatalf("unknown phase move = %+v, %v", got.move, err)
+	lacks(t, visible(b), "[4]")
+	key(b, '1', 0)
+	hasLine(t, b, "Build · Failed  →  QA · em_revisao")
+	send(t, b, tea.KeyEnter)
+	if got := lastMove(t, client, 1).move; got.Status != "em_revisao" || got.Phase != tracking.PhaseQA {
+		t.Fatalf("custom move = %+v", got)
 	}
 }
 

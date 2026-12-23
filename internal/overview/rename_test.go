@@ -145,7 +145,7 @@ func TestArtifactPreviewOffersNoRename(t *testing.T) {
 	m.height, m.width = 50, 160
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID, panel: preview, artifact: f.artifact}))
 	key(m, 'a', 0)
-	if items := m.detail().confirmation.items; len(items) != 1 || items[0].move == nil {
+	if items := m.detail().confirmation.items; len(items) != 1 || items[0].label != "Move card" {
 		t.Fatalf("artifact preview actions = %+v, want only Move card", items)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -100,39 +101,53 @@ func TestCardCommandsCLIBoard(t *testing.T) {
 	expect, send, resize, wait := runOverviewTTY(t, f.command(t))
 	resize(34, 120)
 	expect("Move fixture")
+	// at reads the task once the daemon has committed the given revision.
+	at := func(revision uint64) tracking.Task {
+		t.Helper()
+		for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			got := successJSON[tracking.Task](t, f, "task", "get", "--project-id", owner, "--task-id", string(task.ID))
+			if got.Revision == revision || time.Now().After(deadline) {
+				return got
+			}
+		}
+	}
+	// g opens the picker on the card's own position, where Enter moves
+	// nothing. Five phases to the right is TAD, and 4 is Blocked.
 	send("\x1b[B\r")
 	expect(task.Title)
 	send("g")
-	expect("Move card")
-	move := func(phase, status, success string) {
-		t.Helper()
-		expect("Actor (audit label)")
-		send("board operator\r")
-		expect("Destination phase")
-		send(phase + "\r")
-		expect("Status (queued, running")
-		send(status + "\r")
-		expect("Move summary")
-		send("Moved from the terminal\r")
-		expect("confirm")
-		send("y")
-		expect(success)
-	}
+	expect("pick another phase or status")
 	send("\r")
-	move("tad", "unlisted", "Enter a phase name and a supported status")
-	move("missing", "complete", "Action denied or failed")
-	send("a")
-	expect("Rename task")
-	send("\x1b[B\x1b[A\r")
-	move("tad", "blocked", "Card moved")
-	got := successJSON[tracking.Task](t, f, "task", "get", "--project-id", owner, "--task-id", string(task.ID))
+	send("\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C4")
+	send("nMoved from the terminal\r")
+	expect("Moved to TAD · Blocked")
+	got := at(2)
 	if got.Phase != tracking.PhaseTAD || got.Status != tracking.StatusBlocked || got.Revision != 2 {
 		t.Fatalf("board did not commit exact move: %+v", got)
 	}
-	human := f.call(t, "task", "move", "--project-id", owner, "--task-id", string(task.ID), "--revision", "2",
+	// u, as the next key, moves the card back at the revision the move
+	// returned.
+	send("u")
+	expect("Backlog · Queued")
+	if got = at(3); got.Phase != tracking.PhaseBacklog || got.Status != tracking.StatusQueued || got.Revision != 3 {
+		t.Fatalf("undo did not move the card back: %+v", got)
+	}
+	// The open task has the same picker in its box. A card another client
+	// moved since it was displayed is left alone.
+	send("\r")
+	expect("Move card")
+	send("g")
+	expect("┌─")
+	send("\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C4")
+	human := f.call(t, "task", "move", "--project-id", owner, "--task-id", string(task.ID), "--revision", "3",
 		"--phase", "ship", "--status", "complete", "--actor", "operator")
 	if human.code != 0 || !strings.Contains(human.out, task.Title) {
 		t.Fatalf("human move: %+v", human)
+	}
+	send("\r")
+	expect("Subject changed or was removed")
+	if got = at(4); got.Phase != tracking.PhaseShip || got.Status != tracking.StatusComplete || got.Revision != 4 {
+		t.Fatalf("a stale move changed the card: %+v", got)
 	}
 	send("q")
 	wait(0)

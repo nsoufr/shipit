@@ -45,7 +45,7 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 	equal(t, styled[22], paint("Run       ", sgrFaint)+paint(" s ", sgrReverse, sgrMagenta, sgrBold)+" "+
 		paint("shipit-investigate", sgrBold)+paint(" in Codex", sgrFaint)+"   "+paint("c", sgrBold)+" "+paint("custom prompt", sgrFaint)+
 		"   "+paint("h", sgrBold)+" "+paint("switch to Claude", sgrFaint))
-	equal(t, plain[23], boardKeys("open task"))
+	equal(t, plain[23], movableKeys)
 	equal(t, plain[21], "Task      task-1 · Backlog · Waiting for user · rev 4")
 
 	// h switches the harness of this phase only; the configured role stays
@@ -66,7 +66,7 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 		m = dispatchBoard(t, f, tab, nil)
 		_, plain = screen(t, m)
 		contains(t, plain[22], " s  "+skill+" in Claude")
-		equal(t, plain[23], boardKeys("open task"))
+		equal(t, plain[23], movableKeys)
 	}
 	// Without a selected card there is no Run row.
 	m = dispatchBoard(t, f, 1, nil)

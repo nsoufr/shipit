@@ -613,11 +613,16 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	if rows[23] != "? keys  ↑↓ select  ⏎ review  esc cancel" {
 		t.Fatalf("chooser hints = %q", rows[23])
 	}
+	// Move card opens its picker; the inbox actions keep the review box.
+	key(m, tea.KeyEscape, 0)
+	apply(m, m.openDetail(detailLocation{owner: owner, panel: inboxEntry, entry: f.item.ID}))
+	key(m, 'a', 0)
+	contains(t, visible(m), "› [1] Acknowledge read")
 	key(m, tea.KeyEnter, 0)
 	item := m.detail().confirmation.items[0]
 	rows = detailScreen(m)
 	box := slicesWithPrefix(rows, "┌", "└")
-	if len(box) == 0 || box[0] != "┌─ Move card "+strings.Repeat("─", 66-5-len("Move card"))+"┐" {
+	if len(box) == 0 || box[0] != "┌─ Acknowledge read "+strings.Repeat("─", 66-5-len("Acknowledge read"))+"┐" {
 		t.Fatalf("box top = %q", box)
 	}
 	for _, row := range box {
@@ -636,18 +641,12 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 		t.Fatalf("collecting hints = %q", rows[23])
 	}
 	raw := m.View().Content
-	contains(t, raw, "┌─ "+paint("Move card", sgrBold)+" ")
+	contains(t, raw, "┌─ "+paint("Acknowledge read", sgrBold)+" ")
 	contains(t, raw, "│ "+paint("Subject ", sgrFaint)+" ")
 	contains(t, raw, paint("⏎", sgrBold)+" continue   "+paint("esc", sgrBold)+" cancel")
 	assertOnlyStyles(t, raw)
 	enterText(m, "operator")
 	contains(t, visible(m), "│ > operator_")
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "qa")
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "queued")
-	key(m, tea.KeyEnter, 0)
-	enterText(m, "Move after review")
 	key(m, tea.KeyEnter, 0)
 	contains(t, visible(m), "│ Actor    operator")
 	contains(t, visible(m), "│ y confirm   esc cancel")
@@ -658,11 +657,9 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 
 	// A narrow terminal uses the full width and still never truncates.
-	// Narrow terminals list the card triggers before Move card.
 	m.width = 40
 	key(m, 'a', 0)
-	contains(t, visible(m), "[2] Move card")
-	key(m, '2', 0)
+	key(m, '1', 0)
 	rows = detailScreen(m)
 	for _, row := range slicesWithPrefix(rows, "┌", "└") {
 		if ansi.StringWidth(row) != 40 {
@@ -671,6 +668,23 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	}
 	if got := boxSubject(t, rows, 40); got != item.subject {
 		t.Fatalf("narrow box changed the subject: %q", got)
+	}
+	key(m, tea.KeyEscape, 0)
+	key(m, tea.KeyEscape, 0)
+
+	// Narrow terminals list the card triggers before Move card, whose
+	// picker takes the same width.
+	key(m, 'a', 0)
+	contains(t, visible(m), "[2] Move card")
+	key(m, '2', 0)
+	picker := slicesWithPrefix(detailScreen(m), "┌─ Move card", "└")
+	if len(picker) == 0 {
+		t.Fatalf("no move picker in %q", detailScreen(m))
+	}
+	for _, row := range picker {
+		if ansi.StringWidth(row) != 40 {
+			t.Fatalf("narrow picker row is not 40 columns: %q", row)
+		}
 	}
 }
 

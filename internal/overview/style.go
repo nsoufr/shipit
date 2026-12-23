@@ -203,12 +203,16 @@ func (m *Model) marker() string {
 // keyBlock is the primary key: black bold text on the accent colour in
 // truecolor, reversed accent in ANSI-16 and reverse bold without colour.
 func (m *Model) keyBlock(key string) string {
-	codes := []sgr{sgrReverse, sgrMagenta, sgrBold}
+	return paint(" "+key+" ", m.keyCodes()...)
+}
+
+// keyCodes is how the primary key block is painted.
+func (m *Model) keyCodes() []sgr {
 	switch m.palette {
 	case PaletteTrueColor:
-		codes = []sgr{toneAccent.colour.bg(), keyText.fg(), sgrBold}
+		return []sgr{toneAccent.colour.bg(), keyText.fg(), sgrBold}
 	case PaletteNoColor:
-		codes = []sgr{sgrReverse, sgrBold}
+		return []sgr{sgrReverse, sgrBold}
 	}
-	return paint(" "+key+" ", codes...)
+	return []sgr{sgrReverse, sgrMagenta, sgrBold}
 }

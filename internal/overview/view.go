@@ -49,7 +49,8 @@ func (m *Model) View() tea.View {
 	}
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
-	v.DisableBracketedPasteMode = len(m.details) == 0
+	// A paste is text for a task's inputs and for the move note.
+	v.DisableBracketedPasteMode = len(m.details) == 0 && !m.typingNote()
 	return v
 }
 
@@ -171,6 +172,9 @@ func (m *Model) boardView() []string {
 	}
 	space = max(0, m.height-len(lines)-stripRows)
 	switch {
+	case m.move != nil:
+		picker := m.moveLines(space)
+		lines = append(lines, picker[:min(len(picker), space)]...)
 	case m.menu != nil:
 		menu := m.menuLines()
 		lines = append(lines, menu[:min(len(menu), space)]...)
@@ -229,8 +233,15 @@ func (m *Model) selectedStrip() []string {
 	if o, ok := m.boardOffer(); ok {
 		run = m.stripRow("Run", m.runActions(o))
 	}
-	keys := m.stripRow("Keys", m.keyHints("⏎", enter, "^F", "search", "i", "inbox", "?", "all keys", "q", "quit"))
-	if m.menu != nil {
+	pairs := []string{"⏎", enter}
+	if _, ok := m.movable(); ok {
+		pairs = append(pairs, "g", "move")
+	}
+	keys := m.stripRow("Keys", m.keyHints(append(pairs, "^F", "search", "i", "inbox", "?", "all keys", "q", "quit")...))
+	switch {
+	case m.move != nil:
+		keys = m.stripRow("Keys", m.moveKeys())
+	case m.menu != nil:
 		keys = m.stripRow("Keys", m.menuKeys())
 	}
 	return []string{m.tint(strings.Repeat("─", m.width), toneRule), task, run, keys}

@@ -248,11 +248,7 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 	if pending := d.pending; pending != "" {
 		d.pending = ""
 		if d.taskLoaded() {
-			if pending == "g" {
-				d.confirmation = &confirmation{items: []intent{m.moveAction(d)}}
-			} else {
-				m.dispatchKey(d, pending)
-			}
+			m.dispatchKey(d, pending)
 		}
 	}
 	// A removed selection stays empty until the operator moves the cursor.
@@ -411,6 +407,11 @@ func (m *Model) detailKey(key string) tea.Cmd {
 	case "s", "c", "h":
 		if d.taskLoaded() {
 			m.dispatchKey(d, key)
+		}
+	case "g":
+		// g moves from the task tabs that offer Move card.
+		if _, ok := m.interactions.(cardMover); ok && d.taskLoaded() && (d.panel == summary || d.panel == preview) {
+			m.openTaskMove(d)
 		}
 	case "space", "+", "-":
 		if d.panel == summary && d.taskLoaded() {
