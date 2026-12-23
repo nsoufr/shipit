@@ -65,9 +65,8 @@ without changes; delete or fix that release on GitHub explicitly.
 | `--version vX.Y.Z` | Install this release instead of the latest. `X.Y.Z` and `latest` are accepted. |
 | `--repo OWNER/NAME` | Download from another repository. Default `nsoufr/shipit`. |
 | `--prefix DIR` | Install `DIR/shipit` instead of `~/.local/bin/shipit`. |
-| `--force` | Upgrade while Shipit's background harness sessions are running. |
-| `--config-dir`, `--data-dir`, `--runtime-dir DIR` | The directories to snapshot and check when no service definition records them. They must match a readable definition. |
-| `--unit-dir DIR` | The alternate unit or LaunchAgents directory of the installed service. |
+| `--force` | Upgrade while daemon runs are in progress or Shipit's background harness sessions are running. |
+| `--config-dir`, `--data-dir`, `--runtime-dir DIR` | The directories to snapshot and the runtime directory whose daemon is stopped, instead of the ones Shipit resolves. |
 | `--backup-dir DIR` | Where upgrade snapshots go. Default `~/.local/share/shipit-backups`. |
 
 Downloads use gh when it is installed and authenticated
@@ -87,26 +86,31 @@ that `RELEASE.txt` records the tag, version and platform, and runs the
 executable's `version`. A failure installs nothing. Installing the same
 executable again changes nothing.
 
-An upgrade follows the README's update contract. It asks the installed
-executable for `service status`. A status failure other than "not
-installed" stops the upgrade. With a service, it reads the executable and
-directories from `shipit.service` or `com.contribyard.shipit.plist` and
-refuses when that executable is not the target or the definition uses
-escapes it cannot read. Without one, it resolves the directories the way
-Shipit does (option, `SHIPIT_*_DIR`, XDG, home default) and refuses while
-`shipit health` answers there. Running background sessions on
-`RUNTIME/tmux.sock` stop the upgrade unless `--force`. Daemon-managed runs
-have no cross-project listing command; check them before upgrading as the
-README describes. The installer then stops a running service and confirms
-it stopped, takes the snapshot, stages and renames the executable,
-restarts the service if it was running, and waits for health. A failure
-before the rename restarts the previous service. A failure after it
-prints the rollback steps.
+An upgrade follows the README's update contract. The installer resolves
+the directories the way Shipit does (option, `SHIPIT_*_DIR`, XDG, home
+default). Running background sessions on `RUNTIME/tmux.sock` stop the
+upgrade unless `--force`. It then runs the installed executable's
+`shipit daemon kill`, adding `--force` when it was given, and
+`--runtime-dir` when that option was given. That command asks the daemon
+that answers on the runtime socket to shut down and waits until it is
+gone; the installer signals no process and reads no PID. Its outcomes:
+
+| `daemon kill` exit | The installer |
+| --- | --- |
+| 0 | Continues: the daemon stopped, or none was running. |
+| 6 | Stops: daemon runs are in progress. `shipit daemon ps` lists them. |
+| 2 | The executable predates `daemon kill`. Continues when `shipit health` shows no daemon, otherwise stops and asks you to stop the old service by hand. |
+| other | Stops: the daemon was not stopped. |
+
+It then takes the snapshot, stages and renames the executable and prints
+the rollback steps. It restarts nothing and ends by telling you to run
+`shipit` in a terminal. A failure after the daemon stopped and before the
+rename leaves the previous executable in place and says the same.
 
 Each snapshot is a new mode 700 directory `shipit-TIMESTAMP-PID` holding
-`shipit`, `config/`, `data/`, `service/` and `SNAPSHOT.txt` (versions,
-commit, paths and the previous service state). The backup directory may
-not be inside the configuration or data directory.
+`shipit`, `config/`, `data/` and `SNAPSHOT.txt` (versions, commit and
+paths). The backup directory may not be inside the configuration or data
+directory.
 
 ## shipit upgrade
 
@@ -118,7 +122,7 @@ starts it; nothing checks for or installs updates automatically.
 | `--check` | Report the installed version and the release, change nothing. |
 | `--yes` | Skip the interactive confirmation. |
 | `--version vX.Y.Z` | Install this release instead of the latest, including an older one. |
-| `--force`, `--repo`, `--backup-dir`, `--unit-dir` | Passed to the installer as above. |
+| `--force`, `--repo`, `--backup-dir` | Passed to the installer as above. |
 
 It reads the release with the GitHub REST API (`/releases/latest` or
 `/releases/tags/TAG`) using gh's token (`gh auth token`), else
@@ -143,7 +147,7 @@ a process holding a run-scoped flow credential is refused.
 `make install-test` runs `internal/distribution` against a fake gh, a
 loopback fake of the GitHub API with a separate redirect host, and stub
 Shipit executables in temporary directories. It never calls GitHub or
-touches the real `~/.local`, `~/.config` or user service. The
+touches the real `~/.local`, `~/.config` or a real daemon. The
 `internal/upgrade` package and the `TestUpgrade*` CLI tests cover
 `shipit upgrade` against a loopback fake API, a separate storage host and a
 stub installer that records its arguments. The package

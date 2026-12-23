@@ -3,7 +3,7 @@
 Follow this when the user asks for a release ("faz uma release", "release
 v1.2.3", "publish a new version"). That request authorizes pushing the
 version tag and publishing that one GitHub Release. It does not authorize
-upgrading the user's installed Shipit or service: do that only when asked,
+upgrading the user's installed Shipit or stopping its daemon: do that only when asked,
 with `shipit upgrade` (see the last step).
 
 [releases.md](releases.md) is the contract for versions, `make release`,
@@ -114,8 +114,9 @@ instead.
 
 ## Upgrading the user's installation
 
-Only when the user asks. `shipit upgrade` stops a running service, takes a
-private snapshot, replaces `~/.local/bin/shipit` and restarts the service.
+Only when the user asks. `shipit upgrade` stops a running daemon, takes a
+private snapshot and replaces `~/.local/bin/shipit`. It starts nothing: the
+user runs `shipit` in a terminal afterwards.
 Before running it, check for active work as the README's "Update and roll
 back" section describes. Execution is normally paused; do not change that.
 Run it on the user's terminal so they can confirm, or with `--yes` when they

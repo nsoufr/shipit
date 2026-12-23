@@ -43,11 +43,13 @@ shipit daemon
 shipit health
 ```
 
-Run `daemon` in a foreground process and use `health` from another process to
+Bare `shipit` on a terminal starts the daemon for you; see
+[Daemon lifecycle](#daemon-lifecycle). You can also
+run `daemon` in a foreground process and use `health` from another process to
 check readiness. An interrupt or termination signal gracefully shuts down the
 daemon and releases its socket and database. A graceful exit reports the
 stopped state. Ordinary commands use the configured Unix socket and leave
-database ownership and process startup to the foreground daemon.
+database ownership to the daemon.
 
 Configuration and data paths follow the [existing precedence](configuration.md).
 Use `--config-dir DIR` for the directory containing `config.json` and
@@ -94,15 +96,11 @@ route replaces that route in its scope. The omission of a model selects
 the harness default, and a supplied model is retained exactly. Route
 settings use the harness name `claude-code`.
 
-Shipit first contacts the daemon at the selected runtime directory. On an
-absent or refused socket it attempts to install and start the user service
-for those configuration, data and runtime directories. Choose
-`--unit-dir DIR` when using an alternate directory searched by the
-manager. Existing service definitions must match before Shipit starts
-them. In a session without a supported user manager, run `shipit daemon`
-in a separate terminal with the same directory overrides, then run
-`shipit init --no-service`. The daemon verifies its own directory
-settings before configuring or registering the project.
+Shipit first contacts the daemon at the selected runtime directory. Init
+never starts a daemon. On an absent or refused socket it exits 3 with
+`No Shipit daemon is running for the selected directories. Run shipit in a
+terminal to start it, then rerun init.` The daemon verifies its own
+directory settings before configuring or registering the project.
 
 By default init attempts the project skill install for both Codex and
 Claude. Use repeated `--skill-target codex` or `--skill-target claude`
@@ -129,55 +127,118 @@ Rerun with the same directories and options to reconcile a partial or
 uncertain onboarding. Configuration publication may survive if
 registration is interrupted.
 
-## User service
+## Daemon lifecycle
+
+The daemon is an ordinary process that you start from your shell. Shipit
+installs no launchd or systemd service.
 
 ```sh
-shipit service install
-shipit service start
-shipit --json service status
-shipit service stop
+shipit                     # starts the daemon when none is running, then the overview
+shipit daemon ps           # the daemon that answers for the runtime directory
+shipit --json daemon ps
+shipit daemon kill         # ask it to shut down and wait until it is gone
+shipit daemon kill --force # also while daemon runs are in progress
+shipit daemon              # run the daemon in the foreground instead
 ```
 
-### Linux
+### Automatic start
 
-`install` publishes `shipit.service` in `$XDG_CONFIG_HOME/systemd/user`
-when `XDG_CONFIG_HOME` is absolute, or in `~/.config/systemd/user`.
-Use `service install --unit-dir DIR` to select another absolute directory
-already searched by the user manager and pass that same option to the
-other service actions. The unit directory must be owned by the calling
-user. It and its ancestors must be real directories with trusted ownership
-and permissions. The [unit lifecycle contract](systemd.md) describes
-the path checks and manager states.
+Bare `shipit` on an interactive terminal checks the runtime socket. When no
+daemon listens there (the socket is absent or refuses connections), it
+starts its own executable as `daemon` with the same resolved
+`--config-dir`, `--data-dir` and `--runtime-dir`, waits up to 30 seconds
+for it to answer `health`, and opens the overview.
 
-Installation records the current executable and resolved configuration,
-data and runtime directories. Supply any global directory flags at
-installation. Start, stop and status use the registered definition and
-reject those flags. Point ordinary clients at the same runtime directory.
-Use `start` to activate the service. The unit's install target is available
-for separate, explicit user-manager activation on login. Service
-lifecycle manages the daemon. Project execution is a separate operation.
+- The daemon runs in its own session, without a controlling terminal, so
+  closing the terminal, its hangup and Ctrl-C in the overview do not reach
+  it. Its standard input is the null device.
+- Its standard output and error are appended to `daemon.log` in the data
+  directory. Shipit creates the file with mode `0600` and refuses a file
+  that is not a regular file owned by you, has more than one link or is
+  accessible to group or other. Shipit does not rotate or truncate it.
+- It inherits the starting shell's environment and working directory
+  unchanged. `PATH` and every other variable are the shell's, so harness
+  sessions find the tools your shell finds. To change the daemon's
+  environment, stop it and run `shipit` from a shell that has the new one.
+- When two terminals start at once, the single-instance runtime lock
+  admits one daemon. The other started process exits with status 75 and
+  its shell waits for the first daemon and uses it.
+- When the daemon does not become ready, `shipit` exits 3 with
+  `The Shipit daemon did not become ready. See <data dir>/daemon.log.`
+  (JSON code `daemon_start`) and opens nothing.
 
-### macOS
+Only bare `shipit` on a terminal starts a daemon. Every other command,
+and bare `shipit` without a terminal, leaves it alone: a command that needs
+the daemon exits 3 with `The local daemon is unavailable. Run shipit in a
+terminal to start it.` A process that carries a run-scoped flow credential
+(`SHIPIT_FLOW_CREDENTIAL`), which is an agent session, never starts one,
+also on a terminal: it exits 4 with code `daemon_autostart_refused` and
+`The Shipit daemon is not running, and an agent session may not start it.
+Run shipit in your own terminal.` An overview that loses its daemon shows
+`daemon disconnected` and does not start another.
 
-`install` publishes and registers `com.contribyard.shipit.plist` for the
-invoking user's Aqua session. It defaults to the local account's
-`~/Library/LaunchAgents` directory. An explicit `--unit-dir DIR` selects
-an isolated absolute directory. Use the same directory for all actions.
-Supply global configuration, data and runtime flags during installation.
-Start, stop and status use the saved definition. Point ordinary clients at
-the saved runtime directory.
+### `shipit daemon ps`
 
-Use `start` to run the daemon and `stop` to leave the registration dormant.
-The default plist can be registered on later GUI logins with the process
-still stopped. See the [launchd lifecycle contract](launchd.md).
+`ps` asks the daemon that answers on the runtime socket to describe
+itself (`daemon.process`). Nothing is read from a PID file.
 
-Successful commands report `action`, `unit` and `status`. Status values
-are `installed`, `running` and `stopped`. A JSON error includes a
-`service` object when unit information is available. It can carry an
-observed state, such as `failed` or `pending`, and a `unit_file` value
-of `published` or `present`. This lets a caller distinguish a locally
-published file from a manager-confirmed installation. Check service
-status before submitting a new change after an interrupted operation.
+```text
+Shipit daemon is running (PID 4242)
+  Started      2026-12-23T10:00:00Z, automatically from a shell
+  Version      1.4.0
+  Executable   /home/me/.local/bin/shipit
+  Started in   /home/me/src/example
+  Config       /home/me/.config/shipit
+  Data         /home/me/.local/share/shipit
+  Runtime      /run/user/1000/shipit
+  Log          /home/me/.local/share/shipit/daemon.log
+  Daemon runs  1 in progress, 1 managed session
+    build · task 0123… · run run_89ab… · managed session
+```
+
+A foreground daemon reads `in the foreground` and
+`Log          none: its output goes to its own terminal`. With no run the
+last line is `Daemon runs  none in progress`. `--json` prints one object:
+`status` (`running`), `pid`, `started_at`, `shipit_version`, `executable`,
+`working_dir`, `start` (`automatic` or `foreground`), `config_dir`,
+`data_dir`, `runtime_dir`, `log_file` (empty for a foreground daemon),
+`active_runs`, `managed_sessions` and `runs`. `active_runs` counts the
+daemon runs that have started and not settled, `managed_sessions` those
+whose harness is an interactive session on Shipit's tmux server, and `runs`
+names up to 32 of them with `project_id`, `task_id`, `phase`, `run_id` and
+`managed_session`. Sessions the overview dispatched are not daemon runs and
+are not counted.
+
+When no daemon is running, `ps` exits 3, the status of every unavailable
+daemon, with `No Shipit daemon is running for <runtime dir>. Run shipit in
+a terminal to start it.` (JSON code `unavailable`).
+
+### `shipit daemon kill`
+
+`kill` sends the daemon that answers on the runtime socket a shutdown
+request (`daemon.stop`) and waits up to 60 seconds until it is gone: the
+daemon closes the connection only after it released the socket, the
+database and the runtime lock. Shipit never signals a process and never
+uses a PID read from disk, so it can only stop the daemon that answered.
+
+| Outcome | Exit | Output |
+| --- | --- | --- |
+| Stopped | 0 | `Stopped the Shipit daemon (PID N).` JSON `{"status":"stopped","runtime_dir":…,"pid":N}` |
+| No daemon | 0 | `No Shipit daemon is running for <runtime dir>.` JSON `{"status":"not_running","runtime_dir":…}` |
+| Runs in progress | 6 | `The Shipit daemon (PID N) has 1 run in progress: build · task … · run …. Let it finish, or rerun with --force to interrupt it.` JSON error code `daemon_busy` with the same `runs` array as `ps` |
+| Still shutting down after the wait | 7 | JSON error code `daemon_stop_pending`. Check `shipit daemon ps` before starting another. |
+
+With `--force` the daemon shuts down as it does on an interrupt while its
+runs are in progress. The output adds `N daemon runs were interrupted; the
+next daemon reconciles them when it starts.` and the JSON carries
+`interrupted_runs`. The next daemon's
+[startup recovery](project-execution.md#startup-recovery) settles those
+runs before it serves. Sessions the overview dispatched on Shipit's tmux
+server are not the daemon's and keep running.
+
+`shipit daemon` without a subcommand runs the daemon in the foreground
+until an interrupt or termination signal, as before, and `daemon kill`
+stops it the same way.
 
 ## Projects and tasks
 

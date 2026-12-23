@@ -1,6 +1,36 @@
 # Local daemon
 
-To start or query the daemon from the terminal, see the [command-line documentation](cli.md).
+To start, inspect or stop the daemon from the terminal, see
+[daemon lifecycle](cli.md#daemon-lifecycle). The daemon is a process started
+from the person's shell. Shipit has no launchd or systemd integration.
+
+## Moving from the user service
+
+Earlier versions ran the daemon as the LaunchAgent
+`com.contribyard.shipit` or the systemd user unit `shipit.service`. Shipit
+no longer installs, starts, stops or reads either, and `shipit service` is
+gone. Nothing removes an old definition for you. One that points at the new
+executable fails to start: its `daemon --launchd-identity=…` or
+`daemon --systemd-notify` argument is rejected as invalid, and a manager
+that restarts it keeps failing. Remove it by hand once.
+
+```sh
+# macOS, in the logged-in user's session
+launchctl bootout "gui/$(id -u)/com.contribyard.shipit"
+rm ~/Library/LaunchAgents/com.contribyard.shipit.plist
+
+# Linux
+systemctl --user disable --now shipit.service
+rm ~/.config/systemd/user/shipit.service
+systemctl --user daemon-reload
+```
+
+Do this before upgrading from an executable that has no
+`shipit daemon kill`: the installer cannot stop that daemon and refuses
+while it answers. Afterwards run `shipit` in a terminal. The data,
+configuration and runtime directories are unchanged.
+
+## Directories, lock and socket
 
 `daemon.Run(ctx, Config{DataDir: ..., RuntimeDir: ...})` owns the existing
 bbolt store at `DataDir/shipit.db`. Callers supply both directories explicitly.
@@ -51,15 +81,8 @@ checks the path, cleanup leaves it in place.
 ## Health protocol
 
 Startup finishes [execution recovery](project-execution.md#startup-recovery)
-before opening the listening socket or notifying a service manager.
-
-The Linux systemd unit uses a separate startup notification from the
-daemon process. See the [systemd readiness contract](systemd.md#readiness).
-The macOS launchd adapter uses a separate version 1
-`{"version":1,"method":"service.identity"}` request. A managed daemon returns
-`version`, `pid` and `id` after the data store and socket are ready.
-This retains the ordinary health contract for all clients. See the [launchd
-readiness contract](launchd.md#lifecycle-and-readiness).
+before opening the listening socket. A client that started the daemon waits
+for the ordinary health reply; there is no separate readiness notification.
 
 `daemon.Client{RuntimeDir: ...}.Health(ctx)` performs a typed compatibility
 and readiness check. Each connection carries a single request and response.
@@ -85,7 +108,49 @@ for an unsafe socket or path, and `ErrProtocol` when the peer's reply fails the
 version 1 health handshake. A caller cancellation or deadline during a call
 returns the corresponding context error.
 
-## Project and task API
+## Process and stop
+
+Two methods let a client see and stop the daemon that answers on the socket.
+They use the version 1 tracking envelope and take no project. A request that
+carries a run-scoped flow credential is denied, as for every method an agent
+run is not explicitly allowed.
+
+`{"version":1,"method":"daemon.process","params":{}}` returns the daemon's
+own account of itself: `pid`, `started_at`, `shipit_version`, `executable`,
+`working_dir`, `start` (`automatic` for a daemon that bare `shipit` started
+detached from a shell, else `foreground`), `config_dir`, `data_dir`,
+`runtime_dir`, `log_file` (empty unless automatic), `active_runs`,
+`managed_sessions` and `runs`. The version, executable, working directory,
+start kind and log file are what the starting command supplied in
+`Config.Start`; the daemon only reports them. `active_runs` counts the daemon
+runs between the start of their execution and its return, held in memory.
+`managed_sessions` counts those that reached an interactive session on
+Shipit's tmux server. `runs` lists at most 32 of them in start order, each
+with `project_id`, `task_id`, `phase`, `run_id` and `managed_session`. The
+client rejects a reply for another runtime directory or with inconsistent
+counts.
+
+`{"version":1,"method":"daemon.stop","params":{"force":false}}` asks the
+daemon to shut down. With runs in progress and `force` false it replies
+`{"stopping":false,"pid":N,"active_runs":N,"runs":[…]}` and keeps serving.
+Otherwise it replies `"stopping":true`, begins the same graceful shutdown as
+an interrupt and keeps the requester's connection open. It closes that
+connection after serving ended, the socket was unlinked, the store was
+closed and the runtime lock was explicitly unlocked. `Client.Stop` reads
+until that close, then confirms the socket path is gone, within the caller's
+wait; otherwise it returns `daemon.ErrStopPending`. No signal is sent and no
+PID from disk is used, so a stop can only reach the process that answered
+on this runtime directory's socket.
+
+A daemon from before these methods answers `unknown_method`.
+
+An automatically started daemon writes its output to `DataDir/daemon.log`.
+`daemon.OpenLog` creates it with mode `0600`, append-only and without
+following a symbolic link, after the same directory checks as startup, and
+refuses a file that is not regular, not owned by the effective user, linked
+more than once or accessible to group or other.
+
+## Project and task API## Project and task API
 
 An in-process caller uses the context-aware project and task methods on
 `daemon.Client`. These methods take the same IDs, drafts, revisions and page

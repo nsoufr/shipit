@@ -22,7 +22,7 @@ Read PRODUCT.md and the current task in TODO.md before changing code. The produc
 
 ## Releases
 
-When the user asks for a release, follow [docs/releasing.md](docs/releasing.md) step by step. The request authorizes pushing that version tag and publishing that GitHub Release, and nothing else: upgrading the user's installed Shipit or service needs its own request. Confirm a version the user did not name before tagging.
+When the user asks for a release, follow [docs/releasing.md](docs/releasing.md) step by step. The request authorizes pushing that version tag and publishing that GitHub Release, and nothing else: upgrading the user's installed Shipit or stopping its daemon needs its own request. Confirm a version the user did not name before tagging.
 
 ## Code and interfaces
 
