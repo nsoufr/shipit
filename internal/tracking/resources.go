@@ -386,8 +386,10 @@ func validWorktreeIdentity(proof WorktreeIdentity) bool {
 // released capacity while their owned resources are still journaled, for
 // example after a daemon restart or a release that failed within its budget.
 // Prepared runs that never recorded launch intent are excluded: their
-// acquisition may still be about to launch. The result is advice only; Release
-// repeats every ownership check before touching the filesystem.
+// acquisition may still be about to launch. A card's current continuation
+// workspace is excluded as the inline cleanup keeps it for the native handoff.
+// The result is advice only; Release repeats every ownership check before
+// touching the filesystem.
 func (l *Local) ReleasableRunResources(owner project.ID) ([]RunID, error) {
 	return l.releasableRunResources(owner, MaxPageSize)
 }
@@ -419,6 +421,9 @@ func (l *Local) releasableRunResources(owner project.ID, limit int) ([]RunID, er
 				run, binding, err := readRun(view, owner, bundle.RunID)
 				if errors.Is(err, ErrNotFound) {
 					// Historical project probes keep their own resource rows.
+					if _, _, probeErr := readProbeRun(view, owner, bundle.RunID); probeErr != nil {
+						fault = errors.Join(fault, inboxReferenceError(probeErr))
+					}
 					continue
 				}
 				if err != nil {
@@ -427,6 +432,14 @@ func (l *Local) releasableRunResources(owner project.ID, limit int) ([]RunID, er
 				}
 				if run.State != RunLaunchIntended || requireRunResourceRemoval(view, run, binding.claim) != nil {
 					continue
+				}
+				if run.TaskID != "" {
+					// The card's current continuation stays for the native handoff.
+					_, keep, err := supersededAutopilotWorkspaces(view, owner, run.TaskID, bundle.RunID)
+					fault = errors.Join(fault, err)
+					if err != nil || keep {
+						continue
+					}
 				}
 				ids = append(ids, bundle.RunID)
 			}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
@@ -56,6 +57,17 @@ func (f sweepFixture) launchedRun(t *testing.T, lease string, outcome HarnessOut
 	return run, bundle
 }
 
+// resourceRow journals a creating resource record for a run that has no run record.
+func (f sweepFixture) resourceRow(t *testing.T, id RunID) store.Change {
+	t.Helper()
+	row := RunResources{ProjectID: f.owner, RunID: id, ResourceSpec: resourceFixtureSpec(),
+		Token: newID(), State: ResourcesCreating, Revision: 1, UpdatedAt: fixtureTime}
+	row.Shared = []string{}
+	raw, err := json.Marshal(row)
+	require(t, err)
+	return store.Change{Namespace: resourceNamespace(f.owner), Key: string(id), Value: raw}
+}
+
 func TestReleasableRunResourcesRejectsInvalidInputs(t *testing.T) {
 	f := newSweepFixture(t)
 	_, err := f.local.ReleasableRunResources("")
@@ -80,16 +92,24 @@ func TestReleasableRunResourcesListsOnlyFinishedRetainedRuns(t *testing.T) {
 	require(t, err)
 	assertEqual(t, ids, []RunID{finished.ID})
 
-	// A probe row without a run record is skipped; a corrupt row is reported.
-	orphan := RunResources{ProjectID: f.owner, RunID: RunID("run_" + strings.Repeat("b", 32)), ResourceSpec: resourceFixtureSpec(),
-		Token: newID(), State: ResourcesCreating, Revision: 1, UpdatedAt: fixtureTime}
-	orphan.Shared = []string{}
-	raw, err := json.Marshal(orphan)
+	// A probe's resource row is skipped. A resource row without any run
+	// record and an undecodable row are reported alongside the result.
+	probeID := RunID("run_" + strings.Repeat("a", 32))
+	probe := ProbeRun{ProjectID: f.owner, ID: probeID, Commit: resourceFixtureSpec().Commit, State: ProbePrepared,
+		Route: config.Route{Harness: config.Codex}, CreatedAt: fixtureTime, UpdatedAt: fixtureTime}
+	rawProbe, err := json.Marshal(probe)
 	require(t, err)
-	namespace := resourceNamespace(f.owner)
 	require(t, f.db.Write([]store.Change{
-		{Namespace: namespace, Key: string(orphan.RunID), Value: raw},
-		{Namespace: namespace, Key: "run_" + strings.Repeat("c", 32), Value: []byte("not a record")},
+		{Namespace: probeRuns + string(f.owner), Key: string(probeID), Value: rawProbe},
+		f.resourceRow(t, probeID),
+	}, []store.NewEvent{{Namespace: "sweep.fixture"}}))
+	ids, err = f.local.releasableRunResources(f.owner, 1)
+	require(t, err)
+	assertEqual(t, ids, []RunID{finished.ID})
+
+	require(t, f.db.Write([]store.Change{
+		f.resourceRow(t, RunID("run_"+strings.Repeat("b", 32))),
+		{Namespace: resourceNamespace(f.owner), Key: "run_" + strings.Repeat("c", 32), Value: []byte("not a record")},
 	}, []store.NewEvent{{Namespace: "sweep.fixture"}}))
 	ids, err = f.local.releasableRunResources(f.owner, 1)
 	assertError(t, err, store.ErrCorrupt)

@@ -94,10 +94,14 @@ daemon restart or a release that exceeded its budget: it lists runs whose
 managed attempt finished with released capacity while their resources are
 still journaled, and calls the same `Release` for each with a 30 second
 budget. Prepared runs that never recorded launch intent are never swept, so
-an acquisition about to launch keeps its workspace. The sweep adds no
-ownership rule of its own: an uncertain outcome, a dirty checkout or an
-interrupted removal is retained exactly as before and is visited again on the
-next pass.
+an acquisition about to launch keeps its workspace. A card's current
+continuation workspace is never swept either: the sweep applies the same
+superseded-workspace rule as the inline cleanup, so only predecessors of a
+newer eligible run are released. The sweep adds no ownership rule of its own:
+an uncertain outcome, a dirty checkout or an interrupted removal is retained
+exactly as before and is visited again on the next pass. Errors from a pass
+are not surfaced; a persistently failing release costs a few `git`
+subprocesses per minute until the operator resolves it.
 
 ## Codex adapter
 

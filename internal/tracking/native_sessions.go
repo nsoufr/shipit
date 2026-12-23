@@ -311,34 +311,40 @@ func (l *Local) GetNativeStatus(owner project.ID, id TaskID) (NativeStatus, erro
 // launch times tie. This reads all attempts independently of the status windows.
 func (l *Local) SupersededAutopilotWorkspaces(owner project.ID, task TaskID, id RunID) (older []RunID, keep bool, err error) {
 	err = l.db.ReadRecords(func(view store.RecordView) error {
-		if _, _, err := readTask(view, owner, task); err != nil {
-			return err
-		}
-		_, _, current, err := nativeTarget(view, owner, task, id)
+		older, keep, err = supersededAutopilotWorkspaces(view, owner, task, id)
+		return err
+	})
+	return older, keep, err
+}
+
+func supersededAutopilotWorkspaces(view store.RecordView, owner project.ID, task TaskID, id RunID) (older []RunID, keep bool, err error) {
+	if _, _, err := readTask(view, owner, task); err != nil {
+		return nil, false, err
+	}
+	_, _, current, err := nativeTarget(view, owner, task, id)
+	if skippableNativeTarget(err) {
+		return nil, false, nil
+	}
+	if err != nil || current.taskRevision == 0 {
+		return nil, false, err
+	}
+	keep = true
+	err = eachNativeAttempt(view, owner, task, func(row HarnessExecution) (bool, error) {
+		_, _, candidate, err := nativeTarget(view, owner, task, row.RunID)
 		if skippableNativeTarget(err) {
-			return nil
-		}
-		if err != nil || current.taskRevision == 0 {
-			return err
-		}
-		keep = true
-		return eachNativeAttempt(view, owner, task, func(row HarnessExecution) (bool, error) {
-			_, _, candidate, err := nativeTarget(view, owner, task, row.RunID)
-			if skippableNativeTarget(err) {
-				return false, nil
-			}
-			if err != nil || candidate.taskRevision == 0 {
-				return false, err
-			}
-			if candidate.taskRevision > current.taskRevision {
-				keep = false
-				return true, nil
-			}
-			if candidate.taskRevision < current.taskRevision {
-				older = append(older, row.RunID)
-			}
 			return false, nil
-		})
+		}
+		if err != nil || candidate.taskRevision == 0 {
+			return false, err
+		}
+		if candidate.taskRevision > current.taskRevision {
+			keep = false
+			return true, nil
+		}
+		if candidate.taskRevision < current.taskRevision {
+			older = append(older, row.RunID)
+		}
+		return false, nil
 	})
 	return older, keep, err
 }
