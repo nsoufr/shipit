@@ -31,6 +31,12 @@ var (
 	ErrUnavailable = errors.New("session host unavailable")
 	// ErrNotFound is a session the host does not run.
 	ErrNotFound = errors.New("session not found")
+	// ErrNoServer is a host whose server does not exist, so it runs no
+	// session: every session is not found.
+	ErrNoServer = fmt.Errorf("%w: no session server", ErrNotFound)
+	// ErrUncertain is a start that failed after the host was asked to
+	// create the session, which may exist. Start then names the session.
+	ErrUncertain = errors.New("session may have started")
 	// ErrSpec is a session request a host refuses before it starts.
 	ErrSpec = errors.New("invalid session spec")
 )
@@ -72,6 +78,9 @@ type Session struct {
 	Labels  Labels
 	Dir     string
 	Started time.Time
+	// Server is the process ID of the server that runs the session, when
+	// the host has one and reported it.
+	Server int
 }
 
 // Ending is why Attach returned.

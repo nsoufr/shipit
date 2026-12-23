@@ -529,7 +529,8 @@ func TestTmuxArgumentsStayWhole(t *testing.T) {
 		}
 	}
 	args := startArgs("shipit-1-claude-1", Spec{Dir: "/w;", Labels: labels, Title: "t#1\x1b;"}, []string{"/bin/launcher;", "/r/x.json"})
-	if args[0] != "new-session" || !reflect.DeepEqual(args[4:6], []string{`/bin/launcher\;`, "/r/x.json"}) || args[6] != ";" {
+	if !reflect.DeepEqual(args[:7], []string{"new-session", "-d", "-P", "-F", "#{pid}", "-s", "shipit-1-claude-1"}) ||
+		!reflect.DeepEqual(args[7:9], []string{`/bin/launcher\;`, "/r/x.json"}) || args[9] != ";" {
 		t.Fatalf("start %q", args)
 	}
 	if !slices.Contains(args, `/w\;`) || !slices.Contains(args, " Shipit · t##1 ; · Shift+← returns to Shipit ") {

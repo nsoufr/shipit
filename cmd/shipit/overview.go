@@ -236,8 +236,21 @@ func dispatchRefusal(err error, name string, resume bool) problem {
 			". If its session is listed, return to it with r.", 3}
 	case errors.Is(err, daemon.ErrUnavailable):
 		return dispatchDaemon(name)
+	case errors.Is(err, daemon.ErrDispatchTmux):
+		return problem{"dispatch_tmux", "tmux 3 or later is missing or unusable for the Shipit daemon. Add it to PATH in the shell that starts the daemon, " +
+			"run shipit daemon kill and then shipit, and try again.", 1}
+	case errors.Is(err, daemon.ErrDispatchHost):
+		return problem{"dispatch_start", "Shipit could not start a session for " + name + ". Check tmux and try again.", 1}
+	case errors.Is(err, daemon.ErrDispatchPrompt):
+		return problem{"dispatch_prompt", "The prompt for " + name + " is longer than 96 KiB, the most a session can start with. " +
+			"Shorten the task's title or the prompt and try again.", 4}
+	case errors.Is(err, daemon.ErrDispatchBusy):
+		return problem{"dispatch_busy", "The Shipit daemon is busy starting or ending other sessions, so " + name + " was not started. Try again in a moment.", 3}
+	case errors.Is(err, tracking.ErrInvalid):
+		return problem{"dispatch_request", "The Shipit daemon refused the request to start " + name + " as invalid. Review it again. " +
+			"If it happens again, the overview and the daemon may be different versions: quit, run shipit daemon kill and then shipit.", 4}
 	}
-	return problem{"dispatch_start", "Shipit could not start a session for " + name + ". Check tmux and try again.", 1}
+	return problem{"dispatch_failed", "The Shipit daemon could not start a session for " + name + " and reported an error of its own. Try again.", 1}
 }
 
 var (

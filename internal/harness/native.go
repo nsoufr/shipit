@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/contribyard/shipit/internal/sessionhost"
 )
 
 var (
@@ -236,8 +238,9 @@ func CodexAgentsKeyOffSupported(ctx context.Context) bool {
 		return false
 	}
 	// The probes read the configuration the session will, so they get the
-	// person's environment.
-	env := os.Environ()
+	// person's environment, without what no session gets: the SHIPIT_
+	// variables the process that probes reads for itself.
+	env := sessionhost.Environment(os.Environ())
 	version, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "--version")
 	if err == nil && strings.TrimSpace(version) == codexRelease {
 		return true

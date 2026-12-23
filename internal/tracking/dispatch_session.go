@@ -95,9 +95,13 @@ type DispatchSession struct {
 	// knows it: a resume reopens it, and a Claude dispatch can name it.
 	Conversation string `json:"conversation,omitempty"`
 	// DispatchToken links a fresh dispatch to its first transcript message.
-	DispatchToken string    `json:"dispatch_token,omitempty"`
-	Dir           string    `json:"dir"`
-	StartedAt     time.Time `json:"started_at"`
+	DispatchToken string `json:"dispatch_token,omitempty"`
+	Dir           string `json:"dir"`
+	// ServerPID is the process ID of the tmux server the session was
+	// started on, when the daemon learned it. That the process is gone is
+	// evidence that the session ended.
+	ServerPID int       `json:"server_pid,omitempty"`
+	StartedAt time.Time `json:"started_at"`
 	// EndedAt is when the daemon ended the session or noticed it gone.
 	EndedAt time.Time `json:"ended_at,omitzero"`
 	// End is how the session ended, once the daemon observed it.
@@ -121,7 +125,7 @@ func (s DispatchSession) key() string { return string(s.TaskID) + "/" + s.ID }
 func (s DispatchSession) Valid() bool {
 	if !ValidDispatchSessionName(s.Session) || s.StartedAt.IsZero() || s.ID != dispatchSessionID(s.StartedAt, s.Session) ||
 		!s.ProjectID.Valid() || !s.TaskID.Valid() || s.Harness != "claude" && s.Harness != "codex" ||
-		!flow.ValidName(string(s.Phase)) || !ValidDispatchDir(s.Dir) ||
+		!flow.ValidName(string(s.Phase)) || !ValidDispatchDir(s.Dir) || s.ServerPID < 0 ||
 		(s.End == "") != s.EndedAt.IsZero() || s.End != "" && !slices.Contains(dispatchEnds, s.End) {
 		return false
 	}

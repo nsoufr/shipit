@@ -207,6 +207,56 @@ func TestCodexAgentsKeyOffNeedsTheVerifiedReleaseOrAnAcceptedOverride(t *testing
 	}
 }
 
+// The daemon runs these probes for a dispatch. The harness binary gets
+// what a session gets: none of the SHIPIT_ variables the daemon reads for
+// itself, such as a run credential or a released-build token, and the
+// directory overrides.
+func TestTask76ReviewProbesKeepShipitsVariablesFromTheHarness(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("SHIPIT_FLOW_CREDENTIAL", "run-credential")
+	t.Setenv("SHIPIT_BUILD_TOKEN_FIXTURE", "build-secret")
+	t.Setenv("SHIPIT_TODOIST_OAUTH_FIXTURE", "fixture")
+	t.Setenv("SHIPIT_CODEX_HOME", "/codex/home")
+	t.Setenv("SHIPIT_CLAUDE_CONFIG_DIR", "/claude/config")
+	t.Setenv("TASK76_SHELL", "kept")
+	record := "#!/bin/sh\n{ echo \"probe $*\"; /usr/bin/env; } >> \"$0.env\"\n"
+	for name, script := range map[string]string{
+		"codex": record + "[ \"$1\" = --version ] && echo 'codex-cli 0.175.0'\nexit 0\n",
+		"claude": record + "if [ \"$1\" = --version ]; then echo '2.1.341 (Claude Code)'; exit 0; fi\n" +
+			"printf '%s\\n' 'Usage: claude [options] [prompt]' '  --session-id <uuid>  Use a specific session ID' '  -r, --resume [value]  Resume'\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !CodexAgentsKeyOffSupported(t.Context()) || !ClaudeSessionIDSupported(t.Context()) {
+		t.Fatal("the fixture harnesses were not probed")
+	}
+	for name, probes := range map[string]int{"codex": 2, "claude": 2} {
+		data, err := os.ReadFile(filepath.Join(bin, name+".env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := string(data)
+		if strings.Count(seen, "probe ") != probes {
+			t.Fatalf("%s was probed %d times:\n%s", name, strings.Count(seen, "probe "), seen)
+		}
+		for line := range strings.Lines(seen) {
+			key, _, _ := strings.Cut(line, "=")
+			if strings.HasPrefix(key, "SHIPIT_") && key != "SHIPIT_CODEX_HOME" && key != "SHIPIT_CLAUDE_CONFIG_DIR" {
+				t.Errorf("the %s probe was given %q", name, strings.TrimSpace(line))
+			}
+		}
+	}
+	// Codex's probes read the configuration the session will, so they
+	// keep the rest of the environment.
+	if data, _ := os.ReadFile(filepath.Join(bin, "codex.env")); strings.Count(string(data), "TASK76_SHELL=kept\n") != 2 ||
+		strings.Count(string(data), "SHIPIT_CODEX_HOME=/codex/home\n") != 2 {
+		t.Fatalf("the codex probe's environment:\n%s", data)
+	}
+}
+
 func TestClaudeSessionIDSupportNeedsACompatibleReleaseThatOffersIt(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)

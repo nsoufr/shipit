@@ -153,7 +153,8 @@ func TestDispatchSessionsBelongToTheDaemon(t *testing.T) {
 	first := got[0]
 	if want := (tracking.DispatchSession{ID: first.ID, Session: name, ProjectID: owner.ID, TaskID: task.ID, Harness: "claude",
 		Kind: tracking.DispatchKindDispatch, Phase: tracking.PhaseBacklog, Skill: "shipit-investigate", DispatchToken: first.DispatchToken,
-		Dir: root, StartedAt: first.StartedAt}); first != want || first.DispatchToken == "" || time.Since(first.StartedAt) > time.Minute {
+		Dir: root, ServerPID: first.ServerPID, StartedAt: first.StartedAt}); first != want || first.DispatchToken == "" || first.ServerPID <= 0 ||
+		time.Since(first.StartedAt) > time.Minute {
 		t.Fatalf("record %+v, want %+v", first, want)
 	}
 	token, err := exec.Command(tmux, "-S", socket, "list-sessions", "-F", "#{@shipit-dispatch-token}").Output()
@@ -441,12 +442,212 @@ func TestOverviewAsksTheDaemonForBackgroundSessions(t *testing.T) {
 		{daemon.ErrUncertainWrite, false, "dispatch_daemon", "The Shipit daemon stopped answering while it was starting Codex. If its session is listed, return to it with r."},
 		{daemon.ErrUnavailable, true, "dispatch_daemon", "The Shipit daemon is not answering, so Codex was not started. Quit and run shipit to start the daemon."},
 		{daemon.ErrDispatchHost, false, "dispatch_start", "Shipit could not start a session for Codex. Check tmux and try again."},
-		{tracking.ErrInvalid, false, "dispatch_start", "Shipit could not start a session for Codex. Check tmux and try again."},
+		{daemon.ErrDispatchTmux, false, "dispatch_tmux", "tmux 3 or later is missing or unusable for the Shipit daemon. Add it to PATH in the shell that " +
+			"starts the daemon, run shipit daemon kill and then shipit, and try again."},
+		{daemon.ErrDispatchPrompt, false, "dispatch_prompt", "The prompt for Codex is longer than 96 KiB, the most a session can start with. " +
+			"Shorten the task's title or the prompt and try again."},
+		{daemon.ErrDispatchBusy, false, "dispatch_busy", "The Shipit daemon is busy starting or ending other sessions, so Codex was not started. Try again in a moment."},
+		{tracking.ErrInvalid, false, "dispatch_request", "The Shipit daemon refused the request to start Codex as invalid. Review it again. " +
+			"If it happens again, the overview and the daemon may be different versions: quit, run shipit daemon kill and then shipit."},
+		{daemon.ErrProtocol, false, "dispatch_failed", "The Shipit daemon could not start a session for Codex and reported an error of its own. Try again."},
 	} {
-		if got := dispatchRefusal(tt.err, "Codex", tt.resume); got.Code != tt.code || got.Message != tt.text {
+		got := dispatchRefusal(tt.err, "Codex", tt.resume)
+		if got.Code != tt.code || got.Message != tt.text {
 			t.Errorf("refusal of %v: %+v", tt.err, got)
 		}
+		// Only a tmux that failed is blamed on tmux.
+		if blamed := strings.Contains(got.Message, "tmux"); blamed != (errors.Is(tt.err, daemon.ErrDispatchHost)) {
+			t.Errorf("refusal of %v names tmux: %+v", tt.err, got)
+		}
 	}
+}
+
+// directoryHarness records the Shipit directories its session was given
+// and waits for a line. It never calls a model.
+const directoryHarness = `#!/bin/sh
+case "$1" in
+--version|--help) exit 0;;
+esac
+printf '%s\n' "${SHIPIT_CONFIG_DIR-unset}" "${SHIPIT_DATA_DIR-unset}" "${SHIPIT_RUNTIME_DIR-unset}" > "$0.log"
+echo "FIXTURE HARNESS on a terminal"
+read line
+exit 0
+`
+
+// ownedSessions is a daemon with tmux and a harness on its PATH, started
+// with its directories as flags and no directory override in its
+// environment, and a task of an onboarded project.
+type ownedSessions struct {
+	f       cliFixture
+	tmux    string
+	socket  string
+	bin     string
+	root    string
+	client  daemon.Client
+	request daemon.DispatchRequest
+}
+
+func newOwnedSessions(t *testing.T) (*ownedSessions, func()) {
+	t.Helper()
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatalf("tmux must be on PATH for the background session tests: %v", err)
+	}
+	f := newCLIFixture(t)
+	repo, _ := prepareOnboardingRepo(t, f)
+	owner, err := project.Discover(t.Context(), repo)
+	sessionOK(t, err)
+	root, err := filepath.EvalSymlinks(repo)
+	sessionOK(t, err)
+	o := &ownedSessions{f: f, tmux: tmux, socket: filepath.Join(f.run, "tmux.sock"), root: root, client: daemon.Client{RuntimeDir: f.run}}
+	o.bin = dispatchPath(t, f, "daemon-bin", map[string]string{"claude": directoryHarness})
+	sessionOK(t, os.Symlink(tmux, filepath.Join(o.bin, "tmux")))
+	t.Cleanup(func() { _ = exec.Command(tmux, "-S", o.socket, "kill-server").Run() })
+	start := func() {
+		t.Helper()
+		cmd := f.command(t, "--config-dir", f.config, "--data-dir", f.data, "--runtime-dir", f.run, "daemon")
+		cmd.Env = append(slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			return strings.HasPrefix(entry, "SHIPIT_CONFIG_DIR=") || strings.HasPrefix(entry, "SHIPIT_DATA_DIR=") || strings.HasPrefix(entry, "SHIPIT_RUNTIME_DIR=")
+		}), "PATH="+o.bin)
+		startCLIDaemon(t, cmd, f.run)
+	}
+	start()
+	onboard := f.command(t, append([]string{"init", "--name", "Owned Sessions"}, prepareOnboardingSkills(t, f)...)...)
+	onboard.Dir = repo
+	if got := runCommand(t, onboard); got.code != 0 {
+		t.Fatalf("onboarding: %#v", got)
+	}
+	task := successJSON[tracking.Task](t, f, "task", "create", "--title", "Broken login", "--project-id", string(owner.ID))
+	o.request = daemon.DispatchRequest{ProjectID: owner.ID, TaskID: task.ID, Harness: "claude", Kind: tracking.DispatchKindDispatch,
+		Phase: tracking.PhaseBacklog, Prompt: "Look at the login", Dir: root, DispatchToken: "11111111-1111-4111-8111-111111111111"}
+	return o, start
+}
+
+func (o *ownedSessions) live(t *testing.T) string {
+	t.Helper()
+	out, _ := exec.Command(o.tmux, "-S", o.socket, "list-sessions", "-F", "#{session_name}").Output()
+	return string(out)
+}
+
+func (o *ownedSessions) records(t *testing.T) []tracking.DispatchSession {
+	t.Helper()
+	got, err := o.client.DispatchSessions(t.Context(), o.request.ProjectID, o.request.TaskID)
+	sessionOK(t, err)
+	return got.Sessions
+}
+
+// daemon kill --force ends the daemon and its runs, never a dispatch
+// session: the session keeps running and can be attached to with no
+// daemon, and its record is still open when the next daemon looks.
+func TestDispatchSessionsSurviveAForcedKill(t *testing.T) {
+	o, start := newOwnedSessions(t)
+	record, err := o.client.StartDispatchSession(t.Context(), o.request)
+	sessionOK(t, err)
+	// A daemon started with flags gives the session its own directories,
+	// so a shipit command inside it reaches this daemon and its stores.
+	log := filepath.Join(o.bin, "claude.log")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if got, err := os.ReadFile(log); err == nil && string(got) == o.f.config+"\n"+o.f.data+"\n"+o.f.run+"\n" {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the session's directories: %q, %v", got, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	forced := successJSON[observedKill](t, o.f, "daemon", "kill", "--force")
+	if forced.Status != "stopped" || forced.InterruptedRuns != 0 || forced.PID <= 0 {
+		t.Fatalf("forced kill: %+v", forced)
+	}
+	noFixtureDaemon(t, o.f)
+	if got := o.live(t); got != record.Session+"\n" {
+		t.Fatalf("sessions after the forced kill: %q", got)
+	}
+	// With no daemon the session can be attached to and left.
+	attach := exec.CommandContext(t.Context(), o.tmux, "-u", "-S", o.socket, "attach-session", "-t", "="+record.Session)
+	attach.Env = append(os.Environ(), "PATH="+o.bin)
+	expect, send, _, wait := runOverviewTTYOrdered(t, attach)
+	expect("FIXTURE HARNESS on a terminal")
+	expect("returns to Shipit")
+	time.Sleep(500 * time.Millisecond)
+	send("\x1b[1;2D")
+	wait(0)
+	if got := o.live(t); got != record.Session+"\n" {
+		t.Fatalf("sessions after the attach: %q", got)
+	}
+	// The next daemon finds the record as the kill left it, open, and the
+	// session live; when the session then ends it observes that.
+	start()
+	if got := o.records(t); len(got) != 1 || got[0] != record {
+		t.Fatalf("the record after the forced kill: %+v", got)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if got := o.records(t); len(got) != 1 || got[0] != record {
+		t.Fatalf("the record of a live session after the next daemon looked: %+v", got)
+	}
+	sessionOK(t, exec.Command(o.tmux, "-S", o.socket, "kill-session", "-t", "="+record.Session).Run())
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		got := o.records(t)
+		if len(got) == 1 && got[0].End == tracking.DispatchEndExited {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the end was not observed: %+v", got)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// A tmux server that does not answer never keeps the daemon from its
+// other work: daemon ps answers, an end comes back saying that tmux could
+// not be asked, the record stays open and daemon kill stops the daemon.
+func TestDaemonServesWhileTmuxDoesNotAnswer(t *testing.T) {
+	o, _ := newOwnedSessions(t)
+	record, err := o.client.StartDispatchSession(t.Context(), o.request)
+	sessionOK(t, err)
+	if record.ServerPID <= 1 {
+		t.Fatalf("the record does not name its tmux server: %+v", record)
+	}
+	sessionOK(t, syscall.Kill(record.ServerPID, syscall.SIGSTOP))
+	t.Cleanup(func() { _ = syscall.Kill(record.ServerPID, syscall.SIGCONT) })
+	ended := make(chan error, 1)
+	go func() {
+		_, err := o.client.EndDispatchSession(context.Background(), record.Session)
+		ended <- err
+	}()
+	// The watch and the end are asking the stopped server.
+	time.Sleep(2500 * time.Millisecond)
+	for range 3 {
+		if process := successJSON[daemon.Process](t, o.f, "daemon", "ps"); process.PID <= 0 || process.ActiveRuns != 0 {
+			t.Fatalf("daemon ps while tmux does not answer: %+v", process)
+		}
+		if got := o.records(t); len(got) != 1 || got[0] != record {
+			t.Fatalf("records while tmux does not answer: %+v", got)
+		}
+	}
+	select {
+	case err := <-ended:
+		if !errors.Is(err, daemon.ErrDispatchHost) {
+			t.Fatalf("an end while tmux does not answer: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("an end while tmux does not answer did not come back")
+	}
+	if got := o.records(t); len(got) != 1 || got[0] != record {
+		t.Fatalf("the record after the end tmux did not answer: %+v", got)
+	}
+	// Another end is under way when the daemon is told to stop.
+	go func() { _, _ = o.client.EndDispatchSession(context.Background(), record.Session) }()
+	time.Sleep(200 * time.Millisecond)
+	began := time.Now()
+	if got := o.f.call(t, "daemon", "kill"); got.code != 0 || !strings.HasPrefix(got.out, "Stopped the Shipit daemon") {
+		t.Fatalf("daemon kill while tmux does not answer: %#v", got)
+	}
+	if took := time.Since(began); took > 15*time.Second {
+		t.Fatalf("daemon kill took %v", took)
+	}
+	noFixtureDaemon(t, o.f)
 }
 
 // refusingHost is a host that cannot start a session.

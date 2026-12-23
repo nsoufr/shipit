@@ -174,6 +174,7 @@ func TestDispatchSessionRefusesWhatItCannotRecord(t *testing.T) {
 		"skill":                    func(s *DispatchSession) { s.Skill = "-rf" },
 		"conversation":             func(s *DispatchSession) { s.Conversation = "latest" },
 		"missing token":            func(s *DispatchSession) { s.DispatchToken = "" },
+		"server process":           func(s *DispatchSession) { s.ServerPID = -1 },
 		"token":                    func(s *DispatchSession) { s.DispatchToken = "token" },
 		"resume without conversation": func(s *DispatchSession) {
 			s.Kind, s.Skill, s.DispatchToken, s.Conversation = DispatchKindResume, "", "", ""
@@ -188,14 +189,19 @@ func TestDispatchSessionRefusesWhatItCannotRecord(t *testing.T) {
 		}
 	}
 	// A custom prompt has no skill, and Codex names no conversation up front.
+	// The record keeps the tmux server process the session was started on.
 	custom := valid
-	custom.Skill, custom.Conversation, custom.Harness = "", "", "codex"
-	if _, err := local.RecordDispatchSession(t.Context(), custom); err != nil {
+	custom.Skill, custom.Conversation, custom.Harness, custom.ServerPID = "", "", "codex", 4242
+	recorded, err := local.RecordDispatchSession(t.Context(), custom)
+	if err != nil {
 		t.Fatalf("custom dispatch: %v", err)
+	}
+	if open, err := local.OpenDispatchSessions(); err != nil || len(open) != 1 || open[0] != recorded || open[0].ServerPID != 4242 {
+		t.Fatalf("the record of the server process: %+v, %v", open, err)
 	}
 	missing := valid
 	missing.TaskID = taskID(99)
-	_, err := local.RecordDispatchSession(t.Context(), missing)
+	_, err = local.RecordDispatchSession(t.Context(), missing)
 	assertError(t, err, ErrNotFound)
 	_, err = local.DispatchSessions(owner, taskID(99))
 	assertError(t, err, ErrNotFound)

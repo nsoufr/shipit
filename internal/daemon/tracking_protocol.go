@@ -97,6 +97,9 @@ var remoteErrors = map[errorCode]error{
 	codeDispatchHarness:      ErrDispatchHarness,
 	codeDispatchLaunch:       ErrDispatchLaunch,
 	codeDispatchHost:         ErrDispatchHost,
+	codeDispatchTmux:         ErrDispatchTmux,
+	codeDispatchPrompt:       ErrDispatchPrompt,
+	codeDispatchBusy:         ErrDispatchBusy,
 }
 
 // claimReleaseRefusals name why an interrupted claim release was refused, each
@@ -448,8 +451,12 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeDispatchHarness
 	case errors.Is(err, ErrDispatchLaunch):
 		return nil, codeDispatchLaunch
+	case errors.Is(err, ErrDispatchTmux):
+		return nil, codeDispatchTmux
 	case errors.Is(err, ErrDispatchHost):
 		return nil, codeDispatchHost
+	case errors.Is(err, ErrDispatchPrompt):
+		return nil, codeDispatchPrompt
 	default:
 		return nil, codeInternal
 	}

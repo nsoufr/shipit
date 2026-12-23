@@ -53,11 +53,57 @@ type dispatchHost struct {
 	specs                      []sessionhost.Spec
 	killed                     []string
 	listed, next               int
+	// server is the process ID of the server the sessions run on.
+	server int
+	// hung is a tmux that does not answer: every question waits for its
+	// context to end.
+	hung bool
+	// uncertain is how a start fails after the session was asked for;
+	// phantom says that the session was not created after all, and lost
+	// is how the listings fail from then on.
+	uncertain, lost error
+	phantom         bool
+	// entered and hold, when set, say that Start began and keep it from
+	// returning.
+	entered, hold chan struct{}
+	// onReady and onList run when the host is asked whether it is usable
+	// and for its sessions.
+	onReady, onList func()
 }
 
-func (h *dispatchHost) Available() error { return h.ready }
+func (h *dispatchHost) Available() error {
+	if h.onReady != nil {
+		h.onReady()
+	}
+	return h.ready
+}
 
-func (h *dispatchHost) Start(_ context.Context, spec sessionhost.Spec) (sessionhost.Session, error) {
+// wait is a hung tmux: it answers when ctx ends.
+func (h *dispatchHost) wait(ctx context.Context) error {
+	h.mu.Lock()
+	hung := h.hung
+	h.mu.Unlock()
+	if !hung {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (h *dispatchHost) hang(hung bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.hung = hung
+}
+
+func (h *dispatchHost) Start(ctx context.Context, spec sessionhost.Spec) (sessionhost.Session, error) {
+	if err := h.wait(ctx); err != nil {
+		return sessionhost.Session{}, err
+	}
+	if h.entered != nil {
+		close(h.entered)
+		<-h.hold
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.starts != nil {
@@ -68,23 +114,38 @@ func (h *dispatchHost) Start(_ context.Context, spec sessionhost.Spec) (sessionh
 	if h.name != "" {
 		id = h.name
 	}
-	session := sessionhost.Session{ID: id, Labels: spec.Labels, Dir: spec.Dir}
-	h.specs, h.live = append(h.specs, spec), append(h.live, session)
+	session := sessionhost.Session{ID: id, Labels: spec.Labels, Dir: spec.Dir, Server: h.server}
+	h.specs = append(h.specs, spec)
+	if !h.phantom {
+		h.live = append(h.live, session)
+	}
+	if h.uncertain != nil {
+		h.lists = h.lost
+		return sessionhost.Session{ID: id, Labels: spec.Labels, Dir: spec.Dir}, errors.Join(sessionhost.ErrUncertain, h.uncertain)
+	}
 	return session, nil
 }
 
-func (h *dispatchHost) List(context.Context) ([]sessionhost.Session, error) {
+func (h *dispatchHost) Sessions(ctx context.Context) ([]sessionhost.Session, error) {
+	if err := h.wait(ctx); err != nil {
+		return nil, err
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.listed++
-	return slices.Clone(h.live), h.lists
+	if h.onList != nil {
+		h.onList()
+	}
+	if h.lists != nil {
+		return nil, h.lists
+	}
+	return slices.Clone(h.live), nil
 }
 
-func (h *dispatchHost) Attach(context.Context, string, sessionhost.Terminal) (sessionhost.Ending, error) {
-	return sessionhost.Exited, nil
-}
-
-func (h *dispatchHost) Kill(_ context.Context, id string) error {
+func (h *dispatchHost) Kill(ctx context.Context, id string) error {
+	if err := h.wait(ctx); err != nil {
+		return err
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.ends != nil {
@@ -136,6 +197,8 @@ type dispatchFixture struct {
 	task     tracking.Task
 	bin      string
 	client   Client
+	// dispatched counts the dispatches the fixture made up.
+	dispatched int
 }
 
 // stepClock advances one second on every reading.
@@ -168,7 +231,7 @@ func newDispatchFixture(t *testing.T, serve bool) *dispatchFixture {
 	f.local = tracking.NewLocal(f.db, (&stepClock{at: time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)}).now)
 	f.task, err = f.local.CreateTask(f.owner, tracking.NewTask{Title: "Dispatch fixture"})
 	resourceOK(t, err)
-	f.sessions = &dispatchSessions{local: f.local, host: f.host, watched: map[string]bool{}}
+	f.sessions = ownDispatchSessions(f.local, f.host)
 	f.resources.dispatch = f.sessions
 	if serve {
 		f.client = serveNativeFixture(t, f.resourceFixture, Config{})
@@ -176,9 +239,15 @@ func newDispatchFixture(t *testing.T, serve bool) *dispatchFixture {
 	return f
 }
 
+// dispatch is a dispatch a person reviewed. Each has its own token, as the
+// overview gives every dispatch one; the first has dispatchToken.
 func (f *dispatchFixture) dispatch() DispatchRequest {
+	token := dispatchToken
+	if f.dispatched++; f.dispatched > 1 {
+		token = fmt.Sprintf("11111111-1111-4111-8111-%012d", f.dispatched)
+	}
 	return DispatchRequest{ProjectID: f.owner, TaskID: f.task.ID, Harness: "claude", Kind: tracking.DispatchKindDispatch,
-		Phase: f.task.Phase, Skill: "shipit-investigate", Prompt: "/shipit-investigate Shipit task", Dir: f.repo, DispatchToken: dispatchToken}
+		Phase: f.task.Phase, Skill: "shipit-investigate", Prompt: "/shipit-investigate Shipit task", Dir: f.repo, DispatchToken: token}
 }
 
 func (f *dispatchFixture) resume() DispatchRequest {
@@ -256,6 +325,7 @@ func TestTask76DaemonStartsADispatchSession(t *testing.T) {
 	}
 	// A Codex that refuses the override starts without it.
 	resourceOK(t, os.WriteFile(filepath.Join(f.bin, "codex.refuses-keys"), nil, 0600))
+	custom.DispatchToken = f.dispatch().DispatchToken
 	_, err = f.client.StartDispatchSession(ctx, custom)
 	resourceOK(t, err)
 	if spec = f.host.spec(t); !slices.Equal(spec.Argv, []string{filepath.Join(f.bin, "codex"), custom.Prompt}) {
@@ -481,13 +551,9 @@ func TestTask76RequestsAreValidatedOnBothSides(t *testing.T) {
 		"prompt read as an option": func(p *DispatchRequest) { p.Prompt = "--dangerously-skip-permissions" },
 		"prompt with NUL":          func(p *DispatchRequest) { p.Prompt = "a\x00b" },
 		"prompt that is not UTF-8": func(p *DispatchRequest) { p.Prompt = "a\xffb" },
-		"prompt over the bound":    func(p *DispatchRequest) { p.Prompt = long + "p" },
-		"custom prompt over its bound": func(p *DispatchRequest) {
-			p.Skill, p.Prompt = "", long[:maxCustomDispatchPrompt+1]
-		},
-		"skill read as an option": func(p *DispatchRequest) { p.Skill = "-c" },
-		"no token":                func(p *DispatchRequest) { p.DispatchToken = "" },
-		"token":                   func(p *DispatchRequest) { p.DispatchToken = "latest" },
+		"skill read as an option":  func(p *DispatchRequest) { p.Skill = "-c" },
+		"no token":                 func(p *DispatchRequest) { p.DispatchToken = "" },
+		"token":                    func(p *DispatchRequest) { p.DispatchToken = "latest" },
 		"dispatch of a conversation": func(p *DispatchRequest) {
 			p.Conversation = dispatchConversation
 		},
@@ -522,10 +588,29 @@ func TestTask76RequestsAreValidatedOnBothSides(t *testing.T) {
 	if spec := f.host.spec(t); record.Session == "" || spec.Argv[len(spec.Argv)-1] != long {
 		t.Fatalf("long prompt was not passed whole: %d bytes", len(spec.Argv[len(spec.Argv)-1]))
 	}
+	// A custom prompt has the same bound: its task line holds the task's
+	// title, which a person chose.
 	custom := f.dispatch()
-	custom.Skill, custom.Prompt = "", long[:maxCustomDispatchPrompt]
+	custom.Skill, custom.Prompt = "", long
 	_, err = f.client.StartDispatchSession(t.Context(), custom)
 	resourceOK(t, err)
+	// A prompt over the bound is refused for that reason, on both sides,
+	// and not as a request that is not one.
+	for _, skill := range []string{"shipit-investigate", ""} {
+		over := f.dispatch()
+		over.Skill, over.Prompt = skill, long+"p"
+		_, err = f.client.StartDispatchSession(t.Context(), over)
+		resourceError(t, err, ErrDispatchPrompt)
+		if errors.Is(err, tracking.ErrInvalid) {
+			t.Fatalf("a long prompt was refused as invalid: %v", err)
+		}
+		if reply := string(rawTracking(t, cfg, frame(dispatchStart, over, ""))); reply != `{"version":1,"error":"dispatch_prompt"}`+"\n" {
+			t.Fatalf("the daemon answered a long prompt with %s", reply)
+		}
+	}
+	if specs, _, _ := f.host.count(); specs != 2 {
+		t.Fatalf("a prompt over the bound started a session: %d", specs)
+	}
 	huge := f.dispatch()
 	huge.Prompt = strings.Repeat("p", maxTrackingRequest)
 	if reply := string(rawTracking(t, cfg, frame(dispatchStart, huge, ""))); reply != `{"version":1,"error":"request_too_large"}`+"\n" {
@@ -679,7 +764,7 @@ func TestTask76DaemonObservesTheEndOfItsSessions(t *testing.T) {
 	// was not observed; one that is still live stays open, attachable and
 	// endable, and its later exit is observed.
 	f.host.exit(t, second.Session)
-	restarted := &dispatchSessions{local: f.local, host: f.host, watched: map[string]bool{}}
+	restarted := ownDispatchSessions(f.local, f.host)
 	restarted.reconcile(ctx)
 	records = f.records(t)
 	if open := f.open(t); len(open) != 1 || open[0].ID != third.ID || records[1].ID != second.ID || records[1].End != tracking.DispatchEndUnobserved {
@@ -693,7 +778,7 @@ func TestTask76DaemonObservesTheEndOfItsSessions(t *testing.T) {
 	// A live session of the previous daemon is ended through the new one.
 	fourth, err := f.sessions.start(ctx, f.dispatch())
 	resourceOK(t, err)
-	successor := &dispatchSessions{local: f.local, host: f.host, watched: map[string]bool{}}
+	successor := ownDispatchSessions(f.local, f.host)
 	ended, err := successor.end(ctx, fourth.Session)
 	resourceOK(t, err)
 	if ended.Record == nil || ended.Record.End != tracking.DispatchEndOverview {
@@ -703,7 +788,7 @@ func TestTask76DaemonObservesTheEndOfItsSessions(t *testing.T) {
 	fifth, err := f.sessions.start(ctx, f.dispatch())
 	resourceOK(t, err)
 	f.host.exit(t, fifth.Session)
-	_, err = (&dispatchSessions{local: f.local, host: f.host, watched: map[string]bool{}}).end(ctx, fifth.Session)
+	_, err = ownDispatchSessions(f.local, f.host).end(ctx, fifth.Session)
 	resourceError(t, err, tracking.ErrNotFound)
 	if records = f.records(t); records[0].ID != fifth.ID || records[0].End != tracking.DispatchEndUnobserved {
 		t.Fatalf("unobserved end: %+v", records[0])
@@ -865,14 +950,24 @@ func TestTask76StartSettlesTheSessionsThatExited(t *testing.T) {
 		records[1].ID != first.ID || records[1].End != tracking.DispatchEndExited {
 		t.Fatalf("after the reuse: open %+v, records %+v", open, records)
 	}
-	// When tmux cannot be listed the start goes on, and the record that
-	// the name's reuse closes says only that its end was not observed.
+	// When tmux cannot be listed nothing is started and nothing is
+	// concluded: the session of the open record may be running.
 	f.host.exit(t, second.Session)
 	f.host.lists = errors.New("tmux failed")
+	before, _, _ := f.host.count()
+	_, err = f.sessions.start(ctx, f.dispatch())
+	resourceError(t, err, ErrDispatchHost)
+	if specs, _, _ := f.host.count(); specs != before || len(f.open(t)) != 1 || f.open(t)[0].ID != second.ID {
+		t.Fatalf("a start without a listing: %d started, open %+v", specs-before, f.open(t))
+	}
+	// Without a server the start goes on, since the first session starts
+	// one, and the record that the name's reuse closes says only that its
+	// end was not observed.
+	f.host.lists = sessionhost.ErrNoServer
 	third, err := f.sessions.start(ctx, f.dispatch())
 	resourceOK(t, err)
 	records = f.records(t)
 	if open := f.open(t); len(open) != 1 || open[0].ID != third.ID || records[1].ID != second.ID || records[1].End != tracking.DispatchEndUnobserved {
-		t.Fatalf("after the reuse without a listing: open %+v, records %+v", open, records)
+		t.Fatalf("after the reuse without a server: open %+v, records %+v", open, records)
 	}
 }
