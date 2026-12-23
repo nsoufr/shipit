@@ -115,6 +115,9 @@ func (m *Model) boardSession(task tracking.TaskID) string {
 
 // sessionTarget is the running sessions of the task a task tab shows.
 func (m *Model) sessionTarget(d *detailState) []sessionhost.Session {
+	if d.projectSession() {
+		return m.taskSessions(d.owner, "")
+	}
 	if d.task == "" || d.panel >= inbox {
 		return nil
 	}
@@ -130,7 +133,7 @@ func (m *Model) returnKey(d *detailState, sessions []sessionhost.Session) tea.Cm
 	}
 	c := &confirmation{}
 	for _, s := range sessions {
-		c.items = append(c.items, intent{label: "Return to " + sessionHarness(s) + " session started " + age(d.now(), s.Started), attach: s})
+		c.items = append(c.items, intent{label: "Return to " + d.sessionChoice(s), attach: s})
 	}
 	d.confirmation = c
 	return nil
@@ -141,10 +144,22 @@ func (m *Model) returnKey(d *detailState, sessions []sessionhost.Session) tea.Cm
 func (m *Model) endKey(d *detailState, sessions []sessionhost.Session) {
 	c := &confirmation{chosen: len(sessions) == 1}
 	for _, s := range sessions {
-		c.items = append(c.items, intent{label: "End " + sessionHarness(s) + " session started " + age(d.now(), s.Started), end: s,
-			subject: fmt.Sprintf("Session %s · task %s · started %s", safe(s.ID), safe(s.Labels.Task), stamp(s.Started))})
+		subject := fmt.Sprintf("Session %s · task %s · started %s", safe(s.ID), safe(s.Labels.Task), stamp(s.Started))
+		if d.projectSession() {
+			subject = fmt.Sprintf("Session %s · project %s · %s · started %s", safe(s.ID), d.owner, safe(s.Labels.Kind), stamp(s.Started))
+		}
+		c.items = append(c.items, intent{label: "End " + d.sessionChoice(s), end: s,
+			subject: subject})
 	}
 	d.confirmation = c
+}
+
+func (d *detailState) sessionChoice(s sessionhost.Session) string {
+	label := sessionHarness(s) + " session started " + age(d.now(), s.Started)
+	if d.projectSession() {
+		label += " · " + safe(s.Labels.Kind) + " · " + safe(s.ID)
+	}
+	return label
 }
 
 func (m *Model) endSession(s sessionhost.Session) tea.Cmd {
@@ -184,7 +199,7 @@ func (m *Model) acceptEnded(msg sessionEnded) tea.Cmd {
 // running, and offers to return to it.
 func (m *Model) ReturnDetached(s sessionhost.Session) {
 	shortcut := "⏎ or r to return"
-	if m.detail().panel == talks {
+	if p := m.detail().panel; p == talks || p == projectTalks {
 		shortcut = "⏎ to return to this session"
 	}
 	m.ReturnFromNative(nil, sessionHarness(s)+" is still running · "+shortcut)

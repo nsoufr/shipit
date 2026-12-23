@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -77,10 +76,6 @@ func ReadUsage(ctx context.Context, sources []UsageSource, q UsageQuery) (UsageR
 	}
 	return all, nil
 }
-
-// taskMarker is the dispatch marker with a task ID, not a longer ID that
-// starts with one.
-var taskMarker = regexp.MustCompile(`Shipit task [0-9a-f]{32}([^-_a-zA-Z0-9]|$)`)
 
 // usageFile is what a transcript held when last read: its identity, the
 // offset after its last complete line, the parser state there and the
@@ -169,7 +164,8 @@ func (s *store) readUsage(sc *scan, name string, listed fs.FileInfo, forced bool
 	sc.seen[name] = c
 	if c.head.first == "" && sc.parse != nil {
 		c.head = sc.parse(name, io.NewSectionReader(f, 0, headLimit))
-		c.marked = c.head.id != "" && taskMarker.MatchString(c.head.first)
+		marker := firstDispatchMarker(c.head.first)
+		c.marked = c.head.id != "" && marker != nil && marker[1] != ""
 	}
 	c.stats.Skipped = 0
 	switch {

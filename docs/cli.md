@@ -546,6 +546,21 @@ The native UI uses the controlling terminal. `--json` returns a structured
 status or exit receipt on stdout. If an opening loses its reply, check status
 before trying again. [Native execution and ownership](harness-execution.md#native-continuation)
 
+### Project sessions
+
+Run this command from a registered project's Git worktree. The start command rejects `--repo` and `--project-id`. Use a foreground terminal.
+
+```sh
+shipit session start --prompt 'Investigate the slow test suite'
+shipit session start --skill shipit-investigate --phase backlog --harness codex
+```
+
+Pass one of `--prompt TEXT` or `--skill NAME`. A prompt must contain text, fit within 4,000 bytes and have a first non-whitespace character other than `-`. Newlines and tabs are allowed. Other control characters and invalid UTF-8 are refused. A custom prompt defaults to Claude and uses the harness's project default launch profile. A skill uses its declaring phase's harness default, launch profile and trust check. Use `--phase PHASE` with a skill name declared by multiple phases. Use `--harness claude` or `--harness codex` to override the harness.
+
+Shipit prints the harness, resolved launch profile and working directory to stderr before handing over the terminal. It refuses to launch when the repository cannot be resolved, the skill is unknown or untrusted, a configured extra directory is missing, the harness is absent from `PATH`, or the terminal is unavailable. With tmux, detach with Shift+Left. Use `S` in the [overview](overview.md#project-sessions) to return to or end a detached session. Without tmux, the harness runs in the foreground.
+
+With `--json`, stdout carries the launch receipt with the project ID, session ID, harness and whether the session `exited` or `detached`. The harness uses the controlling terminal.
+
 ## Review an outside pull request
 
 Create a generic card with the PR's HTTPS URL and the phase you choose.

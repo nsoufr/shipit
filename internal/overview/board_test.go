@@ -108,7 +108,7 @@ func stripTask(id, rest string) string {
 
 // boardKeys is the strip's Keys row with Enter's label.
 func boardKeys(enter string) string {
-	return "Keys      ⏎ " + enter + "   ^F search   i inbox   ? all keys   q quit"
+	return "Keys      ⏎ " + enter + "   ^F search   i inbox   S sessions   ? all keys   q quit"
 }
 
 func TestBoardDesktopLayout(t *testing.T) {

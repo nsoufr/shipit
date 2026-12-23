@@ -86,12 +86,16 @@ func (m *Model) helpKeys() (string, []string) {
 		return "Board", slices.Concat(dispatchKeys, []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card and collapsed status",
 			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task, or expand a collapsed status",
 			"Space", "Collapse or expand the selected status", "Shift+F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
+			"Shift+S", "Open project sessions",
 			"g", "Move the selected card: pick its phase and status", "u", "Right after a move: move the card back", "Shift+R", "Run, requeue or run watchers for the selected card", "Shift+P", "Pin or unpin the selected card", "Shift+A", "Autopilot, script restart and watchers for this phase or the selected card’s phase", "m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",
 			"Esc", "Clear the search, or choose another project", "p", "Choose another project", "r", "Refresh now"})
 	}
 	d := m.detail()
 	if c := d.confirmation; c != nil {
 		if !c.chosen {
+			if c.skillPicker && d.projectSession() {
+				return "Choose a phase skill", []string{"↑ ↓", "Choose a skill", "1–9 / ⏎", "Review a numbered or selected skill", "Esc", "Cancel"}
+			}
 			if c.skillPicker {
 				return "Phase skills", []string{"↑ ↓", "Choose a skill", "1–9 / ⏎", "Review a numbered or selected skill", "Esc", "Cancel"}
 			}
@@ -103,7 +107,7 @@ func (m *Model) helpKeys() (string, []string) {
 		if c.items[c.index].reopen.Conversation.ID != "" {
 			return "Resume", []string{"⏎ / y", "Resume the conversation in a new session", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 		}
-		if c.items[c.index].dispatch.TaskID != "" {
+		if c.items[c.index].dispatch.ProjectID != "" {
 			return "Launch", []string{"⏎ / y", "Open the harness with this request", "h", "Switch between Claude and Codex",
 				"↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 		}
@@ -111,6 +115,16 @@ func (m *Model) helpKeys() (string, []string) {
 	}
 	back := []string{"r", "Reload", "Esc", "Back"}
 	switch d.panel {
+	case projectSessions:
+		keys := []string{"c", "Send a custom prompt", "h", "Switch the custom prompt harness", "v", "Show project session conversations",
+			"r", "Return to the running session, or reload without one", "x", "End a running session"}
+		if hasProjectSkills(d.flow) {
+			keys = append([]string{"s", "Choose a phase skill"}, keys...)
+		}
+		return "Sessions", slices.Concat(keys, scrollKeys, []string{"Esc", "Back to the board"})
+	case projectTalks:
+		return "Project session conversations", slices.Concat([]string{"↑ ↓", "Choose a conversation", "⏎ / r", "Return or review resuming",
+			"x", "End a running project session"}, scrollKeys, []string{"Esc", "Back to sessions"})
 	case inbox:
 		keys := append([]string{"↑ ↓", "Select an entry", "⏎ Enter", "Read the selected entry"}, detailPages...)
 		return "Inbox", append(keys, "r", "Reload", "Esc", "Back to the board")

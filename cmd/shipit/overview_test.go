@@ -195,6 +195,11 @@ func runOverviewTTYOrdered(t *testing.T, cmd *exec.Cmd) (expect func(...string),
 			t.Fatal("overview did not quit")
 		}
 		restored, err := term.GetState(int(slave.Fd()))
+		// Darwin can revoke the slave after its controlling process
+		// exits. The master still reports the terminal's final modes.
+		if err != nil {
+			restored, err = term.GetState(int(master.Fd()))
+		}
 		sessionOK(t, err)
 		if !reflect.DeepEqual(initial, restored) {
 			t.Fatal("overview left terminal modes changed")

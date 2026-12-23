@@ -173,6 +173,39 @@ func TestUsageWaitsForTheTaskMarker(t *testing.T) {
 	}
 }
 
+func TestUsageFirstDispatchMarkerDeterminesAttribution(t *testing.T) {
+	root, work := t.TempDir(), "/work/repo"
+	at := usageNow.Add(-time.Hour)
+	project := ProjectMarker(strings.Repeat("a", 64))
+	card := brief(task)
+	claudeFile(t, root, work, idA, usageNow, claudeUser(t, work, project+". See "+card, nil)+claudeUsage(t, "msg_1", "m", at, 1, 1, 1))
+	claudeFile(t, root, work, idB, usageNow, claudeUser(t, work, card+". See "+project, nil)+claudeUsage(t, "msg_2", "m", at, 2, 2, 2))
+	claudeFile(t, root, work, idC, usageNow, claudeUser(t, work, "identifier"+card+". See "+project, nil)+claudeUsage(t, "msg_3", "m", at, 3, 3, 3))
+	write(t, filepath.Join(root, "sessions", "2026", "12", "10", "rollout-"+idA+".jsonl"), codexMeta(t, idA, work)+codexAsk(t, project+". See "+card)+codexUsage(t, "msg_1", "m", at, 100, 10, 10), usageNow)
+	write(t, filepath.Join(root, "sessions", "2026", "12", "10", "rollout-"+idB+".jsonl"), codexMeta(t, idB, work)+codexAsk(t, card+". See "+project)+codexUsage(t, "msg_2", "m", at, 200, 20, 20), usageNow)
+	write(t, filepath.Join(root, "sessions", "2026", "12", "10", "rollout-"+idC+".jsonl"), codexMeta(t, idC, work)+codexAsk(t, "identifier"+card+". See "+project)+codexUsage(t, "msg_3", "m", at, 300, 30, 30), usageNow)
+	for _, source := range []UsageSource{NewClaude(root), NewCodex(root)} {
+		result := usageOf(t, source, work)
+		if len(result.Records) != 1 || result.Records[0].ID != "msg_2" {
+			t.Fatalf("%T attributed records %+v, want only msg_2", source, result.Records)
+		}
+	}
+}
+
+func TestUsageIgnoresMalformedProjectMarker(t *testing.T) {
+	root, work := t.TempDir(), "/work/repo"
+	at := usageNow.Add(-time.Hour)
+	first := ProjectMarker("next") + ". Then read " + brief(task)
+	claudeFile(t, root, work, idA, usageNow, claudeUser(t, work, first, nil)+claudeUsage(t, "msg_1", "m", at, 1, 1, 1))
+	write(t, filepath.Join(root, "sessions", "2026", "12", "10", "rollout-"+idA+".jsonl"), codexMeta(t, idA, work)+codexAsk(t, first)+codexUsage(t, "msg_1", "m", at, 100, 10, 10), usageNow)
+	for _, source := range []UsageSource{NewClaude(root), NewCodex(root)} {
+		result := usageOf(t, source, work)
+		if len(result.Records) != 1 || result.Records[0].ID != "msg_1" {
+			t.Fatalf("%T ignored task attribution after malformed project marker: %+v", source, result.Records)
+		}
+	}
+}
+
 func TestUsageBounds(t *testing.T) {
 	root, work := t.TempDir(), "/work/repo"
 	at := usageNow.Add(-time.Hour)

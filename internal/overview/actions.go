@@ -240,7 +240,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 			}
 			if c.skillPicker {
 				item := c.items[c.index]
-				if !m.prepareSkill(d, &item.dispatch) {
+				if d.projectSession() && !m.projectDispatchTarget(d, &item.dispatch) || !m.prepareSkill(d, &item.dispatch) {
 					d.confirmation = nil
 					return nil
 				}
@@ -287,7 +287,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		}
 		return nil
 	}
-	if c.items[c.index].dispatch.TaskID != "" {
+	if c.items[c.index].dispatch.ProjectID != "" {
 		return m.launchKey(d, c, key)
 	}
 	if item := c.items[c.index]; item.reopen.Conversation.ID != "" {

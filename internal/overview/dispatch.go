@@ -6,8 +6,11 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/conversations"
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/skills"
@@ -33,10 +36,11 @@ func (h Harness) Name() string {
 // promptLimit bounds a custom prompt in bytes.
 const promptLimit = 4000
 
-// Dispatch is the explicit request, after review, to open a fresh harness
-// session for one task. Prompt is the complete initial prompt.
+// Dispatch opens a fresh harness session. An empty TaskID is a project
+// session. Prompt is the complete initial prompt.
 type Dispatch struct {
 	ProjectID   project.ID
+	ProjectName string
 	TaskID      tracking.TaskID
 	Harness     Harness
 	Skill       string
@@ -70,6 +74,20 @@ func (m *Model) harnessFor(view tracking.FlowView, phase tracking.Phase) Harness
 	if h, ok := m.harnesses[phase]; ok {
 		return h
 	}
+	return m.phaseHarness(view, phase)
+}
+
+func (m *Model) phaseHarness(view tracking.FlowView, phase tracking.Phase) Harness {
+	h := Claude
+	if m.manualHarness != nil && m.manualHarness(view.ProjectID, phase) == Codex {
+		h = Codex
+	}
+	return PhaseHarness(view, phase, h)
+}
+
+// PhaseHarness prefers the declaring phase's autopilot harness to the
+// project's saved preference for that phase.
+func PhaseHarness(view tracking.FlowView, phase tracking.Phase, fallback Harness) Harness {
 	for _, definition := range view.Definition.Phases {
 		if definition.Name == string(phase) && definition.Autopilot != nil {
 			if definition.Autopilot.Harness == "codex" {
@@ -78,10 +96,7 @@ func (m *Model) harnessFor(view tracking.FlowView, phase tracking.Phase) Harness
 			return Claude
 		}
 	}
-	if m.manualHarness != nil && m.manualHarness(view.ProjectID, phase) == Codex {
-		return Codex
-	}
-	return Claude
+	return fallback
 }
 
 func (m *Model) toggleHarness(view tracking.FlowView, phase tracking.Phase) {
@@ -175,9 +190,10 @@ func phaseChoices(view tracking.FlowView, phase tracking.Phase) []string {
 		}
 		names := slices.Sorted(maps.Keys(p.Skills))
 		if p.Autopilot != nil {
-			index := slices.Index(names, p.Autopilot.Skill)
-			copy(names[1:index+1], names[:index])
-			names[0] = p.Autopilot.Skill
+			if index := slices.Index(names, p.Autopilot.Skill); index > 0 {
+				copy(names[1:index+1], names[:index])
+				names[0] = p.Autopilot.Skill
+			}
 		}
 		return names
 	}
@@ -338,8 +354,17 @@ func (m *Model) dispatchIntent(t tracking.Task, request Dispatch) intent {
 	} else if request.Skill != "" {
 		label = "Run " + request.Skill + " in " + request.Harness.Name()
 	}
-	return intent{label: label, subject: fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(string(t.Phase))),
-		dispatch: request, task: t, note: m.harnessNote(request.Harness), profile: m.launchProfile(request.ProjectID, request.Harness, request.Phase)}
+	subject := fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(string(t.Phase)))
+	profile := m.launchProfile(request.ProjectID, request.Harness, request.Phase)
+	if request.TaskID == "" && t.ID == "" {
+		subject = projectSessionBrief(request.ProjectID)
+		profile = m.projectProfile(request.ProjectID, request.Harness, request.Phase)
+		if request.Skill != "" {
+			subject += " " + safe(string(request.Phase)) + " / " + safe(request.Skill)
+		}
+	}
+	return intent{label: label, subject: subject,
+		dispatch: request, task: t, note: m.harnessNote(request.Harness), profile: profile}
 }
 
 // maxPrompt bounds the initial prompt, a single argument, in bytes below
@@ -353,15 +378,12 @@ var errInline = errors.New("skill cannot be sent inline")
 // line of task context. It never starts with a dash.
 func (m *Model) dispatchPrompt(request Dispatch, t tracking.Task, custom string) (string, error) {
 	brief := fmt.Sprintf("Shipit task %s in project %s (%s, revision %d, session %s): %s", t.ID, request.ProjectID, safe(string(t.Phase)), t.Revision, request.Token, safe(t.Title))
-	switch {
-	case request.Skill == "":
-		return brief + "\n\n" + custom, nil
-	case !request.Inline:
-		mark := "/"
-		if request.Harness == Codex {
-			mark = "$"
-		}
-		return mark + request.Skill + " " + brief, nil
+	subject := "task"
+	if t.ID == "" && request.TaskID == "" {
+		brief, subject = projectSessionBrief(request.ProjectID), "session"
+	}
+	if request.Skill == "" || !request.Inline {
+		return dispatchSeed(request, "", brief, custom, subject), nil
 	}
 	body := request.skillText
 	var err error
@@ -370,13 +392,47 @@ func (m *Model) dispatchPrompt(request Dispatch, t tracking.Task, custom string)
 		description, body, err = m.bundled(request.Skill)
 		body = "Description: " + description + "\n\n" + body
 	}
-	prompt := "Shipit sent the " + request.Skill + " skill inline because it is not installed in " + request.Harness.Name() +
-		". Follow its instructions for the Shipit task named after them.\n\n" +
-		"<shipit-skill name=\"" + request.Skill + "\">\n" + body + "\n</shipit-skill>\n\n" + brief
+	prompt := dispatchSeed(request, body, brief, custom, subject)
 	if err != nil || len(prompt) > maxPrompt {
 		return "", errors.Join(errInline, err)
 	}
 	return prompt, nil
+}
+
+func projectSessionBrief(owner project.ID) string {
+	return conversations.ProjectBrief(string(owner))
+}
+
+// ProjectPrompt seeds a CLI launch with the authenticated, size-bounded
+// skill document or the already validated custom prompt.
+func ProjectPrompt(request Dispatch, skill skills.Document, custom string) string {
+	return dispatchSeed(request, skill.Text(), projectSessionBrief(request.ProjectID), custom, "session")
+}
+
+// ValidProjectPrompt validates CLI prompt input before adding the project
+// brief. The overview shares its byte limit and collects input directly.
+func ValidProjectPrompt(prompt string) bool {
+	trimmed := strings.TrimSpace(prompt)
+	return len(prompt) <= promptLimit && trimmed != "" && !strings.HasPrefix(trimmed, "-") && utf8.ValidString(prompt) &&
+		!strings.ContainsFunc(prompt, func(r rune) bool {
+			return unicode.IsControl(r) && r != '\n' && r != '\t'
+		})
+}
+
+func dispatchSeed(request Dispatch, body, brief, custom, subject string) string {
+	switch {
+	case request.Skill == "":
+		return brief + "\n\n" + custom
+	case !request.Inline:
+		mark := "/"
+		if request.Harness == Codex {
+			mark = "$"
+		}
+		return mark + request.Skill + " " + brief
+	}
+	return "Shipit sent the " + request.Skill + " skill inline because it is not installed in " + request.Harness.Name() +
+		". Follow its instructions for the Shipit " + subject + " named after them.\n\n" +
+		"<shipit-skill name=\"" + request.Skill + "\">\n" + body + "\n</shipit-skill>\n\n" + brief
 }
 
 // launchKey handles the reviewed dispatch: h switches the harness and
@@ -385,9 +441,20 @@ func (m *Model) launchKey(d *detailState, c *confirmation, key string) tea.Cmd {
 	item := c.items[c.index]
 	switch key {
 	case "h":
-		phase := d.data.task.Phase
-		m.toggleHarness(d.flow, phase)
-		item.dispatch.Harness = m.harnessFor(d.flow, phase)
+		if d.projectSession() {
+			item.dispatch.Harness = item.dispatch.Harness.other()
+			if item.dispatch.Skill == "" {
+				m.projectHarness = item.dispatch.Harness
+			}
+			if !m.projectDispatchTarget(d, &item.dispatch) {
+				d.confirmation = nil
+				return nil
+			}
+		} else {
+			phase := d.data.task.Phase
+			m.toggleHarness(d.flow, phase)
+			item.dispatch.Harness = m.harnessFor(d.flow, phase)
+		}
 		if !m.prepareSkill(d, &item.dispatch) {
 			d.confirmation = nil
 			return nil
@@ -395,7 +462,11 @@ func (m *Model) launchKey(d *detailState, c *confirmation, key string) tea.Cmd {
 		c.items[c.index] = m.dispatchIntent(item.task, item.dispatch)
 	case "enter", "y":
 		request := item.dispatch
-		request.Token = harness.NewSessionID()
+		if d.projectSession() {
+			request.ProjectName = m.boardName(d)
+		} else {
+			request.Token = harness.NewSessionID()
+		}
 		prompt, err := m.dispatchPrompt(request, item.task, strings.Join(c.values, ""))
 		d.confirmation = nil
 		if err != nil {

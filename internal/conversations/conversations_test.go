@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -310,7 +311,9 @@ func TestSummariesAreOneSanitizedBoundedLine(t *testing.T) {
 			t.Fatalf("summarize(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if mentions("Shipit task ", "") || !mentions("Shipit task "+task+"x and Shipit task "+task, task) || mentions("Shipit task "+task+"_", task) {
+	q := Query{Task: task}
+	if (Query{}).matches("Shipit task "+task) || !q.matches("Shipit task "+task+"x and Shipit task "+task) ||
+		q.matches("Shipit task "+task+"_") {
 		t.Fatal("marker")
 	}
 	if messageText(json.RawMessage(`{"not":"text"}`), "text") != "" {
@@ -395,5 +398,65 @@ func TestTask60SourceKeepsCompletedHeadAfterInterruption(t *testing.T) {
 	}, false)
 	if !errors.Is(err, ErrPartial) || len(found) != 1 || found[0].ID != idA || len(s.cache) != 1 {
 		t.Fatalf("partial results: %+v %v with %d cached heads", found, err, len(s.cache))
+	}
+}
+
+func TestProjectSessionConversationsUseFirstUserMarkerAndRecordedDirectory(t *testing.T) {
+	root, dir, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	at := time.Unix(1, 0)
+	const id = "12345678-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	selected := strings.Repeat("a", 64)
+	anotherProject := strings.Repeat("b", 64)
+	marker := ProjectMarker(selected)
+	for i, fixture := range []struct {
+		first, second, recorded string
+	}{
+		{"/review " + marker, "", dir},
+		{marker + ": inspect", "", dir},
+		{marker + "-extra.", "", dir},
+		{"x" + marker + ".", "", dir},
+		{ProjectMarker(anotherProject) + ".", "", dir},
+		{"Shipit task " + task + " in project selected", marker, dir},
+		{marker, "", outside},
+		{marker + "_elsewhere", "", dir},
+		{marker + ". This session has no card.\n\nRead repo conventions.", "", dir},
+		{"Shipit task " + task + " in project selected.\n\nQuote: " + marker + ".", "", dir},
+		{marker + ".\n\nRead Shipit task " + task + ".", "", dir},
+		{ProjectMarker(anotherProject) + ". See " + marker + " and Shipit task " + task + ".", "", dir},
+		{"Shipit task " + strings.Repeat("c", 32) + ". See Shipit task " + task + " and " + marker + ".", "", dir},
+		{"identifierShipit task " + task + ". See " + marker + ".", "", dir},
+		{"identifier\x1b[31mShipit task " + task + "\x1b[0m. See " + marker + ".", "", dir},
+	} {
+		uuid := fmt.Sprintf("%08d%s", i, id[8:])
+		claudeFile(t, root, dir, uuid, at, claudeUser(t, fixture.recorded, fixture.first, nil)+claudeUser(t, fixture.recorded, fixture.second, nil))
+		codexFile(t, root, "2026/12/11", "rollout-"+uuid+".jsonl", at,
+			meta(uuid, fixture.recorded, ""), codexUser(fixture.first), codexUser(fixture.second))
+	}
+	q := Query{Project: selected, Dirs: []string{dir}}
+	for _, source := range []Source{NewClaude(root), NewCodex(root)} {
+		got, err := source.Find(t.Context(), q)
+		ids := make([]string, 0, len(got))
+		for _, conversation := range got {
+			ids = append(ids, conversation.ID)
+		}
+		slices.Sort(ids)
+		if err != nil || !slices.Equal(ids, []string{"00000000" + id[8:], "00000001" + id[8:], "00000008" + id[8:], "00000010" + id[8:], "00000013" + id[8:], "00000014" + id[8:]}) {
+			t.Fatalf("%T found %+v, %v", source, got, err)
+		}
+		q.Task = task
+		if got, err := source.Find(t.Context(), q); err != nil || len(got) != 0 {
+			t.Fatalf("%T accepted ambiguous query: %+v, %v", source, got, err)
+		}
+		q.Project = ""
+		got, err = source.Find(t.Context(), q)
+		ids = ids[:0]
+		for _, conversation := range got {
+			ids = append(ids, conversation.ID)
+		}
+		slices.Sort(ids)
+		if err != nil || !slices.Equal(ids, []string{"00000005" + id[8:], "00000009" + id[8:]}) {
+			t.Fatalf("%T card conversations: %+v, %v", source, got, err)
+		}
+		q.Task, q.Project = "", selected
 	}
 }

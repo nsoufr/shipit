@@ -148,6 +148,11 @@ func (m *Model) breadcrumb(d *detailState) string {
 		crumbs = append(crumbs, "Inbox")
 	case inboxEntry:
 		crumbs = append(crumbs, "Inbox", safe(string(d.data.entry.Kind)))
+	case projectSessions, projectTalks:
+		crumbs = append(crumbs, m.boardName(d), "Sessions")
+		if d.panel == projectTalks {
+			crumbs = append(crumbs, "Conversations")
+		}
 	default:
 		crumbs = append(crumbs, m.boardName(d), safe(d.data.task.Title))
 		switch d.panel {
@@ -208,6 +213,14 @@ func (d *detailState) hints() string {
 	workflow := keyHint{"a", "workflow actions"}
 	var rest []keyHint
 	switch d.panel {
+	case projectSessions:
+		label := "conversations"
+		if n := len(d.talkItems()); n > 0 {
+			label = countLabel(n, "conversation")
+		}
+		rest = []keyHint{{"v", label}, {"?", "keys"}, {"esc", "board"}}
+	case projectTalks:
+		rest = []keyHint{{"⏎", "resume"}, {"↑↓", "select"}, {"?", "keys"}, {"esc", "sessions"}}
 	case inbox:
 		rest = []keyHint{{"?", "keys"}, {"⏎", "read"}, {"esc", "board"}, {"q", "quit"}}
 	case inboxEntry:
@@ -331,9 +344,14 @@ func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, s
 		body, first, last = d.confirmation.lines(m.width)
 		start, follow = d.confirmation.scroll, true
 	default:
-		rows := d.contents(m)
-		if d.panel == talks {
+		var rows []detailRow
+		switch d.panel {
+		case talks, projectTalks:
 			rows = m.talkRows(d)
+		case projectSessions:
+			rows = m.projectSessionRows(d)
+		default:
+			rows = d.contents(m)
 		}
 		if d.data.next != "" {
 			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
@@ -815,7 +833,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			plain(c.output, words, sgrYellow)
 		}
 	}
-	launch, resume := item.dispatch.TaskID != "", item.reopen.Conversation.ID != ""
+	launch, resume := item.dispatch.ProjectID != "", item.reopen.Conversation.ID != ""
 	if item.profile != "" {
 		plain(item.profile, words, sgrFaint)
 	}

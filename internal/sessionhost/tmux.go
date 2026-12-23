@@ -27,8 +27,10 @@ import (
 //
 // A session's labels are tmux user options (@shipit-project, @shipit-task,
 // @shipit-harness, @shipit-kind, @shipit-phase, @shipit-conversation,
-// @shipit-dispatch-token and @shipit-dir), so List rebuilds them from tmux alone. Older sessions may
-// have no phase label.
+// @shipit-dispatch-token, @shipit-run and @shipit-dir), so List rebuilds
+// them from tmux alone. Older sessions may have no phase label. A project
+// session also has @shipit-scope, which distinguishes it from a session
+// missing its task label.
 //
 // The harness never passes through tmux arguments, which tmux limits to
 // about 16 KiB in total and which its option and format parsing would
@@ -79,28 +81,40 @@ func (t *Tmux) Start(ctx context.Context, spec Spec) (Session, error) {
 	if err := spec.validate(); err != nil {
 		return Session{}, err
 	}
-	sessions, err := t.List(ctx)
+	names, err := t.sessionListing(ctx, "#{session_name}")
 	if err != nil {
 		return Session{}, err
 	}
-	base := namePrefix + spec.Labels.Task[:min(8, len(spec.Labels.Task))] + "-" + spec.Labels.Harness + "-"
-	n := 1
-	for _, s := range sessions {
-		if k, err := strconv.Atoi(strings.TrimPrefix(s.ID, base)); err == nil && k >= n {
-			n = k + 1
-		}
+	subject := spec.Labels.Task
+	if subject == "" {
+		subject = "session"
 	}
-	name := base + strconv.Itoa(n)
+	base := namePrefix + subject[:min(8, len(subject))] + "-" + spec.Labels.Harness + "-"
+	occupied := make(map[string]bool)
+	for name := range strings.Lines(names) {
+		occupied[strings.TrimSuffix(name, "\n")] = true
+	}
+	name := base + "1"
+	for n := 2; occupied[name]; n++ {
+		name = base + strconv.Itoa(n)
+	}
 	if spec.Labels.Run != "" {
 		name = namePrefix + spec.Labels.Run
 	}
-	launch := filepath.Join(t.specs, name+".json")
 	// The spec holds only strings, so it always encodes.
 	data, _ := json.Marshal(launchSpec{Dir: spec.Dir, Argv: spec.Argv, Env: spec.Env, StatusDir: spec.StatusDir})
-	err = os.MkdirAll(t.specs, 0o700)
-	if err == nil {
-		err = os.WriteFile(launch, data, 0o600)
+	if err := os.MkdirAll(t.specs, 0o700); err != nil {
+		return Session{}, err
 	}
+	// Two launchers can choose the same tmux name before either starts.
+	// Keep their payloads independent so a failed start removes only its own.
+	file, err := os.CreateTemp(t.specs, "launch-*.json")
+	if err != nil {
+		return Session{}, err
+	}
+	launch := file.Name()
+	_, err = file.Write(data)
+	err = errors.Join(err, file.Close())
 	if err == nil {
 		_, err = t.run(ctx, startArgs(name, spec, append(slices.Clone(t.launcher), launch))...)
 	}
@@ -147,6 +161,9 @@ func startArgs(name string, spec Spec, command []string) []string {
 		// binding is on Shipit's server only; the prefix and d still work.
 		{"bind-key", "-n", "S-Left", "detach-client"},
 	}
+	if spec.Labels.Task == "" {
+		sequence = append(sequence, []string{"set-option", "-t", target, "@shipit-scope", "project"})
+	}
 	var args []string
 	for i, cmd := range sequence {
 		if i > 0 {
@@ -171,37 +188,42 @@ func tmuxArg(arg string) string {
 
 // listFormat separates fields with |, which no name, time or label holds:
 // tmux before 3.4 prints a tab as _. The directory comes last and may.
-const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-phase}|#{@shipit-conversation}|#{@shipit-dispatch-token}|#{@shipit-run}|#{@shipit-dir}"
+const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-phase}|#{@shipit-conversation}|#{@shipit-dispatch-token}|#{@shipit-run}|#{@shipit-scope}|#{@shipit-dir}"
 
 // List reports the labelled sessions on Shipit's server, newest first.
 // Without a server there are none, and no tmux process is started.
 func (t *Tmux) List(ctx context.Context) ([]Session, error) {
-	if _, err := os.Lstat(t.socket); err != nil {
-		return nil, nil
-	}
-	out, err := t.run(ctx, "list-sessions", "-F", listFormat)
-	var stopped *tmuxError
-	if errors.As(err, &stopped) && stopped.noServer() {
-		return nil, nil
-	}
+	out, err := t.sessionListing(ctx, listFormat)
 	if err != nil {
 		return nil, err
 	}
 	var sessions []Session
 	for line := range strings.Lines(out) {
-		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 11)
-		if len(field) != 11 || !strings.HasPrefix(field[0], namePrefix) {
+		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 12)
+		if len(field) != 12 || !strings.HasPrefix(field[0], namePrefix) {
 			continue
 		}
 		created, err := strconv.ParseInt(field[1], 10, 64)
 		labels := Labels{Project: field[2], Task: field[3], Harness: field[4], Kind: field[5], Phase: field[6], Conversation: field[7], DispatchToken: field[8], Run: field[9]}
-		if err != nil || !labels.valid() {
+		if err != nil || !labels.valid() || labels.Task == "" && field[10] != "project" {
 			continue
 		}
-		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[10], Started: time.Unix(created, 0)})
+		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[11], Started: time.Unix(created, 0)})
 	}
 	slices.SortFunc(sessions, newestFirst)
 	return sessions, nil
+}
+
+func (t *Tmux) sessionListing(ctx context.Context, format string) (string, error) {
+	if _, err := os.Lstat(t.socket); err != nil {
+		return "", nil
+	}
+	out, err := t.run(ctx, "list-sessions", "-F", format)
+	var stopped *tmuxError
+	if errors.As(err, &stopped) && stopped.noServer() {
+		return "", nil
+	}
+	return out, err
 }
 
 // newestFirst orders sessions by start, newest first, then by name, so the

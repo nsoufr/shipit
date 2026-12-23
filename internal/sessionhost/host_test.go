@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,9 +20,17 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "fixture-process-group" {
+		data := fmt.Appendf(nil, "%d\n%d\n", syscall.Getpgrp(), os.Getpid())
+		if os.WriteFile(os.Args[2], data, 0o600) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	// tmux runs this test binary as the launcher of every test session.
 	if len(os.Args) == 3 && os.Args[1] == "session-exec" {
 		err := Launch(os.Args[2], Terminal{os.Stdin, os.Stdout, os.Stderr})
@@ -179,7 +189,9 @@ func TestHostsRefuseInvalidSpecs(t *testing.T) {
 			func(s *Spec) { s.Dir = dir + "/line\nbreak" },
 			func(s *Spec) { s.Argv = nil },
 			func(s *Spec) { s.Argv = []string{"true"} },
-			func(s *Spec) { s.Labels.Task = "" },
+			func(s *Spec) { s.Labels.Task = "invalid task" },
+			func(s *Spec) { s.Labels.Task, s.Labels.Run = "", "run_0123456789abcdef0123456789abcdef" },
+			func(s *Spec) { s.Labels.Task, s.StatusDir = "", dir },
 			func(s *Spec) { s.Labels.Kind = "-option" },
 			func(s *Spec) { s.Labels.Harness = "Claude" },
 			func(s *Spec) { s.Labels.Project = strings.Repeat("a", 65) },
@@ -266,7 +278,9 @@ func TestForegroundWithoutATerminal(t *testing.T) {
 		return err
 	}
 	group := filepath.Join(dir, "group")
-	ok(t, run(harness(t, dir, "group", `ps -o pgid= -p $$ | tr -d ' ' > "`+group+`"; echo $$ >> "`+group+`"`)))
+	self, err := os.Executable()
+	ok(t, err)
+	ok(t, run(self, "fixture-process-group", group))
 	data, err := os.ReadFile(group)
 	ok(t, err)
 	if ids := strings.Fields(string(data)); len(ids) != 2 || ids[0] != ids[1] {
@@ -331,7 +345,9 @@ done
 		t.Fatalf("harness ran with %q", data)
 	}
 	// The launch file is gone once the session starts.
-	if entries, _ := os.ReadDir(filepath.Join(runtime, "sessions")); len(entries) != 0 {
+	entries, err := os.ReadDir(host.specs)
+	ok(t, err)
+	if len(entries) != 0 {
 		t.Fatalf("launch files left: %v", entries)
 	}
 	listed, err := host.List(t.Context())
@@ -510,6 +526,64 @@ func TestTmuxListsOnlyShipitSessionsAndKills(t *testing.T) {
 	}
 }
 
+func TestTmuxProjectScopeRequired(t *testing.T) {
+	host, dir := newTmux(t)
+	sleeper := harness(t, dir, "sleeper", "exec sleep 60\n")
+	cardless := Labels{Project: labels.Project, Harness: labels.Harness, Kind: "custom"}
+	for _, fixture := range []struct{ name, scope, run string }{
+		{"shipit-session-claude-8", "", ""},
+		{"shipit-session-claude-9", "task", ""},
+		{"shipit-run_0123456789abcdef0123456789abcdef", "project", "run_0123456789abcdef0123456789abcdef"},
+	} {
+		target := "=" + fixture.name + ":"
+		args := []string{"new-session", "-d", "-s", fixture.name, sleeper,
+			";", "set-option", "-t", target, "@shipit-project", cardless.Project,
+			";", "set-option", "-t", target, "@shipit-kind", cardless.Kind,
+			";", "set-option", "-t", target, "@shipit-harness", cardless.Harness}
+		if fixture.scope != "" {
+			args = append(args, ";", "set-option", "-t", target, "@shipit-task", "",
+				";", "set-option", "-t", target, "@shipit-scope", fixture.scope)
+		}
+		if fixture.run != "" {
+			args = append(args, ";", "set-option", "-t", target, "@shipit-run", fixture.run)
+		}
+		_, err := host.run(t.Context(), args...)
+		ok(t, err)
+	}
+	started, err := host.Start(t.Context(), Spec{Dir: dir, Argv: []string{sleeper}, Labels: cardless})
+	ok(t, err)
+	listed, err := host.List(t.Context())
+	ok(t, err)
+	if len(listed) != 1 || listed[0].ID != started.ID || listed[0].Labels != cardless {
+		t.Fatalf("scope filter listed %+v, want only the project session %s", listed, started.ID)
+	}
+}
+
+func TestTmuxStartsAfterUnlistedSessionNames(t *testing.T) {
+	for _, fixture := range []struct{ task, base string }{
+		{"", "shipit-session-claude-"},
+		{labels.Task, "shipit-01234567-claude-"},
+	} {
+		t.Run(fixture.base, func(t *testing.T) {
+			host, dir := newTmux(t)
+			sleeper := harness(t, dir, "sleeper", "exec sleep 60\n")
+			// These sessions are absent from List: one has no labels and
+			// another has malformed labels.
+			_, err := host.run(t.Context(), "new-session", "-d", "-s", fixture.base+"1", sleeper,
+				";", "new-session", "-d", "-s", fixture.base+"2", sleeper,
+				";", "set-option", "-t", "="+fixture.base+"2:", "@shipit-project", "bad project",
+				";", "new-session", "-d", "-s", fixture.base+strconv.Itoa(math.MaxInt), sleeper)
+			ok(t, err)
+			l := labels
+			l.Task = fixture.task
+			started, err := host.Start(t.Context(), Spec{Dir: dir, Argv: []string{sleeper}, Labels: l})
+			if err != nil || started.ID != fixture.base+"3" {
+				t.Fatalf("start collided with an unlisted name: got %q, %v, want %q", started.ID, err, fixture.base+"3")
+			}
+		})
+	}
+}
+
 // The order is newest first, then by name.
 func TestSessionOrder(t *testing.T) {
 	sessions := []Session{{ID: "shipit-a-claude-1", Started: time.Unix(1, 0)}, {ID: "shipit-a-claude-2", Started: time.Unix(2, 0)},
@@ -591,7 +665,9 @@ esac
 		!strings.Contains(err.Error(), "refused") || refused.Unwrap() == nil {
 		t.Fatalf("refused start: %v", err)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(runtime, "sessions")); len(entries) != 0 {
+	entries, err := os.ReadDir(host.specs)
+	ok(t, err)
+	if len(entries) != 0 {
 		t.Fatalf("refused start left %v", entries)
 	}
 	// A launch file that cannot be written is not started.
@@ -672,5 +748,101 @@ func TestManagedTmuxRejectedExecutable(t *testing.T) {
 	await(t, filepath.Join(dir, ManagedExit), "-2")
 	if _, err := os.Stat(filepath.Join(dir, ManagedStarted)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+func TestHostsStartCardlessSessionsWithFlowSkillLabels(t *testing.T) {
+	tmux, _ := newTmux(t)
+	dir := shortDir(t)
+	projectLabels := Labels{Project: labels.Project, Harness: "claude", Kind: "review_code"}
+	foreground := NewForeground()
+	s, err := foreground.Start(t.Context(), Spec{Dir: dir, Argv: []string{harness(t, dir, "foreground-fixture", "exit 0\n")}, Labels: projectLabels})
+	if err != nil || s.Labels != projectLabels {
+		t.Fatalf("foreground cardless session: %+v %v", s, err)
+	}
+	if ending, err := foreground.Attach(t.Context(), s.ID, Terminal{os.Stdin, os.Stdout, os.Stderr}); ending != Exited || err != nil {
+		t.Fatalf("foreground attach: %v %v", ending, err)
+	}
+
+	script := harness(t, dir, "fixture", "while read -r _; do :; done\n")
+	spec := Spec{Dir: dir, Argv: []string{script}, Labels: projectLabels, Title: "project " + projectLabels.Project + " · review_code"}
+	for _, name := range []string{"shipit-session-claude-1", "shipit-session-claude-2"} {
+		s, err := tmux.Start(t.Context(), spec)
+		if err != nil || s.ID != name || s.Labels != projectLabels {
+			t.Fatalf("tmux cardless session: %+v %v, want %s", s, err, name)
+		}
+	}
+	spec.Labels.Task = labels.Task
+	carded, err := tmux.Start(t.Context(), spec)
+	ok(t, err)
+	listed, err := tmux.List(t.Context())
+	ok(t, err)
+	if len(listed) != 3 {
+		t.Fatalf("tmux listed %+v", listed)
+	}
+	for _, s := range listed {
+		if s.ID != carded.ID && s.Labels != projectLabels {
+			t.Fatalf("cardless session lost its labels: %+v", s)
+		}
+		ok(t, tmux.Kill(t.Context(), s.ID))
+	}
+}
+
+func TestUnconsumedCardlessTmuxLaunchFilesStayIndependent(t *testing.T) {
+	runtime, bin := shortDir(t), shortDir(t)
+	t.Setenv("PATH", bin)
+	fake := harness(t, bin, "tmux", "exit 0\n")
+	host := NewTmux(runtime, []string{fake, "session-exec"})
+	for _, project := range []string{"first-project", "second-project"} {
+		s, err := host.Start(t.Context(), Spec{Dir: runtime, Argv: []string{fake, project},
+			Labels: Labels{Project: project, Harness: "codex", Kind: "custom"}})
+		ok(t, err)
+		if s.ID != "shipit-session-codex-1" {
+			t.Fatalf("stub must force the same name for each launch, got %s", s.ID)
+		}
+	}
+	entries, err := os.ReadDir(host.specs)
+	ok(t, err)
+	if len(entries) != 2 {
+		t.Fatalf("starts shared a launch file: %v", entries)
+	}
+	observed := map[string]bool{}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		ok(t, err)
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("launch file permissions %s", info.Mode())
+		}
+		data, err := os.ReadFile(filepath.Join(host.specs, entry.Name()))
+		ok(t, err)
+		for _, project := range []string{"first-project", "second-project"} {
+			if bytes.Contains(data, []byte(project)) {
+				observed[project] = true
+			}
+		}
+	}
+	if !observed["first-project"] || !observed["second-project"] {
+		t.Fatalf("lost a launch payload: %v", observed)
+	}
+}
+
+func TestTmuxRefusesWhenItsPrivateLaunchFilePathDoesNotFit(t *testing.T) {
+	dir, bin := shortDir(t), shortDir(t)
+	t.Setenv("PATH", bin)
+	log := filepath.Join(bin, "called")
+	fake := harness(t, bin, "tmux", "echo unexpected > "+log+"\n")
+	host := NewTmux(dir, []string{fake, "session-exec"})
+	// The directory fits the native path limit, but a file name beneath
+	// it cannot fit. No tmux invocation may consume a partial payload.
+	for remaining := unix.PathMax - 5 - len(host.specs); remaining > 0; remaining = unix.PathMax - 5 - len(host.specs) {
+		host.specs = filepath.Join(host.specs, strings.Repeat("a", max(1, min(200, remaining-1))))
+	}
+	ok(t, os.MkdirAll(host.specs, 0o700))
+	_, err := host.Start(t.Context(), Spec{Dir: dir, Argv: []string{fake}, Labels: labels})
+	if !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Fatalf("launch file creation error = %v", err)
+	}
+	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tmux was invoked without a complete private launch file: %v", err)
 	}
 }
