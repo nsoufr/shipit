@@ -118,11 +118,15 @@ func hints(pairs ...string) string {
 
 // keyHints renders the board's key/label pairs: bold keys, dim labels.
 func (m *Model) keyHints(pairs ...string) string {
+	return m.keyHintsWithGap("   ", pairs...)
+}
+
+func (m *Model) keyHintsWithGap(gap string, pairs ...string) string {
 	parts := make([]string, 0, len(pairs)/2)
 	for i := 0; i+1 < len(pairs); i += 2 {
 		parts = append(parts, paint(pairs[i], sgrBold)+" "+m.tint(pairs[i+1], toneDim))
 	}
-	return strings.Join(parts, "   ")
+	return strings.Join(parts, gap)
 }
 
 // fill pads lines with empty rows so the footer stays on the last row.
@@ -239,7 +243,18 @@ func (m *Model) selectedStrip() []string {
 	if _, ok := m.movable(); ok {
 		pairs = append(pairs, "g", "move")
 	}
-	keys := m.stripRow("Keys", m.keyHints(append(pairs, "^F", "search", "i", "inbox", "?", "all keys", "q", "quit")...))
+	sessions := "sessions"
+	if count := len(m.taskSessions(m.selection.owner, "")); count > 0 {
+		sessions = fmt.Sprintf("sessions ●%d", count)
+	}
+	pairs = append(pairs, "^F", "search", "i", "inbox", "S", sessions, "?", "all keys", "q", "quit")
+	keys := m.stripRow("Keys", m.keyHints(pairs...))
+	if ansi.StringWidth(keys) > m.width {
+		keys = m.stripRow("Keys", m.keyHintsWithGap("  ", pairs...))
+	}
+	if ansi.StringWidth(keys) >= m.width {
+		keys = m.stripRow("Keys", m.keyHintsWithGap(" ", pairs...))
+	}
 	switch {
 	case m.move != nil:
 		keys = m.stripRow("Keys", m.moveKeys())

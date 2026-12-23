@@ -20,13 +20,16 @@ import (
 	"golang.org/x/term"
 )
 
-const sessionHelp = "Usage: shipit [global options] session <open|status>\n"
+const sessionHelp = "Usage: shipit [global options] session <start|open|status>\n"
 
 func sessionCommand(ctx context.Context, global globalOptions, args []string) (any, error) {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		return helpText(sessionHelp), nil
 	}
 	action := args[0]
+	if action == "start" {
+		return sessionStartCommand(ctx, global, args[1:])
+	}
 	var scope trackingOptions
 	var runID string
 	f := newFlags()

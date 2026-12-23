@@ -142,3 +142,47 @@ func TestTask60OnlyMatchingClaudeHeadsReadTitles(t *testing.T) {
 		t.Fatalf("could not read a title after a previously cached nonmatch: %+v", found)
 	}
 }
+
+func TestProjectConversationTitlesFollowTheDispatchBrief(t *testing.T) {
+	root, work := t.TempDir(), "/work/repo"
+	now := time.Unix(1, 0)
+	project := strings.Repeat("a", 64)
+	brief := ProjectMarker(project) + ". This session has no card."
+	q := Query{Project: project, Dirs: []string{work}}
+	for _, fixture := range []struct {
+		name, prompt, title string
+	}{
+		{"custom", brief + "\n\nInspect the tree\nFollow up", "Inspect the tree"},
+		{"skill", "$review_code " + brief, "review_code"},
+		{"inline", "Shipit sent the draft_code skill inline because it is not installed in Codex. Follow its instructions for the Shipit session named after them.\n\n" +
+			"<shipit-skill name=\"draft_code\">\nInstruction\n</shipit-skill>\n\n" + brief, "draft_code"},
+		{"quoted", "Earlier conversation\n" + brief, "Earlier conversation"},
+		{"invalid skill", "ask " + brief, summarize("ask " + brief)},
+		{"truncated", brief, "Project session"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			dir := filepath.Join(root, fixture.name)
+			codexFile(t, dir, "2026/12/11", "rollout-"+idA+".jsonl", now, meta(idA, work, ""), codexUser(fixture.prompt))
+			source := NewCodex(dir)
+			check := func(title string) {
+				t.Helper()
+				found, err := source.Find(t.Context(), q)
+				ok(t, err)
+				if len(found) != 1 || found[0].DispatchToken != "" {
+					t.Fatalf("found %+v", found)
+				}
+				assertConversationTitle(t, found[0], title, "")
+			}
+			check(fixture.title)
+			write(t, filepath.Join(dir, "session_index.jsonl"), jsonLine(t, map[string]any{"id": idA, "thread_name": "Harness title"}), now)
+			check("Harness title")
+		})
+	}
+	claudeFile(t, root, work, idA, now, claudeUser(t, work, "<command-name>/review_code</command-name>\n<command-args>"+brief+"</command-args>", nil))
+	found, err := NewClaude(root).Find(t.Context(), q)
+	ok(t, err)
+	if len(found) != 1 {
+		t.Fatalf("found %+v", found)
+	}
+	assertConversationTitle(t, found[0], "review_code", "")
+}

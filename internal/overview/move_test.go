@@ -13,7 +13,7 @@ import (
 )
 
 // movableKeys is the strip's Keys row of a card the client can move.
-const movableKeys = "Keys      ⏎ open task   g move   ^F search   i inbox   ? all keys   q quit"
+const movableKeys = "Keys      ⏎ open task   g move   ^F search   i inbox   S sessions   ? all keys   q quit"
 
 const pickerKeys = "⏎ move   ← → phase   ↑ ↓ 1–6 status   n note   esc cancel"
 

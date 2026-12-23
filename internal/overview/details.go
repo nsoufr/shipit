@@ -47,6 +47,8 @@ const (
 	preview
 	inbox
 	inboxEntry
+	projectSessions
+	projectTalks
 )
 
 var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Monitoring", "Native", "Conversations"}
@@ -120,6 +122,8 @@ func readDetail(ctx context.Context, client interactions, at detailLocation) (da
 		data.inbox, data.next, data.err = result.Items, result.NextCursor, err
 	case inboxEntry:
 		data.entry, data.err = client.GetInboxEntry(ctx, at.owner, at.entry)
+	case projectSessions, projectTalks:
+		// The session host and harness stores supply all project session rows.
 	default:
 		data.task, data.err = client.GetTask(ctx, at.owner, at.task)
 		if data.err == nil {
@@ -297,6 +301,8 @@ func (d *detailState) itemCount() int {
 		return len(d.data.native.Candidates)
 	case talks:
 		return len(d.talkItems()) + len(d.liveRuns) + len(d.talkRunIDs(d.data.native.Candidates))
+	case projectTalks:
+		return len(d.talkItems())
 	case summary:
 		// A reload keeps the previous sections until it lands, so the
 		// selected header is restored by name.
@@ -329,7 +335,7 @@ func (d *detailState) itemID(index int) string {
 		return fmt.Sprintf("%s/%d/%d", schedule.ID, index+1, schedule.Jobs[index].Revision)
 	case summary:
 		return d.sections()[index].name
-	case talks:
+	case talks, projectTalks:
 		if items := d.talkItems(); index < len(items) {
 			return "conversation/" + items[index].Harness + "/" + items[index].ID
 		}
@@ -364,7 +370,7 @@ func (m *Model) detailKey(key string) tea.Cmd {
 			m.attach = sessions[i]
 			return tea.Quit
 		}
-		if key != "x" && d.panel == talks && d.taskLoaded() && d.selectedID() != "" {
+		if key != "x" && (d.panel == projectTalks || d.panel == talks && d.taskLoaded()) && d.selectedID() != "" {
 			return m.talkKey(d)
 		}
 		if key == "r" && d.panel != talks && len(sessions) > 0 {
@@ -374,6 +380,9 @@ func (m *Model) detailKey(key string) tea.Cmd {
 			m.endKey(d, sessions)
 			return nil
 		}
+	}
+	if d.projectSession() {
+		return m.projectSessionKey(d, key)
 	}
 	switch key {
 	case "esc":
@@ -516,7 +525,7 @@ func (m *Model) Handoff() NativeHandoff { return m.handoff }
 func (m *Model) ReturnFromNative(err error, message string) {
 	success := "Native session returned"
 	switch {
-	case m.dispatch.TaskID != "":
+	case m.dispatch.ProjectID != "":
 		success = m.dispatch.Harness.Name() + " session ended"
 	case m.attach.ID != "":
 		success = sessionHarness(m.attach) + " session ended"

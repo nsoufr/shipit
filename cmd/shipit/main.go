@@ -55,6 +55,12 @@ func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, ho
 	if launch, ok := value.(sessionLaunch); ok {
 		return launch.run(stderr)
 	}
+	if start, ok := value.(projectSessionStart); ok {
+		value, err = start.run(ctx, stderr)
+		if err == nil && !opts.json {
+			return 0
+		}
+	}
 	if session, ok := value.(overviewSession); ok {
 		err = session.run(ctx, stdout)
 		if err == nil {

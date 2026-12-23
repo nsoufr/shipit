@@ -484,8 +484,35 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen); !errors.As(err, &known) || known.Code != "launch_directory" {
 		t.Fatalf("missing extra directory on resume: %v", err)
 	}
+	reopen.Conversation.Harness, reopen.Phase = "codex", tracking.PhaseBacklog
+	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen); !errors.As(err, &known) || known.Code != "reopen_phase" {
+		t.Fatalf("resuming a card after its reviewed phase changed: %v", err)
+	}
 	if len(host.specs) != 4 {
 		t.Fatalf("refused launches started sessions: %d", len(host.specs))
+	}
+}
+
+func TestCardDispatchVerifiesTheDiscoveredWorktreeRoot(t *testing.T) {
+	f := cliFixture{root: shortTempDir(t)}
+	repo, _ := prepareOnboardingRepo(t, f)
+	owner, err := project.Discover(t.Context(), repo)
+	sessionOK(t, err)
+	bin := dispatchPath(t, f, "unusable-worktree", nil)
+	git := filepath.Join(bin, "git")
+	sessionOK(t, os.Remove(git))
+	script := "#!/bin/sh\n" +
+		"case \"$2\" in\n" +
+		"  --is-inside-work-tree) printf 'true\\n%s\\n' \"$SHIPIT_FIXTURE_COMMON_DIR\" ;;\n" +
+		"  --show-toplevel) printf '%s\\n' \"$SHIPIT_FIXTURE_MISSING_ROOT\" ;;\n" +
+		"  *) exit 1 ;;\nesac\n"
+	sessionOK(t, os.WriteFile(git, []byte(script), 0o700))
+	t.Setenv("PATH", bin)
+	t.Setenv("SHIPIT_FIXTURE_COMMON_DIR", owner.CommonDir)
+	t.Setenv("SHIPIT_FIXTURE_MISSING_ROOT", filepath.Join(f.root, "missing"))
+	root, reason := dispatchWorktree(t.Context(), daemon.Client{RuntimeDir: filepath.Join(f.root, "no-daemon")}, owner.ID)
+	if root != "" || !strings.Contains(reason, "registered repository") {
+		t.Fatalf("card dispatch accepted an unresolved Git worktree: root %q, reason %q", root, reason)
 	}
 }
 

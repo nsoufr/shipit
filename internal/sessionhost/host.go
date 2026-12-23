@@ -39,6 +39,7 @@ var (
 // lowercase identifier.
 type Labels struct {
 	Project string
+	// Task is empty for a project session.
 	Task    string
 	Harness string
 	// Kind is the phase skill the session started with, custom, or resume.
@@ -119,7 +120,8 @@ func validLabel(s string) bool {
 }
 
 func (l Labels) valid() bool {
-	return validLabel(l.Project) && validLabel(l.Task) && validLabel(l.Harness) && (validLabel(l.Kind) || l.Run != "" && flow.ValidName(l.Kind)) &&
+	return (validLabel(l.Task) || l.Task == "" && l.Run == "") && validLabel(l.Project) && validLabel(l.Harness) &&
+		(validLabel(l.Kind) || flow.ValidName(l.Kind)) &&
 		(l.Run == "" || strings.HasPrefix(l.Run, "run_") && validLabel(strings.TrimPrefix(l.Run, "run_"))) &&
 		(l.Conversation == "" || validLabel(l.Conversation)) &&
 		(l.DispatchToken == "" || validLabel(l.DispatchToken)) && (l.Phase == "" || flow.ValidName(l.Phase))
@@ -127,7 +129,7 @@ func (l Labels) valid() bool {
 
 func (s Spec) validate() error {
 	if !filepath.IsAbs(s.Dir) || strings.ContainsFunc(s.Dir, unicode.IsControl) || len(s.Argv) == 0 ||
-		!filepath.IsAbs(s.Argv[0]) || !s.Labels.valid() {
+		!filepath.IsAbs(s.Argv[0]) || !s.Labels.valid() || s.Labels.Task == "" && s.StatusDir != "" {
 		return ErrSpec
 	}
 	return nil

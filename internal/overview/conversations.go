@@ -27,6 +27,7 @@ func (m *Model) SetConversations(find ConversationFinder) { m.finder = find }
 // task's conversations in a new session.
 type Reopen struct {
 	ProjectID    project.ID
+	ProjectName  string
 	TaskID       tracking.TaskID
 	Conversation conversations.Conversation
 	// Phase is the task's canonical phase, whose launch settings apply.
@@ -48,7 +49,7 @@ const conversationTimeout = 3 * time.Second
 
 // listConversations reads the task's conversations with every task load.
 func (m *Model) listConversations(d *detailState) tea.Cmd {
-	if m.finder == nil || d.task == "" || d.panel >= inbox {
+	if m.finder == nil || !d.projectSession() && (d.task == "" || d.panel >= inbox) {
 		return nil
 	}
 	owner, task := d.owner, d.task
@@ -67,9 +68,9 @@ func (m *Model) listConversations(d *detailState) tea.Cmd {
 func (m *Model) acceptConversations(msg conversationsListed) {
 	for i := range m.details {
 		d := &m.details[i]
-		if d.owner == msg.owner && d.task == msg.task {
+		if d.owner == msg.owner && d.task == msg.task && (msg.task != "" || d.projectSession()) {
 			var old string
-			if d.panel == talks && d.index >= len(d.talkItems()) {
+			if d.panel == projectTalks || d.panel == talks && d.index >= len(d.talkItems()) {
 				old = d.selectedID()
 			}
 			d.talks = &msg
@@ -121,7 +122,11 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 	case d.talks.err != nil:
 		rows = append(rows, textRow("Conversations could not be read. Press r to reload."))
 	case len(d.talks.items) == 0:
-		rows = append(rows, textRow("No Claude or Codex conversation names this task in the project's worktrees."))
+		if d.projectSession() {
+			rows = append(rows, textRow("No project session conversations in this project's worktrees."))
+		} else {
+			rows = append(rows, textRow("No Claude or Codex conversation names this task in the project's worktrees."))
+		}
 	}
 	for i, c := range d.talkItems() {
 		selected := i == d.index
@@ -138,6 +143,9 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 		where := nestedRow(textRow(paint(safe(c.Dir)+" · "+safe(c.ID), sgrFaint)))
 		where.selected = selected
 		rows = append(rows, where)
+	}
+	if d.projectSession() {
+		return rows
 	}
 	rows = append(rows, headingRow("Daemon-recorded native runs"))
 	status := d.data.native
@@ -208,9 +216,14 @@ func (m *Model) talkKey(d *detailState) tea.Cmd {
 		return tea.Quit
 	}
 	request := Reopen{ProjectID: d.owner, TaskID: d.task, Conversation: c, Phase: d.data.task.Phase}
+	subject := fmt.Sprintf("Conversation %s · task %s · updated %s", safe(c.ID), d.task, stamp(c.Updated))
+	if d.projectSession() {
+		request.ProjectName = m.boardName(d)
+		subject = fmt.Sprintf("Conversation %s · project %s · updated %s", safe(c.ID), d.owner, stamp(c.Updated))
+	}
 	d.confirmation = &confirmation{chosen: true, background: m.sessions != nil, items: []intent{{
 		label:   "Resume " + Harness(c.Harness).Name() + " conversation",
-		subject: fmt.Sprintf("Conversation %s · task %s · updated %s", safe(c.ID), d.task, stamp(c.Updated)),
+		subject: subject,
 		reopen:  request,
 		note:    m.harnessNote(Harness(c.Harness)),
 		profile: m.launchProfile(d.owner, Harness(c.Harness), request.Phase),

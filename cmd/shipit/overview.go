@@ -29,15 +29,16 @@ import (
 var overviewTerminal = problem{"overview_terminal", "Open overview in a foreground terminal with terminal input and output.", 4}
 
 type overviewSession struct {
-	owner        project.ID
-	watchCurrent bool
-	client       daemon.Client
-	settings     config.Config
-	configFile   string
-	dataDir      string
-	targets      *dispatchTargets
-	codex        *codexKeys
-	runtime      string
+	owner          project.ID
+	watchCurrent   bool
+	client         daemon.Client
+	settings       config.Config
+	configFile     string
+	dataDir        string
+	targets        *dispatchTargets
+	projectTargets *dispatchTargets
+	codex          *codexKeys
+	runtime        string
 }
 
 // overviewCommand opens the overview for bare shipit. Its scope is automatic:
@@ -59,7 +60,7 @@ func overviewCommand(ctx context.Context, opts globalOptions) (any, error) {
 	// canceled context ends the session as soon as it starts.
 	owner, _ := trackingOptions{}.project(resolveCtx)
 	return overviewSession{owner: owner, watchCurrent: true, client: daemon.Client{RuntimeDir: runtime}, settings: settings, configFile: paths.ConfigFile, dataDir: paths.DataDir,
-		targets: &dispatchTargets{}, codex: &codexKeys{}, runtime: runtime}, nil
+		targets: &dispatchTargets{}, projectTargets: &dispatchTargets{}, codex: &codexKeys{}, runtime: runtime}, nil
 }
 
 func (session overviewSession) run(ctx context.Context, stdout io.Writer) error {
@@ -71,6 +72,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	defer cancel()
 	model := overview.New(ctx, session.client, session.owner, session.watchCurrent)
 	model.SetDispatchCheck(session.dispatchCheck)
+	model.SetProjectDispatchCheck(session.projectDispatchCheck)
 	model.SetManualHarness(session.manualHarness)
 	model.SetLaunchNote(session.codex.note)
 	model.SetLaunchProfile(session.launchProfile)
@@ -90,18 +92,19 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 			tea.WithWindowSize(int(size.Col), int(size.Row)), tea.WithoutSignalHandler())
 		_, err = program.Run()
 		request, dispatch, attach, reopen := model.Handoff(), model.Dispatch(), model.Reattach(), model.Reopen()
-		if err != nil || ctx.Err() != nil || request.RunID == "" && dispatch.TaskID == "" && attach.ID == "" && reopen.TaskID == "" {
+		if err != nil || ctx.Err() != nil || request.RunID == "" && dispatch.ProjectID == "" && attach.ID == "" && reopen.Conversation.ID == "" {
 			return errors.Join(ctx.Err(), err)
 		}
 		ending := sessionhost.Exited
 		switch {
-		case dispatch.TaskID != "":
+		case dispatch.ProjectID != "":
 			attach, ending, err = runDispatch(ctx, session.client, session.settings, host, session.codex, dispatch, session.configFile)
 			// The next view resolves the directory and checks Codex again.
 			session.targets.clear()
+			session.projectTargets.clear()
 			session.codex.clear()
-		case reopen.TaskID != "":
-			attach, ending, err = runReopen(ctx, session.client, session.settings, host, session.codex, reopen)
+		case reopen.Conversation.ID != "":
+			attach, ending, err = session.reopenConversation(ctx, host, reopen)
 			session.codex.clear()
 		case attach.ID != "":
 			ending, err = host.Attach(ctx, attach.ID, terminal)
@@ -125,6 +128,16 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	}
 }
 
+func (session overviewSession) reopenConversation(ctx context.Context, host sessionhost.Host, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
+	if request.TaskID == "" {
+		if _, err := session.client.GetProjectRepository(ctx, request.ProjectID); err != nil {
+			return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_worktree",
+				"Shipit could not verify the conversation's registered project repository.", 4}
+		}
+	}
+	return runReopen(ctx, session.client, session.settings, host, session.codex, request)
+}
+
 // terminal is the person's terminal, which sessions are shown in.
 var terminal = sessionhost.Terminal{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}
 
@@ -135,14 +148,22 @@ const backgroundUnavailable = "Background sessions need tmux; dispatch runs in t
 // Shipit's own tmux server in the runtime directory when tmux is usable,
 // and otherwise runs them in the foreground.
 func (session overviewSession) sessionHost(model *overview.Model) sessionhost.Host {
-	self, _ := os.Executable()
-	tmux := sessionhost.NewTmux(session.runtime, []string{self, sessionLauncher})
-	if tmux.Available() != nil {
+	host, background := interactiveSessionHost(session.runtime)
+	if background == nil {
 		model.SetSessions(nil, backgroundUnavailable)
-		return sessionhost.NewForeground()
+	} else {
+		model.SetSessions(background, "")
 	}
-	model.SetSessions(tmux, "")
-	return tmux
+	return host
+}
+
+func interactiveSessionHost(runtime string) (sessionhost.Host, *sessionhost.Tmux) {
+	self, _ := os.Executable()
+	tmux := sessionhost.NewTmux(runtime, []string{self, sessionLauncher})
+	if tmux.Available() != nil {
+		return sessionhost.NewForeground(), nil
+	}
+	return tmux, tmux
 }
 
 // manualHarness preserves the configured interactive preference of the
@@ -191,6 +212,20 @@ func launchOptions(settings config.Config, owner project.ID, h overview.Harness,
 // harness is not on PATH. runDispatch re-checks both before it launches.
 func (session overviewSession) dispatchCheck(owner project.ID, h overview.Harness) (string, string) {
 	root, reason := session.dispatchRoot(owner)
+	return checkDispatchHarness(root, reason, h)
+}
+
+func (session overviewSession) projectDispatchCheck(owner project.ID, h overview.Harness) (string, string) {
+	root, reason := session.projectTargets.get(owner, func() (string, string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		root, err := resolveDispatchWorktree(ctx, session.client, owner, true)
+		return root, dispatchWorktreeReason(err)
+	})
+	return checkDispatchHarness(root, reason, h)
+}
+
+func checkDispatchHarness(root, reason string, h overview.Harness) (string, string) {
 	if reason != "" {
 		return "", reason
 	}
@@ -277,19 +312,41 @@ func (k *codexKeys) note(h overview.Harness) string {
 // project's registered repository, read from the daemon, at its main
 // worktree once Git confirms that it still belongs to that repository.
 func dispatchWorktree(ctx context.Context, client daemon.Client, owner project.ID) (string, string) {
-	if tree, err := project.DiscoverWorktree(ctx, ""); err == nil && tree.ID == owner {
-		return tree.Root, ""
+	root, err := resolveDispatchWorktree(ctx, client, owner, false)
+	return root, dispatchWorktreeReason(err)
+}
+
+func dispatchWorktreeReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	var known problem
+	if errors.As(err, &known) {
+		return known.Message
+	}
+	return "Shipit could not read this project's registered repository. Check that the daemon is running."
+}
+
+// A project session always requires a registered repository, including
+// when the current worktree has the same identity as the selected project.
+func resolveDispatchWorktree(ctx context.Context, client daemon.Client, owner project.ID, requireRegistered bool) (string, error) {
+	current, _ := project.DiscoverWorktree(ctx, "")
+	if !requireRegistered && current.Root != "" && current.ID == owner {
+		return current.Root, nil
 	}
 	repository, err := client.GetProjectRepository(ctx, owner)
 	if errors.Is(err, tracking.ErrNotFound) {
-		return "", "This project has no registered repository. Run shipit init in its Git worktree."
+		return "", problem{"dispatch_worktree", "This project has no registered repository. Run shipit init in its Git worktree.", 4}
 	}
 	if err != nil {
-		return "", "Shipit could not read this project's registered repository. Check that the daemon is running."
+		return "", err
+	}
+	if current.Root != "" && current.ID == owner && current.CommonDir == repository.CommonDir {
+		return current.Root, nil
 	}
 	tree, err := project.RegisteredWorktree(ctx, project.Identity{ID: owner, CommonDir: repository.CommonDir})
 	if err == nil {
-		return tree.Root, ""
+		return tree.Root, nil
 	}
 	location := repository.CommonDir
 	if filepath.Base(location) == ".git" {
@@ -297,9 +354,9 @@ func dispatchWorktree(ctx context.Context, client daemon.Client, owner project.I
 	}
 	name := filepath.Base(location) + "'s registered repository at " + homeDir(location)
 	if errors.Is(err, project.ErrPath) {
-		return "", name + " is missing. Restore it there to dispatch."
+		return "", problem{"dispatch_worktree", name + " is missing. Restore it there to dispatch.", 4}
 	}
-	return "", name + " has no working tree that Git confirms. Restore one to dispatch."
+	return "", problem{"dispatch_worktree", name + " has no working tree that Git confirms. Restore one to dispatch.", 4}
 }
 
 // homeDir abbreviates a path in the home directory for display.
@@ -359,7 +416,11 @@ func (session overviewSession) conversationFinder(claude *conversations.Claude, 
 		dirs = slices.DeleteFunc(dirs, func(dir string) bool {
 			return daemon.IsRunCheckout(session.dataDir, owner, dir) || daemon.IsRunCheckout(physical, owner, dir)
 		})
-		return conversations.Find(ctx, sources, conversations.Query{Task: string(task), Dirs: dirs})
+		query := conversations.Query{Task: string(task), Dirs: dirs}
+		if task == "" {
+			query.Project = string(owner)
+		}
+		return conversations.Find(ctx, sources, query)
 	}
 }
 
@@ -391,25 +452,40 @@ func projectDirs(ctx context.Context, client daemon.Client, owner project.ID) ([
 // resolves the directory again and refuses one that is no longer the
 // reviewed directory. It records nothing and starts no daemon execution.
 func runDispatch(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Dispatch, configFile string) (sessionhost.Session, sessionhost.Ending, error) {
+	spec, err := prepareDispatch(ctx, client, settings, codex, request, configFile)
+	if err != nil {
+		return sessionhost.Session{}, sessionhost.Exited, err
+	}
+	return startSession(ctx, host, request.Harness.Name(), spec, terminal)
+}
+
+func prepareDispatch(ctx context.Context, client daemon.Client, settings config.Config, codex *codexKeys, request overview.Dispatch, configFile string) (sessionhost.Spec, error) {
 	name := request.Harness.Name()
-	root, reason := dispatchWorktree(ctx, client, request.ProjectID)
-	if reason != "" {
-		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", reason, 4}
+	projectSession := request.TaskID == ""
+	root, err := resolveDispatchWorktree(ctx, client, request.ProjectID, projectSession)
+	if err != nil {
+		if projectSession {
+			return sessionhost.Spec{}, projectDispatchError(ctx, err)
+		}
+		return sessionhost.Spec{}, problem{"dispatch_worktree", dispatchWorktreeReason(err), 4}
 	}
 	if homeDir(root) != request.Dir {
-		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
+		return sessionhost.Spec{}, problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
 	}
 	if request.SkillDigest != "" {
 		view, err := client.Flow(ctx, request.ProjectID, "")
+		if err != nil && projectSession {
+			return sessionhost.Spec{}, projectDispatchError(ctx, err)
+		}
 		doc, skillErr := phaseSkillDocument(view, request.Phase, request.Skill, configFile)
 		if err != nil || skillErr != nil || doc.Digest() != request.SkillDigest ||
 			!request.Inline && !doc.Current(root, skills.Target(request.Harness)) {
-			return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_skill", "The phase skill changed since review. Review the dispatch again.", 4}
+			return sessionhost.Spec{}, problem{"dispatch_skill", "The phase skill changed since review. Review the dispatch again.", 4}
 		}
 	}
 	launch, err := launchOptions(settings, request.ProjectID, request.Harness, request.Phase)
 	if err != nil {
-		return sessionhost.Session{}, sessionhost.Exited, err
+		return sessionhost.Spec{}, err
 	}
 	// A Claude that takes --session-id starts the conversation under an ID
 	// Shipit chose, so the running session maps to its transcript.
@@ -420,15 +496,15 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 	cmd, err := harness.DispatchCommand(string(request.Harness), root, request.Prompt, conversation,
 		request.Harness == overview.Codex && codex.agentsKeyOff(), launch)
 	if err != nil {
-		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
+		return sessionhost.Spec{}, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}
 	kind := request.Skill
 	if kind == "" {
 		kind = "custom"
 	}
-	return startSession(ctx, host, name, sessionhost.Spec{Dir: root, Argv: cmd.Args, Env: cmd.Env,
+	return sessionhost.Spec{Dir: root, Argv: cmd.Args, Env: cmd.Env, Title: request.ProjectName,
 		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: string(request.TaskID), Harness: string(request.Harness), Kind: kind,
-			Phase: string(request.Phase), Conversation: conversation, DispatchToken: request.Token}})
+			Phase: string(request.Phase), Conversation: conversation, DispatchToken: request.Token}}, nil
 }
 
 // runReopen resumes one of a task's harness conversations in a new
@@ -450,25 +526,36 @@ func runReopen(ctx context.Context, client daemon.Client, settings config.Config
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_cli", name + " is not on PATH. Install it or add it to PATH, then try again.", 1}
 	}
-	task, err := client.GetTask(ctx, request.ProjectID, request.TaskID)
-	if err != nil || task.Phase != request.Phase {
-		return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_phase", "Shipit could not verify the reviewed phase. Review the resume again.", 4}
+	if request.TaskID != "" {
+		task, err := client.GetTask(ctx, request.ProjectID, request.TaskID)
+		if err != nil || task.Phase != request.Phase {
+			return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_phase", "Shipit could not verify the reviewed phase. Review the resume again.", 4}
+		}
 	}
-	return startSession(ctx, host, name, sessionhost.Spec{Dir: c.Dir, Argv: cmd.Args, Env: cmd.Env,
+	return startSession(ctx, host, name, sessionhost.Spec{Dir: c.Dir, Argv: cmd.Args, Env: cmd.Env, Title: request.ProjectName,
 		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: string(request.TaskID), Harness: c.Harness, Kind: "resume",
-			Phase: string(task.Phase), Conversation: c.ID}})
+			Phase: string(request.Phase), Conversation: c.ID}}, terminal)
 }
 
 // startSession starts a harness session and shows it in this terminal
 // until the person detaches from it or it exits.
-func startSession(ctx context.Context, host sessionhost.Host, name string, spec sessionhost.Spec) (sessionhost.Session, sessionhost.Ending, error) {
+func startSession(ctx context.Context, host sessionhost.Host, name string, spec sessionhost.Spec, term sessionhost.Terminal) (sessionhost.Session, sessionhost.Ending, error) {
 	task := spec.Labels.Task
-	spec.Title = "task " + task[:min(8, len(task))] + " · " + name
+	if task != "" {
+		spec.Title = "task " + task[:min(8, len(task))] + " · " + name
+	} else {
+		projectTitle := spec.Title
+		if projectTitle == "" {
+			owner := spec.Labels.Project
+			projectTitle = "project " + owner[:min(8, len(owner))]
+		}
+		spec.Title = projectTitle + " · " + spec.Labels.Kind
+	}
 	started, err := host.Start(ctx, spec)
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_start", "Shipit could not start a session for " + name + ". Check tmux and try again.", 1}
 	}
-	ending, err := host.Attach(ctx, started.ID, terminal)
+	ending, err := host.Attach(ctx, started.ID, term)
 	var exit *sessionhost.ExitError
 	switch {
 	case errors.As(err, &exit) && exit.Code < 0:

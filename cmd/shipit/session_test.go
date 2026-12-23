@@ -614,3 +614,32 @@ func TestSessionStatusDisplaysManagedRunsWithoutHandoff(t *testing.T) {
 		t.Fatalf("display-only evidence offered for handoff: %s", text)
 	}
 }
+
+func TestProjectSessionStartFlagsAndHelp(t *testing.T) {
+	var out, stderr bytes.Buffer
+	base := []string{"--config-dir", t.TempDir(), "--data-dir", t.TempDir(), "--runtime-dir", shortTempDir(t)}
+	code := run(t.Context(), []string{"session", "start", "--help"}, &out, &stderr)
+	if code != 0 || !strings.Contains(out.String(), "session start (--prompt TEXT | --skill NAME [--phase PHASE])") {
+		t.Fatalf("start help: code %d, stdout %q, stderr %q", code, out.String(), stderr.String())
+	}
+	for _, args := range [][]string{
+		nil, {"--prompt", "x", "--skill", "one"}, {"--prompt", "   "}, {"--prompt=-option"},
+		{"--prompt", strings.Repeat("é", 2001)}, {"--prompt", "x", "--phase", "inspect"},
+		{"--skill", ""}, {"--skill", "x", "--phase="}, {"--skill", "x", "--harness", "other"},
+		{"--skill", "x", "--harness="}, {"--prompt", "x", "extra"},
+		{"--prompt", "x\x1by"}, {"--prompt", "x\ay"}, {"--prompt", "x\ry"},
+		{"--prompt", "x\x7fy"}, {"--prompt", "x\x00y"}, {"--prompt", "x\xffy"},
+		{"--prompt", "x", "--repo", "."}, {"--prompt", "x", "--project-id", strings.Repeat("a", 64)},
+	} {
+		out.Reset()
+		stderr.Reset()
+		code := run(t.Context(), append(append(slices.Clone(base), "--json", "session", "start"), args...), &out, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), `"code":"invalid_arguments"`) || out.Len() != 0 {
+			t.Errorf("start flags %q: exit %d, stderr %s", strings.Join(args, " ")[:min(80, len(strings.Join(args, " ")))], code, stderr.String())
+		}
+	}
+	out.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"--json", "--runtime-dir", "relative", "session", "start", "--prompt", "Check\tfixture\nRead carefully."}, &out, &stderr)
+	jsonError(t, cliResult{code: code, out: out.String(), errOut: stderr.String()}, 1, "unsafe_path")
+}

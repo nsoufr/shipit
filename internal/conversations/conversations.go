@@ -1,8 +1,7 @@
-// Package conversations finds the harness conversations that belong to a
-// Shipit task by reading the harnesses' own transcript stores. It derives
-// everything on each read and records nothing: a conversation belongs to a
-// task when its first user message names the task, as every overview
-// dispatch prompt does, and it ran in one of the project's worktrees.
+// Package conversations finds Shipit conversations in the harnesses' own
+// transcript stores. A conversation belongs to a task or project session
+// when its first user message contains the dispatch marker and the
+// transcript records a worktree of the project.
 //
 // Transcripts are untrusted. A source reads only regular files beneath its
 // store, never through a symlink out of it, at most maxFiles files per find
@@ -26,9 +25,11 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
-// Conversation is one harness conversation of a task.
+// Conversation is one harness conversation of a task or project session.
 type Conversation struct {
 	// Harness is claude or codex.
 	Harness string
@@ -48,14 +49,15 @@ type Conversation struct {
 	DispatchToken string
 }
 
-// Query names a task and the directories its conversations may run in:
-// the project's worktrees, as absolute paths.
+// Query names either a task or a cardless project session and the absolute
+// worktree directories where its conversations may run.
 type Query struct {
-	Task string
-	Dirs []string
+	Task    string
+	Project string
+	Dirs    []string
 }
 
-// Source lists one harness's conversations of a task.
+// Source finds one harness's conversations matching a query.
 type Source interface {
 	Find(ctx context.Context, q Query) ([]Conversation, error)
 }
@@ -127,28 +129,30 @@ func StoreRoot(getenv func(string) string, override, variable, home string) stri
 	return ""
 }
 
-// mentions reports whether text names the task with the dispatch marker,
-// not a longer ID that starts with it.
-func mentions(text, task string) bool {
-	if task == "" {
-		return false
-	}
-	marker := "Shipit task " + task
-	for i := 0; ; {
-		j := strings.Index(text[i:], marker)
-		if j < 0 {
-			return false
-		}
-		end := i + j + len(marker)
-		if end == len(text) || !isWord(text[end]) {
-			return true
-		}
-		i = end
-	}
+const projectMarker = "Shipit session in project "
+
+// ProjectMarker identifies the project in a cardless dispatch brief.
+func ProjectMarker(project string) string {
+	return projectMarker + project
 }
 
-func isWord(b byte) bool {
-	return b == '-' || b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+// ProjectBrief is the context Shipit adds to a project dispatch prompt.
+func ProjectBrief(project string) string {
+	return ProjectMarker(project) + ". This session has no card."
+}
+
+var dispatchMarker = regexp.MustCompile(
+	`(?:^|[^-_a-zA-Z0-9])(?:Shipit task ([0-9a-f]{32})|` + projectMarker + `([0-9a-f]{64}))(?:[^-_a-zA-Z0-9]|$)`)
+
+// The first whole dispatch marker determines attribution. Terminal escapes
+// in a transcript do not change the marker's word boundaries.
+func firstDispatchMarker(text string) []string {
+	return dispatchMarker.FindStringSubmatch(ansi.Strip(text))
+}
+
+func (q Query) matches(text string) bool {
+	match := firstDispatchMarker(text)
+	return match != nil && match[1] == q.Task && match[2] == q.Project
 }
 
 var (
@@ -289,7 +293,7 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 		h := c.head
 		inWorktree := slices.Contains(q.Dirs, h.dir)
 		bounded = bounded || h.bounded && (h.dir == "" || inWorktree)
-		if h.id == "" || !inWorktree || !mentions(h.first, q.Task) {
+		if h.id == "" || !inWorktree || !q.matches(h.first) {
 			continue
 		}
 		text := promptText(h.first)
@@ -300,7 +304,7 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 			c.head.title, c.titled = readClaudeTitle(root, f), true
 			seen[f.path] = c
 		}
-		title, phase, token := dispatchTitle(h.first, text, q.Task)
+		title, phase, token := dispatchTitle(h.first, text, q)
 		found = append(found, Conversation{Harness: harness, ID: h.id, Dir: h.dir, Started: h.started,
 			Updated: f.info.ModTime(), Summary: summarize(h.first), Title: firstTitle(c.head.title, titles[h.id], title),
 			Phase: phase, DispatchToken: token})

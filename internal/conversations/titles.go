@@ -45,7 +45,7 @@ func daemonPrompt(text, task string) bool {
 // dispatchTitle interprets only the dispatch envelope Shipit sends. A task
 // marker quoted elsewhere in a conversation can match the task but carries
 // no dispatch phase.
-func dispatchTitle(first, text, task string) (title, phase, token string) {
+func dispatchTitle(first, text string, q Query) (title, phase, token string) {
 	var skill string
 	if inline := inlineSkill.FindStringSubmatch(text); inline != nil && flow.ValidName(inline[1]) {
 		const ending = "\n</shipit-skill>\n\n"
@@ -55,8 +55,19 @@ func dispatchTitle(first, text, task string) (title, phase, token string) {
 	}
 
 	line, rest, _ := strings.Cut(text, "\n")
+	if q.Project != "" {
+		brief := ProjectBrief(q.Project)
+		if line == brief {
+			return firstTitle(skill, firstDisplayLine(rest), "Project session"), "", ""
+		}
+		invocation, ok := strings.CutSuffix(line, " "+brief)
+		if ok && (strings.HasPrefix(invocation, "/") || strings.HasPrefix(invocation, "$")) && flow.ValidName(invocation[1:]) {
+			return invocation[1:], "", ""
+		}
+		return summarize(first), "", ""
+	}
 	dispatch := dispatchLine.FindStringSubmatch(line)
-	if dispatch == nil || dispatch[2] != task || dispatch[1] != "" && !flow.ValidName(dispatch[1]) {
+	if dispatch == nil || dispatch[2] != q.Task || dispatch[1] != "" && !flow.ValidName(dispatch[1]) {
 		return summarize(first), "", ""
 	}
 

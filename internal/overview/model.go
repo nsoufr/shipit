@@ -121,11 +121,13 @@ type Model struct {
 	handoff       NativeHandoff
 	dispatch      Dispatch
 	// phase harnesses chosen with h in this session.
-	manualHarness func(project.ID, tracking.Phase) Harness
-	harnesses     map[tracking.Phase]Harness
+	manualHarness  func(project.ID, tracking.Phase) Harness
+	harnesses      map[tracking.Phase]Harness
+	projectHarness Harness
 	// check explains why this terminal cannot dispatch to a harness for a
 	// project, or returns nothing. The launch re-checks either way.
-	check func(project.ID, Harness) (string, string)
+	check        func(project.ID, Harness) (string, string)
+	checkProject func(project.ID, Harness) (string, string)
 	// launchNote says how a launch in a harness differs from usual, or
 	// returns nothing.
 	launchNote func(Harness) string
@@ -388,6 +390,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 func (m *Model) save(msg loaded) {
 	first := !m.hasData
 	m.saved, m.hasData, m.loadErr = msg, true, nil
+	for i := range m.details {
+		d := &m.details[i]
+		if d.projectSession() && d.owner == msg.location.owner {
+			d.flow = msg.flow
+		}
+	}
 	if m.selection.owner == "" {
 		items := msg.projects.Items
 		if first && len(items) > 0 {
@@ -434,6 +442,7 @@ func (m *Model) open(next location) tea.Cmd {
 		m.pendingTabs = m.tabLabels()
 	}
 	if next.owner != m.selection.owner {
+		m.projectHarness = ""
 		m.flowPhases = nil
 		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false
@@ -511,6 +520,8 @@ func (m *Model) boardKey(key string) tea.Cmd {
 		m.toggle()
 	case "i":
 		return m.openDetail(detailLocation{owner: m.selection.owner, panel: inbox})
+	case "S", "shift+s", "shift+S":
+		return m.openDetail(detailLocation{owner: m.selection.owner, panel: projectSessions})
 	case "m":
 		m.metricsOpen = !m.metricsOpen
 	case "F", "shift+f":
