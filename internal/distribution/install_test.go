@@ -166,7 +166,6 @@ type installFixture struct {
 	t                                      *testing.T
 	root, bin, state, ghRoot               string
 	prefix, config, data, runtime, backups string
-	unitDir                                string
 	script, curlLog                        string
 	github                                 *fakeGitHub
 	extraEnv                               []string
@@ -180,11 +179,11 @@ func newInstallFixture(t *testing.T, osName, arch string) *installFixture {
 		ghRoot: filepath.Join(root, "gh"), prefix: filepath.Join(root, "prefix", "bin"),
 		config: filepath.Join(root, "config"), data: filepath.Join(root, "data"),
 		runtime: filepath.Join(root, "runtime"), backups: filepath.Join(root, "backups"),
-		unitDir: filepath.Join(root, "units"), curlLog: filepath.Join(root, "curl-argv"),
-		script: filepath.Join(repoRoot(t), "scripts", "install.sh"), github: newFakeGitHub(t),
+		curlLog: filepath.Join(root, "curl-argv"),
+		script:  filepath.Join(repoRoot(t), "scripts", "install.sh"), github: newFakeGitHub(t),
 	}
 	realCurl := toolDir(t, f.bin)
-	for _, dir := range []string{f.state, f.ghRoot, f.unitDir} {
+	for _, dir := range []string{f.state, f.ghRoot} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -247,8 +246,7 @@ func (r result) exitCode() int {
 
 func (f *installFixture) run(args ...string) result {
 	f.t.Helper()
-	all := append([]string{f.script, "--repo", testRepo, "--prefix", f.prefix, "--backup-dir", f.backups,
-		"--unit-dir", f.unitDir}, args...)
+	all := append([]string{f.script, "--repo", testRepo, "--prefix", f.prefix, "--backup-dir", f.backups}, args...)
 	cmd := exec.Command("sh", all...)
 	cmd.Dir = f.root
 	cmd.Env = f.env()
@@ -271,50 +269,31 @@ func (f *installFixture) calls() []string {
 }
 
 // installExisting places an older Shipit at the target and data to snapshot.
-func (f *installFixture) installExisting(version, service string) {
+// running makes its daemon answer.
+func (f *installFixture) installExisting(version string, running bool) {
 	writeFile(f.t, f.target(), shipitStub(version, "existing"), 0o755)
 	writeFile(f.t, filepath.Join(f.config, "config.json"), `{"version":1}`, 0o600)
 	writeFile(f.t, filepath.Join(f.data, "shipit.db"), "database", 0o600)
 	writeFile(f.t, filepath.Join(f.data, "artifacts", "a", "file"), "artifact", 0o600)
-	if service != "" {
-		writeFile(f.t, filepath.Join(f.state, "service"), service, 0o644)
+	if running {
+		writeFile(f.t, filepath.Join(f.state, "daemon"), "running", 0o644)
 	}
 }
 
-func (f *installFixture) writeUnit(executable string) string {
-	path := filepath.Join(f.unitDir, "shipit.service")
-	writeFile(f.t, path, fmt.Sprintf("# Shipit managed unit v1 sha256=%s\n[Unit]\nDescription=Shipit daemon\n\n"+
-		"[Service]\nType=notify\nNotifyAccess=main\nTimeoutStartSec=15s\nTimeoutStopSec=15s\n"+
-		"ExecStart=\":%s\" --config-dir %q --data-dir %q --runtime-dir %q daemon --systemd-notify\n\n"+
-		"[Install]\nWantedBy=default.target\n", strings.Repeat("0", 64), executable, f.config, f.data, f.runtime), 0o600)
-	return path
+// directories are the options that select the fixture's Shipit directories.
+func (f *installFixture) directories() []string {
+	return []string{"--config-dir", f.config, "--data-dir", f.data, "--runtime-dir", f.runtime}
 }
 
-func (f *installFixture) writePlist(executable string) string {
-	path := filepath.Join(f.unitDir, "com.contribyard.shipit.plist")
-	args := []string{executable, "--config-dir", f.config, "--data-dir", f.data, "--runtime-dir", f.runtime,
-		"daemon", "--launch-agent=" + strings.Repeat("d", 64)}
-	var body strings.Builder
-	body.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Shipit managed LaunchAgent v1 -->
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>com.contribyard.shipit</string>
-	<key>LimitLoadToSessionType</key>
-	<string>Aqua</string>
-	<key>Program</key>
-	<string>` + executable + `</string>
-	<key>ProgramArguments</key>
-	<array>
-`)
-	for _, arg := range args {
-		body.WriteString("\t\t<string>" + arg + "</string>\n")
+// lifecycle lists the recorded Shipit calls other than the version checks.
+func (f *installFixture) lifecycle() string {
+	var calls []string
+	for _, call := range f.calls() {
+		if !strings.HasSuffix(call, "|version") {
+			calls = append(calls, call)
+		}
 	}
-	body.WriteString("\t</array>\n</dict>\n</plist>\n")
-	writeFile(f.t, path, body.String(), 0o600)
-	return path
+	return strings.Join(calls, "\n")
 }
 
 func (f *installFixture) snapshots() []string {
@@ -425,7 +404,10 @@ func TestInstallFirstInstallWithGH(t *testing.T) {
 	if readFile(t, f.target()) != string(r.assets["shipit-linux-amd64"]) {
 		t.Fatal("latest release was not installed")
 	}
-	assertContains(t, res.output, "Installed shipit 1.2.3", "shipit service install", "shipit service start", "shipit init")
+	assertContains(t, res.output, "Installed shipit 1.2.3", "starts the daemon from your shell", "shipit init")
+	if strings.Contains(res.output, "service") {
+		t.Fatalf("a first install still names a service:\n%s", res.output)
+	}
 	gh := readFile(t, filepath.Join(f.ghRoot, "calls"))
 	assertContains(t, gh, "auth status", "release view --repo "+testRepo+" --json tagName --jq .tagName",
 		"release download v1.2.3 --repo "+testRepo)
@@ -602,6 +584,7 @@ func TestInstallRejectsInvalidArguments(t *testing.T) {
 		{"--version", "v1.2.3-rc1"},
 		{"--repo", "not a repo"},
 		{"--unknown"},
+		{"--unit-dir", "/tmp/units"},
 		{"--prefix"},
 	} {
 		f := newInstallFixture(t, "Linux", "x86_64")
@@ -631,44 +614,31 @@ func TestInstallRefusesMissingRelease(t *testing.T) {
 	}
 }
 
-func TestInstallUpgradeWithRunningServiceTakesSnapshot(t *testing.T) {
+func TestInstallUpgradeStopsTheDaemonAndTakesSnapshot(t *testing.T) {
 	for _, platform := range []struct{ os, arch string }{{"Linux", "x86_64"}, {"Darwin", "arm64"}} {
 		t.Run(platform.os, func(t *testing.T) {
 			f := newInstallFixture(t, platform.os, platform.arch)
 			f.withGH(true)
 			r := newRelease("v1.2.3")
 			f.publishRelease(r, true)
-			f.installExisting("0.1.0-dev", "running")
+			f.installExisting("0.1.0-dev", true)
 			old := readFile(t, f.target())
-			definition := f.writeUnit(f.target())
-			if platform.os == "Darwin" {
-				definition = f.writePlist(f.target())
-			}
 
-			res := f.run()
+			res := f.run(f.directories()...)
 			if res.exitCode() != 0 {
 				t.Fatalf("upgrade failed: %v", res.err)
 			}
 			if readFile(t, f.target()) != string(r.assets["shipit-"+strings.ToLower(platform.os)+"-"+map[string]string{"x86_64": "amd64", "arm64": "arm64"}[platform.arch]]) {
 				t.Fatal("the upgrade did not replace the executable")
 			}
-			calls := f.calls()
-			want := []string{
-				"0.1.0-dev|version",
-				"0.1.0-dev|--json service status --unit-dir " + f.unitDir,
-				"0.1.0-dev|service stop --unit-dir " + f.unitDir,
-				"0.1.0-dev|--json service status --unit-dir " + f.unitDir,
-				"1.2.3|service start --unit-dir " + f.unitDir,
-				"1.2.3|--runtime-dir " + f.runtime + " health",
+			// The installed executable stops its own daemon. Nothing is
+			// started afterwards, by either executable.
+			want := "0.1.0-dev|--runtime-dir " + f.runtime + " health\n0.1.0-dev|--runtime-dir " + f.runtime + " daemon kill"
+			if got := f.lifecycle(); got != want {
+				t.Fatalf("lifecycle calls:\n%s\nwant:\n%s", got, want)
 			}
-			var lifecycle []string
-			for _, call := range calls {
-				if !strings.HasPrefix(call, "1.2.3|version") {
-					lifecycle = append(lifecycle, call)
-				}
-			}
-			if strings.Join(lifecycle, "\n") != strings.Join(want, "\n") {
-				t.Fatalf("lifecycle calls:\n%s\nwant:\n%s", strings.Join(lifecycle, "\n"), strings.Join(want, "\n"))
+			if exists(filepath.Join(f.state, "daemon")) {
+				t.Fatal("the daemon was not stopped, or was started again")
 			}
 			snapshots := f.snapshots()
 			if len(snapshots) != 1 {
@@ -687,14 +657,19 @@ func TestInstallUpgradeWithRunningServiceTakesSnapshot(t *testing.T) {
 				readFile(t, filepath.Join(snapshot, "data", "artifacts", "a", "file")) != "artifact" {
 				t.Fatal("snapshot lacks the configuration or data")
 			}
-			if readFile(t, filepath.Join(snapshot, "service", filepath.Base(definition))) != readFile(t, definition) {
-				t.Fatal("snapshot lacks the service definition")
+			if exists(filepath.Join(snapshot, "service")) {
+				t.Fatal("snapshot holds a service definition")
 			}
 			manifest := readFile(t, filepath.Join(snapshot, "SNAPSHOT.txt"))
-			assertContains(t, manifest, "previous=shipit 0.1.0-dev", "installed=shipit 1.2.3", "config_dir="+f.config, "data_dir="+f.data)
-			assertContains(t, res.output, "Snapshot: "+snapshot, "To roll back", snapshot+"/shipit", "Upgraded shipit 0.1.0-dev to shipit 1.2.3")
-			if readFile(t, filepath.Join(f.state, "service")) != "running" {
-				t.Fatal("the service was not restarted")
+			assertContains(t, manifest, "previous=shipit 0.1.0-dev", "installed=shipit 1.2.3", "config_dir="+f.config, "data_dir="+f.data, "runtime_dir="+f.runtime)
+			if strings.Contains(manifest, "service") {
+				t.Fatalf("snapshot manifest names a service:\n%s", manifest)
+			}
+			assertContains(t, res.output, "Stopped the Shipit daemon (PID 42).", "Snapshot: "+snapshot, "To roll back", snapshot+"/shipit",
+				"Upgraded shipit 0.1.0-dev to shipit 1.2.3", "Nothing was started. Run shipit in a terminal to start the daemon.",
+				"Stop the daemon: shipit daemon kill")
+			if strings.Contains(res.output, "service") {
+				t.Fatalf("the upgrade still names a service:\n%s", res.output)
 			}
 			f.assertNoStagedFiles()
 		})
@@ -706,60 +681,55 @@ func TestInstallUpgradeRefusesActiveWork(t *testing.T) {
 	f.withGH(true)
 	r := newRelease("v1.2.3")
 	f.publishRelease(r, true)
-	f.installExisting("0.1.0-dev", "running")
-	f.writeUnit(f.target())
+	f.installExisting("0.1.0-dev", true)
 	old := readFile(t, f.target())
+	unchanged := func(res result, wants ...string) {
+		t.Helper()
+		if res.exitCode() == 0 {
+			t.Fatal("upgrade with active work succeeded without --force")
+		}
+		assertContains(t, res.output, wants...)
+		if readFile(t, f.target()) != old || !exists(filepath.Join(f.state, "daemon")) || len(f.snapshots()) != 0 {
+			t.Fatal("a refused upgrade changed the installation or stopped the daemon")
+		}
+		f.assertNoStagedFiles()
+	}
+
+	// Background harness sessions on Shipit's tmux server.
 	writeFile(t, filepath.Join(f.runtime, "tmux.sock"), "", 0o600)
 	writeFile(t, filepath.Join(f.state, "tmux-sessions"), "shipit-1a2b3c4d\n", 0o644)
-
-	res := f.run()
-	if res.exitCode() == 0 {
-		t.Fatal("upgrade with active work succeeded without --force")
-	}
-	assertContains(t, res.output, "active harness work", "--force")
-	if readFile(t, f.target()) != old || readFile(t, filepath.Join(f.state, "service")) != "running" || len(f.snapshots()) != 0 {
-		t.Fatal("a refused upgrade changed the installation")
-	}
+	unchanged(f.run(f.directories()...), "active harness work", "--force")
 	assertContains(t, readFile(t, filepath.Join(f.state, "tmux-calls")), "-S "+filepath.Join(f.runtime, "tmux.sock")+" list-sessions")
+	if strings.Contains(f.lifecycle(), "daemon kill") {
+		t.Fatalf("the daemon was asked to stop before the session check: %s", f.lifecycle())
+	}
+	if err := os.Remove(filepath.Join(f.state, "tmux-sessions")); err != nil {
+		t.Fatal(err)
+	}
 
-	forced := f.run("--force")
+	// Daemon runs in progress: the daemon itself refuses, as kill does.
+	writeFile(t, filepath.Join(f.state, "daemon-runs"), "", 0o644)
+	unchanged(f.run(f.directories()...), "has 1 run in progress", "Daemon runs are in progress", "--force", "Nothing was replaced")
+
+	writeFile(t, filepath.Join(f.state, "tmux-sessions"), "shipit-1a2b3c4d\n", 0o644)
+	forced := f.run(append(f.directories(), "--force")...)
 	if forced.exitCode() != 0 {
 		t.Fatalf("forced upgrade failed: %v", forced.err)
 	}
-	if readFile(t, f.target()) != string(r.assets["shipit-linux-amd64"]) || len(f.snapshots()) != 1 {
-		t.Fatal("forced upgrade did not install with a snapshot")
+	if readFile(t, f.target()) != string(r.assets["shipit-linux-amd64"]) || len(f.snapshots()) != 1 || exists(filepath.Join(f.state, "daemon")) {
+		t.Fatal("forced upgrade did not stop the daemon and install with a snapshot")
 	}
-	assertContains(t, forced.output, "Continuing because of --force")
+	assertContains(t, forced.output, "Continuing because of --force", "Stopped the Shipit daemon")
+	assertContains(t, f.lifecycle(), "0.1.0-dev|--runtime-dir "+f.runtime+" daemon kill --force")
 }
 
-func TestInstallUpgradeKeepsStoppedServiceStopped(t *testing.T) {
-	f := newInstallFixture(t, "Linux", "x86_64")
-	f.withGH(true)
-	f.publishRelease(newRelease("v1.2.3"), true)
-	f.installExisting("0.1.0-dev", "stopped")
-	f.writeUnit(f.target())
-	res := f.run()
-	if res.exitCode() != 0 {
-		t.Fatalf("upgrade failed: %v", res.err)
-	}
-	for _, call := range f.calls() {
-		if strings.Contains(call, "service st") && !strings.Contains(call, "status") {
-			t.Fatalf("a stopped service was changed: %q", call)
-		}
-	}
-	if readFile(t, filepath.Join(f.state, "service")) != "stopped" || len(f.snapshots()) != 1 {
-		t.Fatal("stopped service upgrade did not keep the service stopped with a snapshot")
-	}
-	assertContains(t, res.output, "left stopped", "shipit service start")
-}
-
-func TestInstallUpgradeWithoutServiceUsesDirectories(t *testing.T) {
+func TestInstallUpgradeWithoutDaemonUsesDirectories(t *testing.T) {
 	f := newInstallFixture(t, "Linux", "x86_64")
 	f.withGH(true)
 	r := newRelease("v1.2.3")
 	f.publishRelease(r, true)
-	f.installExisting("0.1.0-dev", "")
-	res := f.run("--config-dir", f.config, "--data-dir", f.data, "--runtime-dir", f.runtime)
+	f.installExisting("0.1.0-dev", false)
+	res := f.run(f.directories()...)
 	if res.exitCode() != 0 {
 		t.Fatalf("upgrade failed: %v", res.err)
 	}
@@ -767,20 +737,34 @@ func TestInstallUpgradeWithoutServiceUsesDirectories(t *testing.T) {
 	if len(snapshots) != 1 || readFile(t, filepath.Join(snapshots[0], "data", "shipit.db")) != "database" {
 		t.Fatalf("snapshot missing: %v", snapshots)
 	}
-	assertContains(t, readFile(t, filepath.Join(f.state, "calls")), "0.1.0-dev|--runtime-dir "+f.runtime+" health")
-	assertContains(t, res.output, "shipit service install")
+	assertContains(t, res.output, "No Shipit daemon is running", "Nothing was started. Run shipit in a terminal to start the daemon.")
 
 	// The Shipit directory environment overrides select the same directories.
+	// Without the option the executable resolves its runtime directory itself.
 	f2 := newInstallFixture(t, "Linux", "x86_64")
 	f2.withGH(true)
 	f2.publishRelease(r, true)
-	f2.installExisting("0.1.0-dev", "")
+	f2.installExisting("0.1.0-dev", true)
 	f2.extraEnv = append(f2.extraEnv, "SHIPIT_CONFIG_DIR="+f2.config, "SHIPIT_DATA_DIR="+f2.data, "SHIPIT_RUNTIME_DIR="+f2.runtime)
 	if res := f2.run(); res.exitCode() != 0 {
 		t.Fatalf("environment upgrade failed: %v", res.err)
 	}
-	if snapshots := f2.snapshots(); len(snapshots) != 1 || readFile(t, filepath.Join(snapshots[0], "config", "config.json")) != `{"version":1}` {
+	if snapshots := f2.snapshots(); len(snapshots) != 1 || readFile(t, filepath.Join(snapshots[0], "config", "config.json")) != `{"version":1}` ||
+		!strings.Contains(readFile(t, filepath.Join(snapshots[0], "SNAPSHOT.txt")), "runtime_dir="+f2.runtime+"\n") {
 		t.Fatalf("environment snapshot missing: %v", snapshots)
+	}
+	if got := f2.lifecycle(); got != "0.1.0-dev|health\n0.1.0-dev|daemon kill" {
+		t.Fatalf("environment lifecycle calls: %s", got)
+	}
+
+	// An executable from before daemon kill upgrades when nothing runs.
+	f3 := newInstallFixture(t, "Linux", "x86_64")
+	f3.withGH(true)
+	f3.publishRelease(r, true)
+	f3.installExisting("0.1.0-dev", false)
+	writeFile(t, filepath.Join(f3.state, "kill-exit"), "2", 0o644)
+	if res := f3.run(f3.directories()...); res.exitCode() != 0 || readFile(t, f3.target()) != string(r.assets["shipit-linux-amd64"]) || len(f3.snapshots()) != 1 {
+		t.Fatalf("upgrade from an executable without daemon kill: %v\n%s", res.err, res.output)
 	}
 }
 
@@ -791,32 +775,19 @@ func TestInstallUpgradeRefusals(t *testing.T) {
 		args    []string
 		message string
 	}{
-		{"service status error", func(f *installFixture) {
-			f.installExisting("0.1.0-dev", "running")
-			writeFile(t, filepath.Join(f.state, "status-exit"), "3", 0o644)
-		}, nil, "Unable to read the Shipit service status"},
-		{"foreground daemon", func(f *installFixture) {
-			f.installExisting("0.1.0-dev", "")
-			writeFile(t, filepath.Join(f.state, "foreground"), "", 0o644)
-		}, []string{"--config-dir", "CONFIG", "--data-dir", "DATA", "--runtime-dir", "RUNTIME"}, "A Shipit daemon is running"},
-		{"definition for another executable", func(f *installFixture) {
-			f.installExisting("0.1.0-dev", "running")
-			f.writeUnit(filepath.Join(f.root, "elsewhere", "shipit"))
-		}, nil, "runs " + "ELSEWHERE"},
-		{"missing definition", func(f *installFixture) {
-			f.installExisting("0.1.0-dev", "running")
-		}, nil, "--config-dir, --data-dir and --runtime-dir"},
-		{"escaped definition", func(f *installFixture) {
-			f.installExisting("0.1.0-dev", "running")
-			path := f.writeUnit(f.target())
-			writeFile(t, path, strings.Replace(readFile(t, path), "--data-dir \"", "--data-dir \"\\x41", 1), 0o600)
-		}, nil, "--config-dir, --data-dir and --runtime-dir"},
-		{"flag contradicts definition", func(f *installFixture) {
-			f.installExisting("0.1.0-dev", "running")
-			f.writeUnit(f.target())
-		}, []string{"--data-dir", "/other/data"}, "does not match the service definition"},
+		{"executable that cannot stop its daemon", func(f *installFixture) {
+			f.installExisting("0.1.0-dev", true)
+			writeFile(t, filepath.Join(f.state, "kill-exit"), "2", 0o644)
+		}, []string{"--config-dir", "CONFIG", "--data-dir", "DATA", "--runtime-dir", "RUNTIME"}, "predates shipit daemon kill"},
+		{"daemon that does not stop", func(f *installFixture) {
+			f.installExisting("0.1.0-dev", true)
+			writeFile(t, filepath.Join(f.state, "kill-exit"), "7", 0o644)
+		}, []string{"--config-dir", "CONFIG", "--data-dir", "DATA", "--runtime-dir", "RUNTIME"}, "was not stopped (exit 7). Nothing was replaced."},
+		{"no directories", func(f *installFixture) {
+			f.installExisting("0.1.0-dev", true)
+		}, nil, "HOME is not set; pass the directory options explicitly."},
 		{"symbolic link target", func(f *installFixture) {
-			f.installExisting("0.1.0-dev", "")
+			f.installExisting("0.1.0-dev", false)
 			real := filepath.Join(f.root, "real-shipit")
 			if err := os.Rename(f.target(), real); err != nil {
 				t.Fatal(err)
@@ -836,7 +807,7 @@ func TestInstallUpgradeRefusals(t *testing.T) {
 			if info, err := os.Lstat(f.target()); err == nil && info.Mode().IsRegular() {
 				before["target"] = readFile(t, f.target())
 			}
-			service, _ := os.ReadFile(filepath.Join(f.state, "service"))
+			running := exists(filepath.Join(f.state, "daemon"))
 			args := make([]string, len(tc.args))
 			for i, arg := range tc.args {
 				args[i] = strings.NewReplacer("CONFIG", f.config, "DATA", f.data, "RUNTIME", f.runtime).Replace(arg)
@@ -845,35 +816,46 @@ func TestInstallUpgradeRefusals(t *testing.T) {
 			if res.exitCode() == 0 {
 				t.Fatal("refused upgrade succeeded")
 			}
-			assertContains(t, res.output, strings.Replace(tc.message, "ELSEWHERE", filepath.Join(f.root, "elsewhere", "shipit"), 1))
+			assertContains(t, res.output, tc.message)
 			if target, ok := before["target"]; ok && readFile(t, f.target()) != target {
 				t.Fatal("a refused upgrade replaced the executable")
 			}
-			after, _ := os.ReadFile(filepath.Join(f.state, "service"))
-			if string(after) != string(service) || len(f.snapshots()) != 0 {
-				t.Fatal("a refused upgrade changed the service or took a snapshot")
+			if exists(filepath.Join(f.state, "daemon")) != running || len(f.snapshots()) != 0 {
+				t.Fatal("a refused upgrade stopped the daemon or took a snapshot")
 			}
 			f.assertNoStagedFiles()
 		})
 	}
 }
 
-func TestInstallUpgradeStartFailurePrintsRollback(t *testing.T) {
+func TestInstallUpgradeFailureAfterTheStopSaysHowToStartAgain(t *testing.T) {
 	f := newInstallFixture(t, "Linux", "x86_64")
 	f.withGH(true)
 	f.publishRelease(newRelease("v1.2.3"), true)
-	f.installExisting("0.1.0-dev", "running")
-	f.writeUnit(f.target())
-	writeFile(t, filepath.Join(f.state, "start-fails"), "", 0o644)
-	res := f.run()
+	f.installExisting("0.1.0-dev", true)
+	old := readFile(t, f.target())
+	// The snapshot may not be taken inside the data it copies.
+	res := f.run(append(f.directories(), "--backup-dir", filepath.Join(f.data, "backups"))...)
 	if res.exitCode() == 0 {
-		t.Fatal("upgrade with a failed start succeeded")
+		t.Fatal("upgrade with the backup inside the data directory succeeded")
 	}
-	snapshots := f.snapshots()
-	if len(snapshots) != 1 {
-		t.Fatalf("snapshots = %v", snapshots)
+	assertContains(t, res.output, "Stopped the Shipit daemon", "Run shipit in a terminal to start the daemon again.", "Choose another --backup-dir")
+	if readFile(t, f.target()) != old || exists(filepath.Join(f.state, "daemon")) {
+		t.Fatal("the failed upgrade replaced the executable or restarted the daemon")
 	}
-	assertContains(t, res.output, "did not start", "To roll back", snapshots[0])
+	if strings.Contains(f.lifecycle(), "service") {
+		t.Fatalf("the installer called a service command: %s", f.lifecycle())
+	}
+
+	// Without a daemon there is nothing to start again.
+	idle := newInstallFixture(t, "Linux", "x86_64")
+	idle.withGH(true)
+	idle.publishRelease(newRelease("v1.2.3"), true)
+	idle.installExisting("0.1.0-dev", false)
+	res = idle.run(append(idle.directories(), "--backup-dir", filepath.Join(idle.data, "backups"))...)
+	if res.exitCode() == 0 || strings.Contains(res.output, "start the daemon again") {
+		t.Fatalf("idle refusal: %v\n%s", res.err, res.output)
+	}
 }
 
 func TestInstallSameVersionIsNoOp(t *testing.T) {

@@ -153,9 +153,9 @@ expected=$(printf '%s\n' 'build' 'checks --no-print-directory test-packages' 'co
     'checks --no-print-directory test-race-packages' 'compile test-race <>' \
     'run test-race <> <1> <1/4>' 'run test-race <> <1> <2/4>' 'run test-race <> <1> <3/4>' 'run test-race <> <1> <4/4>' \
     'checks --no-print-directory coverage-packages' 'compile coverage <>' 'run coverage <> <1>' 'checks --no-print-directory coverage-combine' \
-    'compile smoke-service-macos <>' 'run smoke-service-macos <^TestLaunchdCLISmoke$> <1>')
+    'compile smoke-daemon-lifecycle <>' 'run smoke-daemon-lifecycle <^TestDaemon(LifecycleCLISmoke|AutostartRaceCLI)$> <1>')
 check 'full CLI gates ignore focused inputs' 0 "$expected" \
-    make test test-race coverage smoke-service-macos "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
+    make test test-race coverage smoke-daemon-lifecycle "CLI_TEST_RUN=$selector" "CLI_TEST_OVERLAY=$overlay" 'CLI_TEST_COUNT=bad'
 
 expected=$(printf '%s\n' 'build' 'checks --no-print-directory test-race-packages' 'compile test-race <>' \
     'run test-race <> <1> <1/4>' 'run test-race <> <1> <2/4>' 'run test-race <> <1> <3/4>' 'run test-race <> <1> <4/4>')
@@ -168,8 +168,8 @@ expected=$(printf '%s\n' 'build' \
     'checks --no-print-directory smoke-relationships' 'checks --no-print-directory smoke-workflow' \
     'checks --no-print-directory smoke-daemon' 'checks --no-print-directory smoke-tracking-api' \
     'checks --no-print-directory smoke-cli' 'checks --no-print-directory smoke-evidence' \
-    'checks --no-print-directory smoke-workflow-cli' 'checks --no-print-directory smoke-service' \
-    'compile smoke-service-macos <>' 'run smoke-service-macos <^TestLaunchdCLISmoke$> <1>' \
+    'checks --no-print-directory smoke-workflow-cli' \
+    'compile smoke-daemon-lifecycle <>' 'run smoke-daemon-lifecycle <^TestDaemon(LifecycleCLISmoke|AutostartRaceCLI)$> <1>' \
     'checks --no-print-directory smoke-inbox' 'checks --no-print-directory smoke-inbox-cli' 'checks --no-print-directory smoke-execution-control' \
     'checks --no-print-directory smoke-reservations' 'checks --no-print-directory smoke-eligibility' \
     'checks --no-print-directory smoke-admission' 'checks --no-print-directory smoke-run-intent' \

@@ -16,14 +16,13 @@ import (
 const rootHelp = `Usage: shipit [global options] [<command>]
 
 Run shipit with no command to open the overview, the control center for your
-AI development work.
+AI development work. On a terminal it starts the daemon when none is running.
 
 Commands
   init         Register a repository and install project flow skills
   skills       Sync the project's flow skills into Codex and Claude
-  daemon       Run the local daemon in the foreground
+  daemon       Run the daemon in the foreground, or show (ps) or stop (kill) it
   health       Check daemon readiness
-  service      Install, start, stop or inspect the user service
   flow         Inspect, validate or accept the project flow
   project      Manage local projects and execution control
   todoist      Authorize Todoist account access

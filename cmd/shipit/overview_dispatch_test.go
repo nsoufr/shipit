@@ -68,7 +68,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	defer stop(syscall.SIGTERM)
 	scope := []string{"--project-id", string(owner.ID)}
 	// shipit init registers the project and its repository.
-	onboard := f.command(t, append([]string{"init", "--no-service", "--name", "Dispatch Fixture",
+	onboard := f.command(t, append([]string{"init", "--name", "Dispatch Fixture",
 		"--global-role", "investigate=codex", "--global-role", "qa=claude-code"}, prepareOnboardingSkills(t, f)...)...)
 	onboard.Dir = repo
 	if got := runCommand(t, onboard); got.code != 0 {
@@ -335,7 +335,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	defer stop(syscall.SIGTERM)
 	skillArgs := prepareOnboardingSkills(t, f)
 	for _, dir := range []string{repo, tree} {
-		cmd := f.command(t, append([]string{"init", "--no-service"}, skillArgs...)...)
+		cmd := f.command(t, append([]string{"init"}, skillArgs...)...)
 		cmd.Dir = dir
 		if got := runCommand(t, cmd); got.code != 0 {
 			t.Fatalf("onboarding %s: %#v", dir, got)

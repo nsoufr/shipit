@@ -20,7 +20,7 @@ func TestAutopilotBoardTogglePersistsCLI(t *testing.T) {
 	f := newCLIFixture(t)
 	repo, _ := prepareOnboardingRepo(t, f)
 	stop := f.startDaemon(t, "daemon")
-	cmd := f.command(t, append([]string{"--json", "init", "--no-service"}, prepareOnboardingSkills(t, f)...)...)
+	cmd := f.command(t, append([]string{"--json", "init"}, prepareOnboardingSkills(t, f)...)...)
 	cmd.Dir = repo
 	var registered observedOnboarding
 	if got := runCommand(t, cmd); got.code != 0 || json.Unmarshal([]byte(got.out), &registered) != nil {
@@ -182,7 +182,7 @@ exec sleep 45
 		return startCLIDaemon(t, daemon, f.run)
 	}
 	stop := start()
-	cmd := f.command(t, append([]string{"--json", "init", "--no-service"}, prepareOnboardingSkills(t, f)...)...)
+	cmd := f.command(t, append([]string{"--json", "init"}, prepareOnboardingSkills(t, f)...)...)
 	cmd.Dir = repo
 	var registered observedOnboarding
 	if got := runCommand(t, cmd); got.code != 0 || json.Unmarshal([]byte(got.out), &registered) != nil {

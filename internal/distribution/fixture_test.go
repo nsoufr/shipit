@@ -83,7 +83,9 @@ func toolDir(t *testing.T, dir string) string {
 }
 
 // shipitStub is a fake Shipit executable. It records every call in the shared
-// state directory and models the user service with plain files there.
+// state directory and models the daemon with plain files there: daemon holds
+// "running", daemon-runs makes kill refuse without --force and kill-exit makes
+// every kill fail with that status, as an executable without the command does.
 func shipitStub(version, platform string) string {
 	return fmt.Sprintf(`#!/bin/sh
 # shipit stub %[2]s
@@ -91,30 +93,29 @@ state=${SHIPIT_STUB_STATE:?}
 printf '%%s|%%s\n' '%[1]s' "$*" >> "$state/calls"
 reported=%[1]s
 if [ -f "$state/reported-version" ]; then reported=$(cat "$state/reported-version"); fi
+if [ "${1:-}" = --runtime-dir ]; then shift 2; fi
 case "$*" in
 version) printf 'shipit %%s\n' "$reported" ;;
-'--json service status'|'--json service status --unit-dir '*)
-	if [ -f "$state/status-exit" ]; then
-		printf '%%s\n' '{"error":{"code":"service_manager_unavailable"}}' >&2
-		exit "$(cat "$state/status-exit")"
+'daemon kill'|'daemon kill --force')
+	if [ -f "$state/kill-exit" ]; then
+		printf 'shipit: Invalid arguments. Run shipit help or use --help on the command.\n' >&2
+		exit "$(cat "$state/kill-exit")"
 	fi
-	if [ ! -f "$state/service" ]; then
-		printf '%%s\n' '{"error":{"code":"service_not_installed"}}' >&2
-		exit 5
+	if [ ! -f "$state/daemon" ]; then
+		printf 'No Shipit daemon is running for the runtime directory.\n'
+		exit 0
 	fi
-	printf '{"action":"status","unit":"shipit.service","status":"%%s"}\n' "$(cat "$state/service")" ;;
-'service stop'|'service stop --unit-dir '*)
-	printf stopped > "$state/service"
-	printf 'Service shipit.service stopped.\n' ;;
-'service start'|'service start --unit-dir '*)
-	if [ -f "$state/start-fails" ]; then printf 'start failed\n' >&2; exit 1; fi
-	printf running > "$state/service"
-	printf 'Service shipit.service running.\n' ;;
-'--runtime-dir '*' health')
-	if [ "$(cat "$state/service" 2>/dev/null)" = running ] || [ -f "$state/foreground" ]; then
-		printf 'Shipit daemon is ready.\n'
+	if [ -f "$state/daemon-runs" ] && [ "$*" = 'daemon kill' ]; then
+		printf 'shipit: The Shipit daemon (PID 42) has 1 run in progress: build - run run_1. Let it finish, or rerun with --force to interrupt it.\n' >&2
+		exit 6
+	fi
+	rm "$state/daemon"
+	printf 'Stopped the Shipit daemon (PID 42).\n' ;;
+health)
+	if [ -f "$state/daemon" ]; then
+		printf 'Daemon ready (protocol 1)\n'
 	else
-		printf 'unavailable\n' >&2
+		printf 'shipit: The local daemon is unavailable. Run shipit in a terminal to start it.\n' >&2
 		exit 3
 	fi ;;
 *) printf 'unexpected stub call: %%s\n' "$*" >&2; exit 2 ;;

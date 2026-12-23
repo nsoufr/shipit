@@ -10,8 +10,8 @@ override CLI_TEST_OVERLAY := $(value CLI_TEST_OVERLAY)
 override CLI_TEST_COUNT := $(value CLI_TEST_COUNT)
 export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
-smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-service smoke-service-macos smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-scm-observation smoke-scm-publication smoke-tad-history smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions smoke-todoist-auth smoke-flow
-isolated := test test-race coverage smoke smoke-service-macos smoke-overview-interactions smoke-todoist-auth validate test-cli test-cli-race release-journey smoke-flow
+smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-daemon-lifecycle smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-scm-observation smoke-scm-publication smoke-tad-history smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions smoke-todoist-auth smoke-flow
+isolated := test test-race coverage smoke smoke-daemon-lifecycle smoke-overview-interactions smoke-todoist-auth validate test-cli test-cli-race release-journey smoke-flow
 checks := build $(filter-out $(isolated),$(smokes)) security lint clean test-race-packages install-test
 .PHONY: dev shell $(checks) $(isolated)
 .NOTPARALLEL:
@@ -106,10 +106,6 @@ smoke-evidence:
 smoke-workflow-cli:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestTaskWorkflowCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-workflow-cli.txt"'
-
-smoke-service:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestUserServiceCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-service.txt"'
 
 smoke-inbox:
 	mkdir -p "$$VALIDATION_DIR"
@@ -271,8 +267,8 @@ check-cli-test-count:
 	@bash .devcontainer/cli-tests.sh check-count
 
 test-cli test-cli-race: check-cli-test-count dev-image
-smoke-service-macos smoke-overview-interactions smoke-todoist-auth smoke-flow: dev-image
-smoke-service-macos smoke-overview-interactions smoke-todoist-auth smoke-flow test-cli test-cli-race:
+smoke-daemon-lifecycle smoke-overview-interactions smoke-todoist-auth smoke-flow: dev-image
+smoke-daemon-lifecycle smoke-overview-interactions smoke-todoist-auth smoke-flow test-cli test-cli-race:
 	$(cli-tests)
 
 release-journey: dev-image

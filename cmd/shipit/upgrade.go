@@ -16,25 +16,25 @@ import (
 )
 
 const upgradeHelp = `Usage: shipit [global options] upgrade [--check] [--yes] [--version vX.Y.Z] [--force]
-                                       [--repo OWNER/NAME] [--backup-dir DIR] [--unit-dir DIR]
+                                       [--repo OWNER/NAME] [--backup-dir DIR]
 
 Upgrade this Shipit executable to the latest GitHub release, or to --version.
 Downloads use your own GitHub access: an authenticated gh, else GITHUB_TOKEN
 or GH_TOKEN with read access to the release repository.
 
 The release's install.sh performs the upgrade. It verifies the executable,
-stops a running user service, snapshots the configuration and data
-directories, replaces this executable atomically, restarts the service and
-waits for health. It refuses while background harness sessions run unless
---force. Check in-progress daemon runs before upgrading.
+stops a running daemon with shipit daemon kill, snapshots the configuration
+and data directories and replaces this executable atomically. It starts
+nothing: run shipit afterwards to start the daemon again. It refuses while
+daemon runs are in progress or background harness sessions run, unless
+--force.
 
   --check            Report the installed version and the release; change nothing
   --yes              Skip the interactive confirmation
   --version vX.Y.Z   Install this release, including an older one
-  --force            Upgrade while Shipit's background harness sessions run
+  --force            Upgrade while daemon runs or background sessions are in progress
   --repo OWNER/NAME  Release repository (default ` + upgrade.DefaultRepo + `)
   --backup-dir DIR   Where the installer keeps the snapshot
-  --unit-dir DIR     The service's alternate unit or LaunchAgents directory
 `
 
 type upgradeResult struct {
@@ -56,7 +56,7 @@ type upgradeRun struct {
 
 func upgradeCommand(ctx context.Context, opts globalOptions, args []string) (any, error) {
 	var check, yes, force bool
-	var tag, backupDir, unitDir string
+	var tag, backupDir string
 	repo := upgrade.DefaultRepo
 	f := newFlags()
 	f.boolean("check", &check)
@@ -65,7 +65,6 @@ func upgradeCommand(ctx context.Context, opts globalOptions, args []string) (any
 	f.text("version", &tag)
 	f.text("repo", &repo)
 	f.text("backup-dir", &backupDir)
-	f.text("unit-dir", &unitDir)
 	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return helpText(upgradeHelp), nil
 	} else if err != nil || f.NArg() != 0 {
@@ -74,7 +73,7 @@ func upgradeCommand(ctx context.Context, opts globalOptions, args []string) (any
 	if tag != "" && !strings.HasPrefix(tag, "v") {
 		tag = "v" + tag
 	}
-	if f.emptyValue("version", tag) || f.emptyValue("backup-dir", backupDir) || f.emptyValue("unit-dir", unitDir) ||
+	if f.emptyValue("version", tag) || f.emptyValue("backup-dir", backupDir) ||
 		tag != "" && !upgrade.ValidTag(tag) || !upgrade.ValidRepo(repo) || check && yes {
 		return nil, argumentError
 	}
@@ -110,7 +109,6 @@ func upgradeCommand(ctx context.Context, opts globalOptions, args []string) (any
 	}
 	for _, option := range [][2]string{
 		{"--backup-dir", backupDir},
-		{"--unit-dir", unitDir},
 		{"--config-dir", opts.configDir},
 		{"--data-dir", opts.dataDir},
 		{"--runtime-dir", opts.runtimeDir},
@@ -158,7 +156,7 @@ func (u upgradeRun) run(ctx context.Context, progress io.Writer) (any, error) {
 		if order, ok := upgrade.Compare(u.plan.Installed, u.plan.Release); ok && order > 0 {
 			direction = "Downgrade"
 		}
-		description := fmt.Sprintf("%s Shipit %s at %s to %s.\nThe release installer stops a running user service, snapshots the configuration and data, replaces the executable and restarts the service.",
+		description := fmt.Sprintf("%s Shipit %s at %s to %s.\nThe release installer stops a running daemon, snapshots the configuration and data and replaces the executable. Run shipit afterwards to start the daemon again.",
 			direction, u.plan.Installed, u.plan.Executable, u.plan.Release)
 		if err := confirmFlowControl(ctx, description); err != nil {
 			return nil, err
@@ -173,9 +171,9 @@ func (u upgradeRun) run(ctx context.Context, progress io.Writer) (any, error) {
 	if err != nil {
 		return nil, upgradeProblem(err)
 	}
-	// The installer handles its own interrupts: it restores the previous
-	// service before the rename and prints rollback steps after it. Shipit
-	// waits for it instead of killing it mid-upgrade.
+	// The installer handles its own interrupts and prints rollback steps
+	// after the rename. Shipit waits for it instead of killing it
+	// mid-upgrade.
 	cmd := exec.Command("/bin/sh")
 	cmd.Args = append(append(cmd.Args, script), u.installer...)
 	cmd.Stdout, cmd.Stderr = progress, progress
@@ -228,7 +226,7 @@ func formatUpgrade(result upgradeResult) string {
 		if order, ok := upgrade.Compare(result.Installed, result.Release); ok && order > 0 {
 			direction = "downgraded"
 		}
-		return fmt.Sprintf("Shipit %s from %s to %s at %s.\n", direction, result.Installed, result.Release, result.Executable)
+		return fmt.Sprintf("Shipit %s from %s to %s at %s.\nRun shipit to start the daemon.\n", direction, result.Installed, result.Release, result.Executable)
 	default:
 		run := "shipit upgrade"
 		if result.pinned {

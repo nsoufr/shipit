@@ -67,6 +67,9 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 	if !tty || !term.IsTerminal(int(output.Fd())) {
 		return overviewTerminal
 	}
+	if err := session.ensureDaemon(ctx); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	model := overview.New(ctx, session.client, session.owner, session.watchCurrent)

@@ -32,7 +32,7 @@ while [ ! -f ` + quoteBuildFixtureArg(exitHarness) + ` ]; do sleep 0.05; done
 		daemon.Env = append(daemon.Env, "PATH="+bin+":"+os.Getenv("PATH"))
 		return startCLIDaemon(t, daemon, f.run)
 	}()
-	cmd := f.command(t, append([]string{"--json", "init", "--no-service"}, prepareOnboardingSkills(t, f)...)...)
+	cmd := f.command(t, append([]string{"--json", "init"}, prepareOnboardingSkills(t, f)...)...)
 	cmd.Dir = repo
 	var registered observedOnboarding
 	if got := runCommand(t, cmd); got.code != 0 || json.Unmarshal([]byte(got.out), &registered) != nil {

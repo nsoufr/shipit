@@ -29,8 +29,8 @@ type Config struct {
 	RuntimeDir string
 	// ConfigFile is the configuration used by the daemon-enabled CLI.
 	ConfigFile string
-	// ServiceID identifies a launchd definition for the local readiness proof.
-	ServiceID string
+	// Start is how the process was started, for the daemon's own report.
+	Start Start
 	// OnReady is called after execution recovery and protected socket setup.
 	OnReady          func(context.Context) error
 	nativeCodexPath  string
@@ -48,23 +48,17 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if ctx.Err() != nil {
 		return nil
 	}
-	path, err := socketPath(cfg.RuntimeDir)
+	path, dbPath, err := checkLayout(cfg)
 	if err != nil {
 		return err
-	}
-	if !validPath(cfg.DataDir) {
-		return ErrUnsafePath
-	}
-	dbPath := cfg.DataDir + "/" + dbName
-	if atOrBelowReservedPath(cfg.RuntimeDir, dbPath) ||
-		atOrBelowReservedPath(cfg.RuntimeDir, store.OwnershipLockPath(dbPath)) ||
-		atOrBelowReservedPath(cfg.DataDir, path) ||
-		atOrBelowReservedPath(cfg.DataDir, cfg.RuntimeDir+"/"+lockName) {
-		return fmt.Errorf("%w: configured directory intersects a reserved file", ErrUnsafePath)
 	}
 	if err := ownedDirectory(cfg.RuntimeDir, true, true); err != nil {
 		return fmt.Errorf("daemon runtime directory: %w", err)
 	}
+	// Registered before the lock so that it runs after the lock's release:
+	// a stop request's connection ends once the runtime directory is free.
+	control := &shutdownControl{}
+	defer control.release()
 	lock, err := lockRuntime(cfg.RuntimeDir)
 	if err != nil {
 		return fmt.Errorf("daemon runtime lock: %w", err)
@@ -103,12 +97,37 @@ func run(ctx context.Context, cfg Config, listen func(string, *net.UnixAddr) (*n
 	if err != nil {
 		return fmt.Errorf("activate daemon socket: %w", err)
 	}
-	resources := &Resources{local: local, dataDir: cfg.DataDir, configFile: cfg.ConfigFile}
+	resources := &Resources{local: local, dataDir: cfg.DataDir, configFile: cfg.ConfigFile, control: control}
 	return serve(ctx, listener, resources, cfg, db)
+}
+
+// checkLayout validates the configured directories before anything is
+// created and returns the socket and database paths.
+func checkLayout(cfg Config) (socket, database string, err error) {
+	socket, err = socketPath(cfg.RuntimeDir)
+	if err != nil {
+		return "", "", err
+	}
+	if !validPath(cfg.DataDir) {
+		return "", "", ErrUnsafePath
+	}
+	database = cfg.DataDir + "/" + dbName
+	if atOrBelowReservedPath(cfg.RuntimeDir, database) ||
+		atOrBelowReservedPath(cfg.RuntimeDir, store.OwnershipLockPath(database)) ||
+		atOrBelowReservedPath(cfg.DataDir, socket) ||
+		atOrBelowReservedPath(cfg.DataDir, cfg.RuntimeDir+"/"+lockName) {
+		return "", "", fmt.Errorf("%w: configured directory intersects a reserved file", ErrUnsafePath)
+	}
+	return socket, database, nil
 }
 
 func serve(ctx context.Context, listener *net.UnixListener, resources *Resources, cfg Config, db *store.Store) error {
 	ctx, cancel := context.WithCancel(ctx)
+	if resources.control == nil {
+		resources.control = &shutdownControl{}
+	}
+	resources.control.arm(cancel)
+	resources.started = time.Now()
 	var requests sync.WaitGroup
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
 	defer func() {

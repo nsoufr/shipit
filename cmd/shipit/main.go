@@ -7,15 +7,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
-	"slices"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/contribyard/shipit/internal/daemon"
-	"github.com/contribyard/shipit/internal/service"
 )
 
 func main() {
@@ -40,12 +36,8 @@ type globalOptions struct {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return runForHost(ctx, args, stdout, stderr, localServiceHost(runtime.GOOS))
-}
-
-func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, host serviceHost) int {
 	var opts globalOptions
-	value, err := command(ctx, &opts, args, host)
+	value, err := command(ctx, &opts, args)
 	if login, ok := value.(todoistLogin); ok {
 		value, err = login.run(ctx, stderr)
 	}
@@ -89,15 +81,12 @@ func runForHost(ctx context.Context, args []string, stdout, stderr io.Writer, ho
 		_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeSkillsSyncProblem(stderr, problem, opts.json, result) })
 		return problem.exit
 	}
-	var detail *service.Result
-	if result, ok := value.(service.Result); ok {
-		detail = &result
-	}
-	_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeProblem(stderr, problem, opts.json, detail) })
+	refusal, _ := value.(daemonRefusal)
+	_ = writeOutput(ctx, shutdownOutputGrace, func() error { return writeProblem(stderr, problem, opts.json, refusal) })
 	return problem.exit
 }
 
-func command(ctx context.Context, opts *globalOptions, args []string, host serviceHost) (any, error) {
+func command(ctx context.Context, opts *globalOptions, args []string) (any, error) {
 	root := newFlags()
 	root.boolean("json", &opts.json)
 	root.boolean("version", &opts.version)
@@ -138,21 +127,19 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 		}
 		return sessionLaunch(rest[0]), nil
 	case "init":
-		return initCommand(ctx, *opts, host, rest)
+		return initCommand(ctx, *opts, rest)
 	case "flow":
 		return flowCommand(ctx, *opts, rest)
 	case "skills":
 		return skillsCommand(ctx, *opts, rest)
 	case "daemon", "health":
-		return daemonCommand(ctx, *opts, host.platform, commandName, rest)
-	case "service":
-		return serviceCommand(ctx, *opts, host, rest)
+		return daemonCommand(ctx, *opts, commandName, rest)
 	case "metrics":
 		return metricsCommand(ctx, *opts, rest)
 	case "report":
 		return reportCommand(ctx, *opts, rest)
 	case "todoist":
-		return todoistAuthCommand(ctx, *opts, host.platform, rest)
+		return todoistAuthCommand(ctx, *opts, runtime.GOOS, rest)
 	case "tad":
 		return tadCommand(ctx, *opts, rest)
 	case "task":
@@ -180,52 +167,4 @@ func command(ctx context.Context, opts *globalOptions, args []string, host servi
 	default:
 		return nil, argumentError
 	}
-}
-
-func daemonCommand(ctx context.Context, opts globalOptions, platform, name string, args []string) (any, error) {
-	help := "Usage: shipit [global options] " + name + "\n"
-	var notify bool
-	var launchdIdentity string
-	f := newFlags()
-	if name == "daemon" {
-		f.boolean("systemd-notify", &notify)
-		f.text("launchd-identity", &launchdIdentity)
-	}
-	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
-		return helpText(help), nil
-	} else if err != nil || f.NArg() != 0 || len(args) != 0 && args[0] == "--" {
-		return nil, argumentError
-	}
-	if launchdIdentity != "" && (notify || !daemon.ValidServiceIdentity(launchdIdentity)) ||
-		f.emptyValue("launchd-identity", launchdIdentity) {
-		return nil, argumentError
-	}
-	_, settings, err := opts.settings()
-	if err != nil {
-		return nil, err
-	}
-	if name == "health" {
-		return (daemon.Client{RuntimeDir: settings.RuntimeDir}).Health(ctx)
-	}
-	if notify {
-		if platform != "linux" {
-			return nil, service.ErrUnsupported
-		}
-		settings.OnReady = func(ctx context.Context) error {
-			return service.NotifyReady(ctx, os.Getenv("NOTIFY_SOCKET"))
-		}
-	}
-	if launchdIdentity != "" && platform == "darwin" {
-		// Extend the launchd environment here so existing LaunchAgents remain valid.
-		paths := filepath.SplitList(os.Getenv("PATH"))
-		for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
-			if !slices.Contains(paths, dir) {
-				paths = append(paths, dir)
-			}
-		}
-		_ = os.Setenv("PATH", strings.Join(paths, string(os.PathListSeparator)))
-	}
-	settings.ServiceID = launchdIdentity
-	err = daemon.Run(ctx, settings)
-	return daemonStatus{Status: "stopped"}, err
 }
