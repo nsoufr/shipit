@@ -61,7 +61,7 @@ func (m *Model) pinCard() tea.Cmd {
 func (m *Model) acceptPin(msg cardPinned) tea.Cmd {
 	m.pinning = false
 	if msg.err != nil && msg.owner == m.selection.owner {
-		m.result = m.tint("✕ "+actionOutcome(msg.err, ""), toneFailure)
+		m.say(m.tint("✕ "+actionOutcome(msg.err, ""), toneFailure))
 	}
 	return m.load()
 }

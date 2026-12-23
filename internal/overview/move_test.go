@@ -994,3 +994,115 @@ func TestMovePickerStaysSaneAtSmallSizes(t *testing.T) {
 		}
 	}
 }
+
+// longTitle is a 40-cell card title.
+const longTitle = "A card title that is quite long, really!"
+
+// waitingMove moves the first card of an Overview board of the given width
+// to QA · Waiting for user and applies the daemon's reply.
+func waitingMove(t *testing.T, width int) (*Model, *triggerClient) {
+	t.Helper()
+	card := brokenCard(tracking.PhaseBuild)
+	card.Title = longTitle
+	m, c := overviewMoves(t, card)
+	m.Update(tea.WindowSizeMsg{Width: width, Height: 30})
+	key(m, 'g', 0)
+	key(m, tea.KeyRight, 0)
+	key(m, '3', 0)
+	send(t, m, tea.KeyEnter)
+	m.inFlight = false
+	return m, c
+}
+
+func TestMoveUndoEndsWhenAnotherReplyReplacesTheLine(t *testing.T) {
+	for _, tc := range []struct {
+		reply tea.Msg
+		want  string
+	}{
+		{triggerDone{trigger: trigger{kind: requeue, owner: owner, phase: tracking.PhaseBuild, title: "Waiting build"}},
+			"✓ Waiting build queued in Build · retry state reset"},
+		{cardPinned{owner, errors.New("denied")}, "✕ Action denied or failed. Review current evidence and CLI status."},
+	} {
+		m, c := triggerBoard(t, 120, PaletteANSI16)
+		key(m, 'g', 0)
+		key(m, tea.KeyRight, 0)
+		send(t, m, tea.KeyEnter)
+		hasLine(t, m, "✓ Moved to QA · Queued · Broken build   u undo")
+		m.Update(tc.reply)
+		hasLine(t, m, tc.want)
+		lacks(t, visible(m), "u undo")
+		lacks(t, visible(m), "Moved to QA")
+		if key(m, 'u', 0) != nil || len(c.writes) != 1 {
+			t.Fatalf("u undid a move whose line was replaced: %+v", c.writes)
+		}
+	}
+}
+
+func TestMoveResultLineKeepsTheUndoHintVisible(t *testing.T) {
+	const head = "✓ Moved to QA · Waiting for user"
+	for _, tc := range []struct {
+		width int
+		want  string
+		undo  bool
+	}{
+		{120, head + " · " + longTitle + "   u undo", true},
+		{80, head + " · " + longTitle[:35] + "…   u undo", true},
+		{60, head + " · " + longTitle[:15] + "…   u undo", true},
+		// The title leaves with its separator before the hint does.
+		{45, head + "   u undo", true},
+		{41, head + "   u undo", true},
+		// Without room for the hint there is no undo.
+		{40, head + " · " + longTitle[:4] + "…", false},
+	} {
+		m, c := waitingMove(t, tc.width)
+		hasLine(t, m, tc.want)
+		cmd := key(m, 'u', 0)
+		if (cmd != nil) != tc.undo {
+			t.Fatalf("at %d columns u undid = %v, want %v", tc.width, cmd != nil, tc.undo)
+		}
+		feed(m, settle(cmd))
+		writes := 1
+		if tc.undo {
+			writes = 2
+		}
+		equal(t, len(c.writes), writes)
+	}
+
+	// A title that fits is shown whole.
+	card := brokenCard(tracking.PhaseBuild)
+	m, _ := overviewMoves(t, card)
+	m.Update(tea.WindowSizeMsg{Width: 56, Height: 30})
+	key(m, 'g', 0)
+	key(m, tea.KeyRight, 0)
+	key(m, '3', 0)
+	send(t, m, tea.KeyEnter)
+	hasLine(t, m, head+" · Broken build   u undo")
+}
+
+func TestMoveResultLineFitsAgainAfterAResize(t *testing.T) {
+	const head = "✓ Moved to QA · Waiting for user"
+	// A narrower terminal shortens the title and keeps the undo.
+	m, c := waitingMove(t, 120)
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 30})
+	hasLine(t, m, head+" · "+longTitle[:15]+"…   u undo")
+	send(t, m, 'u')
+	equal(t, len(c.writes), 2)
+
+	// A terminal too narrow for the hint withdraws the undo, and widening
+	// it again does not bring the undo back.
+	m, c = waitingMove(t, 80)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 30})
+	hasLine(t, m, head+" · "+longTitle[:4]+"…")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	hasLine(t, m, head+" · "+longTitle)
+	if key(m, 'u', 0) != nil || len(c.writes) != 1 {
+		t.Fatal("u undid a move whose hint was withdrawn")
+	}
+
+	// Another result line is not a move's line.
+	m, _ = waitingMove(t, 80)
+	m.Update(cardPinned{owner, errors.New("denied")})
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 30})
+	hasLine(t, m, "✕ Action denied or failed. Review current evidence and CLI s")
+	lacks(t, visible(m), "Moved to")
+}

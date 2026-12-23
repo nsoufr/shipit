@@ -15,7 +15,7 @@ func (m *Model) press(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
 	// The result line and the undo it offers last until the next key.
 	undo := m.undo
-	m.result, m.undo = "", nil
+	m.say("")
 	if undo != nil && key == "u" {
 		return m.sendMove(*undo)
 	}

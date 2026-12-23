@@ -268,17 +268,57 @@ func (m *Model) sendMove(move boardMove) tea.Cmd {
 	}
 }
 
+// movedLine is the result line of a board move that succeeded, kept to fit
+// it to the terminal again after a resize.
+type movedLine struct {
+	to    position
+	title string
+}
+
+// say shows a result line. The undo belongs to the line that offers it, so
+// any other line withdraws it.
+func (m *Model) say(line string) {
+	m.result, m.moved, m.undo = line, nil, nil
+}
+
+// fitMoved draws the result line of a move within the terminal's width:
+// the destination, the card's title and, while the undo is offered, its
+// hint. The title is shortened or left out to keep the hint whole, and a
+// terminal too narrow for the hint withdraws the undo.
+func (m *Model) fitMoved() {
+	if m.moved == nil {
+		return
+	}
+	head, between, hint := "✓ Moved to "+m.moved.to.text(), " · ", "   "+m.keyHints("u", "undo")
+	room := m.width - ansi.StringWidth(head)
+	if room < ansi.StringWidth(hint) {
+		m.undo = nil
+	}
+	if m.undo == nil {
+		hint = ""
+	}
+	m.result = m.tint(head, toneSuccess)
+	if room -= ansi.StringWidth(hint) + ansi.StringWidth(between); room > 0 {
+		if title := ansi.Truncate(m.moved.title, min(room, 40), "…"); title != "…" {
+			m.result += m.tint(between+title, toneDim)
+		}
+	}
+	m.result += hint
+}
+
 // acceptMove shows the result line of a board move, offers its undo while
-// the board has the keys, keeps the moved card selected and reloads.
+// the board has the keys and the line has room for the hint, keeps the
+// moved card selected and reloads.
 func (m *Model) acceptMove(msg moveDone) tea.Cmd {
 	m.movePending = false
 	if msg.card.owner != m.selection.owner {
 		return nil
 	}
 	if msg.err != nil {
-		m.result = m.tint("✕ "+actionOutcome(msg.err, ""), toneFailure)
+		m.say(m.tint("✕ "+actionOutcome(msg.err, ""), toneFailure))
 	} else {
-		m.result = m.tint("✓ Moved to "+msg.to.text(), toneSuccess) + m.tint(" · "+ansi.Truncate(msg.card.title, 40, "…"), toneDim)
+		m.say("")
+		m.moved = &movedLine{msg.to, msg.card.title}
 		// The Overview tab selects a card by task and phase.
 		if m.selection.phase == 0 && m.card == msg.card.task && m.cardPhase == msg.from.phase {
 			m.cardPhase = msg.to.phase
@@ -287,8 +327,8 @@ func (m *Model) acceptMove(msg moveDone) tea.Cmd {
 			back := boardMove{card: msg.card, from: msg.to, to: msg.from, summary: undoSummary, undo: true}
 			back.card.revision = msg.revision
 			m.undo = &back
-			m.result += "   " + m.keyHints("u", "undo")
 		}
+		m.fitMoved()
 	}
 	cmd := m.load()
 	if len(m.details) != 0 {

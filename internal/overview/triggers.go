@@ -367,7 +367,7 @@ func (m *Model) acceptTrigger(msg triggerDone) tea.Cmd {
 	if msg.owner != m.selection.owner {
 		return nil
 	}
-	m.result = m.triggerResult(msg)
+	m.say(m.triggerResult(msg))
 	if msg.kind == toggleAutopilot && msg.err == nil && m.saved.flow.Autopilots != nil {
 		m.saved.flow.Autopilots[string(msg.phase)] = msg.state
 	}

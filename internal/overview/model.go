@@ -147,10 +147,11 @@ type Model struct {
 	triggerPending bool
 	result         string
 	// move is the open Move card picker; movePending fences a board move
-	// until its reply; undo is the move back the result line offers until
-	// the next key.
+	// until its reply; moved is the move the result line reports and undo
+	// the move back that line offers, both until the next key or result.
 	move        *movePicker
 	movePending bool
+	moved       *movedLine
 	undo        *boardMove
 	// pinning fences a pin write until its reply.
 	pinning bool
@@ -366,6 +367,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.acceptEnded(msg)
 	case tea.WindowSizeMsg:
 		m.width, m.height = clamp(msg.Width, 0, 190), clamp(msg.Height, 0, 70)
+		m.fitMoved()
 	case refreshTick:
 		if len(m.details) == 0 {
 			return tea.Batch(m.load(), tick(), m.listSessions())
