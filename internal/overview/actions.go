@@ -111,11 +111,19 @@ func (m *Model) actions(d *detailState) *confirmation {
 		c.output = "Historical monitoring windows are read-only."
 	case native, talks:
 		// The Conversations tab lists its native runs after the
-		// conversations.
+		// conversations. An autopilot conversation stands for its run.
 		status, run := d.data.native, d.index
+		c.output = "A verified run and available native ownership are required."
 		if d.panel == talks {
 			status.Candidates = d.talkRunIDs(status.Candidates)
-			run -= len(d.talkItems()) + len(d.liveRuns)
+			items := d.talkItems()
+			run -= len(items) + len(d.liveRuns)
+			if d.index >= 0 && d.index < len(items) && items[d.index].Run != "" {
+				run = slices.Index(status.Candidates, tracking.RunID(items[d.index].Run))
+				if m.talkReleased(d, items[d.index]) {
+					c.output = "This run's workspace was released, so its conversation cannot be resumed."
+				}
+			}
 		}
 		if d.selectedID() != "" && run >= 0 && (status.Last == nil || !status.Last.Held()) {
 			base.label = "Open native session"
@@ -127,7 +135,6 @@ func (m *Model) actions(d *detailState) *confirmation {
 				t.ID, t.Revision, base.session.RunID, base.session.Last)
 			c.items = append(c.items, base)
 		}
-		c.output = "A verified run and available native ownership are required."
 	case summary, preview:
 		if _, ok := m.interactions.(cardMover); ok {
 			move := base

@@ -90,10 +90,23 @@ func (m *Model) liveSession(d *detailState, c conversations.Conversation) (sessi
 	return sessions[i], true
 }
 
+// matchesConversation pairs a running session with its transcript by the
+// conversation ID, the dispatch token or, for an autopilot run, the run.
 func matchesConversation(s sessionhost.Session, c conversations.Conversation) bool {
 	return s.Labels.Harness == c.Harness &&
 		(s.Labels.Conversation != "" && s.Labels.Conversation == c.ID ||
-			s.Labels.DispatchToken != "" && s.Labels.DispatchToken == c.DispatchToken)
+			s.Labels.DispatchToken != "" && s.Labels.DispatchToken == c.DispatchToken ||
+			s.Labels.Run != "" && s.Labels.Run == c.Run)
+}
+
+// talkReleased reports an autopilot conversation whose run has no session,
+// is not a verified native candidate and is not recorded as running: its
+// workspace was released, so nothing can resume it.
+func (m *Model) talkReleased(d *detailState, c conversations.Conversation) bool {
+	run := tracking.RunID(c.Run)
+	_, live := m.liveSession(d, c)
+	return c.Run != "" && !live && !slices.Contains(d.data.native.Candidates, run) &&
+		d.data.native.CandidateDetails[run].State != tracking.DaemonRunRunning
 }
 
 func (c conversationsListed) partial() bool {
@@ -107,8 +120,8 @@ func conversationTitle(c conversations.Conversation) string {
 	return safe(c.Summary)
 }
 
-// talkRows lists the task's conversations, newest first, then its
-// daemon-recorded native runs.
+// talkRows lists the task's conversations, newest first, those of
+// autopilot runs among them, then its daemon-recorded native runs.
 func (m *Model) talkRows(d *detailState) []detailRow {
 	rows := []detailRow{headingRow("Conversations in this project's worktrees")}
 	switch {
@@ -126,6 +139,12 @@ func (m *Model) talkRows(d *detailState) []detailRow {
 	for i, c := range d.talkItems() {
 		selected := i == d.index
 		line := Harness(c.Harness).Name() + " · " + age(d.now(), c.Updated)
+		if c.Run != "" {
+			line += " · autopilot"
+		}
+		if m.talkReleased(d, c) {
+			line += " · workspace released"
+		}
 		if _, live := m.liveSession(d, c); live {
 			line = paint("●", sgrGreen) + " " + line + " · " + paint("live", sgrGreen)
 		}
@@ -187,15 +206,24 @@ func (d *detailState) talkItems() []conversations.Conversation {
 }
 
 // talkKey handles Enter and r on the selected conversation or native run:
-// a live conversation is shown at once; another is reviewed, then resumed
-// in a new session; a native run takes its verified native review.
+// a live conversation is shown at once; a dispatched one is reviewed, then
+// resumed in a new session; a native run, and an autopilot conversation,
+// which is that run's transcript, take the run's verified native review
+// or, without one, an explanation. An autopilot conversation never takes
+// the plain resume, which would bypass the native ownership checks.
 func (m *Model) talkKey(d *detailState) tea.Cmd {
 	items := d.talkItems()
 	if live := d.index - len(items); live >= 0 && live < len(d.liveRuns) {
 		m.attach = d.liveRuns[live]
 		return tea.Quit
 	}
-	if d.index >= len(items) {
+	if d.index < len(items) {
+		if s, live := m.liveSession(d, items[d.index]); live {
+			m.attach = s
+			return tea.Quit
+		}
+	}
+	if d.index >= len(items) || items[d.index].Run != "" {
 		d.confirmation = m.actions(d)
 		if len(d.confirmation.items) > 0 {
 			d.confirmation.chosen = true
@@ -203,10 +231,6 @@ func (m *Model) talkKey(d *detailState) tea.Cmd {
 		return nil
 	}
 	c := items[d.index]
-	if s, live := m.liveSession(d, c); live {
-		m.attach = s
-		return tea.Quit
-	}
 	request := Reopen{ProjectID: d.owner, TaskID: d.task, Conversation: c, Phase: d.data.task.Phase}
 	d.confirmation = &confirmation{chosen: true, background: m.sessions != nil, items: []intent{{
 		label:   "Resume " + Harness(c.Harness).Name() + " conversation",

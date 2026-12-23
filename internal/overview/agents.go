@@ -131,7 +131,9 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		g.running = append(g.running, m.agentKey(strconv.Itoa(i+1))+" "+m.tint("●", toneSuccess)+" "+line)
 	}
 	for _, c := range d.talkItems() {
-		if _, live := m.liveSession(d, c); live {
+		// A live conversation is its session's row and an autopilot
+		// conversation is its daemon run's row.
+		if _, live := m.liveSession(d, c); live || c.Run != "" {
 			continue
 		}
 		g := group(c.Phase)
