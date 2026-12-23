@@ -146,6 +146,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	}
 	requests.Go(func() { loopTodoist(ctx, resources.todoist) })
 	requests.Go(func() { loopFlows(ctx, resources.local, 15*time.Second) })
+	requests.Go(func() { loopWorkspaces(ctx, resources, time.Minute) })
 	requests.Go(func() { loopDailyReports(ctx, resources.local, 15*time.Second, cfg.ConfigFile) })
 	if runner != nil {
 		autopilot := resources.phaseRuns.worker

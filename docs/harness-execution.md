@@ -88,6 +88,17 @@ proof enables the existing owned cleanup checks. A dirty, ambiguous or
 interrupted cleanup preserves the resource journal and cannot revise the
 process outcome.
 
+Autopilot releases a run's workspace inline when the run ends. A daemon sweep
+every minute catches the releases that did not complete, such as after a
+daemon restart or a release that exceeded its budget: it lists runs whose
+managed attempt finished with released capacity while their resources are
+still journaled, and calls the same `Release` for each with a 30 second
+budget. Prepared runs that never recorded launch intent are never swept, so
+an acquisition about to launch keeps its workspace. The sweep adds no
+ownership rule of its own: an uncertain outcome, a dirty checkout or an
+interrupted removal is retained exactly as before and is visited again on the
+next pass.
+
 ## Codex adapter
 
 `harness.DiscoverCodex` looks for `codex` on the daemon user's PATH. A

@@ -381,3 +381,63 @@ func validWorktreeIdentity(proof WorktreeIdentity) bool {
 	return proof.Checkout.Inode > 0 && proof.Admin.Inode > 0 && proof.Name != "" && proof.Name != "." && proof.Name != ".." &&
 		filepath.Base(proof.Name) == proof.Name && !strings.ContainsAny(proof.Name, "\x00\r\n") && utf8.ValidString(proof.Name)
 }
+
+// ReleasableRunResources lists runs whose managed attempt finished with
+// released capacity while their owned resources are still journaled, for
+// example after a daemon restart or a release that failed within its budget.
+// Prepared runs that never recorded launch intent are excluded: their
+// acquisition may still be about to launch. The result is advice only; Release
+// repeats every ownership check before touching the filesystem.
+func (l *Local) ReleasableRunResources(owner project.ID) ([]RunID, error) {
+	return l.releasableRunResources(owner, MaxPageSize)
+}
+
+func (l *Local) releasableRunResources(owner project.ID, limit int) ([]RunID, error) {
+	if !owner.Valid() {
+		return nil, ErrInvalid
+	}
+	namespace := resourceNamespace(owner)
+	var ids []RunID
+	var fault error
+	for after := ""; ; {
+		var rows []store.Record
+		err := l.db.ReadRecords(func(view store.RecordView) error {
+			var err error
+			rows, err = view.Scan(namespace, after, limit)
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				bundle, err := decodeRunResources(namespace, row.Key, row.Value)
+				if err != nil {
+					fault = errors.Join(fault, err)
+					continue
+				}
+				if bundle.State == ResourcesReleased {
+					continue
+				}
+				run, binding, err := readRun(view, owner, bundle.RunID)
+				if errors.Is(err, ErrNotFound) {
+					// Historical project probes keep their own resource rows.
+					continue
+				}
+				if err != nil {
+					fault = errors.Join(fault, err)
+					continue
+				}
+				if run.State != RunLaunchIntended || requireRunResourceRemoval(view, run, binding.claim) != nil {
+					continue
+				}
+				ids = append(ids, bundle.RunID)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) < limit {
+			return ids, fault
+		}
+		after = rows[len(rows)-1].Key
+	}
+}
