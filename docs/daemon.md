@@ -260,6 +260,62 @@ the caller does not guarantee rollback. Read the current records and
 revision to reconcile an uncertain write before deciding whether to
 submit another change.
 
+## Dispatch sessions
+
+The daemon starts, records and ends the background sessions of the
+overview's dispatches and conversation resumes, on the tmux server at
+`RuntimeDir/tmux.sock`. They are not daemon runs: `daemon ps` does not
+count them, shutdown and `daemon kill` leave them running, and startup
+recovery does not touch them. Three methods serve them. A run-scoped flow
+credential is denied all three with `flow_credential_denied`.
+
+- `dispatch.start` takes `project_id`, `task_id`, `harness` (`claude` or
+  `codex`), `kind` (`dispatch` or `resume`), `phase`, `dir` and, for a
+  dispatch, `prompt`, `dispatch_token` and an optional `skill`; for a
+  resume, `conversation`. The whole prompt travels in the request: the
+  method accepts a request of up to 1 MiB like the other long-input
+  methods, and the prompt itself is bounded to 96 KiB, or 16 KiB without a
+  skill, below the operating system's limit on one argument. Every other
+  method keeps its frame bound. The reply is the session's record. The
+  daemon answers `not_found` for a missing task, `conflict` when a
+  resume's phase is not the task's, `dispatch_directory` when Git does not
+  confirm `dir` as the top level of a working tree of the project,
+  `dispatch_launch` when a configured extra directory is missing,
+  `dispatch_harness` when the harness is not on the daemon's `PATH`, and
+  `dispatch_host` when tmux is unusable or refuses. It derives the command
+  line, the launch settings and the environment itself; the request
+  cannot name an executable, an argument other than the prompt or the
+  conversation ID, or a variable. A session that cannot be recorded is
+  ended. A lost reply is `daemon.ErrUncertainWrite`: the session may exist.
+- `dispatch.end` takes `session`, a name on Shipit's tmux server, ends it
+  and replies with `session` and, for a dispatch session, its closed
+  `record`. A session that is not running is `not_found`, and its record,
+  if open, is closed.
+- `dispatch.list` takes `project_id` and `task_id` and replies with
+  `sessions`, the task's records newest first, at most 100, and `more`.
+
+These requests have a 30-second budget on both sides in place of the usual
+2 seconds, since the daemon asks Git, probes the harness and runs tmux.
+
+The session's environment is the daemon's own, without
+`SHIPIT_FLOW_CREDENTIAL`, `PWD` and `OLDPWD`, with `PWD` set to the
+session's directory and what the harness command adds
+(`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude). The daemon's working
+directory is not the session's.
+
+A record is stored under `tracking.dispatch_sessions.<project>` with the
+key `<task>/<start in nanoseconds>-<session>`, and an index of the open
+records by session name under `tracking.dispatch_sessions_open`; each
+write carries an event in the audit namespace `tracking.dispatch_sessions`,
+which wakes the project's change waits and which metrics and the workflow
+do not read. Starting a session whose name has a record still open closes
+that record as `unobserved`, since tmux gives a name to one live session
+at a time. Every 2 seconds, and once at startup, the daemon reads the open
+records and, only when there are any, asks tmux which sessions are live:
+it closes the records of the others, as `exited` when this daemon process
+had seen the session running and as `unobserved` otherwise. It concludes
+nothing when tmux cannot be asked.
+
 ## Project change waits
 
 `project.changes.wait` lets a client such as the overview learn that a

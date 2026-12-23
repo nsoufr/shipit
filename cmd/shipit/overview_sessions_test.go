@@ -10,14 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
 // Dispatched harnesses keep running in background sessions on Shipit's own
-// tmux server in the runtime directory. The person detaches, returns, ends
-// them, and Shipit records nothing. tmux must be installed: the devcontainer
-// pins it.
+// tmux server in the runtime directory. The daemon starts and ends them and
+// keeps a record of each; the person detaches and returns. tmux must be
+// installed: the devcontainer pins it.
 func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	tmux, err := exec.LookPath("tmux")
 	if err != nil {
@@ -27,7 +28,14 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	repo, _ := prepareOnboardingRepo(t, f)
 	owner, err := project.Discover(t.Context(), repo)
 	sessionOK(t, err)
-	stop := f.startDaemon(t, "daemon")
+	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
+	link := filepath.Join(bin, "tmux")
+	sessionOK(t, os.Symlink(tmux, link))
+	// The daemon starts the sessions, so the harnesses and tmux are on its
+	// PATH, as they are in the shell that starts it.
+	server := f.command(t, "daemon")
+	server.Env = append(server.Env, "PATH="+bin)
+	stop := startCLIDaemon(t, server, f.run)
 	defer stop(syscall.SIGTERM)
 	onboard := f.command(t, append([]string{"init", "--name", "Sessions Fixture"}, prepareOnboardingSkills(t, f)...)...)
 	onboard.Dir = repo
@@ -36,9 +44,6 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	}
 	scope := []string{"--project-id", string(owner.ID)}
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
-	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": dispatchHarness, "codex": dispatchHarness})
-	link := filepath.Join(bin, "tmux")
-	sessionOK(t, os.Symlink(tmux, link))
 	socket := filepath.Join(f.run, "tmux.sock")
 	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
 	listed := func() string {
@@ -184,5 +189,24 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(owner.ID), string(task.ID))
 	if status.Last != nil || len(status.Candidates) != 0 {
 		t.Fatalf("sessions recorded a native session: %+v", status)
+	}
+	// The daemon kept a record of each session it started and of how it
+	// ended: three harness exits and the one ended with x, newest first.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		listed, err := (daemon.Client{RuntimeDir: f.run}).DispatchSessions(t.Context(), owner.ID, task.ID)
+		sessionOK(t, err)
+		var ends, kinds []string
+		for _, record := range listed.Sessions {
+			ends, kinds = append(ends, record.End), append(kinds, record.Harness+" "+record.Skill)
+		}
+		if reflect.DeepEqual(ends, []string{"exited", "overview", "exited", "exited"}) &&
+			reflect.DeepEqual(kinds, []string{"codex shipit-investigate", "codex shipit-investigate", "codex ", "claude shipit-investigate"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dispatch records: %+v", listed.Sessions)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

@@ -93,6 +93,10 @@ var remoteErrors = map[errorCode]error{
 	codePhaseCapacity:        ErrPhaseCapacity,
 	codeFlowDenied:           ErrFlowCredential,
 	codeWaitLimit:            ErrWaitLimit,
+	codeDispatchDirectory:    ErrDispatchDirectory,
+	codeDispatchHarness:      ErrDispatchHarness,
+	codeDispatchLaunch:       ErrDispatchLaunch,
+	codeDispatchHost:         ErrDispatchHost,
 }
 
 // claimReleaseRefusals name why an interrupted claim release was refused, each
@@ -198,7 +202,7 @@ func trackingPrefix(prefix []byte) bool {
 			case projectOnboard, projectCreate, projectGet, projectUpdate, projectList, projectRepositoryGet, taskCreate, taskGet, taskUpdate, taskList, taskSplit, cardMove, cardReport,
 				commentAdd, commentGet, commentList, artifactCreate, artifactAppend, artifactGetVersion, artifactList, artifactListVersions, artifactExport,
 				relationshipAttach, relationshipDetach, relationshipReparent, dependencyAdd, dependencyRemove, relationshipGet,
-				decisionGet, decisionList, decisionReleaseClaim, phaseReleaseClaim, phaseRunMethod:
+				decisionGet, decisionList, decisionReleaseClaim, phaseReleaseClaim, phaseRunMethod, dispatchStart:
 				return true
 			default:
 				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String()) || isTADMethod(method.String())
@@ -438,6 +442,14 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeArtifactTooLarge
 	case errors.Is(err, tracking.ErrArtifactContent), errors.Is(err, tracking.ErrUnsafeArtifact):
 		return nil, codeArtifactContent
+	case errors.Is(err, ErrDispatchDirectory):
+		return nil, codeDispatchDirectory
+	case errors.Is(err, ErrDispatchHarness):
+		return nil, codeDispatchHarness
+	case errors.Is(err, ErrDispatchLaunch):
+		return nil, codeDispatchLaunch
+	case errors.Is(err, ErrDispatchHost):
+		return nil, codeDispatchHost
 	default:
 		return nil, codeInternal
 	}

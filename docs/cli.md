@@ -251,8 +251,8 @@ last line is `Daemon runs  none in progress`. `--json` prints one object:
 daemon runs that have started and not settled, `managed_sessions` those
 whose harness is an interactive session on Shipit's tmux server, and `runs`
 names up to 32 of them with `project_id`, `task_id`, `phase`, `run_id` and
-`managed_session`. Sessions the overview dispatched are not daemon runs and
-are not counted.
+`managed_session`. The sessions the daemon starts for the overview's
+dispatches and resumes are not daemon runs and are not counted.
 
 When no daemon is running, `ps` exits 3, the status of every unavailable
 daemon, with `No Shipit daemon is running for <runtime dir>. Run shipit in
@@ -287,8 +287,11 @@ runs are in progress. The output adds `N daemon runs were interrupted; the
 next daemon reconciles them when it starts.` and the JSON carries
 `interrupted_runs`. The next daemon's
 [startup recovery](project-execution.md#startup-recovery) settles those
-runs before it serves. Sessions the overview dispatched on Shipit's tmux
-server are not the daemon's and keep running.
+runs before it serves. The sessions the daemon started for the overview's
+dispatches on Shipit's tmux server are not daemon runs and keep running,
+with or without `--force`; the next daemon finds them, and closes the
+records of those that ended meanwhile (see
+[the daemon owns the sessions](overview.md#the-daemon-owns-the-sessions)).
 
 `shipit daemon` without a subcommand runs the daemon in the foreground
 until an interrupt or termination signal, as before, and `daemon kill`

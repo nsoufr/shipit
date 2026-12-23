@@ -117,7 +117,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		case attach.ID != "":
 			ending, err = host.Attach(ctx, attach.ID, terminal)
 			if err != nil {
-				err = problem{"session_attach", "Shipit could not show the session. Check that tmux is on PATH.", 1}
+				err = sessionAttach
 			}
 		default:
 			review := tracking.NativeOpenReview{TaskRevision: request.Revision, LastAttempt: request.Last}
@@ -143,8 +143,10 @@ var terminal = sessionhost.Terminal{In: os.Stdin, Out: os.Stdout, Err: os.Stderr
 const backgroundUnavailable = "Background sessions need tmux; dispatch runs in the foreground."
 
 // sessionHost keeps dispatched sessions running in the background on
-// Shipit's own tmux server in the runtime directory when tmux is usable,
-// and otherwise runs them in the foreground.
+// Shipit's own tmux server in the runtime directory when tmux is usable:
+// the daemon starts and ends them, and the overview lists them and shows
+// them in this terminal. Otherwise it runs them in the foreground, in this
+// process.
 func (session overviewSession) sessionHost(model *overview.Model) sessionhost.Host {
 	self, _ := os.Executable()
 	tmux := sessionhost.NewTmux(session.runtime, []string{self, sessionLauncher})
@@ -152,9 +154,97 @@ func (session overviewSession) sessionHost(model *overview.Model) sessionhost.Ho
 		model.SetSessions(nil, backgroundUnavailable)
 		return sessionhost.NewForeground()
 	}
-	model.SetSessions(tmux, "")
-	return tmux
+	host := daemonHost{tmux, session.client}
+	model.SetSessions(host, "")
+	return host
 }
+
+// daemonHost is the background host of the overview. The daemon owns the
+// sessions: it starts them, records them and ends them. The overview reads
+// the running ones from tmux, which stays the truth about what is live, and
+// attaches to them directly.
+type daemonHost struct {
+	*sessionhost.Tmux
+	client daemon.Client
+}
+
+// Start refuses: the overview never creates a background session itself.
+func (daemonHost) Start(context.Context, sessionhost.Spec) (sessionhost.Session, error) {
+	return sessionhost.Session{}, sessionhost.ErrUnavailable
+}
+
+// Kill asks the daemon to end the session.
+func (h daemonHost) Kill(ctx context.Context, id string) error {
+	_, err := h.client.EndDispatchSession(ctx, id)
+	if errors.Is(err, tracking.ErrNotFound) {
+		return sessionhost.ErrNotFound
+	}
+	return err
+}
+
+// start asks the daemon for the session of a dispatch or a resume and shows
+// it in this terminal until the person detaches from it or it ends. When
+// the daemon refuses or does not answer, nothing is started here.
+func (h daemonHost) start(ctx context.Context, name string, request daemon.DispatchRequest) (sessionhost.Session, sessionhost.Ending, error) {
+	record, err := h.client.StartDispatchSession(ctx, request)
+	if err != nil {
+		return sessionhost.Session{}, sessionhost.Exited, dispatchRefusal(err, name, request.Kind == tracking.DispatchKindResume)
+	}
+	kind := "resume"
+	if record.Kind == tracking.DispatchKindDispatch {
+		if kind = record.Skill; kind == "" {
+			kind = "custom"
+		}
+	}
+	started := sessionhost.Session{ID: record.Session, Dir: record.Dir, Started: record.StartedAt,
+		Labels: sessionhost.Labels{Project: string(record.ProjectID), Task: string(record.TaskID), Harness: record.Harness, Kind: kind,
+			Phase: string(record.Phase), Conversation: record.Conversation, DispatchToken: record.DispatchToken}}
+	ending, err := h.Attach(ctx, started.ID, terminal)
+	if err != nil {
+		err = sessionAttach
+	}
+	return started, ending, err
+}
+
+var sessionAttach = problem{"session_attach", "Shipit could not show the session. Check that tmux is on PATH.", 1}
+
+// dispatchDaemon reports a daemon that does not answer a dispatch or a
+// resume. The overview starts no session in its place.
+func dispatchDaemon(name string) problem {
+	return problem{"dispatch_daemon", "The Shipit daemon is not answering, so " + name + " was not started. Quit and run shipit to start the daemon.", 3}
+}
+
+// dispatchRefusal says why the daemon started no session for a harness.
+func dispatchRefusal(err error, name string, resume bool) problem {
+	switch {
+	case errors.Is(err, daemon.ErrDispatchDirectory) && resume:
+		return reopenWorktree
+	case errors.Is(err, daemon.ErrDispatchDirectory):
+		return problem{"dispatch_worktree", "The project's directory is no longer a worktree of this project. Review the dispatch again.", 4}
+	case errors.Is(err, daemon.ErrDispatchHarness):
+		return problem{"dispatch_cli", name + " is not on PATH for the Shipit daemon. Add it to PATH in the shell that starts the daemon, " +
+			"run shipit daemon kill and then shipit, and try again.", 1}
+	case errors.Is(err, daemon.ErrDispatchLaunch):
+		return problem{"launch_directory", "An extra directory configured for " + name + " is missing or not a directory. " +
+			"Restore it, or change it with shipit project launch set or unset.", 4}
+	case errors.Is(err, tracking.ErrConflict):
+		return reopenPhase
+	case errors.Is(err, tracking.ErrNotFound):
+		return problem{"dispatch_task", "The task no longer exists, so " + name + " was not started.", 4}
+	case errors.Is(err, daemon.ErrUncertainWrite):
+		return problem{"dispatch_daemon", "The Shipit daemon stopped answering while it was starting " + name +
+			". If its session is listed, return to it with r.", 3}
+	case errors.Is(err, daemon.ErrUnavailable):
+		return dispatchDaemon(name)
+	}
+	return problem{"dispatch_start", "Shipit could not start a session for " + name + ". Check tmux and try again.", 1}
+}
+
+var (
+	reopenWorktree = problem{"reopen_worktree",
+		"The conversation's directory is no longer a worktree of this project, so Shipit will not resume it there.", 4}
+	reopenPhase = problem{"reopen_phase", "Shipit could not verify the reviewed phase. Review the resume again.", 4}
+)
 
 // manualHarness preserves the configured interactive preference of the
 // original phase names when the flow leaves the harness unspecified.
@@ -406,9 +496,12 @@ func projectDirs(ctx context.Context, client daemon.Client, owner project.ID) ([
 // the task's project, as if the person had started it there, and shows it
 // in this terminal until the person detaches from it or it exits. It
 // resolves the directory again and refuses one that is no longer the
-// reviewed directory. It records nothing and starts no daemon execution.
+// reviewed directory. With a background host the daemon starts the session
+// and keeps a record of it; in the foreground this process starts it and
+// nothing is recorded. Neither starts a daemon execution.
 func runDispatch(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Dispatch, configFile string) (sessionhost.Session, sessionhost.Ending, error) {
 	name := request.Harness.Name()
+	remote, owned := host.(daemonHost)
 	root, reason := dispatchWorktree(ctx, client, request.ProjectID)
 	if reason != "" {
 		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", reason, 4}
@@ -418,6 +511,9 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 	}
 	if request.SkillDigest != "" {
 		view, err := client.Flow(ctx, request.ProjectID, "")
+		if owned && errors.Is(err, daemon.ErrUnavailable) {
+			return sessionhost.Session{}, sessionhost.Exited, dispatchDaemon(name)
+		}
 		doc, skillErr := phaseSkillDocument(view, request.Phase, request.Skill, configFile)
 		if err != nil || skillErr != nil || doc.Digest() != request.SkillDigest ||
 			!request.Inline && !doc.Current(root, skills.Target(request.Harness)) {
@@ -427,6 +523,11 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 	launch, err := launchOptions(settings, request.ProjectID, request.Harness, request.Phase)
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, err
+	}
+	if owned {
+		return remote.start(ctx, name, daemon.DispatchRequest{ProjectID: request.ProjectID, TaskID: request.TaskID,
+			Harness: string(request.Harness), Kind: tracking.DispatchKindDispatch, Phase: request.Phase, Skill: request.Skill,
+			Prompt: request.Prompt, Dir: root, DispatchToken: request.Token})
 	}
 	// A Claude that takes --session-id starts the conversation under an ID
 	// Shipit chose, so the running session maps to its transcript.
@@ -450,18 +551,22 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 
 // runReopen resumes one of a task's harness conversations in a new
 // session in its directory, once Git confirms that the directory is still
-// a worktree of the task's project. It records nothing and starts no
-// daemon execution.
+// a worktree of the task's project. With a background host the daemon
+// starts the session and keeps a record of it. It starts no daemon
+// execution.
 func runReopen(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
 	c := request.Conversation
 	name := overview.Harness(c.Harness).Name()
 	if _, err := project.VerifyWorktree(ctx, request.ProjectID, c.Dir); err != nil {
-		return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_worktree",
-			"The conversation's directory is no longer a worktree of this project, so Shipit will not resume it there.", 4}
+		return sessionhost.Session{}, sessionhost.Exited, reopenWorktree
 	}
 	launch, err := launchOptions(settings, request.ProjectID, overview.Harness(c.Harness), request.Phase)
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, err
+	}
+	if remote, owned := host.(daemonHost); owned {
+		return remote.start(ctx, name, daemon.DispatchRequest{ProjectID: request.ProjectID, TaskID: request.TaskID, Harness: c.Harness,
+			Kind: tracking.DispatchKindResume, Phase: request.Phase, Conversation: c.ID, Dir: c.Dir})
 	}
 	cmd, err := harness.ResumeCommand(c.Harness, c.Dir, c.ID, c.Harness == string(overview.Codex) && codex.agentsKeyOff(), launch)
 	if err != nil {
@@ -469,7 +574,7 @@ func runReopen(ctx context.Context, client daemon.Client, settings config.Config
 	}
 	task, err := client.GetTask(ctx, request.ProjectID, request.TaskID)
 	if err != nil || task.Phase != request.Phase {
-		return sessionhost.Session{}, sessionhost.Exited, problem{"reopen_phase", "Shipit could not verify the reviewed phase. Review the resume again.", 4}
+		return sessionhost.Session{}, sessionhost.Exited, reopenPhase
 	}
 	return startSession(ctx, host, name, sessionhost.Spec{Dir: c.Dir, Argv: cmd.Args, Env: cmd.Env,
 		Labels: sessionhost.Labels{Project: string(request.ProjectID), Task: string(request.TaskID), Harness: c.Harness, Kind: "resume",

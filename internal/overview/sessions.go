@@ -14,7 +14,7 @@ import (
 )
 
 // Sessions lists and ends the background harness sessions that dispatches
-// started. The host is their only record: Shipit stores nothing about them.
+// started. The host is the truth about which of them are running.
 type Sessions interface {
 	List(context.Context) ([]sessionhost.Session, error)
 	Kill(context.Context, string) error

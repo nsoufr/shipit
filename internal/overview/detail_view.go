@@ -832,7 +832,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		}
 		if c.background {
 			plain("Opens "+item.dispatch.Harness.Name()+where+" in a background session. "+sessionhost.ReturnKeys+" returns here and leaves it running.", words, sgrFaint)
-			plain("Shipit records nothing and starts no daemon run.", words, sgrFaint)
+			plain("The daemon records the session and starts no daemon run.", words, sgrFaint)
 		} else {
 			plain("Opens "+item.dispatch.Harness.Name()+where+" and returns on exit.", words, sgrFaint)
 			plain("Shipit records nothing and starts no background run.", words, sgrFaint)
