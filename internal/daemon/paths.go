@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -123,10 +124,53 @@ func acquireRuntimeLock(file *os.File) error {
 	case !info.Mode().IsRegular() || !owned(info) || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Nlink != 1:
 		return ErrUnsafePath
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	// A client asking whether the runtime is held shares the lock for an
+	// instant (Client.RuntimeHeld). That is not another daemon: ask again
+	// before giving the runtime up as in use.
+	for attempt := 0; err != nil && attempt < lockProbeRetries; attempt++ {
+		lockProbePause()
+		err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	}
+	if err != nil {
 		return errors.Join(ErrSocketInUse, err)
 	}
 	return nil
+}
+
+// lockProbeRetries and lockProbePause bound how long a daemon waits out a
+// client's momentary look at the runtime lock.
+const lockProbeRetries = 3
+
+var lockProbePause = func() { time.Sleep(10 * time.Millisecond) }
+
+// RuntimeHeld reports whether a daemon holds the single-instance lock of the
+// runtime directory. A daemon holds it from before it opens the store until
+// after it has closed the store and removed its socket, so a held lock with
+// no answer on the socket is a daemon that is starting or shutting down, and
+// only a free lock means that no daemon owns the directory. The question
+// takes the lock shared for an instant and never creates anything.
+func (c Client) RuntimeHeld() (bool, error) {
+	if _, err := socketPath(c.RuntimeDir); err != nil {
+		return false, err
+	}
+	fd, err := unix.Open(c.RuntimeDir+"/"+lockName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// No daemon has ever owned this directory.
+		return false, nil
+	case err != nil:
+		return false, errors.Join(ErrUnsafePath, err)
+	}
+	file := os.NewFile(uintptr(fd), lockName)
+	defer file.Close()
+	if err := privateLog(file); err != nil {
+		return false, err
+	}
+	if unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB) != nil {
+		return true, nil
+	}
+	return false, unix.Flock(fd, unix.LOCK_UN)
 }
 
 func socketInfo(path string) (fs.FileInfo, error) {

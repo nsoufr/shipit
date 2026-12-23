@@ -24,7 +24,9 @@ const initHelp = `Usage: shipit [global options] init [--repo DIR] [--name NAME]
 
 Register the current Git repository and install project-level Codex and Claude skills.
 Routes use codex or claude-code. An omitted model uses the harness default.
-Init needs a running daemon: run shipit in a terminal first to start it.
+Init needs a running daemon. On a terminal it starts one from your shell
+when none is running, as bare shipit does. Elsewhere run shipit in a
+terminal first.
 On a terminal without --json, init asks whether to replace or keep each
 conflicting skill; see shipit skills sync --help.
 `
@@ -215,14 +217,27 @@ func initSkillOptionsProblem(err error) error {
 	return initSkillOptions
 }
 
-// reachDaemon registers through the running daemon. Init never starts one.
+// reachDaemon registers through the running daemon. On an interactive
+// terminal it first starts one from this shell when none listens, exactly as
+// bare shipit does. Elsewhere it starts nothing.
 func reachDaemon(ctx context.Context, client daemon.Client, request daemon.OnboardingRequest, state *initDaemon) (daemon.OnboardingReceipt, error) {
+	if _, interactive := interactiveTerminal(terminal.Out); interactive {
+		cfg := daemon.Config{DataDir: request.DataDir, RuntimeDir: client.RuntimeDir, ConfigFile: request.ConfigFile}
+		if err := ensureDaemon(ctx, client, cfg); err != nil {
+			state.Status = "unavailable"
+			return daemon.OnboardingReceipt{}, err
+		}
+	}
 	receipt, err := client.Onboard(ctx, request)
 	switch {
 	case errors.Is(err, daemon.ErrUncertainWrite):
 		state.Status = "uncertain"
 	case daemonAbsent(err):
 		state.Status = "unavailable"
+		// Only a free runtime lock means that there is no daemon.
+		if held, lockErr := client.RuntimeHeld(); lockErr == nil && held {
+			return receipt, daemonTransition(client.RuntimeDir)
+		}
 		return receipt, initUnavailable
 	case err == nil:
 		state.Status = "ready"

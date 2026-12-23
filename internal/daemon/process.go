@@ -10,9 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -88,25 +91,44 @@ type stopRequest struct {
 	Force bool `json:"force"`
 }
 
+// plainText reports text that a terminal shows as it is: valid UTF-8 without
+// control or formatting characters.
+func plainText(text string) bool {
+	return utf8.ValidString(text) && strings.IndexFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
+}
+
 func validActivity(active, sessions int, runs []ActiveRun) bool {
 	return active >= len(runs) && sessions >= 0 && sessions <= active && len(runs) <= maxListedRuns &&
 		(len(runs) == active || len(runs) == maxListedRuns) &&
-		!slices.ContainsFunc(runs, func(run ActiveRun) bool { return !run.ProjectID.Valid() || !run.RunID.Valid() })
+		!slices.ContainsFunc(runs, func(run ActiveRun) bool {
+			return !run.ProjectID.Valid() || !run.RunID.Valid() || run.TaskID != "" && !run.TaskID.Valid() ||
+				run.Phase == "" || !plainText(string(run.Phase))
+		})
+}
+
+// validProcess reports a reply with the shape a daemon gives for runtimeDir.
+// A directory name may hold any character but NUL, so the paths are checked
+// as paths and it is the reader's task to show them safely.
+func validProcess(p Process, runtimeDir string) bool {
+	absolute := func(path string) bool { return filepath.IsAbs(path) && !strings.ContainsRune(path, 0) }
+	known := func(path string) bool { return path == "" || absolute(path) }
+	return p.PID > 0 && !p.StartedAt.IsZero() && p.RuntimeDir == runtimeDir && plainText(p.Version) &&
+		absolute(p.DataDir) && known(p.ConfigDir) && known(p.Executable) && known(p.WorkingDir) &&
+		(p.Start == StartAutomatic && p.LogFile == LogFile(p.DataDir) || p.Start == StartForeground && p.LogFile == "") &&
+		validActivity(p.ActiveRuns, p.ManagedSessions, p.Runs)
 }
 
 // Process asks the daemon that answers on the runtime socket to describe itself.
 func (c Client) Process(ctx context.Context) (Process, error) {
-	return callTracking(ctx, c, processMethod, struct{}{}, func(p Process) bool {
-		return p.PID > 0 && !p.StartedAt.IsZero() && (p.Start == StartAutomatic || p.Start == StartForeground) &&
-			p.RuntimeDir == c.RuntimeDir && validActivity(p.ActiveRuns, p.ManagedSessions, p.Runs)
-	}, false)
+	return callTracking(ctx, c, processMethod, struct{}{}, func(p Process) bool { return validProcess(p, c.RuntimeDir) }, false)
 }
 
 // Stop asks the daemon that answers on the runtime socket to shut down. A
 // daemon with runs in progress refuses unless force is set, and the receipt
 // names them. After an accepted stop, Stop waits up to wait for the daemon to
 // close the connection, which it does after releasing its runtime lock, and
-// for the socket to be gone. It signals no process.
+// then until the socket is gone and the runtime lock is free. It signals no
+// process.
 func (c Client) Stop(ctx context.Context, force bool, wait time.Duration) (StopReceipt, error) {
 	if err := ctx.Err(); err != nil {
 		return StopReceipt{}, err
@@ -133,13 +155,15 @@ func (c Client) Stop(ctx context.Context, force bool, wait time.Duration) (StopR
 	if _, err = conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
 		return receipt, ErrStopPending
 	}
-	// The daemon unlinks its socket before it releases the lock. A
-	// connection that ended early, or with the caller, leaves that to
-	// observe.
+	// The daemon unlinks its socket, closes its store and only then
+	// releases the lock. The connection can end before that: a concurrent
+	// interrupt or second stop closes it early. The free lock is what says
+	// the daemon is gone.
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if _, err := os.Lstat(c.RuntimeDir + "/" + socketName); errors.Is(err, fs.ErrNotExist) {
+		_, err := os.Lstat(c.RuntimeDir + "/" + socketName)
+		if held, lockErr := c.RuntimeHeld(); errors.Is(err, fs.ErrNotExist) && lockErr == nil && !held {
 			return receipt, nil
 		}
 		if !time.Now().Before(deadline) {
@@ -290,13 +314,17 @@ func OpenLog(cfg Config) (*os.File, string, error) {
 		return nil, "", err
 	}
 	path := LogFile(cfg.DataDir)
-	fd, err := unix.Open(path, unix.O_WRONLY|unix.O_APPEND|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	// Without O_NONBLOCK the open of a FIFO waits for a reader. A FIFO
+	// without one answers ENXIO, and one with a reader fails the check below.
+	fd, err := unix.Open(path, unix.O_WRONLY|unix.O_APPEND|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0600)
 	switch {
-	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.EISDIR):
+	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.EISDIR), errors.Is(err, unix.ENXIO):
 		return nil, "", errors.Join(ErrUnsafePath, err)
 	case err != nil:
 		return nil, "", err
 	}
+	// The daemon inherits this open file as its output: leave it blocking.
+	_ = unix.SetNonblock(fd, false)
 	file := os.NewFile(uintptr(fd), path)
 	if err := privateLog(file); err != nil {
 		return nil, "", errors.Join(err, file.Close())

@@ -766,6 +766,11 @@ func TestInstallUpgradeWithoutDaemonUsesDirectories(t *testing.T) {
 	if res := f3.run(f3.directories()...); res.exitCode() != 0 || readFile(t, f3.target()) != string(r.assets["shipit-linux-amd64"]) || len(f3.snapshots()) != 1 {
 		t.Fatalf("upgrade from an executable without daemon kill: %v\n%s", res.err, res.output)
 	}
+	// The new executable, verified by then, says that no daemon owns the
+	// runtime directory, which the old one cannot.
+	if got, want := f3.lifecycle(), "0.1.0-dev|--runtime-dir "+f3.runtime+" health\n0.1.0-dev|--runtime-dir "+f3.runtime+" daemon kill\n1.2.3|--runtime-dir "+f3.runtime+" daemon ps"; got != want {
+		t.Fatalf("lifecycle calls of an executable without daemon kill:\n%s\nwant:\n%s", got, want)
+	}
 }
 
 func TestInstallUpgradeRefusals(t *testing.T) {
@@ -783,6 +788,22 @@ func TestInstallUpgradeRefusals(t *testing.T) {
 			f.installExisting("0.1.0-dev", true)
 			writeFile(t, filepath.Join(f.state, "kill-exit"), "7", 0o644)
 		}, []string{"--config-dir", "CONFIG", "--data-dir", "DATA", "--runtime-dir", "RUNTIME"}, "was not stopped (exit 7). Nothing was replaced."},
+		{"daemon that is starting or shutting down", func(f *installFixture) {
+			// Nothing answers health and kill reports the held runtime lock.
+			f.installExisting("0.1.0-dev", false)
+			writeFile(t, filepath.Join(f.state, "kill-exit"), "7", 0o644)
+		}, []string{"--config-dir", "CONFIG", "--data-dir", "DATA", "--runtime-dir", "RUNTIME"}, "was not stopped (exit 7). Nothing was replaced."},
+		{"old executable whose daemon fails health for another reason", func(f *installFixture) {
+			f.installExisting("0.1.0-dev", true)
+			writeFile(t, filepath.Join(f.state, "kill-exit"), "2", 0o644)
+			writeFile(t, filepath.Join(f.state, "health-exit"), "1", 0o644)
+			writeFile(t, filepath.Join(f.state, "ps-exit"), "1", 0o644)
+		}, []string{"--config-dir", "CONFIG", "--data-dir", "DATA", "--runtime-dir", "RUNTIME"}, "A Shipit daemon may still own RUNTIME (shipit daemon ps of the new executable exited 1)"},
+		{"old executable whose daemon holds the runtime without answering", func(f *installFixture) {
+			f.installExisting("0.1.0-dev", false)
+			writeFile(t, filepath.Join(f.state, "kill-exit"), "2", 0o644)
+			writeFile(t, filepath.Join(f.state, "ps-exit"), "7", 0o644)
+		}, []string{"--config-dir", "CONFIG", "--data-dir", "DATA", "--runtime-dir", "RUNTIME"}, "A Shipit daemon may still own RUNTIME (shipit daemon ps of the new executable exited 7)"},
 		{"no directories", func(f *installFixture) {
 			f.installExisting("0.1.0-dev", true)
 		}, nil, "HOME is not set; pass the directory options explicitly."},
@@ -816,7 +837,7 @@ func TestInstallUpgradeRefusals(t *testing.T) {
 			if res.exitCode() == 0 {
 				t.Fatal("refused upgrade succeeded")
 			}
-			assertContains(t, res.output, tc.message)
+			assertContains(t, res.output, strings.ReplaceAll(tc.message, "RUNTIME", f.runtime))
 			if target, ok := before["target"]; ok && readFile(t, f.target()) != target {
 				t.Fatal("a refused upgrade replaced the executable")
 			}

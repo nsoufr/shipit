@@ -86,6 +86,8 @@ func toolDir(t *testing.T, dir string) string {
 // state directory and models the daemon with plain files there: daemon holds
 // "running", daemon-runs makes kill refuse without --force and kill-exit makes
 // every kill fail with that status, as an executable without the command does.
+// health-exit makes health fail with that status whatever runs, and ps-exit is
+// the status of daemon ps, which otherwise is 0 with a daemon and 3 without.
 func shipitStub(version, platform string) string {
 	return fmt.Sprintf(`#!/bin/sh
 # shipit stub %[2]s
@@ -111,7 +113,22 @@ version) printf 'shipit %%s\n' "$reported" ;;
 	fi
 	rm "$state/daemon"
 	printf 'Stopped the Shipit daemon (PID 42).\n' ;;
+'daemon ps')
+	if [ -f "$state/ps-exit" ]; then
+		printf 'shipit: The daemon did not describe itself.\n' >&2
+		exit "$(cat "$state/ps-exit")"
+	fi
+	if [ -f "$state/daemon" ]; then
+		printf 'Shipit daemon is running (PID 42)\n'
+	else
+		printf 'shipit: No Shipit daemon is running for the runtime directory. Run shipit in a terminal to start it.\n' >&2
+		exit 3
+	fi ;;
 health)
+	if [ -f "$state/health-exit" ]; then
+		printf 'shipit: The local daemon returned an incompatible response.\n' >&2
+		exit "$(cat "$state/health-exit")"
+	fi
 	if [ -f "$state/daemon" ]; then
 		printf 'Daemon ready (protocol 1)\n'
 	else

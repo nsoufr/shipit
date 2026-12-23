@@ -341,6 +341,10 @@ main() {
     # Stop a running daemon through the installed executable. It asks the
     # daemon that answers on the runtime socket to shut down and waits until
     # it is gone. It refuses while daemon runs are in progress unless --force.
+    # Its exit 0 means that the runtime lock is free: a daemon that is still
+    # starting or shutting down holds the lock, and kill then waits and exits
+    # 7. Nothing is snapshotted or replaced while a daemon owns the runtime
+    # directory. health only says whether to mention starting it again.
     was_running=0
     if shipit_daemon health >/dev/null 2>&1; then was_running=1; fi
     kill_rc=0
@@ -358,6 +362,19 @@ main() {
             # An executable from before shipit daemon kill.
             if [ "$was_running" = 1 ]; then
                 fail "The installed $previous cannot stop its daemon: it predates shipit daemon kill. Stop the daemon and remove its user service by hand (see \"Moving from the user service\" in the README), then rerun."
+            fi
+            # A failed health does not prove that no daemon is there, and the
+            # old executable cannot say more. The new one, verified above,
+            # can: its daemon ps exits 3 only when nothing answers and the
+            # runtime lock, which every version takes, is free.
+            ps_rc=0
+            if [ -n "$opt_runtime" ]; then
+                "$download/$asset" --runtime-dir "$runtime_dir" daemon ps >/dev/null 2>&1 || ps_rc=$?
+            else
+                "$download/$asset" daemon ps >/dev/null 2>&1 || ps_rc=$?
+            fi
+            if [ "$ps_rc" != 3 ]; then
+                fail "A Shipit daemon may still own $runtime_dir (shipit daemon ps of the new executable exited $ps_rc), and the installed $previous cannot stop it: it predates shipit daemon kill. Stop the daemon and remove its user service by hand (see \"Moving from the user service\" in the README), then rerun. Nothing was replaced."
             fi
             ;;
         6) fail "Daemon runs are in progress. Let them finish, or rerun with --force to interrupt them. Nothing was replaced." ;;
