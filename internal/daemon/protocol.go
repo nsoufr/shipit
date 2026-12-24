@@ -145,7 +145,7 @@ func exchangeProbe[T any](conn io.ReadWriter, method string) (T, error) {
 
 // handle serves one request. release gives the connection's request slot
 // back early; a held change wait uses it.
-func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}, release func()) {
+func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, release func()) {
 	// A stopping daemon keeps the connection of its stop request.
 	held := false
 	defer func() {
@@ -177,9 +177,6 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		reply.Status = "ready"
 	case r.Method == processMethod || r.Method == stopMethod:
 		held = serveProcess(ctx, conn, resources, cfg, r, stop)
-		return
-	case r.Method == sessionOpen:
-		serveNativeOpen(ctx, conn, reader, resources, cfg, nativeSlots, r)
 		return
 	case isDispatchMethod(r.Method):
 		_ = conn.SetDeadline(time.Now().Add(dispatchBudget))

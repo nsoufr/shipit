@@ -438,8 +438,8 @@ func flowCardReady(db *eligibilityRecords, task Task, graph taskGraph, a autopil
 	if err := errors.Join(activeErr, holdErr); err != nil || string(active) != string(own) || hold != nil {
 		return false, err
 	}
-	native, err := readNativeSession(db, task.ProjectID, task.ID)
-	if err != nil || native != nil && native.Held() {
+	session, err := openRunSession(db, task.ProjectID, task.ID)
+	if err != nil || session != nil {
 		return false, err
 	}
 	for _, id := range graph.Dependencies[task.ID] {

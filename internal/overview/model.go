@@ -118,7 +118,6 @@ type Model struct {
 	interactions  interactions
 	details       []detailState
 	generation    uint64
-	handoff       NativeHandoff
 	dispatch      Dispatch
 	// phase harnesses chosen with h in this session.
 	manualHarness func(project.ID, tracking.Phase) Harness

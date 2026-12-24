@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/contribyard/shipit/internal/tracking"
 	"golang.org/x/sys/unix"
 )
 
@@ -117,7 +116,7 @@ func TestDefaultGroupWaitProbesARealExitedGroup(t *testing.T) {
 
 // Regression for the first native macOS run: the harness exits successfully
 // while a same-group descendant (a stdio MCP server) is still shutting down.
-func TestNativeWaitConfirmsADescendantThatExitsShortlyAfterTheChild(t *testing.T) {
+func TestGroupWaitConfirmsADescendantThatExitsShortlyAfterTheChild(t *testing.T) {
 	leader := exec.CommandContext(t.Context(), "/bin/cat")
 	leader.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
 	leaderGate, err := leader.StdinPipe()
@@ -126,8 +125,7 @@ func TestNativeWaitConfirmsADescendantThatExitsShortlyAfterTheChild(t *testing.T
 	leaderPID := leader.Process.Pid
 	exited := make(chan bool, 1)
 	go func() {
-		state, code := waitNativeChild(leader)
-		exited <- state == tracking.NativeExited && code != nil && *code == 0
+		exited <- leader.Wait() == nil && defaultGroupWait.gone(leaderPID)
 	}()
 	t.Cleanup(func() { _ = leaderGate.Close() })
 

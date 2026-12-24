@@ -10,15 +10,15 @@ import (
 	"io"
 	"time"
 
+	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
 const (
-	maxTrackingRequest      = 1 << 20
-	maxTrackingResponse     = 4 << 20
-	maxNativeStatusResponse = 64 << 10
+	maxTrackingRequest  = 1 << 20
+	maxTrackingResponse = 4 << 20
 
 	projectCreate = "project.create"
 	projectGet    = "project.get"
@@ -100,6 +100,11 @@ var remoteErrors = map[errorCode]error{
 	codeDispatchTmux:         ErrDispatchTmux,
 	codeDispatchPrompt:       ErrDispatchPrompt,
 	codeDispatchBusy:         ErrDispatchBusy,
+	codeRunBusy:              tracking.ErrRunBusy,
+	codeRunMissing:           tracking.ErrRunMissing,
+	codeRunWorkspace:         tracking.ErrRunWorkspace,
+	codeRunProcess:           ErrRunProcess,
+	codeRunHarness:           harness.ErrNativeIncompatible,
 }
 
 // claimReleaseRefusals name why an interrupted claim release was refused, each
@@ -261,10 +266,8 @@ func trackingResponseLimit(method string) int {
 	switch method {
 	case inboxList:
 		return maxInboxListResponse
-	case sessionOpen:
-		return maxFrame
-	case sessionStatus:
-		return maxNativeStatusResponse
+	case taskRuns:
+		return maxTaskRunsResponse
 	}
 	return maxTrackingResponse
 }
@@ -320,9 +323,9 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchUsageRuns(ctx, local, cfg.DataDir, req)
 	case dailyQuery, dailyPublished, dailyScheduleGet, dailyScheduleChange:
 		return dispatchDailyReport(ctx, local, configFile, req)
-	case sessionStatus:
-		return track(ctx, req.Params, func(p taskScope) (tracking.NativeStatus, error) {
-			return local.GetNativeStatus(p.ProjectID, p.TaskID)
+	case taskRuns:
+		return track(ctx, req.Params, func(p taskScope) (tracking.TaskRuns, error) {
+			return local.GetTaskRuns(p.ProjectID, p.TaskID)
 		})
 
 	case projectCreate:
@@ -456,6 +459,18 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeDispatchHost
 	case errors.Is(err, ErrDispatchPrompt):
 		return nil, codeDispatchPrompt
+	case errors.Is(err, tracking.ErrRunBusy):
+		return nil, codeRunBusy
+	case errors.Is(err, tracking.ErrRunMissing):
+		return nil, codeRunMissing
+	case errors.Is(err, tracking.ErrRunWorkspace):
+		return nil, codeRunWorkspace
+	case errors.Is(err, ErrRunProcess):
+		return nil, codeRunProcess
+	case errors.Is(err, harness.ErrNativeUnavailable):
+		return nil, codeDispatchHarness
+	case errors.Is(err, harness.ErrNativeIncompatible):
+		return nil, codeRunHarness
 	default:
 		return nil, codeInternal
 	}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -111,14 +110,18 @@ case "$*" in
     exit ;;
 esac
 if [ "$1" = resume ]; then
-    test "$#" = 5
+    test "$#" = 7
     test "$2" = --no-daemon
     test "$3" = --cd
     test "$4" = "$(cat "$evidence/checkout")"
     test "$4" = "$(pwd -P)"
-    test "$5" = 00000000-0000-0000-0000-000000000001
+    test "$5" = -c
+    test "$7" = 00000000-0000-0000-0000-000000000001
+    test -z "${SHIPIT_FLOW_CREDENTIAL-}"
     test -t 0 && test -t 1 && test -t 2
     printf 'Resumed the autopilot session.\n'
+    read -r line
+    test "$line" = 'back to work'
     exit
 fi
 test -t 0 && test -t 1 && test -t 2
@@ -244,7 +247,6 @@ exec sleep 45
 	sessionOK(t, db.Close())
 	stop = start()
 	successJSON[tracking.ExecutionControl](t, f, "project", "execution", "enable", "--project-id", string(registered.Owner), "--revision", "0", "--actor", "fixture")
-	statusArgs := []string{"session", "status", "--project-id", string(registered.Owner), string(task.ID)}
 	deadline := time.Now().Add(8 * time.Second)
 	var runID tracking.RunID
 	for {
@@ -259,9 +261,9 @@ exec sleep 45
 		time.Sleep(20 * time.Millisecond)
 	}
 	waitCLITask(t, f, registered.Owner, task.ID, tracking.StatusRunning, 8*time.Second)
-	status := successJSON[tracking.NativeStatus](t, f, statusArgs...)
+	status := taskRuns(t, f, registered.Owner, task.ID)
 	if len(status.Candidates) != 0 || status.CandidateDetails[runID].State != tracking.DaemonRunRunning {
-		t.Fatalf("CLI did not show the live run: %+v", status)
+		t.Fatalf("the daemon did not show the live run: %+v", status)
 	}
 	dir, err := os.ReadFile(filepath.Join(evidenceDir, "checkout"))
 	sessionOK(t, err)
@@ -318,22 +320,39 @@ exec sleep 45
 	}
 	deadline = time.Now().Add(8 * time.Second)
 	for {
-		status = successJSON[tracking.NativeStatus](t, f, statusArgs...)
+		status = taskRuns(t, f, registered.Owner, task.ID)
 		if len(status.Candidates) == 1 && status.Candidates[0] == runID {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("completed interactive session did not offer the same run for native handoff: %+v", status)
+			t.Fatalf("completed interactive session did not offer the same run to resume: %+v", status)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	resume := f.command(t, "session", "open", "--run-id", string(runID), "--project-id", string(registered.Owner), string(task.ID))
-	terminal, stdout, stderr, wait := runNativeCLI(t, resume)
-	cliReadUntil(t, bufio.NewReader(terminal), "Resumed the autopilot session.")
-	sessionOK(t, wait())
-	if stderr.Len() != 0 || !strings.Contains(stdout.String(), "exited (0)") {
-		t.Fatalf("autopilot resume failed: stdout %q stderr %q", stdout, stderr)
-	}
+	// The run left the autopilot's session, so Enter on its conversation
+	// resumes it in one of its own.
+	cmd = f.command(t)
+	cmd.Dir = repo
+	expect, send, resize, wait := runOverviewTTY(t, cmd)
+	resize(36, 140)
+	expect("CLI skill card")
+	send("F")
+	expect("2 of 2 in Overview")
+	send(string(task.ID))
+	expect("1 of 2 in Overview")
+	send("\r")
+	send("\r")
+	expect("Comments")
+	send("v")
+	expect("“inspect”")
+	send("\r")
+	expect("Autopilot run " + string(runID))
+	send("\r")
+	expect("Resumed the autopilot session.")
+	send("back to work\r")
+	expect("Codex session ended")
+	send("q")
+	wait(0)
 	readResult := func(name string) cliResult {
 		read := func(suffix string) string {
 			data, err := os.ReadFile(filepath.Join(evidenceDir, name+suffix))

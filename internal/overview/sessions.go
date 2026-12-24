@@ -187,7 +187,7 @@ func (m *Model) ReturnDetached(s sessionhost.Session) {
 	if m.detail().panel == talks {
 		shortcut = "⏎ to return to this session"
 	}
-	m.ReturnFromNative(nil, sessionHarness(s)+" is still running · "+shortcut)
+	m.ReturnFromSession(nil, sessionHarness(s)+" is still running · "+shortcut)
 	if !slices.ContainsFunc(m.live, func(l sessionhost.Session) bool { return l.ID == s.ID }) {
 		m.live = append([]sessionhost.Session{s}, m.live...)
 		m.refreshLiveRunViews()

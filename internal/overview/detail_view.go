@@ -201,8 +201,6 @@ func (d *detailState) hints() string {
 		case len(c.values) < len(c.inputs):
 			// Typed characters belong to the input, so ? is not a key here.
 			return detailHints(keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
-		case c.items[c.index].session.RunID != "":
-			return detailHints(keyHint{"?", "keys"}, keyHint{"⏎ / y", "open"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
 		default:
 			return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
 		}
@@ -350,8 +348,8 @@ func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, s
 		}
 		if d.panel == summary {
 			running := 0
-			for _, run := range d.data.native.History {
-				if d.data.native.CandidateDetails[run].State == tracking.DaemonRunRunning {
+			for _, run := range d.data.runs.History {
+				if d.data.runs.CandidateDetails[run].State == tracking.DaemonRunRunning {
 					running++
 				}
 			}
@@ -505,8 +503,6 @@ func (d *detailState) contents(m *Model) []detailRow {
 		return d.entryRows()
 	case summary:
 		return d.taskRows(m)
-	case native:
-		return d.nativeRows()
 	case preview:
 		item := d.data.artifact
 		integrity := fmt.Sprintf("Verified preview · %d bytes · SHA-256 %s", item.Size, item.SHA256)
@@ -680,37 +676,6 @@ func (d *detailState) historyRows() []detailRow {
 	return rows
 }
 
-func (d *detailState) nativeRows() []detailRow {
-	status := d.data.native
-	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", status.TaskID, d.data.task.Revision))}
-	if last := status.Last; last != nil {
-		rows = append(rows, fieldRow("Attempt", fmt.Sprintf("%s · %s · %s", last.AttemptID, last.Adapter, last.State)))
-		if last.Held() {
-			rows = append(rows, textRow("Native ownership is held. Inspect shipit session status."))
-		}
-	}
-	rows = append(rows, headingRow("Verified runs"))
-	for i, candidate := range status.Candidates {
-		rows = append(rows, recordRow(i == d.index, "Run "+string(candidate)))
-	}
-	if len(status.Candidates) == 0 {
-		rows = append(rows, textRow("No verified continuation with a ready workspace"))
-	}
-	if status.MoreCandidates {
-		rows = append(rows, textRow("More runs are available through shipit session open --run-id."))
-	}
-	if len(status.Released) > 0 {
-		rows = append(rows, headingRow("Released runs"))
-		for _, run := range status.Released {
-			rows = append(rows, textRow("Run "+string(run)+" · workspace released"))
-		}
-	}
-	if status.MoreReleased {
-		rows = append(rows, textRow("More released runs are recorded."))
-	}
-	return append(rows, daemonHistoryRows(status)...)
-}
-
 // confirmationWidth bounds the decision box on wide terminals.
 const confirmationWidth = 66
 
@@ -782,7 +747,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			plain(c.output, words, sgrYellow)
 		}
 	}
-	launch, resume := item.dispatch.TaskID != "", item.reopen.Conversation.ID != ""
+	launch, resume := item.dispatch.TaskID != "", item.reopen.TaskID != ""
 	if item.profile != "" {
 		plain(item.profile, words, sgrFaint)
 	}
@@ -826,8 +791,6 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		add(paint("⏎", sgrBold) + " launch   " + paint("h", sgrBold) + " harness   " + paint("esc", sgrBold) + " cancel")
 	case resume:
 		add(paint("⏎", sgrBold) + " resume   " + paint("esc", sgrBold) + " cancel")
-	case item.session.RunID != "":
-		add(paint("⏎ / y", sgrBold) + " open   " + paint("esc", sgrBold) + " cancel")
 	default:
 		add(paint("y", sgrBold) + " confirm   " + paint("esc", sgrBold) + " cancel")
 	}

@@ -586,7 +586,7 @@ func TestTriggerMenusInEveryPalette(t *testing.T) {
 func TestSidebarShowsRunOutcomes(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.status.Candidates = []tracking.RunID{"failed", "manual", "past", "legacy", "unknown"}
-	f.status.CandidateDetails = map[tracking.RunID]tracking.NativeCandidateDetails{
+	f.status.CandidateDetails = map[tracking.RunID]tracking.RunDetails{
 		"failed": {Phase: f.value.Phase, Adapter: "claude", StartedAt: fakeNow.Add(-4 * time.Minute), Outcome: tracking.RunFailed,
 			Attempt: 6, Limit: 6, Reason: "exit status 1 \x1b[31mwithout a report"},
 		"manual": {Phase: f.value.Phase, Adapter: "codex", StartedAt: fakeNow.Add(-10 * time.Minute), Outcome: tracking.RunReported,

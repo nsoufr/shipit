@@ -136,7 +136,7 @@ func TestMetricsAutopilotAttemptCohortsAndReports(t *testing.T) {
 		exit := 0
 		completion := HarnessCompletion{Outcome: HarnessSucceeded, ExitCode: &exit,
 			Observations: []harness.EventKind{harness.EventResult},
-			Result:       &harness.Result{Status: harness.ResultSuccess, Continuation: harness.Continuation{SessionID: nativeFixtureID}},
+			Result:       &harness.Result{Status: harness.ResultSuccess, Continuation: harness.Continuation{SessionID: runFixtureConversation}},
 			Stdout:       HarnessOutput{Unavailable: true}, Stderr: HarnessOutput{Unavailable: true}}
 		if outcome == "process failure" {
 			exit = 1

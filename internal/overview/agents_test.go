@@ -40,7 +40,7 @@ func TestAgentSidebarUsesRecordedPhasesAndTitles(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.value.Phase = tracking.PhaseBuild
 	f.status.Candidates = []tracking.RunID{"current", "historical", "legacy"}
-	f.status.CandidateDetails = map[tracking.RunID]tracking.NativeCandidateDetails{
+	f.status.CandidateDetails = map[tracking.RunID]tracking.RunDetails{
 		"current":    {Adapter: "codex", Phase: tracking.PhaseBuild, StartedAt: fakeNow.Add(-32 * time.Minute)},
 		"historical": {Adapter: "mock", Phase: "retired", StartedAt: fakeNow.Add(-time.Hour)},
 	}
@@ -311,7 +311,7 @@ func TestAgentSidebarKeepsShortTerminalSessionIdentities(t *testing.T) {
 
 func TestAgentSidebarDistinguishesUnavailableAndIncompleteRunCounts(t *testing.T) {
 	f := newInteractionFixture(t)
-	f.statusErr = errors.New("native fixture unavailable")
+	f.statusErr = errors.New("runs fixture unavailable")
 	for _, at := range []panel{summary, comments} {
 		m := openFixture(t, f, detailLocation{panel: at, owner: owner, task: f.value.ID})
 		view := visible(m)
@@ -322,7 +322,7 @@ func TestAgentSidebarDistinguishesUnavailableAndIncompleteRunCounts(t *testing.T
 		}
 		contains(t, view, "Daemon runs unavailable")
 		if strings.Contains(view, "None yet") || strings.Contains(view, "0 daemon runs") {
-			t.Fatalf("failed native read claimed known empty runs: %s", view)
+			t.Fatalf("failed run read claimed known empty runs: %s", view)
 		}
 	}
 	f.statusErr = nil
@@ -333,7 +333,7 @@ func TestAgentSidebarDistinguishesUnavailableAndIncompleteRunCounts(t *testing.T
 	contains(t, view, "1+ daemon runs")
 	contains(t, view, "Current phase")
 	if strings.Contains(view, "None yet") || strings.Contains(view, "0 runs") {
-		t.Fatalf("partial native read claimed an empty phase: %s", view)
+		t.Fatalf("partial run read claimed an empty phase: %s", view)
 	}
 }
 
@@ -468,7 +468,7 @@ func TestTask60PartialConversationCounts(t *testing.T) {
 func TestTask60SidebarRunsFollowStartTime(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.status.Candidates = []tracking.RunID{"a", "b", "c"}
-	f.status.CandidateDetails = map[tracking.RunID]tracking.NativeCandidateDetails{
+	f.status.CandidateDetails = map[tracking.RunID]tracking.RunDetails{
 		"a": {Phase: f.value.Phase, Adapter: "claude"},
 		"b": {Phase: f.value.Phase, Adapter: "claude", StartedAt: fakeNow.Add(-time.Hour)},
 		"c": {Phase: f.value.Phase, Adapter: "codex", StartedAt: fakeNow.Add(-time.Minute)},
@@ -504,7 +504,7 @@ func TestReleasedDaemonRunsStayListedWithoutBeingOffered(t *testing.T) {
 	f.value.Phase = tracking.PhaseBuild
 	f.status.Candidates = []tracking.RunID{"ready-run"}
 	f.status.Released = []tracking.RunID{"released-run"}
-	f.status.CandidateDetails = map[tracking.RunID]tracking.NativeCandidateDetails{
+	f.status.CandidateDetails = map[tracking.RunID]tracking.RunDetails{
 		"ready-run":    {Adapter: "codex", Phase: tracking.PhaseBuild, StartedAt: fakeNow.Add(-32 * time.Minute)},
 		"released-run": {Adapter: "claude", Phase: tracking.PhaseBuild, StartedAt: fakeNow.Add(-5 * time.Minute)},
 	}
@@ -517,22 +517,19 @@ func TestReleasedDaemonRunsStayListedWithoutBeingOffered(t *testing.T) {
 		t.Fatalf("released run is not listed with the ready run, newest first: %s", view)
 	}
 
-	// Only the ready run is selectable on the Native and Conversations tabs.
-	for _, at := range []panel{native, talks} {
-		m = openFixture(t, f, detailLocation{panel: at, owner: owner, task: f.value.ID})
-		m.height = 34
-		view = visible(m)
-		contains(t, view, "released-run · workspace released")
-		equal(t, m.detail().itemCount(), 1)
-	}
+	// Only the ready run is selectable on the Conversations tab.
+	m = openFixture(t, f, detailLocation{panel: talks, owner: owner, task: f.value.ID})
+	m.height = 34
+	contains(t, visible(m), "released-run · workspace released")
+	equal(t, m.detail().itemCount(), 1)
 
 	f.status.Candidates, f.status.MoreReleased = nil, true
 	delete(f.status.CandidateDetails, "ready-run")
-	m = openFixture(t, f, detailLocation{panel: native, owner: owner, task: f.value.ID})
+	m = openFixture(t, f, detailLocation{panel: talks, owner: owner, task: f.value.ID})
 	m.height = 34
 	view = visible(m)
 	for _, want := range []string{"1+ daemon runs", "No verified continuation with a ready workspace",
-		"Released runs", "Run released-run · workspace released", "More released runs are recorded."} {
+		"Released · run released-run · workspace released", "More ready or released runs are recorded."} {
 		contains(t, view, want)
 	}
 	equal(t, m.detail().itemCount(), 0)

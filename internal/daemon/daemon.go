@@ -35,7 +35,6 @@ type Config struct {
 	OnReady          func(context.Context) error
 	nativeCodexPath  string
 	nativeClaudePath string
-	nativePTY        func() (*os.File, *os.File, error)
 }
 
 // Run owns the store until ctx is canceled or the listener fails. Cancellation
@@ -153,6 +152,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	if resources.dispatch == nil {
 		resources.dispatch = newDispatchSessions(resources.local, cfg)
 	}
+	resources.dispatch.verify = resources.verifyContinuationWorkspace
 	resources.todoistAuth = newTodoistAuth(ctx, cfg, os.Getenv("SHIPIT_TODOIST_OAUTH_FIXTURE"))
 
 	resources.todoist = todoist.NewBackend(db, resources.local, resources.todoistAuth.trackingClient, time.Now, func(owner project.ID) (tracking.FlowView, error) {
@@ -177,7 +177,6 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 		requests.Go(func() { autopilot.loopWatchers(ctx, localScriptHost, resources.phaseRuns.watcherRuns) })
 	}
 	slots := make(chan struct{}, maxClients)
-	nativeSlots := make(chan struct{}, maxNativeClients)
 	for {
 		select {
 		case <-ctx.Done():
@@ -195,7 +194,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 			var once sync.Once
 			release := func() { once.Do(func() { <-slots }) }
 			defer release()
-			handle(ctx, conn, resources, cfg, nativeSlots, release)
+			handle(ctx, conn, resources, cfg, release)
 		})
 	}
 }

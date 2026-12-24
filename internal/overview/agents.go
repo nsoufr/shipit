@@ -147,7 +147,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		g.ended = append(g.ended, m.tint(line, toneDim))
 		g.ended = append(g.ended, titleLines(conversationTitle(c))...)
 	}
-	status := d.data.native
+	status := d.data.runs
 	for _, id := range d.talkRunIDs(status.RunsByStart()) {
 		run := status.CandidateDetails[id]
 		g := group(string(run.Phase))
@@ -321,10 +321,10 @@ func (m *Model) conversationTotal(d *detailState) (string, bool) {
 }
 
 func (d *detailState) runTotal() (string, bool) {
-	if d.data.nativeErr != nil {
+	if d.data.runsErr != nil {
 		return "Daemon runs unavailable", false
 	}
-	status := d.data.native
+	status := d.data.runs
 	runs := len(status.Candidates) + len(status.Released) + len(status.History)
 	if status.MoreCandidates || status.MoreReleased || status.MoreHistory {
 		return fmt.Sprintf("%d+ daemon runs", runs), false
@@ -585,7 +585,7 @@ func (m *Model) footerRow(label, content, right string) string {
 // phase when past, run number, manual mark, outcome and age; on wide
 // terminals its reason follows on a dim row. A run without outcome
 // members keeps the plain daemon run row.
-func (m *Model) runRows(run tracking.NativeCandidateDetails, phase string, now time.Time, width int) []string {
+func (m *Model) runRows(run tracking.RunDetails, phase string, now time.Time, width int) []string {
 	wide := m.width >= sidebarThreshold
 	text := agentHarness(run.Adapter) + phase
 	if run.Attempt > 0 {

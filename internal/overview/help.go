@@ -53,10 +53,10 @@ var (
 	detailPages = []string{"← →", "Scroll a line", "PgUp / PgDn", "Previous or next page of records, or scroll a page"}
 	scrollKeys  = []string{"← →", "Scroll a line", "PgUp / PgDn", "Scroll a page"}
 	// dispatchKeys lead the board and task keys; workflow actions under a
-	// are decisions and native sessions, not dispatch.
+	// are decisions, not dispatch.
 	dispatchKeys = []string{"s", "Run the phase skill in the harness", "c", "Send a custom prompt to the harness",
 		"h", "Switch between Claude and Codex"}
-	workflowActions = "Card moves, inbox actions and native sessions"
+	workflowActions = "Card moves and inbox actions"
 	taskActions     = workflowActions + ". A digit in the action menu chooses an entry"
 	// moveTask is g on the task tabs that offer Move card.
 	moveTask = "Move the card: pick its phase and status"
@@ -100,15 +100,12 @@ func (m *Model) helpKeys() (string, []string) {
 			}
 			return "Workflow actions", []string{"↑ ↓", "Choose a session", "⏎ Enter", "Open or review the selected session", "Esc", "Cancel"}
 		}
-		if c.items[c.index].reopen.Conversation.ID != "" {
+		if c.items[c.index].reopen.TaskID != "" {
 			return "Resume", []string{"⏎ / y", "Resume the conversation in a new session", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 		}
 		if c.items[c.index].dispatch.TaskID != "" {
 			return "Launch", []string{"⏎ / y", "Open the harness with this request", "h", "Switch between Claude and Codex",
 				"↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
-		}
-		if c.items[c.index].session.RunID != "" {
-			return "Open session", []string{"⏎ / y", "Open the session in this terminal", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 		}
 		return "Review", []string{"y", "Confirm the displayed subject", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 	}
@@ -136,8 +133,8 @@ func (m *Model) helpKeys() (string, []string) {
 		keys = append(keys, "⏎ Enter", "Preview the selected version", "v", "Browse versions of the selected artifact")
 	case talks:
 		keys = append(keys, "⏎ / r", "Attach to the selected conversation while it runs, else review resuming it",
-			"", "An autopilot conversation opens its run's review when ready, and nothing when released",
-			"", "A native run row attaches while it runs, else opens its run's review")
+			"", "An autopilot conversation resumes when its run is ready, and opens nothing when released",
+			"", "A daemon run row attaches while it runs, else reviews resuming its conversation")
 	}
 	if d.panel != artifacts {
 		keys = append(keys, "v", "Open Conversations from every task tab except Artifacts")

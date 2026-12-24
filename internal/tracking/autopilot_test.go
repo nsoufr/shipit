@@ -150,7 +150,7 @@ func TestAutopilotMigratedProjectDefaultsOff(t *testing.T) {
 }
 
 func TestAutopilotFailsClosedOnDamagedSchedulingRecords(t *testing.T) {
-	for _, name := range []string{"state", "flow", "control", "head", "membership", "relationships", "delivery", "task", "split publication", "native", "dependency", "dependency index"} {
+	for _, name := range []string{"state", "flow", "control", "head", "membership", "relationships", "delivery", "task", "split publication", "run session", "dependency", "dependency index"} {
 		t.Run(name, func(t *testing.T) {
 			local, db := backendFixture(t)
 			owner := projectID(57)
@@ -185,8 +185,8 @@ func TestAutopilotFailsClosedOnDamagedSchedulingRecords(t *testing.T) {
 				patch = store.Change{Namespace: taskNamespace(owner), Key: string(task.ID), Value: []byte("broken")}
 			case "split publication":
 				patch = store.Change{Namespace: splitNamespace(owner), Key: string(task.ID), Value: []byte("broken")}
-			case "native":
-				patch = store.Change{Namespace: nativeAudit, Key: reservationActiveKey(owner, task.ID), Value: []byte("broken")}
+			case "run session":
+				patch = store.Change{Namespace: dispatchSessionRun, Key: reservationActiveKey(owner, task.ID), Value: []byte("broken")}
 			case "dependency index":
 				patch = store.Change{Namespace: dependencyPlacementNamespace, Key: dependencyPlacementBackfilled, Value: []byte("broken")}
 			case "dependency":

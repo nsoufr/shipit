@@ -20,7 +20,7 @@ import (
 )
 
 func TestManagedCodexUsesInteractiveCommand(t *testing.T) {
-	path := nativeFixturePath(t, "#!/bin/sh\nexit 0\n")
+	path := harnessFixture(t, "#!/bin/sh\nexit 0\n")
 	w := autopilotWorker{cfg: Config{nativeCodexPath: path}}
 	cmd, err := w.interactiveCodex(t.TempDir(), "approved skill", config.LaunchProfile{Model: "model", Sandbox: "workspace-write", Approval: "on-request"})
 	if err != nil {

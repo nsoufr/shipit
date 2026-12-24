@@ -32,11 +32,11 @@ case "$mode" in
         pattern='^TestTodoistOAuthCLISmoke$'
         ;;
     smoke-overview-interactions)
-        pattern='^TestOverview(Interaction|NativeSession)CLISmoke$'
+        pattern='^TestOverview(Interaction|RunSession)CLISmoke$'
         ;;
     release-journey)
         release_commit=$(git rev-parse --verify 'HEAD^{commit}')
-        pattern='^Test(RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills|OverviewNativeSessionCLISmoke|AutopilotHarnessReportsThroughCLI|PhaseWatcherCLI|ClaimReleaseCLISmoke|DailyReportsCLIScheduled|MetricsCLISmoke)$'
+        pattern='^Test(RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills|OverviewRunSessionCLISmoke|AutopilotHarnessReportsThroughCLI|PhaseWatcherCLI|ClaimReleaseCLISmoke|DailyReportsCLIScheduled|MetricsCLISmoke)$'
         ;;
 esac
 

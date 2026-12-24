@@ -58,7 +58,7 @@ type interactionFixture struct {
 	artifact    tracking.ArtifactVersion
 	artifacts   []tracking.ArtifactVersion // listed instead of artifact
 	history     tracking.HumanDecision
-	status      tracking.NativeStatus
+	status      tracking.TaskRuns
 	statusErr   error
 	item        tracking.InboxEntry
 	err         error
@@ -148,7 +148,7 @@ func (f *interactionFixture) ListTaskDecisions(context.Context, project.ID, trac
 	return tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{f.history}}, f.err
 }
 
-func (f *interactionFixture) NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error) {
+func (f *interactionFixture) TaskRuns(context.Context, project.ID, tracking.TaskID) (tracking.TaskRuns, error) {
 	return f.status, errors.Join(f.err, f.statusErr)
 }
 
@@ -365,52 +365,33 @@ func TestMissedMonitoringEntryResolvesAndOpensItsTask(t *testing.T) {
 	contains(t, visible(m), "Original task")
 }
 
-func TestNativeReviewAndReturnRetainExactRun(t *testing.T) {
+func TestReturnFromASessionDropsTheRequestAndTheEvidence(t *testing.T) {
 	f := newInteractionFixture(t)
-	m := New(t.Context(), f, owner, false)
-	m.height, m.width = 40, 150
-	at := detailLocation{owner: owner, task: f.value.ID, panel: native}
-	apply(m, m.openDetail(at))
-	contains(t, visible(m), "No verified continuation")
-	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"first", "second"}, MoreCandidates: true}
-	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
-	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), "Native ownership is held")
-	contains(t, visible(m), "More runs")
-	key(m, 'a', 0)
-	if len(m.detail().confirmation.items) != 0 {
-		t.Fatal("held native ownership offered a launch")
-	}
-	key(m, tea.KeyEscape, 0)
-	f.status.Last.State = tracking.NativeExited
-	apply(m, key(m, 'r', 0))
+	f.status = tracking.TaskRuns{TaskID: f.value.ID, Candidates: []tracking.RunID{"first", "second"}, MoreCandidates: true}
+	m, _ := talking(t, f, nil, nil)
+	drain(m, m.showTab(m.detail(), talks))
+	contains(t, visible(m), "More ready or released runs are recorded.")
 	key(m, tea.KeyDown, 0)
-	apply(m, key(m, 'r', 0))
-	key(m, 'a', 0)
 	key(m, tea.KeyEnter, 0)
 	key(m, 'x', 0)
-	if m.Handoff().RunID != "" {
-		t.Fatal("reviewing native continuation granted launch")
+	if m.Reopen().TaskID != "" {
+		t.Fatal("a review alone resumed the run")
 	}
-	_ = key(m, 'y', 0)
-	want := NativeHandoff{ProjectID: owner, TaskID: f.value.ID, Revision: f.value.Revision, RunID: "second", Last: "attempt"}
-	if got := m.Handoff(); got != want {
-		t.Fatalf("native request lost exact selection: %+v", got)
+	quits(t, key(m, 'y', 0))
+	if got := m.Reopen(); got.Run != "second" || got.Revision != f.value.Revision {
+		t.Fatalf("the request lost the exact selection: %+v", got)
 	}
 	f.status.Candidates = []tracking.RunID{"different"}
-	m.ReturnFromNative(daemon.ErrNativeReply, "")
+	m.ReturnFromSession(daemon.ErrUncertainWrite, "")
 	contains(t, visible(m), "Outcome uncertain")
 	contains(t, visible(m), "Loading current evidence")
-	if m.Handoff().RunID != "" {
-		t.Fatal("return would replay launch")
+	if m.Reopen().TaskID != "" {
+		t.Fatal("return would replay the request")
 	}
-	loaded := m.Init()().(tea.BatchMsg)
-	apply(m, loaded[0])
-	contains(t, visible(m), "Run different")
-	m.ReturnFromNative(tracking.ErrNativeBusy, "")
-	contains(t, visible(m), "Native ownership is held")
-	m.ReturnFromNative(daemon.ErrNativeTerminal, "Foreground terminal unavailable")
-	contains(t, visible(m), "Foreground terminal unavailable")
+	drain(m, m.resume)
+	contains(t, visible(m), "run different")
+	m.ReturnFromSession(tracking.ErrRunBusy, "The card has a running agent")
+	contains(t, visible(m), "The card has a running agent")
 }
 
 func TestHistoricalPlanPreviewPreservesItsEvidence(t *testing.T) {

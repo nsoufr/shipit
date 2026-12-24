@@ -158,8 +158,6 @@ func command(ctx context.Context, opts *globalOptions, args []string) (any, erro
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "inbox":
 		return inboxCommand(ctx, *opts, rest)
-	case "session":
-		return sessionCommand(ctx, *opts, rest)
 	case "upgrade":
 		return upgradeCommand(ctx, *opts, rest)
 	default:

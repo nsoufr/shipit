@@ -296,8 +296,8 @@ func TestExecutionEligibilityRejectsInvalidSnapshotRecords(t *testing.T) {
 		{"relationship graph", func(t *testing.T, db *store.Store, task Task) {
 			replaceEligibilityRow(t, db, relationshipNamespace, string(task.ProjectID), []byte("{}"))
 		}, store.ErrCorrupt},
-		{"native ownership", func(t *testing.T, db *store.Store, task Task) {
-			replaceEligibilityRow(t, db, nativeAudit, reservationActiveKey(task.ProjectID, task.ID), []byte("{}"))
+		{"run session", func(t *testing.T, db *store.Store, task Task) {
+			replaceEligibilityRow(t, db, dispatchSessionRun, reservationActiveKey(task.ProjectID, task.ID), []byte("{}"))
 		}, store.ErrCorrupt},
 		{"active claim", func(t *testing.T, db *store.Store, task Task) {
 			replaceEligibilityRow(t, db, reservationActiveNamespace, reservationActiveKey(task.ProjectID, task.ID), []byte("invalid"))

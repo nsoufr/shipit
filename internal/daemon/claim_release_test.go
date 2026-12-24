@@ -57,7 +57,7 @@ func interruptedDaemonRun(t *testing.T, f *resourceFixture, title string) (track
 func TestClaimReleaseOverSocketChecksTheWorkspace(t *testing.T) {
 	f := newResourceFixture(t)
 	run, task, worktree := interruptedDaemonRun(t, f, "Interrupted run")
-	client := serveNativeFixture(t, f, Config{})
+	client := serveFixture(t, f, Config{})
 	ctx := t.Context()
 
 	input := tracking.ClaimReleaseInput{RunID: run.ID, Actor: "operator", Note: "The Codex MCP servers exited."}

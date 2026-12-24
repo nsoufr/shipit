@@ -407,7 +407,7 @@ func TestPushShowsDaemonRunStartAndFinishInOpenTask(t *testing.T) {
 	m.height = 36
 	active := tracking.RunID("run_fixture")
 	p.status.History = []tracking.RunID{active}
-	p.status.CandidateDetails = map[tracking.RunID]tracking.NativeCandidateDetails{
+	p.status.CandidateDetails = map[tracking.RunID]tracking.RunDetails{
 		active: {Adapter: "codex", Phase: p.value.Phase, StartedAt: fakeNow.Add(-2 * time.Minute), State: tracking.DaemonRunRunning},
 	}
 	feed(m, settle(deliver(m, tracking.ChangeMark{Watermark: 4, Changed: true}, nil)))
@@ -418,7 +418,7 @@ func TestPushShowsDaemonRunStartAndFinishInOpenTask(t *testing.T) {
 	contains(t, visible(m), "Codex · running · run run_fixture")
 	equal(t, m.detail().itemCount(), 0)
 
-	p.status.CandidateDetails[active] = tracking.NativeCandidateDetails{
+	p.status.CandidateDetails[active] = tracking.RunDetails{
 		Adapter: "codex", Phase: p.value.Phase, StartedAt: fakeNow.Add(-2 * time.Minute),
 		State: tracking.DaemonRunUnavailable, Outcome: tracking.RunFailed,
 	}
@@ -429,7 +429,7 @@ func TestPushShowsDaemonRunStartAndFinishInOpenTask(t *testing.T) {
 	contains(t, screen, "More daemon runs are recorded.")
 	equal(t, m.detail().itemCount(), 0)
 
-	p.status.CandidateDetails[active] = tracking.NativeCandidateDetails{Adapter: "codex", State: tracking.DaemonRunUncertain}
+	p.status.CandidateDetails[active] = tracking.RunDetails{Adapter: "codex", State: tracking.DaemonRunUncertain}
 	feed(m, settle(deliver(m, tracking.ChangeMark{Watermark: 6, Changed: true}, nil)))
 	contains(t, visible(m), "Codex · process status uncertain · run run_fixture")
 	equal(t, m.detail().itemCount(), 0)

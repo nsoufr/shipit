@@ -123,7 +123,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	if rows[0] != "Shipit / Fixture project / Original task" {
 		t.Fatalf("breadcrumb = %q", rows[0])
 	}
-	contains(t, rows[1], " Summary   Comments   Artifacts   Decisions   Native   Conversations ")
+	contains(t, rows[1], " Summary   Comments   Artifacts   Decisions   Conversations ")
 	contains(t, rows[2], "│ Agents · none running")
 	contains(t, rows[21], "Skills    s  shipit-shape   c  custom prompt")
 	contains(t, rows[22], "Actions  [a] Move card")
@@ -528,7 +528,7 @@ func TestSelectedRecordStaysVisibleFarDownThePage(t *testing.T) {
 	contains(t, visible(m), "› › Record 01 fake · evidence/1")
 }
 
-func TestHistoryAndNativeRowsUseLabelsAndSelectionGlyph(t *testing.T) {
+func TestHistoryRowsUseLabelsAndSelectionGlyph(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.artifact.RecordedAt = fakeNow.Add(-3 * time.Hour)
 	f.artifact.Provenance = tracking.Provenance{Source: tracking.SourceHuman, Author: "Reviewer", Reference: "ref-9"}
@@ -546,12 +546,6 @@ func TestHistoryAndNativeRowsUseLabelsAndSelectionGlyph(t *testing.T) {
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: comments})
 	contains(t, visible(m), "Comment     comment")
 	contains(t, visible(m), "Recorded    unknown · unknown source")
-	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"first", "second"},
-		Last: &tracking.NativeSession{AttemptID: "attempt", Adapter: "codex", State: tracking.NativeExited}}
-	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: native})
-	contains(t, visible(m), "Attempt     attempt · codex · exited")
-	contains(t, visible(m), "› Run first")
-	contains(t, visible(m), "  Run second")
 	assertOnlyStyles(t, m.View().Content)
 }
 
@@ -694,12 +688,12 @@ func TestConfirmationInputsAndDenialsStayInTheBox(t *testing.T) {
 
 func TestDetailsRenderAtSmallSizesWithoutPanicking(t *testing.T) {
 	f := newInteractionFixture(t)
-	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"first"}}
+	f.status = tracking.TaskRuns{TaskID: f.value.ID, Candidates: []tracking.RunID{"first"}}
 	for _, at := range []detailLocation{
 		{owner: owner, panel: inbox},
 		{owner: owner, panel: inboxEntry, entry: f.item.ID},
 		{owner: owner, task: f.value.ID},
-		{owner: owner, task: f.value.ID, panel: native},
+		{owner: owner, task: f.value.ID, panel: talks},
 		{owner: owner, task: f.value.ID, panel: preview, artifact: f.artifact},
 	} {
 		m := openFixture(t, f, at)

@@ -23,10 +23,25 @@ import (
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
 var overviewTerminal = problem{"overview_terminal", "Open overview in a foreground terminal with terminal input and output.", 4}
+
+// foregroundSize is the window size of the terminal fd, while this process
+// is its foreground job.
+func foregroundSize(fd int) (*unix.Winsize, error) {
+	group, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
+	if err != nil || group != unix.Getpgrp() {
+		return nil, overviewTerminal
+	}
+	size, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+	if err != nil || size.Row == 0 || size.Col == 0 {
+		return nil, overviewTerminal
+	}
+	return size, nil
+}
 
 type overviewSession struct {
 	owner        project.ID
@@ -100,8 +115,8 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(output),
 			tea.WithWindowSize(int(size.Col), int(size.Row)), tea.WithoutSignalHandler())
 		_, err = program.Run()
-		request, dispatch, attach, reopen := model.Handoff(), model.Dispatch(), model.Reattach(), model.Reopen()
-		if err != nil || ctx.Err() != nil || request.RunID == "" && dispatch.TaskID == "" && attach.ID == "" && reopen.TaskID == "" {
+		dispatch, attach, reopen := model.Dispatch(), model.Reattach(), model.Reopen()
+		if err != nil || ctx.Err() != nil || dispatch.TaskID == "" && attach.ID == "" && reopen.TaskID == "" {
 			return errors.Join(ctx.Err(), err)
 		}
 		ending := sessionhost.Exited
@@ -111,18 +126,16 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 			// The next view resolves the directory and checks Codex again.
 			session.targets.clear()
 			session.codex.clear()
+		case reopen.Run != "":
+			attach, ending, err = openRun(ctx, host, reopen)
 		case reopen.TaskID != "":
 			attach, ending, err = runReopen(ctx, session.client, session.settings, host, session.codex, reopen)
 			session.codex.clear()
-		case attach.ID != "":
+		default:
 			ending, err = host.Attach(ctx, attach.ID, terminal)
 			if err != nil {
 				err = sessionAttach
 			}
-		default:
-			review := tracking.NativeOpenReview{TaskRevision: request.Revision, LastAttempt: request.Last}
-			_, err = runNativeTerminal(ctx, session.client, request.ProjectID, request.TaskID, request.RunID, &review)
-			err = nativeProblem(err)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -133,24 +146,8 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		}
 		var known problem
 		_ = errors.As(err, &known)
-		model.ReturnFromNative(err, known.Message)
+		model.ReturnFromSession(err, known.Message)
 	}
-}
-
-// nativeProblem gives a native session that did not open the reason the CLI
-// shows for the same error. An uncertain outcome, a reviewed subject that
-// changed and an error without a reason of its own stay as they are: the
-// overview's text for them says what to check before acting again.
-func nativeProblem(err error) error {
-	for _, own := range []error{daemon.ErrNativeReply, daemon.ErrUncertainWrite, context.DeadlineExceeded, tracking.ErrConflict, tracking.ErrNotFound} {
-		if errors.Is(err, own) {
-			return err
-		}
-	}
-	if reason := diagnose(err); reason.Code != "internal_error" {
-		return reason
-	}
-	return err
 }
 
 // terminal is the person's terminal, which sessions are shown in.
@@ -207,6 +204,11 @@ func (h daemonHost) start(ctx context.Context, name string, request daemon.Dispa
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, dispatchRefusal(err, name, request.Kind == tracking.DispatchKindResume)
 	}
+	return h.show(ctx, record)
+}
+
+// show attaches this terminal to a session the daemon started.
+func (h daemonHost) show(ctx context.Context, record tracking.DispatchSession) (sessionhost.Session, sessionhost.Ending, error) {
 	kind := "resume"
 	if record.Kind == tracking.DispatchKindDispatch {
 		if kind = record.Skill; kind == "" {
@@ -238,6 +240,8 @@ func dispatchRefusal(err error, name string, resume bool) problem {
 		return reopenWorktree
 	case errors.Is(err, daemon.ErrDispatchDirectory):
 		return problem{"dispatch_worktree", "The project's directory is no longer a worktree of this project. Review the dispatch again.", 4}
+	case errors.Is(err, tracking.ErrRunBusy):
+		return problem{"dispatch_open", "This conversation is already open in a session that reopened its autopilot run. Return to that session with r.", 6}
 	case errors.Is(err, daemon.ErrDispatchHarness):
 		return problem{"dispatch_cli", name + " is not on PATH for the Shipit daemon. Add it to PATH in the shell that starts the daemon, " +
 			"run shipit daemon kill and then shipit, and try again.", 1}
@@ -268,6 +272,46 @@ func dispatchRefusal(err error, name string, resume bool) problem {
 			"If it happens again, the overview and the daemon may be different versions: quit, run shipit daemon kill and then shipit.", 4}
 	}
 	return problem{"dispatch_failed", "The Shipit daemon could not start a session for " + name + " and reported an error of its own. Try again.", 1}
+}
+
+// openRun asks the daemon to resume the conversation of an ended autopilot
+// run in a background session, and shows it. The daemon finds the
+// conversation and the run's checkout itself and holds the checkout while
+// the session is open. There is no session in the foreground for a run.
+func openRun(ctx context.Context, host sessionhost.Host, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
+	remote, owned := host.(daemonHost)
+	if !owned {
+		return sessionhost.Session{}, sessionhost.Exited, problem{"run_tmux", "Reopening an autopilot run needs tmux 3 or later on PATH.", 1}
+	}
+	record, err := remote.client.OpenRunSession(ctx, daemon.RunSessionRequest{ProjectID: request.ProjectID, TaskID: request.TaskID,
+		RunID: request.Run, Revision: request.Revision})
+	if err != nil {
+		return sessionhost.Session{}, sessionhost.Exited, runRefusal(err, overview.Harness(request.Conversation.Harness).Name())
+	}
+	return remote.show(ctx, record)
+}
+
+// runRefusal says why the daemon did not reopen an autopilot run.
+func runRefusal(err error, name string) problem {
+	switch {
+	case errors.Is(err, tracking.ErrRunBusy):
+		return problem{"run_busy", "The card has a running agent, or this conversation is already open in another session. " +
+			"Return to it with r, or end it, and try again.", 6}
+	case errors.Is(err, tracking.ErrRunMissing):
+		return problem{"run_missing", "The daemon has no verified conversation of this run, so there is nothing to resume.", 5}
+	case errors.Is(err, tracking.ErrRunWorkspace):
+		return problem{"run_workspace", "The run's checkout is released, changed place or is no longer the one Shipit made. " +
+			"Inspect it and its Git worktree registration.", 6}
+	case errors.Is(err, daemon.ErrRunProcess):
+		return problem{"run_process", "A " + name + " process still runs in the run's checkout. End it, then open the run again.", 6}
+	case errors.Is(err, harness.ErrNativeIncompatible):
+		return problem{"run_cli", "Resuming the run needs " + harness.NativeReleases + ". The CLI the daemon found is not one of these " +
+			"releases, lacks the resume options Shipit uses, or failed to answer --version or --help in time. " +
+			"Check it in a terminal, update it if needed and try again.", 1}
+	case errors.Is(err, tracking.ErrConflict):
+		return problem{"run_conflict", "The card changed since the review. Review the run again.", 6}
+	}
+	return dispatchRefusal(err, name, true)
 }
 
 var (

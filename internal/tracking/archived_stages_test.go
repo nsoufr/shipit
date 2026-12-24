@@ -33,16 +33,15 @@ func TestArchivedInvestigationHandoffSurvivesFlowMove(t *testing.T) {
 	}
 	task, err := l.GetTask(owner, handoff.TaskID)
 	require(t, err)
-	target, bundle, err := l.FindNativeTarget(owner, handoff.TaskID, handoff.ID)
-	require(t, err)
-	assertEqual(t, target.RunID, handoff.ID)
-	assertEqual(t, bundle.State, ResourcesReady)
+	found := findRun(t, l, owner, handoff.TaskID, handoff.ID)
+	assertEqual(t, found.Workspace.RunID, handoff.ID)
+	assertEqual(t, found.Workspace.State, ResourcesReady)
 	_, err = l.UpdateCard(FlowView{ProjectID: owner, Definition: flow.Default()}, task.ID, task.Revision,
 		CardUpdate{Phase: PhaseTAD, Status: StatusComplete, Actor: "fixture"}, false)
 	require(t, err)
-	after, _, err := l.FindNativeTarget(owner, handoff.TaskID, handoff.ID)
-	require(t, err)
-	assertEqual(t, after, target)
+	after := findRun(t, l, owner, handoff.TaskID, handoff.ID)
+	found.Phase = PhaseTAD
+	assertEqual(t, after, found)
 	decisions, err := l.ListTaskDecisions(owner, failed.TaskID, PageRequest{})
 	require(t, err)
 	assertEqual(t, len(decisions.Items), 3)

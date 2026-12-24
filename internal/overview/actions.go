@@ -39,7 +39,6 @@ type intent struct {
 	revision   uint64
 	resolution tracking.InboxResolutionInput
 	read       bool
-	session    NativeHandoff
 	dispatch   Dispatch
 	task       tracking.Task
 	// attach returns to a running session; end ends one.
@@ -103,30 +102,6 @@ func (m *Model) actions(d *detailState) *confirmation {
 				resolve.resolution.Disposition = disposition
 				c.items = append(c.items, resolve)
 			}
-		}
-	case native, talks:
-		// The Conversations tab lists, after the conversations, the native
-		// runs that have none. An autopilot conversation stands for its run.
-		status, run := d.data.native, d.index
-		c.output = "A verified run and available native ownership are required."
-		if d.panel == talks {
-			candidates, items := d.talkRunIDs(status.Candidates), d.talkItems()
-			status.Candidates = d.unlistedRuns(status.Candidates)
-			run -= len(items) + len(d.runSessions())
-			if d.index >= 0 && d.index < len(items) && items[d.index].Run != "" {
-				status.Candidates = candidates
-				run = slices.Index(candidates, tracking.RunID(items[d.index].Run))
-			}
-		}
-		if d.selectedID() != "" && run >= 0 && (status.Last == nil || !status.Last.Held()) {
-			base.label = "Open native session"
-			base.session = NativeHandoff{ProjectID: d.owner, TaskID: t.ID, Revision: t.Revision, RunID: status.Candidates[run]}
-			if status.Last != nil {
-				base.session.Last = status.Last.AttemptID
-			}
-			base.subject = fmt.Sprintf("Task %s · revision %d · run %s · prior attempt %q",
-				t.ID, t.Revision, base.session.RunID, base.session.Last)
-			c.items = append(c.items, base)
 		}
 	case summary, preview:
 		if _, ok := m.interactions.(cardMover); ok {
@@ -290,12 +265,11 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	if c.items[c.index].dispatch.TaskID != "" {
 		return m.launchKey(d, c, key)
 	}
-	if item := c.items[c.index]; item.reopen.Conversation.ID != "" {
+	if item := c.items[c.index]; item.reopen.TaskID != "" {
 		return m.reopenKey(d, item, key)
 	}
-	// Enter opens a session, as it launches and resumes one. Every other
-	// action needs y.
-	if key != "y" && (key != "enter" || c.items[c.index].session.RunID == "") {
+	// Enter launches and resumes a session. Every other action needs y.
+	if key != "y" {
 		return nil
 	}
 	req, err := c.items[c.index].withInput(c.values)
@@ -304,10 +278,6 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 		return nil
 	}
 	d.confirmation = nil
-	if req.session.RunID != "" {
-		m.handoff = req.session
-		return tea.Quit
-	}
 	if req.end.ID != "" {
 		return m.endSession(req.end)
 	}
@@ -324,7 +294,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 type inputField struct{ label, prompt string }
 
 func (i intent) fields() []inputField {
-	if i.session.RunID != "" || i.end.ID != "" || i.reopen.Conversation.ID != "" {
+	if i.end.ID != "" || i.reopen.TaskID != "" {
 		return nil
 	}
 	if i.rename != nil {
@@ -338,7 +308,7 @@ func (i intent) fields() []inputField {
 }
 
 func (i intent) withInput(values []string) (intent, error) {
-	if i.session.RunID != "" || i.end.ID != "" || i.reopen.Conversation.ID != "" {
+	if i.end.ID != "" || i.reopen.TaskID != "" {
 		return i, nil
 	}
 	if i.rename != nil {
@@ -403,12 +373,10 @@ func actionOutcome(err error, success string) string {
 	switch {
 	case err == nil:
 		return success
-	case errors.Is(err, daemon.ErrUncertainWrite), errors.Is(err, daemon.ErrNativeReply), errors.Is(err, context.DeadlineExceeded):
-		return "Outcome uncertain. Inspect refreshed evidence or session status before choosing another action."
+	case errors.Is(err, daemon.ErrUncertainWrite), errors.Is(err, context.DeadlineExceeded):
+		return "Outcome uncertain. Inspect refreshed evidence before choosing another action."
 	case errors.Is(err, tracking.ErrConflict), errors.Is(err, tracking.ErrNotFound):
 		return "Subject changed or was removed. Review refreshed evidence and choose again."
-	case errors.Is(err, tracking.ErrNativeBusy):
-		return "Native ownership is held. Inspect session status before reopening."
 	case errors.Is(err, daemon.ErrUnavailable):
 		return "Daemon disconnected. Reconnect and review current evidence."
 	default:

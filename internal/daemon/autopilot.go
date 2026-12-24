@@ -190,7 +190,7 @@ func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config,
 
 // Keep the newest eligible worktree for a card. An earlier workspace is
 // retired through the same guard used for ordinary cleanup, including clean
-// checkout, process-stop, and native ownership checks.
+// checkout, process-stop, and open session checks.
 func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error {
 	m := w.runner.resources
 	if run.TaskID != "" {
@@ -202,8 +202,8 @@ func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error
 			var cleanupErr error
 			for _, older := range olderRuns {
 				_, err := m.Release(ctx, run.ProjectID, older)
-				if !errors.Is(err, tracking.ErrNativeBusy) && !errors.Is(err, ErrWorkspaceDirty) &&
-					!errors.Is(err, ErrWorkspaceFiles) {
+				if !errors.Is(err, tracking.ErrRunBusy) && !errors.Is(err, ErrWorkspaceLive) &&
+					!errors.Is(err, ErrWorkspaceDirty) && !errors.Is(err, ErrWorkspaceFiles) {
 					cleanupErr = errors.Join(cleanupErr, err)
 				}
 			}

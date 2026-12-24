@@ -196,7 +196,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 }
 
 // validateInvestigation checks the outcome row of an investigation run, which
-// decisions and native targets still read. The outcome rows of the other
+// decisions and the conversations of runs still read. The outcome rows of the other
 // retired stages have no reader.
 func validateInvestigation(db recordGetter, run Run) error {
 	row, err := readInvestigation(db, run.ProjectID, run.ID)

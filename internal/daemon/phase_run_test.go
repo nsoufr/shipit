@@ -23,7 +23,7 @@ func TestPhaseRunRPCValidatesAndAttachesCard(t *testing.T) {
 	resourceOK(t, err)
 	cfg := filepath.Join(t.TempDir(), "config.json")
 	prompt := filepath.Join(t.TempDir(), "prompt")
-	synthetic := nativeFixturePath(t, autopilotCodexProbe+"cat > "+codexShellLiteral(prompt)+"\nprintf '%s' "+codexShellLiteral(autopilotCodexOutput("fixture"))+"\n")
+	synthetic := harnessFixture(t, autopilotCodexProbe+"cat > "+codexShellLiteral(prompt)+"\nprintf '%s' "+codexShellLiteral(autopilotCodexOutput("fixture"))+"\n")
 	runner, err := NewRunner(f.resources)
 	resourceOK(t, err)
 	var pending sync.WaitGroup

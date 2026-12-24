@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,87 +12,101 @@ import (
 
 const testNativeID = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 
-func TestNativeCommandClaude(t *testing.T) {
+// harnessOnPath makes script the one harness on PATH and returns its path.
+func harnessOnPath(t *testing.T, name, script string) string {
+	t.Helper()
 	dir := t.TempDir()
-	path := filepath.Join(dir, "claude fixture")
-	const fixture = `#!/bin/sh
-set -eu
-case "$*" in
---version) printf '2.1.341 (Claude Code)\n';;
---help) printf '%s\n' 'Usage: claude [options] [command] [prompt]' '  -r, --resume [value]          Resume by session ID' '  --permission-mode <mode>       Mode (choices: "manual", "plan")';;
-*) exit 99 ;;
-esac
-`
-	if err := os.WriteFile(path, []byte(fixture), 0700); err != nil {
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ANTHROPIC_API_KEY", "sample-unused-key")
-	t.Setenv("TERM", "daemon-terminal-ignored")
+	t.Setenv("PATH", dir)
+	return path
+}
+
+func TestTask81ResumeRunCommandClaude(t *testing.T) {
+	dir := t.TempDir()
+	path := harnessOnPath(t, "claude", `set -eu
+case "$*" in
+--version) printf '2.1.341 (Claude Code)\n';;
+--help) printf '%s\n' 'Usage: claude [options] [command] [prompt]' '  -r, --resume [value]          Resume by session ID';;
+*) exit 99 ;;
+esac
+`)
+	// The person's own switches do not undo Shipit's.
 	t.Setenv("CLAUDE_CODE_DISABLE_AGENT_VIEW", "0")
-	cmd, err := NativeCommand(t.Context(), "claude", path, testNativeID, dir, "xterm")
+	t.Setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0")
+	cmd, err := ResumeRunCommand(t.Context(), "claude", dir, testNativeID, LaunchOptions{Model: "opus", Permission: "plan"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := cmd.Environ()
-	if !reflect.DeepEqual(cmd.Args, []string{path, "--resume", testNativeID, "--permission-mode", "manual"}) ||
-		cmd.Dir != dir || !slices.Contains(env, "TERM=xterm") || !slices.Contains(env, "HOME="+os.Getenv("HOME")) ||
-		!slices.Contains(env, "CLAUDE_CODE_DISABLE_AGENT_VIEW=1") || !slices.Contains(env, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1") ||
-		slices.ContainsFunc(env, func(s string) bool {
-			return strings.HasPrefix(s, "ANTHROPIC_API_KEY=") || s == "TERM=daemon-terminal-ignored" || s == "CLAUDE_CODE_DISABLE_AGENT_VIEW=0"
-		}) {
-		t.Fatal("unexpected exact native argument or environment policy")
+	var switches []string
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "CLAUDE_CODE_DISABLE_") {
+			switches = append(switches, kv)
+		}
+	}
+	slices.Sort(switches)
+	if !slices.Equal(cmd.Args, []string{path, "--model", "opus", "--permission-mode", "plan", "--resume", testNativeID}) || cmd.Dir != dir ||
+		!slices.Equal(switches, []string{"CLAUDE_CODE_DISABLE_AGENT_VIEW=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}) {
+		t.Fatalf("args %q in %q with %q", cmd.Args, cmd.Dir, switches)
+	}
+	if _, err := ResumeRunCommand(t.Context(), "claude", dir, testNativeID, LaunchOptions{Model: "--resume"}); !errors.Is(err, ErrNativeIncompatible) {
+		t.Fatalf("an option as a launch setting: %v", err)
 	}
 }
 
-func TestNativeCommandCompatibility(t *testing.T) {
+func TestTask81ResumeRunCommandRefusals(t *testing.T) {
 	dir := t.TempDir()
-	executable := func(name, script string) string {
-		t.Helper()
-		file := filepath.Join(dir, name)
-		if err := os.WriteFile(file, []byte("#!/bin/sh\n"+script), 0700); err != nil {
-			t.Fatal(err)
-		}
-		return file
-	}
+	const codexVersion, claudeVersion = `if [ "$1" = --version ]; then echo 'codex-cli 0.174.0'; else `, `if [ "$1" = --version ]; then echo '2.1.341 (Claude Code)'; else `
 	for _, tc := range []struct {
-		name, adapter, path, id, dir, terminal string
-		want                                   error
+		name, adapter, script, id, dir string
+		want                           error
 	}{
-		{"unknown adapter", "other", "", testNativeID, dir, "xterm", ErrNativeIncompatible},
-		{"invalid session", "codex", "", "latest", dir, "xterm", ErrNativeIncompatible},
-		{"empty session", "codex", "", "", dir, "xterm", ErrNativeIncompatible},
-		{"non-absolute workspace", "codex", "", testNativeID, "relative", "xterm", ErrNativeIncompatible},
-		{"unsafe TERM", "claude", "", testNativeID, dir, "a b", ErrNativeIncompatible},
-		{"relative override", "codex", "fixture", testNativeID, dir, "xterm", ErrNativeUnavailable},
-		{"missing executable", "codex", dir + "/missing", testNativeID, dir, "xterm", ErrNativeUnavailable},
-		{"version probe exit", "codex", executable("bad-version-probe", "exit 9\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
-		{"help probe exit", "codex", executable("bad-help-probe", `if [ "$1" = --version ]; then echo 'codex-cli 0.174.0'; else exit 8; fi`), testNativeID, dir, "xterm", ErrNativeIncompatible},
-		{"codex unsupported version", "codex", executable("old-codex", "echo 'codex-cli 0.173.0'\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
-		{"codex lacks standalone resume", "codex", executable("bad-codex-help", `if [ "$1" = --version ]; then echo 'codex-cli 0.174.0'; else echo 'Usage: codex resume [OPTIONS] [SESSION_ID]'; fi`), testNativeID, dir, "xterm", ErrNativeIncompatible},
-		{"claude wrong version", "claude", executable("old-claude", "echo '2.1.336 (Claude Code)'\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
-		{"claude other major", "claude", executable("major-claude", "echo '3.0.0 (Claude Code)'\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
-		{"claude malformed version", "claude", executable("odd-claude", "echo '2.1.341'\n"), testNativeID, dir, "xterm", ErrNativeIncompatible},
-		{"claude lacks manual choice", "claude", executable("bad-claude-help", `if [ "$1" = --version ]; then echo '2.1.337 (Claude Code)'; else printf '%s\n' '  --resume [value] Resume by session ID' '  --permission-mode <mode> (choices: "plan")'; fi`), testNativeID, dir, "xterm", ErrNativeIncompatible},
+		{"unknown adapter", "other", "", testNativeID, dir, ErrNativeIncompatible},
+		{"invalid session", "codex", "", "latest", dir, ErrNativeIncompatible},
+		{"empty session", "codex", "", "", dir, ErrNativeIncompatible},
+		{"non-absolute workspace", "codex", "", testNativeID, "relative", ErrNativeIncompatible},
+		{"missing executable", "codex", "", testNativeID, dir, ErrNativeUnavailable},
+		{"version probe exit", "codex", "exit 9\n", testNativeID, dir, ErrNativeIncompatible},
+		{"help probe exit", "codex", codexVersion + "exit 8; fi", testNativeID, dir, ErrNativeIncompatible},
+		{"codex unsupported version", "codex", "echo 'codex-cli 0.173.0'\n", testNativeID, dir, ErrNativeIncompatible},
+		{"codex lacks standalone resume", "codex", codexVersion + "echo 'Usage: codex resume [OPTIONS] [SESSION_ID]'; fi", testNativeID, dir, ErrNativeIncompatible},
+		{"claude wrong version", "claude", "echo '2.1.336 (Claude Code)'\n", testNativeID, dir, ErrNativeIncompatible},
+		{"claude other major", "claude", "echo '3.0.0 (Claude Code)'\n", testNativeID, dir, ErrNativeIncompatible},
+		{"claude malformed version", "claude", "echo '2.1.341'\n", testNativeID, dir, ErrNativeIncompatible},
+		{"claude resumes by name only", "claude", claudeVersion + "echo '  --resume [value] Resume by name'; fi", testNativeID, dir, ErrNativeIncompatible},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd, err := NativeCommand(t.Context(), tc.adapter, tc.path, tc.id, tc.dir, tc.terminal)
+			if tc.script == "" {
+				t.Setenv("PATH", t.TempDir())
+			} else {
+				harnessOnPath(t, tc.adapter, tc.script)
+			}
+			cmd, err := ResumeRunCommand(t.Context(), tc.adapter, tc.dir, tc.id, LaunchOptions{})
 			if cmd != nil || !errors.Is(err, tc.want) {
 				t.Fatalf("command=%v error=%v, want %v", cmd, err, tc.want)
 			}
 		})
 	}
+	path := harnessOnPath(t, "codex", "exit 0\n")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := NativeCommand(ctx, "codex", "/bin/sh", testNativeID, dir, "xterm"); !errors.Is(err, context.Canceled) {
+	if _, err := ResumeRunCommand(ctx, "codex", dir, testNativeID, LaunchOptions{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled probe = %v", err)
+	}
+	// An executable found through a relative PATH entry is not used.
+	t.Chdir(filepath.Dir(path))
+	t.Setenv("PATH", ".")
+	if _, err := ResumeRunCommand(t.Context(), "codex", dir, testNativeID, LaunchOptions{}); !errors.Is(err, ErrNativeUnavailable) {
+		t.Fatalf("relative PATH = %v", err)
 	}
 }
 
 // A Codex release at or after the reference reopens a conversation when its
 // own help offers the exact interface Shipit uses. There is no ceiling.
-func TestTask78NativeCodexReleases(t *testing.T) {
+func TestTask78CodexReleasesReopenARun(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "codex")
 	// The help of codex-cli 0.179.0, shortened to its layout.
 	const help = `Resume a previous interactive session (picker by default; use --last to continue the most recent)
 
@@ -130,19 +143,18 @@ Options:
 		{"no directory option", "codex-cli 0.179.0", strings.Replace(help, "--cd ", "--workdir ", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			script := "#!/bin/sh\ncase \"$*\" in\n--version) printf '%s\\n' '" + tc.version + "';;\n" +
-				"'resume --help') /bin/cat <<'HELP'\n" + tc.help + "HELP\n;;\n*) exit 99;;\nesac\n"
-			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
-			cmd, err := NativeCommand(t.Context(), "codex", path, testNativeID, dir, "xterm")
+			// Every release here starts with the agents key unbound.
+			path := harnessOnPath(t, "codex", "case \"$*\" in\n--version) printf '%s\\n' '"+tc.version+"';;\n"+
+				"'resume --help') /bin/cat <<'HELP'\n"+tc.help+"HELP\n;;\n*features*) ;;\n*) exit 99;;\nesac\n")
+			cmd, err := ResumeRunCommand(t.Context(), "codex", dir, testNativeID, LaunchOptions{Sandbox: "read-only"})
 			if !tc.want {
 				if cmd != nil || !errors.Is(err, ErrNativeIncompatible) {
 					t.Fatalf("command=%v error=%v, want a refusal", cmd, err)
 				}
 				return
 			}
-			if err != nil || !slices.Equal(cmd.Args, []string{path, "resume", "--no-daemon", "--cd", dir, testNativeID}) || cmd.Dir != dir {
+			if err != nil || !slices.Equal(cmd.Args, []string{path, "resume", "--no-daemon", "--cd", dir,
+				"-c", codexAgentsKeyOff, "--sandbox=read-only", testNativeID}) || cmd.Dir != dir {
 				t.Fatalf("command=%v error=%v", cmd, err)
 			}
 		})

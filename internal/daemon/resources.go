@@ -128,15 +128,22 @@ func (m *Resources) Reconcile(ctx context.Context, owner project.ID, id tracking
 }
 
 // Release cleans resources for a never-launched run or one whose managed
-// harness attempt has published positive process-stop evidence.
+// harness attempt has published positive process-stop evidence. A workspace
+// where a person could have reopened the run's conversation is also kept
+// while a process runs in it, or when that cannot be checked: nothing
+// records the end of a session the daemon did not observe.
 func (m *Resources) Release(ctx context.Context, owner project.ID, id tracking.RunID) (OwnedResources, error) {
 	return m.operate(ctx, func() (OwnedResources, error) {
 		bundle, err := m.local.GetRunResources(owner, id)
 		if err != nil || bundle.State == tracking.ResourcesReleased {
 			return describeResources(bundle), err
 		}
-		if err := m.local.CheckRunResourceRemoval(owner, id); err != nil {
+		reopened, err := m.local.CheckRunResourceRemoval(owner, id)
+		if err != nil {
 			return describeResources(bundle), err
+		}
+		if reopened && inspectWorkspace(bundle).Outcome != tracking.ProcessCheckClear {
+			return describeResources(bundle), ErrWorkspaceLive
 		}
 		if bundle.Main != "" {
 			return m.releaseMain(ctx, bundle)

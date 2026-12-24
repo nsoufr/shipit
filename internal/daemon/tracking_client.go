@@ -189,9 +189,6 @@ func decodeTrackingReply(frame []byte, method string, uncertain bool) (trackingR
 			return trackingReply{}, trackingOutcomeError(ErrProtocol, uncertain)
 		}
 		err := remoteErrors[code]
-		if method == sessionOpen && nativeRemoteErrors[code] != nil {
-			err = nativeRemoteErrors[code]
-		}
 		if err == nil {
 			return trackingReply{}, trackingOutcomeError(ErrProtocol, uncertain)
 		}

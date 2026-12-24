@@ -187,10 +187,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	if !reflect.DeepEqual(task, after) {
 		t.Fatalf("sessions changed the task: before %+v after %+v", task, after)
 	}
-	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(owner.ID), string(task.ID))
-	if status.Last != nil || len(status.Candidates) != 0 {
-		t.Fatalf("sessions recorded a native session: %+v", status)
-	}
+	noTaskRuns(t, f, owner.ID, task.ID)
 	// The daemon kept a record of each session it started and of how it
 	// ended: three harness exits and the one ended with x, newest first.
 	deadline := time.Now().Add(10 * time.Second)

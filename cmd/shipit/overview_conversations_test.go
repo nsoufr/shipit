@@ -127,7 +127,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 		t.Helper()
 		expect(status)
 		// The status can render before the reloaded detail accepts actions.
-		expect("Daemon-recorded native runs")
+		expect("Daemon runs")
 	}
 	detach := func() {
 		t.Helper()
@@ -140,7 +140,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("2 conversations")
 	send("v")
-	expect("Daemon-recorded native runs")
+	expect("Daemon runs")
 	expect("Claude · 1m ago")
 	expect("“Recorded Claude title”")
 	expect("Codex · 2h ago")
@@ -259,10 +259,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	if !reflect.DeepEqual(task, after) {
 		t.Fatalf("conversations changed the task: before %+v after %+v", task, after)
 	}
-	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(owner.ID), string(task.ID))
-	if status.Last != nil || len(status.Candidates) != 0 {
-		t.Fatalf("conversations recorded a native session: %+v", status)
-	}
+	noTaskRuns(t, f, owner.ID, task.ID)
 
 	// A phase may change while a resume review is open. The old review
 	// cannot start a session with stale launch settings or a stale label.

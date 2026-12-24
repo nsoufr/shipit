@@ -13,7 +13,6 @@ import (
 
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/daemon"
-	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -55,27 +54,6 @@ func diagnose(err error) problem {
 	switch {
 	case errors.As(err, &cliProblem):
 		return cliProblem
-	case errors.Is(err, tracking.ErrNativeMissing):
-		return problem{"native_missing", "No verified continuation was found. Check the task and prior managed run.", 5}
-	case errors.Is(err, tracking.ErrNativeAmbiguous):
-		return problem{"native_ambiguous", "Several prior runs can resume. Check session status and specify --run-id.", 6}
-	case errors.Is(err, tracking.ErrNativeUnsupported), errors.Is(err, tracking.ErrNativeInvalid):
-		return problem{"native_unsupported", "The stored run has no supported exact native session identity. Check its adapter and session evidence.", 4}
-	case errors.Is(err, tracking.ErrNativeWorkspace):
-		return problem{"native_workspace", "The prior run's owned workspace is unavailable or ambiguous. Inspect its resource journal and Git worktree registration.", 6}
-	case errors.Is(err, tracking.ErrNativeBusy), errors.Is(err, daemon.ErrNativeClients):
-		return problem{"native_busy", "Shipit cannot start another native session. Check session status and open terminals.", 6}
-	case errors.Is(err, harness.ErrNativeUnavailable):
-		return problem{"native_cli", "The daemon could not find the codex or claude command. Add it to PATH in the shell that starts the daemon, " +
-			"run shipit daemon kill and then shipit, and try again.", 1}
-	case errors.Is(err, harness.ErrNativeIncompatible):
-		return problem{"native_cli", "Opening the session needs " + harness.NativeReleases + ". The CLI the daemon found is not one of these " +
-			"releases, lacks the resume options Shipit uses, or failed to answer --version or --help in time. " +
-			"Check it in a terminal, update it if needed and try again.", 1}
-	case errors.Is(err, daemon.ErrNativeTerminal):
-		return problem{"native_terminal", "Open the session from a foreground terminal with TERM and a known window size.", 4}
-	case errors.Is(err, daemon.ErrNativeReply):
-		return problem{"native_reply_uncertain", "The native session outcome is unknown. Check session status before reopening.", 7}
 	case errors.Is(err, daemon.ErrUncertainWrite):
 		return problem{"uncertain_write", "The write may have committed. Check current records and revisions before trying again.", 7}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -248,10 +226,6 @@ func humanResult(value any) string {
 		return formatDailySchedule(result)
 	case tracking.ExecutionControl:
 		return formatExecutionControl(result)
-	case tracking.NativeStatus:
-		return formatNativeStatus(result)
-	case tracking.NativeSession:
-		return formatNativeSession(result)
 	case tracking.InboxEntry:
 		return formatInboxEntry(result)
 	case tracking.Page[tracking.InboxEntry]:

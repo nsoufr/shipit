@@ -42,7 +42,7 @@ func TestTriggerRunStartsManualRunWhileAutopilotIsOff(t *testing.T) {
 	prompt := filepath.Join(dir, "prompt")
 	resourceOK(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: inspect\ndescription: Synthetic skill\n---\nRead the card.\n"), 0600))
 	resourceOK(t, os.WriteFile(cfg, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"codex","default":"off","retries":0}},{"name":"done"}],"done":"done"}},"projects":{%q:{"flow":"fixture"}}}`, f.owner)), 0600))
-	synthetic := nativeFixturePath(t, autopilotCodexProbe+"cat > "+codexShellLiteral(prompt)+"\nprintf '%s' "+codexShellLiteral(autopilotCodexOutput("fixture"))+"\n")
+	synthetic := harnessFixture(t, autopilotCodexProbe+"cat > "+codexShellLiteral(prompt)+"\nprintf '%s' "+codexShellLiteral(autopilotCodexOutput("fixture"))+"\n")
 	runner, err := NewRunner(f.resources)
 	resourceOK(t, err)
 	var pending sync.WaitGroup
@@ -402,7 +402,7 @@ func TestTriggerMethodsOverSocket(t *testing.T) {
 	resourceOK(t, err)
 	other, err := f.local.CreateFlowTask(view, tracking.NewTask{Title: "Other"})
 	resourceOK(t, err)
-	client := serveNativeFixture(t, f, Config{ConfigFile: cfg, nativeCodexPath: filepath.Join(dir, "missing-codex")})
+	client := serveFixture(t, f, Config{ConfigFile: cfg, nativeCodexPath: filepath.Join(dir, "missing-codex")})
 	ctx := t.Context()
 	_, err = client.TriggerRun(ctx, f.owner, "intake", card.ID, card.Revision+1, "operator")
 	resourceError(t, err, tracking.ErrConflict)

@@ -20,7 +20,7 @@ func timeoutFlowConfig(owner project.ID, autopilot string) []byte {
 }
 
 func TestTask77HeadlessRunsUseTheirPhaseTimeout(t *testing.T) {
-	claude := nativeFixturePath(t, `#!/bin/sh
+	claude := harnessFixture(t, `#!/bin/sh
 case "$1" in
 --version) printf '2.1.337 (Claude Code)\n'; exit ;;
 --help)
@@ -39,7 +39,7 @@ HELP
 esac
 exit 9
 `)
-	w := autopilotWorker{cfg: Config{nativeCodexPath: nativeFixturePath(t, autopilotCodexProbe), nativeClaudePath: claude}}
+	w := autopilotWorker{cfg: Config{nativeCodexPath: harnessFixture(t, autopilotCodexProbe), nativeClaudePath: claude}}
 	owner := project.ID(strings.Repeat("a", 64))
 	for _, name := range []string{"codex", "claude-code"} {
 		for field, want := range map[string]time.Duration{"": 30 * time.Minute, `,"timeout":"90m"`: 90 * time.Minute} {

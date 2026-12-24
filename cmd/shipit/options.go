@@ -28,7 +28,6 @@ Commands
   todoist      Authorize Todoist account access
   task         Manage local tasks, evidence and workflow
   inbox        Create, view, read or resolve local inbox entries
-  session      Open or inspect a native task session
   help         Show this help
   metrics      Read project flow metrics
   report       View daily reports and configure inbox delivery

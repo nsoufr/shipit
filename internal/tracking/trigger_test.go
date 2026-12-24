@@ -193,7 +193,7 @@ func finishAutopilotRun(t *testing.T, local *Local, claim Reservation, completio
 		completion.Stdout, completion.Stderr = HarnessOutput{Unavailable: true}, HarnessOutput{Unavailable: true}
 	}
 	if completion.Result == nil {
-		completion.Result = &harness.Result{Status: harness.ResultSuccess, Continuation: harness.Continuation{SessionID: nativeFixtureID}}
+		completion.Result = &harness.Result{Status: harness.ResultSuccess, Continuation: harness.Continuation{SessionID: runFixtureConversation}}
 		completion.Observations = []harness.EventKind{harness.EventResult}
 	}
 	_, err = local.FinishHarnessExecution(launch, completion)
@@ -205,7 +205,7 @@ func finishAutopilotRun(t *testing.T, local *Local, claim Reservation, completio
 	return run
 }
 
-func TestNativeStatusReportsRunOutcomes(t *testing.T) {
+func TestTaskRunsReportsRunOutcomes(t *testing.T) {
 	local, db, view, owner := triggerFixture(t, `,"retries":2,"backoff":"30s"`)
 	toggled, err := local.ObserveAutopilots(t.Context(), view, "intake", view.Autopilots["intake"].Revision)
 	require(t, err)
@@ -255,12 +255,12 @@ func TestNativeStatusReportsRunOutcomes(t *testing.T) {
 	runs = append(runs, finishAutopilotRun(t, local, claim, HarnessCompletion{Outcome: HarnessSucceeded, ExitCode: code(0)},
 		&CardUpdate{Status: StatusComplete, Actor: "fixture", Summary: "Done."}, toggled))
 
-	status, err := local.GetNativeStatus(owner, task.ID)
+	status, err := local.GetTaskRuns(owner, task.ID)
 	require(t, err)
 	if !status.Valid() {
 		t.Fatalf("native status invalid: %+v", status)
 	}
-	want := []NativeCandidateDetails{
+	want := []RunDetails{
 		{Outcome: RunFailed, Attempt: 1, Limit: 3, Reason: "exited without a task report"},
 		{Outcome: RunFailed, Attempt: 2, Limit: 3, Reason: "exited with code 2 without a task report"},
 		{Outcome: RunTimedOut, Attempt: 3, Limit: 3, Reason: "harness timed out"},
@@ -310,7 +310,7 @@ func TestFailedRunsRecordDisabledRetriesOnly(t *testing.T) {
 			if failed.Status != StatusFailed || failed.FailedRuns != want {
 				t.Fatalf("failed runs after %s: %+v", scenario, failed)
 			}
-			status, err := local.GetNativeStatus(owner, task.ID)
+			status, err := local.GetTaskRuns(owner, task.ID)
 			require(t, err)
 			details := status.CandidateDetails[run.ID]
 			switch scenario {
@@ -356,16 +356,16 @@ func TestFailedRunsValidity(t *testing.T) {
 	}
 }
 
-func TestNativeStatusDecodesOlderAndRejectsImpossibleOutcomes(t *testing.T) {
+func TestTaskRunsDecodesOlderAndRejectsImpossibleOutcomes(t *testing.T) {
 	run := RunID("run_" + "0123456789abcdef0123456789abcdef")
 	older := `{"project_id":"` + string(projectID(65)) + `","task_id":"0123456789abcdef0123456789abcdef","candidate_runs":["` + string(run) +
 		`"],"candidate_details":{"` + string(run) + `":{"adapter":"codex","phase":"intake"}}}`
-	var status NativeStatus
+	var status TaskRuns
 	require(t, json.Unmarshal([]byte(older), &status))
 	if !status.Valid() || status.CandidateDetails[run].Outcome != "" || status.CandidateDetails[run].Attempt != 0 {
 		t.Fatalf("older reply not accepted: %+v", status)
 	}
-	for _, details := range []NativeCandidateDetails{
+	for _, details := range []RunDetails{
 		{Outcome: "crashed"}, {Attempt: 2, Limit: 1}, {Attempt: 1}, {Limit: 1}, {Attempt: 12, Limit: 12}, {Attempt: -1, Limit: 1},
 		{Reason: "two\nlines"}, {Reason: string(make([]byte, MaxRunReason+1))}, {Reason: "\xff"},
 	} {
@@ -374,7 +374,7 @@ func TestNativeStatusDecodesOlderAndRejectsImpossibleOutcomes(t *testing.T) {
 			t.Fatalf("accepted %+v", details)
 		}
 	}
-	status.CandidateDetails[run] = NativeCandidateDetails{Outcome: RunTimedOut, Manual: true, Attempt: 6, Limit: 6, Reason: "harness timed out"}
+	status.CandidateDetails[run] = RunDetails{Outcome: RunTimedOut, Manual: true, Attempt: 6, Limit: 6, Reason: "harness timed out"}
 	if !status.Valid() {
 		t.Fatal("rejected a complete outcome")
 	}
@@ -405,11 +405,11 @@ func TestRunOutcomeFromProcessAndDamagedMarker(t *testing.T) {
 	run := finishAutopilotRun(t, local, claim, HarnessCompletion{Outcome: HarnessSucceeded, ExitCode: &zero}, nil, view)
 	require(t, db.Write([]store.Change{{Namespace: cardRunNamespace(owner, task.ID), Key: string(run.ID), Value: []byte("broken")}},
 		[]store.NewEvent{{Namespace: "fixture"}}))
-	_, err = local.GetNativeStatus(owner, task.ID)
+	_, err = local.GetTaskRuns(owner, task.ID)
 	assertError(t, err, store.ErrCorrupt)
 }
 
-func TestNativeStatusKeepsHistoryWithoutVerifiedContinuation(t *testing.T) {
+func TestTaskRunsKeepsHistoryWithoutVerifiedContinuation(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		outcome HarnessOutcome
@@ -417,9 +417,9 @@ func TestNativeStatusKeepsHistoryWithoutVerifiedContinuation(t *testing.T) {
 		state   DaemonRunState
 		want    error
 	}{
-		{"start failed", HarnessStartFailed, "", DaemonRunUnavailable, ErrNativeMissing},
-		{"malformed session", HarnessSucceeded, "older-unverified-id", DaemonRunUnavailable, ErrNativeInvalid},
-		{"uncertain stop", HarnessUncertain, nativeFixtureID, DaemonRunUncertain, ErrNativeBusy},
+		{"start failed", HarnessStartFailed, "", DaemonRunUnavailable, ErrRunMissing},
+		{"malformed session", HarnessSucceeded, "older-unverified-id", DaemonRunUnavailable, ErrRunMissing},
+		{"uncertain stop", HarnessUncertain, runFixtureConversation, DaemonRunUncertain, ErrRunBusy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local, _, view, owner := triggerFixture(t, "")
@@ -440,13 +440,13 @@ func TestNativeStatusKeepsHistoryWithoutVerifiedContinuation(t *testing.T) {
 			}
 			_, err = local.FinishHarnessExecution(launch, completion)
 			require(t, err)
-			status, err := local.GetNativeStatus(owner, task.ID)
+			status, err := local.GetTaskRuns(owner, task.ID)
 			require(t, err)
 			if !status.Valid() || len(status.History) != 1 || status.History[0] != run.ID ||
 				len(status.Candidates) != 0 || status.CandidateDetails[run.ID].State != tc.state {
 				t.Fatalf("historical association missing or resumable: %+v", status)
 			}
-			_, _, err = local.FindNativeTarget(owner, task.ID, run.ID)
+			_, err = findRunAt(t, local, owner, task.ID, run.ID)
 			assertError(t, err, tc.want)
 			if tc.outcome == HarnessStartFailed && status.CandidateDetails[run.ID].Reason != "harness could not start" {
 				t.Fatalf("unexpected start failure details: %+v", status.CandidateDetails[run.ID])

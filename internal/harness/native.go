@@ -16,12 +16,12 @@ import (
 )
 
 var (
-	ErrNativeUnavailable  = errors.New("native harness executable unavailable")
-	ErrNativeIncompatible = errors.New("installed harness does not advertise the supported native resume interface")
+	ErrNativeUnavailable  = errors.New("harness executable unavailable")
+	ErrNativeIncompatible = errors.New("installed harness does not advertise the supported resume interface")
 )
 
-// NativeReleases names, for a person, the releases whose sessions
-// NativeCommand reopens.
+// NativeReleases names, for a person, the releases ResumeRunCommand
+// reopens a run's conversation with.
 const NativeReleases = "Codex " + codexReferenceVersion + " or later, or Claude Code " + claudeReferenceVersion + " or later in 2.x"
 
 func IsNativeAdapter(adapter string) bool { return adapter == "codex" || adapter == "claude" }
@@ -32,64 +32,6 @@ func NativeSessionID(input string) string {
 		return strings.ToLower(input)
 	}
 	return ""
-}
-
-// NativeCommand selects one exact conversation. The override is available to
-// trusted daemon test setup independently of the session socket protocol.
-func NativeCommand(ctx context.Context, adapter, override, session, dir, terminal string) (*exec.Cmd, error) {
-	if !IsNativeAdapter(adapter) || NativeSessionID(session) != session || session == "" ||
-		!filepath.IsAbs(dir) || !ValidTerminal(terminal) {
-		return nil, ErrNativeIncompatible
-	}
-	name := adapter
-	if override != "" {
-		if !filepath.IsAbs(override) {
-			return nil, ErrNativeUnavailable
-		}
-		name = override
-	}
-	path, err := exec.LookPath(name)
-	if err != nil || !filepath.IsAbs(path) {
-		return nil, ErrNativeUnavailable
-	}
-	configKey, helpArgs := "CODEX_HOME", []string{"resume", "--help"}
-	if adapter == "claude" {
-		configKey, helpArgs = "CLAUDE_CONFIG_DIR", []string{"--help"}
-	}
-	env := nativeCLIEnvironment(os.Environ(), configKey)
-	version, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "--version")
-	if err != nil {
-		return nil, err
-	}
-	help, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, helpArgs...)
-	if err != nil {
-		return nil, err
-	}
-	args, env, err := nativeResumeArgs(adapter, session, dir, strings.TrimSpace(version), help, env)
-	if err != nil {
-		return nil, err
-	}
-	cmd := localCommand(ctx, path, args, append(env, "TERM="+terminal))
-	cmd.Dir = dir
-	return cmd, nil
-}
-
-func nativeResumeArgs(adapter, session, dir, version, help string, env []string) ([]string, []string, error) {
-	if adapter == "codex" {
-		options := cliHelpOptions(codexHelpOption, help)
-		if !codexResumeRelease(version) || !strings.Contains(help, "Usage: codex resume [OPTIONS] [SESSION_ID]") ||
-			options["--no-daemon"] == "" || options["--cd"] == "" {
-			return nil, nil, ErrNativeIncompatible
-		}
-		return []string{"resume", "--no-daemon", "--cd", dir, session}, env, nil
-	}
-	options := cliHelpOptions(claudeHelpOption, help)
-	if _, err := claudeBannerRelease(version); err != nil || !strings.Contains(options["--resume"], "session ID") ||
-		!claudeHelpHasChoices(options["--permission-mode"], "manual") {
-		return nil, nil, ErrNativeIncompatible
-	}
-	return []string{"--resume", session, "--permission-mode", "manual"},
-		append(env, "CLAUDE_CODE_DISABLE_AGENT_VIEW=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"), nil
 }
 
 const (
@@ -122,6 +64,9 @@ const (
 	// background agents, --bg and /background, so ← on the prompt does not
 	// background the session into Claude's own agent view.
 	claudeAgentViewOff = "CLAUDE_CODE_DISABLE_AGENT_VIEW"
+	// claudeBackgroundTasksOff keeps Claude Code from leaving a command
+	// running after the session of a reopened run ends.
+	claudeBackgroundTasksOff = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 	// codexAgentsKeyOff unbinds the key that opens Codex's agent command
 	// center. Codex refuses to start on a keymap it cannot read, so Shipit
 	// passes it only to a Codex that accepts it (CodexAgentsKeyOffSupported).
@@ -160,6 +105,57 @@ func ResumeCommand(adapter, dir, sessionID string, agentsKeyOff bool, launch Lau
 		return personCommand(adapter, dir, []string{"resume"}, launch, []string{sessionID}, agentsKeyOff)
 	}
 	return personCommand(adapter, dir, nil, launch, []string{"--resume", sessionID}, agentsKeyOff)
+}
+
+// ResumeRunCommand reopens the conversation of an ended autopilot run in
+// dir, the run's own checkout. It first asks the harness on PATH for its
+// release and its help, because Shipit relies on more than ResumeCommand
+// does: the session must continue that exact conversation in that directory,
+// and its work must end with it. Codex therefore runs its app server
+// embedded, and Claude runs no background tasks.
+func ResumeRunCommand(ctx context.Context, adapter, dir, sessionID string, launch LaunchOptions) (*exec.Cmd, error) {
+	if !IsNativeAdapter(adapter) || !filepath.IsAbs(dir) || sessionID == "" || NativeSessionID(sessionID) != sessionID {
+		return nil, ErrNativeIncompatible
+	}
+	path, err := exec.LookPath(adapter)
+	if err != nil || !filepath.IsAbs(path) {
+		return nil, ErrNativeUnavailable
+	}
+	configKey, helpArgs := "CODEX_HOME", []string{"resume", "--help"}
+	if adapter == "claude" {
+		configKey, helpArgs = "CLAUDE_CONFIG_DIR", []string{"--help"}
+	}
+	env := nativeCLIEnvironment(os.Environ(), configKey)
+	version, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "--version")
+	if err != nil {
+		return nil, err
+	}
+	help, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, helpArgs...)
+	if err != nil {
+		return nil, err
+	}
+	version = strings.TrimSpace(version)
+	if adapter == "codex" {
+		options := cliHelpOptions(codexHelpOption, help)
+		if !codexResumeRelease(version) || !strings.Contains(help, "Usage: codex resume [OPTIONS] [SESSION_ID]") ||
+			options["--no-daemon"] == "" || options["--cd"] == "" {
+			return nil, ErrNativeIncompatible
+		}
+		return personCommand(adapter, dir, []string{"resume", "--no-daemon", "--cd", dir}, launch, []string{sessionID}, CodexAgentsKeyOffSupported(ctx))
+	}
+	if _, err := claudeBannerRelease(version); err != nil || !strings.Contains(cliHelpOptions(claudeHelpOption, help)["--resume"], "session ID") {
+		return nil, ErrNativeIncompatible
+	}
+	cmd, err := personCommand(adapter, dir, nil, launch, []string{"--resume", sessionID}, false)
+	if err == nil {
+		cmd.Env = switchOn(cmd.Env, claudeBackgroundTasksOff)
+	}
+	return cmd, err
+}
+
+// switchOn sets an environment switch, whatever value env had for it.
+func switchOn(env []string, name string) []string {
+	return append(slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name+"=1")
 }
 
 // LaunchOptions are the person's configured settings for a session. An
@@ -241,8 +237,7 @@ func personCommandAt(adapter, path, dir string, subcommand []string, launch Laun
 		return nil, ErrNativeUnavailable
 	}
 	if adapter == "claude" {
-		env = append(slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, claudeAgentViewOff+"=") }),
-			claudeAgentViewOff+"=1")
+		env = switchOn(env, claudeAgentViewOff)
 	} else if agentsKeyOff {
 		subcommand = append(subcommand, "-c", codexAgentsKeyOff)
 	}
@@ -295,13 +290,6 @@ func NewSessionID() string {
 	_, _ = rand.Read(b[:])
 	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-func ValidTerminal(term string) bool {
-	return len(term) > 0 && len(term) <= 64 && !strings.ContainsFunc(term, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-			r == '-' || r == '_' || r == '+' || r == '.')
-	})
 }
 
 // batchOptions supplies settings shared by interactive and unattended work.

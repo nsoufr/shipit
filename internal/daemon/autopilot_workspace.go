@@ -75,10 +75,11 @@ func (m *Resources) releaseMain(ctx context.Context, bundle tracking.RunResource
 }
 
 // verifyContinuationWorkspace rechecks the exact worktree and its ownership
-// after the batch process stops, before the continuation is published.
+// after the batch process stops, before the continuation is published, and
+// again before a person reopens the conversation there.
 func (m *Resources) verifyContinuationWorkspace(ctx context.Context, bundle tracking.RunResources) error {
 	if bundle.Main != "" {
-		return tracking.ErrNativeWorkspace
+		return tracking.ErrRunWorkspace
 	}
 	_, err := m.operate(ctx, func() (OwnedResources, error) {
 		return m.withWorkspace(ctx, bundle, m.prepareWorkspace)

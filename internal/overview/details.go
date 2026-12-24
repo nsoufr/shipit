@@ -25,7 +25,7 @@ type interactions interface {
 	ListArtifactVersions(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error)
 	ExportArtifact(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, uint64, io.Writer) (tracking.ArtifactVersion, error)
 	ListTaskDecisions(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.HumanDecision], error)
-	NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error)
+	TaskRuns(context.Context, project.ID, tracking.TaskID) (tracking.TaskRuns, error)
 	ListInboxEntries(context.Context, project.ID, tracking.InboxFilter, tracking.PageRequest) (tracking.Page[tracking.InboxEntry], error)
 	GetInboxEntry(context.Context, project.ID, tracking.InboxID) (tracking.InboxEntry, error)
 	AcknowledgeInboxEntry(context.Context, project.ID, tracking.InboxID, uint64, string) (tracking.InboxEntry, error)
@@ -39,7 +39,6 @@ const (
 	comments
 	artifacts
 	decisions
-	native
 	talks
 	versions
 	preview
@@ -47,7 +46,7 @@ const (
 	inboxEntry
 )
 
-var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Native", "Conversations"}
+var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Conversations"}
 
 type detailLocation struct {
 	owner    project.ID
@@ -65,8 +64,8 @@ type detailPage struct {
 	comments  []tracking.Comment
 	artifacts []tracking.ArtifactVersion
 	decisions []tracking.HumanDecision
-	native    tracking.NativeStatus
-	nativeErr error
+	runs      tracking.TaskRuns
+	runsErr   error
 	inbox     []tracking.InboxEntry
 	entry     tracking.InboxEntry
 	body      string
@@ -121,12 +120,12 @@ func readDetail(ctx context.Context, client interactions, at detailLocation) (da
 		data.task, data.err = client.GetTask(ctx, at.owner, at.task)
 		if data.err == nil {
 			data.readTaskSection(ctx, client, at, page)
-			data.native, data.nativeErr = client.NativeStatus(ctx, at.owner, at.task)
-			if data.nativeErr != nil {
-				data.native = tracking.NativeStatus{}
+			data.runs, data.runsErr = client.TaskRuns(ctx, at.owner, at.task)
+			if data.runsErr != nil {
+				data.runs = tracking.TaskRuns{}
 			}
-			if at.panel == native || at.panel == talks {
-				data.err = data.nativeErr
+			if at.panel == talks {
+				data.err = data.runsErr
 			}
 		}
 	}
@@ -272,10 +271,8 @@ func (d *detailState) itemCount() int {
 		return len(d.data.entry.Artifacts)
 	case artifacts, versions:
 		return len(d.data.artifacts)
-	case native:
-		return len(d.data.native.Candidates)
 	case talks:
-		return len(d.talkItems()) + len(d.runSessions()) + len(d.unlistedRuns(d.data.native.Candidates))
+		return len(d.talkItems()) + len(d.runSessions()) + len(d.unlistedRuns(d.data.runs.Candidates))
 	case summary:
 		// A reload keeps the previous sections until it lands, so the
 		// selected header is restored by name.
@@ -305,7 +302,7 @@ func (d *detailState) itemID(index int) string {
 		return fmt.Sprintf("%s/%d", item.ID, item.Version)
 	case summary:
 		return d.sections()[index].name
-	case talks:
+	default: // talks
 		if items := d.talkItems(); index < len(items) {
 			return "conversation/" + items[index].Harness + "/" + items[index].ID
 		}
@@ -314,9 +311,7 @@ func (d *detailState) itemID(index int) string {
 		if index < len(sessions) {
 			return "live/" + sessions[index].ID
 		}
-		return "native/" + string(d.unlistedRuns(d.data.native.Candidates)[index-len(sessions)])
-	default: // native
-		return string(d.data.native.Candidates[index])
+		return "run/" + string(d.unlistedRuns(d.data.runs.Candidates)[index-len(sessions)])
 	}
 }
 
@@ -448,9 +443,7 @@ func (m *Model) openSelected(key string) tea.Cmd {
 	d := m.detail()
 	at := detailLocation{owner: d.owner, task: d.task}
 	if key == "a" {
-		if !m.releasedTalk(d) {
-			d.confirmation = m.actions(d)
-		}
+		d.confirmation = m.actions(d)
 		return nil
 	}
 	switch {
@@ -472,31 +465,20 @@ func (m *Model) openSelected(key string) tea.Cmd {
 	return m.openDetail(at)
 }
 
-// NativeHandoff is the immutable request emitted after explicit confirmation.
-type NativeHandoff struct {
-	ProjectID project.ID
-	TaskID    tracking.TaskID
-	Revision  uint64
-	RunID     tracking.RunID
-	Last      string
-}
-
-// Handoff is nonzero only after an explicit native-session confirmation.
-func (m *Model) Handoff() NativeHandoff { return m.handoff }
-
-// ReturnFromNative preserves the location and invalidates all previous evidence and inputs.
-// It also ends a dispatch or a return to a running session, which record nothing.
-func (m *Model) ReturnFromNative(err error, message string) {
-	success := "Native session returned"
+// ReturnFromSession reopens the task after a session ended or did not
+// start. It preserves the location and invalidates all previous evidence
+// and inputs.
+func (m *Model) ReturnFromSession(err error, message string) {
+	var success string
 	switch {
 	case m.dispatch.TaskID != "":
 		success = m.dispatch.Harness.Name() + " session ended"
 	case m.attach.ID != "":
 		success = sessionHarness(m.attach) + " session ended"
-	case m.reopen.Conversation.ID != "":
+	case m.reopen.TaskID != "":
 		success = Harness(m.reopen.Conversation.Harness).Name() + " session ended"
 	}
-	m.handoff, m.dispatch, m.attach, m.reopen = NativeHandoff{}, Dispatch{}, sessionhost.Session{}, Reopen{}
+	m.dispatch, m.attach, m.reopen = Dispatch{}, sessionhost.Session{}, Reopen{}
 	m.inFlight = false
 	d := m.detail()
 	d.busy, d.data, d.index, d.scroll, d.free = false, detailPage{}, 0, 0, false

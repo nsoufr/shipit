@@ -106,12 +106,12 @@ func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, con
 	claim := active.claim
 
 	hold, holdErr := observed.Get(TodoistPlacementHoldNamespace, string(id))
-	native, nativeErr := readNativeSession(observed, owner, id)
-	if err := errors.Join(holdErr, nativeErr); err != nil {
+	session, sessionErr := openRunSession(observed, owner, id)
+	if err := errors.Join(holdErr, sessionErr); err != nil {
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 
-	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, claim != own || native != nil && native.Held())}
+	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, claim != own || session != nil)}
 	if result.Eligible() && hold != nil {
 		result.Reason = EligibilityTodoistPlacement
 	}

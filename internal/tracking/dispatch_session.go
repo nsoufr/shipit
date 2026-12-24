@@ -76,8 +76,9 @@ func dispatchSessionNamespace(owner project.ID) string {
 
 // DispatchSession is the daemon's record of one session it started for a
 // dispatch or a resume from the overview. It is not part of the task, its
-// revision, its workflow state or its native-session record, it is not a
-// daemon run, and it grants or records no decision.
+// revision or its workflow state, it is not a daemon run, and it grants or
+// records no decision. The record of a session that reopened a run holds
+// that run's workspace and its card while it is open (see run_session.go).
 type DispatchSession struct {
 	// ID is the start time in nanoseconds and the session name.
 	ID string `json:"id"`
@@ -96,10 +97,15 @@ type DispatchSession struct {
 	Conversation string `json:"conversation,omitempty"`
 	// DispatchToken links a fresh dispatch to its first transcript message.
 	DispatchToken string `json:"dispatch_token,omitempty"`
-	Dir           string `json:"dir"`
+	// Run is the ended autopilot run whose conversation a resume reopens in
+	// the run's own checkout. While the record is open it holds the run's
+	// workspace and its card.
+	Run RunID  `json:"run,omitempty"`
+	Dir string `json:"dir"`
 	// ServerPID is the process ID of the tmux server the session was
 	// started on, when the daemon learned it. That the process is gone is
-	// evidence that the session ended.
+	// evidence that the session ended. The record of a reopened run is
+	// written before its session starts and has none until tmux shows it.
 	ServerPID int       `json:"server_pid,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 	// EndedAt is when the daemon ended the session or noticed it gone.
@@ -132,9 +138,9 @@ func (s DispatchSession) Valid() bool {
 	conversation := s.Conversation == "" || dispatchUUID.MatchString(s.Conversation)
 	switch s.Kind {
 	case DispatchKindDispatch:
-		return conversation && dispatchUUID.MatchString(s.DispatchToken) && (s.Skill == "" || ValidDispatchSkill(s.Skill))
+		return conversation && dispatchUUID.MatchString(s.DispatchToken) && s.Run == "" && (s.Skill == "" || ValidDispatchSkill(s.Skill))
 	case DispatchKindResume:
-		return conversation && s.Conversation != "" && s.DispatchToken == "" && s.Skill == ""
+		return conversation && s.Conversation != "" && s.DispatchToken == "" && s.Skill == "" && (s.Run == "" || s.Run.Valid())
 	}
 	return false
 }
@@ -211,16 +217,29 @@ func closeDispatchSession(db recordGetter, session, end string, at time.Time) (D
 // since tmux gives a name to one live session at a time, and is closed in
 // the same transaction.
 func (l *Local) RecordDispatchSession(ctx context.Context, s DispatchSession) (DispatchSession, error) {
-	if s.ID != "" || !s.StartedAt.IsZero() || !s.EndedAt.IsZero() || s.End != "" {
+	return l.recordSession(ctx, s, func(db store.RecordView, s *DispatchSession) ([]store.Change, error) {
+		if !s.Valid() || s.Run != "" {
+			return nil, ErrInvalid
+		}
+		if _, _, err := readTask(db, s.ProjectID, s.TaskID); err != nil || s.Kind != DispatchKindResume {
+			return nil, err
+		}
+		return nil, requireFreeConversation(db, *s, true)
+	})
+}
+
+// recordSession commits the open record of s with the changes resolve adds.
+// resolve reads and completes the record in the same transaction.
+func (l *Local) recordSession(ctx context.Context, s DispatchSession,
+	resolve func(store.RecordView, *DispatchSession) ([]store.Change, error)) (DispatchSession, error) {
+	if s.ID != "" || !s.StartedAt.IsZero() || !s.EndedAt.IsZero() || s.End != "" || !ValidDispatchSessionName(s.Session) {
 		return DispatchSession{}, ErrInvalid
 	}
 	s.StartedAt = l.now().UTC()
 	s.ID = dispatchSessionID(s.StartedAt, s.Session)
-	if !s.Valid() {
-		return DispatchSession{}, ErrInvalid
-	}
 	err := l.db.WriteFromViewContext(ctx, func(db store.RecordView) ([]store.Change, []store.NewEvent, error) {
-		if _, _, err := readTask(db, s.ProjectID, s.TaskID); err != nil {
+		added, err := resolve(db, &s)
+		if err != nil {
 			return nil, nil, err
 		}
 		_, changes, events, err := closeDispatchSession(db, s.Session, DispatchEndUnobserved, s.StartedAt)
@@ -233,7 +252,8 @@ func (l *Local) RecordDispatchSession(ctx context.Context, s DispatchSession) (D
 		}
 		ref, _ := json.Marshal(dispatchSessionRef{ProjectID: s.ProjectID, Key: s.key()})
 		change, event := dispatchSessionWrite(s, "started")
-		return append(changes, change, store.Change{Namespace: dispatchSessionOpen, Key: s.Session, Value: ref}), append(events, event), nil
+		changes = append(append(changes, added...), change, store.Change{Namespace: dispatchSessionOpen, Key: s.Session, Value: ref})
+		return changes, append(events, event), nil
 	})
 	if err != nil {
 		return DispatchSession{}, err
@@ -263,27 +283,31 @@ func (l *Local) EndDispatchSession(ctx context.Context, session, end string) (Di
 func (l *Local) OpenDispatchSessions() ([]DispatchSession, error) {
 	var open []DispatchSession
 	err := l.db.ReadRecords(func(view store.RecordView) error {
-		after := ""
-		for {
-			// The arguments are valid, so the scan cannot fail.
-			rows, _ := view.Scan(dispatchSessionOpen, after, dispatchSessionPage)
-			for _, row := range rows {
-				record, err := openDispatchSession(view, row.Key)
-				if err != nil {
-					return store.ErrCorrupt
-				}
-				open = append(open, record)
-			}
-			if len(rows) < dispatchSessionPage {
-				return nil
-			}
-			after = rows[len(rows)-1].Key
-		}
+		var err error
+		open, err = openDispatchSessions(view)
+		return err
 	})
-	if err != nil {
-		return nil, err
+	return open, err
+}
+
+func openDispatchSessions(view store.RecordView) ([]DispatchSession, error) {
+	var open []DispatchSession
+	after := ""
+	for {
+		// The arguments are valid, so the scan cannot fail.
+		rows, _ := view.Scan(dispatchSessionOpen, after, dispatchSessionPage)
+		for _, row := range rows {
+			record, err := openDispatchSession(view, row.Key)
+			if err != nil {
+				return nil, store.ErrCorrupt
+			}
+			open = append(open, record)
+		}
+		if len(rows) < dispatchSessionPage {
+			return open, nil
+		}
+		after = rows[len(rows)-1].Key
 	}
-	return open, nil
 }
 
 // DispatchSessions lists the records of an existing task, newest first.
