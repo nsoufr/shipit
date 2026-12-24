@@ -254,9 +254,14 @@ The foreground CLI uses its controlling terminal, temporarily changes its
 line discipline to raw mode and restores the saved settings on return.
 It opens `/dev/tty` as a blocking descriptor, because macOS cannot poll that
 device with kqueue, and waits for keys with select on macOS and epoll on Linux.
+Select takes no descriptor of 1024 or more, so on macOS a CLI with that many
+open files refuses the session before it asks the daemon.
 It stops reading keys once the provider's side of the PTY closes or the daemon
 reports the exit, and returns only after that, so a key typed next is left for
-the overview or the shell.
+the overview or the shell. While the session runs the descriptor is nonblocking,
+so a terminal that stopped reading cannot hold a write: 250 ms after the daemon
+reports the exit without the terminal taking anything, the CLI drops the rest of
+the provider's text and returns. Nothing of the session is written afterwards.
 It copies terminal bytes, applies the initial size and relays SIGWINCH
 through the PTY window-size ioctl on Linux and macOS. Keyboard control bytes
 reach the provider through the slave. External interrupt, termination, hangup,

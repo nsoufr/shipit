@@ -8,7 +8,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -110,10 +112,10 @@ func openNativeTerminal(path string) (*os.File, cancelreader.CancelReader, *unix
 		return nil, nil, nil, daemon.ErrNativeTerminal
 	}
 	tty := os.NewFile(uintptr(fd), path)
-	keys, err := cancelreader.NewReader(tty)
+	keys, err := terminalKeys(tty, runtime.GOOS == "darwin")
 	if err != nil {
 		_ = tty.Close()
-		return nil, nil, nil, daemon.ErrNativeTerminal
+		return nil, nil, nil, err
 	}
 	size, err := foregroundSize(fd)
 	if err != nil {
@@ -121,6 +123,21 @@ func openNativeTerminal(path string) (*os.File, cancelreader.CancelReader, *unix
 		return nil, nil, nil, err
 	}
 	return tty, keys, size, nil
+}
+
+// terminalKeys reads the keys of tty until it is canceled. Where it waits
+// with select, tty and the reader's own pipe, which takes the next two
+// descriptors, must be below FD_SETSIZE: above it the reader cannot stop
+// waiting for a key, or reads none.
+func terminalKeys(tty *os.File, selects bool) (cancelreader.CancelReader, error) {
+	if selects && tty.Fd() >= unix.FD_SETSIZE-2 {
+		return nil, problem{"native_terminal", "Shipit was started with too many open files to read keys for the session. Open it from a new terminal.", 4}
+	}
+	keys, err := cancelreader.NewReader(tty)
+	if err != nil {
+		return nil, daemon.ErrNativeTerminal
+	}
+	return keys, nil
 }
 
 func foregroundSize(fd int) (*unix.Winsize, error) {
@@ -135,46 +152,92 @@ func foregroundSize(fd int) (*unix.Winsize, error) {
 	return size, nil
 }
 
+// drainLimit is how long the end of a session waits for the provider's last
+// text, and for a terminal that takes none of it.
+const drainLimit = 250 * time.Millisecond
+
+// terminalOutput writes to a nonblocking terminal and waits while it is full.
+// It gives up when ctx ends or, once the session is done, when the terminal
+// takes nothing for drainLimit.
+type terminalOutput struct {
+	tty  *os.File
+	ctx  context.Context
+	done <-chan struct{}
+}
+
+func (o terminalOutput) Write(p []byte) (n int, err error) {
+	const least, most = 100 * time.Microsecond, 20 * time.Millisecond
+	done, wait := o.done, least
+	var limit <-chan time.Time
+	for {
+		taken, err := o.tty.Write(p[n:])
+		n += taken
+		if !errors.Is(err, unix.EAGAIN) {
+			return n, err
+		}
+		if taken > 0 {
+			wait = least
+			if limit != nil {
+				limit = time.After(drainLimit)
+			}
+		}
+		select {
+		case <-o.ctx.Done():
+			return n, o.ctx.Err()
+		case <-limit:
+			return n, os.ErrDeadlineExceeded
+		case <-done:
+			done, limit = nil, time.After(drainLimit)
+		case <-time.After(wait):
+			// macOS cannot poll /dev/tty, so this waits by the clock.
+			wait = min(2*wait, most)
+		}
+	}
+}
+
 // attachNativeTerminal bridges the terminal and the provider's terminal until
-// the daemon reports the end of the session. It returns once nothing reads
-// the terminal any more, so the next key belongs to its next reader.
+// the daemon reports the end of the session. It returns once nothing reads or
+// writes the terminal any more, so the next key belongs to its next reader
+// and no late text covers the next screen.
 func attachNativeTerminal(ctx context.Context, tty *os.File, keys cancelreader.CancelReader, master *os.File, done <-chan struct{}) (err error) {
 	fd := int(tty.Fd())
 	state, err := term.MakeRaw(fd)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, term.Restore(fd, state)) }()
+	defer func() { err = errors.Join(err, unix.SetNonblock(fd, false), term.Restore(fd, state)) }()
 	changes := make(chan os.Signal, 1)
 	signal.Notify(changes, syscall.SIGWINCH)
 	defer signal.Stop(changes)
 
-	if err := resizeNativeTerminal(fd, master); err != nil {
+	// A write must not hold the bridge. Keys are read once they are there.
+	if err := errors.Join(unix.SetNonblock(fd, true), resizeNativeTerminal(fd, master)); err != nil {
 		return err
 	}
 
-	input := make(chan struct{})
-	go func() {
-		defer close(input)
-		_, _ = io.Copy(master, keys)
-	}()
+	ctx, stop := context.WithCancel(ctx)
+	var bridge sync.WaitGroup
 	defer func() {
+		stop()
 		keys.Cancel()
-		// A provider that reads nothing can hold a write.
-		_ = master.SetWriteDeadline(time.Now())
-		<-input
+		// A provider that reads nothing can hold a write, and one that
+		// prints nothing a read.
+		_ = master.SetDeadline(time.Now())
+		bridge.Wait()
 	}()
+	bridge.Go(func() { _, _ = io.Copy(master, keys) })
 	output := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(tty, master)
+	bridge.Go(func() {
+		_, err := io.Copy(terminalOutput{tty, ctx, done}, master)
 		// Linux PTY masters end with EIO once the last slave closes, and
-		// macOS ones with EOF.
+		// macOS ones with EOF. A limit passes only after the session is done.
 		var terminalErr *os.PathError
-		if errors.Is(err, unix.EIO) && errors.As(err, &terminalErr) && terminalErr.Op == "read" {
+		if errors.Is(err, os.ErrDeadlineExceeded) ||
+			errors.Is(err, unix.EIO) && errors.As(err, &terminalErr) && terminalErr.Op == "read" {
 			err = nil
 		}
 		output <- err
-	}()
+	})
 	for {
 		select {
 		case <-ctx.Done():
@@ -196,12 +259,9 @@ func attachNativeTerminal(ctx context.Context, tty *os.File, keys cancelreader.C
 				return nil
 			}
 			// A process the provider left behind can keep its terminal open.
-			_ = master.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+			_ = master.SetReadDeadline(time.Now().Add(drainLimit))
 			select {
 			case err := <-output:
-				if errors.Is(err, os.ErrDeadlineExceeded) {
-					err = nil
-				}
 				return err
 			case <-ctx.Done():
 				return ctx.Err()

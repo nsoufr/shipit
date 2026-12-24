@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"syscall"
 	"time"
@@ -26,7 +27,6 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 	"github.com/creack/pty"
-	"github.com/muesli/cancelreader"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 	"strings"
@@ -564,7 +564,7 @@ func providerPTY(t *testing.T) (*os.File, *os.File) {
 }
 
 func attachTestTerminal(ctx context.Context, tty, provider *os.File, done <-chan struct{}) error {
-	keys, err := cancelreader.NewReader(tty)
+	keys, err := terminalKeys(tty, runtime.GOOS == "darwin")
 	if err != nil {
 		return err
 	}
@@ -699,6 +699,159 @@ func TestTask78SessionBridgeLeavesTheNextKey(t *testing.T) {
 				t.Fatal("the bridge took the next key")
 			}
 		})
+	}
+}
+
+// personTerminal is a person's terminal as the CLI opens /dev/tty: a blocking
+// descriptor, which here nobody reads until the test does.
+func personTerminal(t *testing.T) (*os.File, *os.File) {
+	t.Helper()
+	master, slave := providerPTY(t)
+	fd, err := unix.Open(slave.Name(), unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	sessionOK(t, err)
+	tty := os.NewFile(uintptr(fd), "/dev/tty")
+	t.Cleanup(func() { _ = tty.Close() })
+	return master, tty
+}
+
+// A terminal that stopped reading holds the end of the session for a moment
+// only, and nothing of the session is printed once the bridge has returned.
+func TestTask78SessionBridgeLeavesAStoppedTerminal(t *testing.T) {
+	for _, ended := range []string{"daemon reported the exit", "canceled"} {
+		t.Run(ended, func(t *testing.T) {
+			person, tty := personTerminal(t)
+			provider, slave := providerPTY(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			attached := make(chan error, 1)
+			go func() { attached <- attachTestTerminal(ctx, tty, provider, done) }()
+			go func() { _, _ = slave.Write(bytes.Repeat([]byte("o"), 1<<20)) }()
+			time.Sleep(300 * time.Millisecond)
+			var want error
+			if ended == "canceled" {
+				want = context.Canceled
+				cancel()
+			} else {
+				close(done)
+			}
+			select {
+			case err := <-attached:
+				if !errors.Is(err, want) {
+					t.Fatalf("bridge returned %v, want %v", err, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the bridge waits for a terminal that reads nothing")
+			}
+			// The terminal reads again. What the overview prints comes last.
+			seen := make(chan string, 1)
+			go func() {
+				var text strings.Builder
+				chunk := make([]byte, 4096)
+				for {
+					n, err := person.Read(chunk)
+					if text.Write(chunk[:n]); err != nil {
+						seen <- text.String()
+						return
+					}
+				}
+			}()
+			_, err := io.WriteString(tty, "OVERVIEW")
+			sessionOK(t, err)
+			time.Sleep(300 * time.Millisecond)
+			sessionOK(t, person.SetReadDeadline(time.Now()))
+			if text := <-seen; !strings.HasSuffix(text, "OVERVIEW") {
+				t.Fatalf("the session printed %d bytes over the overview", len(text)-strings.Index(text, "OVERVIEW")-len("OVERVIEW"))
+			}
+		})
+	}
+}
+
+// A terminal slower than the provider still gets every byte once, in order.
+func TestTask78SessionBridgeWaitsForASlowTerminal(t *testing.T) {
+	person, tty := personTerminal(t)
+	provider, slave := providerPTY(t)
+	_, err := term.MakeRaw(int(slave.Fd()))
+	sessionOK(t, err)
+	done := make(chan struct{})
+	attached := make(chan error, 1)
+	go func() { attached <- attachTestTerminal(t.Context(), tty, provider, done) }()
+	var want strings.Builder
+	for line := 0; want.Len() < 300<<10; line++ {
+		fmt.Fprintf(&want, "line %d\n", line)
+	}
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(slave, want.String())
+		// As a provider's exit does on macOS, wait until its text was read.
+		for unread := 1; err == nil && unread > 0; time.Sleep(time.Millisecond) {
+			unread, err = unix.IoctlGetInt(int(slave.Fd()), unix.TIOCOUTQ)
+		}
+		err = errors.Join(err, slave.Close())
+		close(done)
+		wrote <- err
+	}()
+	var got strings.Builder
+	chunk := make([]byte, 1024)
+	sessionOK(t, person.SetReadDeadline(time.Now().Add(20*time.Second)))
+	for got.Len() < want.Len() {
+		n, err := person.Read(chunk)
+		if got.Write(chunk[:n]); err != nil {
+			t.Fatalf("terminal got %d of %d bytes: %v", got.Len(), want.Len(), err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	sessionOK(t, errors.Join(<-wrote, <-attached))
+	if got.String() != want.String() {
+		t.Fatal("the provider's text was changed on the way")
+	}
+}
+
+// Where keys are awaited with select, a descriptor it cannot take refuses the
+// session before the daemon is asked: its keys could not be left in time.
+func TestTask78SessionCLIWithTooManyOpenFiles(t *testing.T) {
+	f, listener := newCLIFixture(t).withPeer(t, "many-files")
+	_ = servePeer(t, listener, func(conn *net.UnixConn, _ requestFrame) error {
+		_, err := io.WriteString(conn, "R{\"version\":1,\"error\":\"session_missing\"}\n")
+		return err
+	})
+	cmd := f.command(t, "--json", "session", "open", "--project-id", strings.Repeat("a", 64), strings.Repeat("b", 32))
+	null, err := os.Open("/dev/null")
+	sessionOK(t, err)
+	defer null.Close()
+	for range 1100 {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, null)
+	}
+	_, out, errOut, wait := runNativeCLI(t, cmd)
+	waitErr := wait()
+	if runtime.GOOS != "darwin" {
+		checkSessionCLIExit(t, waitErr, out.String(), errOut.String(), 5, "native_missing")
+		return
+	}
+	checkSessionCLIExit(t, waitErr, out.String(), errOut.String(), 4, "native_terminal")
+	if text := out.String() + errOut.String(); !strings.Contains(text, "too many open files") {
+		t.Fatalf("refusal without its reason: %s", text)
+	}
+}
+
+// The reader's own pipe takes the two descriptors after the terminal's.
+func TestTask78SessionKeysNeedDescriptorsForSelect(t *testing.T) {
+	_, low := personTerminal(t)
+	for number, refused := range map[int]bool{unix.FD_SETSIZE - 3: false, unix.FD_SETSIZE - 2: true, 1100: true} {
+		fd, err := unix.FcntlInt(low.Fd(), unix.F_DUPFD_CLOEXEC, number)
+		sessionOK(t, err)
+		if fd != number {
+			t.Fatalf("descriptor %d, want %d", fd, number)
+		}
+		tty := os.NewFile(uintptr(fd), "/dev/tty")
+		keys, err := terminalKeys(tty, true)
+		if known := (problem{}); refused != errors.As(err, &known) || refused != (known.Code == "native_terminal") || refused != (keys == nil) {
+			t.Errorf("descriptor %d: %v", number, err)
+		}
+		if keys != nil {
+			sessionOK(t, keys.Close())
+		}
+		sessionOK(t, tty.Close())
 	}
 }
 
