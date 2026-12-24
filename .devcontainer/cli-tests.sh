@@ -36,7 +36,7 @@ case "$mode" in
         ;;
     release-journey)
         release_commit=$(git rev-parse --verify 'HEAD^{commit}')
-        pattern='^Test(RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills|OverviewNativeSessionCLISmoke|AutopilotHarnessReportsThroughCLI|PhaseWatcherCLI|ClaimReleaseCLISmoke|TADHistoricalCLISmoke|DailyReportsCLIScheduled|MetricsCLISmoke)$'
+        pattern='^Test(RepositoryOnboardingCLISmoke|OnboardingReplayAndPartialSkills|OverviewNativeSessionCLISmoke|AutopilotHarnessReportsThroughCLI|PhaseWatcherCLI|ClaimReleaseCLISmoke|DailyReportsCLIScheduled|MetricsCLISmoke)$'
         ;;
 esac
 

@@ -514,7 +514,7 @@ func TestTodoistBoundWorkflowConflictsAndLocalGraphFences(t *testing.T) {
 			}
 			after, err := b.local.GetTask(row.Project, link.Local)
 			checkBackend(t, err)
-			if after.DecisionVersion != before.DecisionVersion || after.Revision != before.Revision || after.Phase != tracking.PhaseBacklog || after.Delivery.State != "" {
+			if after.DecisionVersion != before.DecisionVersion || after.Revision != before.Revision || after.Phase != tracking.PhaseBacklog {
 				t.Fatalf("remote workflow resolution granted local phase authority: %+v", after)
 			}
 		})

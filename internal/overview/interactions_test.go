@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/daemon"
@@ -57,8 +56,8 @@ type interactionFixture struct {
 	graph       daemon.RelationshipSnapshot
 	comment     tracking.Comment
 	artifact    tracking.ArtifactVersion
+	artifacts   []tracking.ArtifactVersion // listed instead of artifact
 	history     tracking.HumanDecision
-	monitor     tracking.TADView
 	status      tracking.NativeStatus
 	statusErr   error
 	item        tracking.InboxEntry
@@ -126,6 +125,9 @@ func (f *interactionFixture) ListComments(_ context.Context, _ project.ID, _ tra
 }
 
 func (f *interactionFixture) ListArtifacts(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error) {
+	if f.artifacts != nil {
+		return tracking.Page[tracking.ArtifactVersion]{Items: f.artifacts}, f.err
+	}
 	return tracking.Page[tracking.ArtifactVersion]{Items: []tracking.ArtifactVersion{f.artifact}}, f.err
 }
 
@@ -144,10 +146,6 @@ func (f *interactionFixture) ExportArtifact(_ context.Context, _ project.ID, _ t
 
 func (f *interactionFixture) ListTaskDecisions(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.HumanDecision], error) {
 	return tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{f.history}}, f.err
-}
-
-func (f *interactionFixture) InspectTAD(context.Context, project.ID, tracking.TaskID, string) (tracking.TADView, error) {
-	return f.monitor, f.err
 }
 
 func (f *interactionFixture) NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error) {
@@ -330,12 +328,10 @@ func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	m := New(t.Context(), f, owner, false)
 	f.value.PR = tracking.PRRevision{Identity: "owner/repo#7", Revision: strings.Repeat("c", 40)}
 	f.value.Phase, f.value.Status = tracking.PhaseQA, tracking.StatusFailed
-	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "exact production", Evidence: "Proof"}
 	f.value.ExternalReview = true
 	m.height = 60
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
 	contains(t, visible(m), "Historical external PR review")
-	contains(t, visible(m), "exact production")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
 	// The default 80-column terminal lists the requeue trigger first.
@@ -345,58 +341,28 @@ func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	}
 }
 
-func TestMissedMonitoringSelectsExactNoticeAndWindow(t *testing.T) {
+// Entries of the retired monitoring windows still read, resolve and open
+// their task like any other entry.
+func TestMissedMonitoringEntryResolvesAndOpensItsTask(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.item.Kind = tracking.InboxMissedTAD
-	due := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision, PlanVersion: 6, ExecutionGap: "Special condition",
-		Source: tracking.TADSource{PRSource: "source", QARun: "qa-run", QAReport: tracking.InboxArtifactRef{ID: f.artifact.ID, Version: f.artifact.Version}},
-		Schedule: &tracking.TADSchedule{ID: "schedule", Source: tracking.TADSource{PRSource: "schedule-source"}, DeploymentID: "deployment", Gaps: []string{"test gap"}, Jobs: []tracking.TADJob{
-			{Due: due, Intent: due, State: tracking.TADSkipped, Revision: 2},
-			{Due: due, Intent: due, State: tracking.TADMissed, Revision: 4, Notice: f.item.ID},
-		}}, Attempts: []tracking.TADAttempt{{RunID: "proof-run", Window: 1, ObservedAt: due, Reason: "source proof",
-			Evidence: &tracking.InboxArtifactRef{ID: "proof", Version: 1}}},
-	}
 	m := New(t.Context(), f, owner, false)
 	m.height, m.width = 40, 150
 	apply(m, m.openDetail(detailLocation{owner: owner, panel: inboxEntry, entry: f.item.ID}))
+	contains(t, visible(m), "Kind        missed_tad")
+	contains(t, visible(m), "Findings message")
 	key(m, 'a', 0)
-	if got := m.detail().confirmation.items; len(got) != 1 || !got[0].read {
-		t.Fatalf("missed window can be resolved through the inbox: %+v", got)
+	items := m.detail().confirmation.items
+	if len(items) != 3 || !items[0].read || items[1].resolution.Disposition != tracking.InboxAcknowledged ||
+		items[2].resolution.Disposition != tracking.InboxDismissed {
+		t.Fatalf("missed monitoring entry actions = %+v", items)
 	}
 	key(m, tea.KeyEscape, 0)
 	apply(m, key(m, 't', 0))
-	contains(t, visible(m), "› Window 2")
-	contains(t, visible(m), "QA source")
-	contains(t, visible(m), "Source      PR schedule-source")
-	contains(t, visible(m), "Setup gap")
-	contains(t, visible(m), "Evidence    native proof/1")
-	apply(m, key(m, 'e', 0))
-	contains(t, visible(m), "Verified preview")
-	key(m, tea.KeyEscape, 0)
-	f.monitor.Schedule.Gaps = nil
-	apply(m, key(m, 'r', 0))
-	key(m, tea.KeyUp, 0)
-	key(m, 'a', 0)
-	if len(m.detail().confirmation.items) != 0 {
-		t.Fatal("an unrelated or nonmissed window became actionable")
+	if d := m.detail(); d.panel != summary || d.task != f.value.ID || d.data.err != nil {
+		t.Fatalf("t opened %+v", d.detailLocation)
 	}
-	key(m, tea.KeyEscape, 0)
-	key(m, tea.KeyDown, 0)
-	key(m, 'a', 0)
-	contains(t, visible(m), "Historical monitoring windows are read-only.")
-	if len(m.detail().confirmation.items) != 0 || len(f.writes) != 0 {
-		t.Fatal("the exact historical window exposed a mutation")
-	}
-	key(m, tea.KeyEscape, 0)
-	f.monitor.BlockedReason = "Current monitoring is blocked"
-	f.monitor.Schedule.Source = tracking.TADSource{ReleasePlan: tracking.PlanVersion{ArtifactID: "plan", Version: 1}, ReleaseDecision: 2}
-	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), f.monitor.BlockedReason)
-	contains(t, visible(m), "Source      release plan/1")
-	f.monitor.TaskRevision--
-	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), "Evidence changed")
+	contains(t, visible(m), "Original task")
 }
 
 func TestNativeReviewAndReturnRetainExactRun(t *testing.T) {

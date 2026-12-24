@@ -45,6 +45,46 @@ type HumanDecision struct {
 	Reopened bool `json:"reopened,omitempty"`
 }
 
+// QABaseRecovery is the reviewed baseline that a changed base branch made
+// stale, in decisions that retried QA at the same pull request head.
+type QABaseRecovery struct {
+	Baseline struct {
+		Run    RunID
+		Report InboxArtifactRef
+	} `json:"baseline"`
+	Previous QAPullSubject `json:"previous"`
+	Current  QAPullSubject `json:"current"`
+}
+
+// QAPullSubject is both sides of a pull request that QA reviewed.
+type QAPullSubject struct {
+	Pull struct {
+		Repository QARepository
+		Number     int
+	}
+	ID   int64
+	Head QABranch
+	Base QABranch
+}
+
+type QABranch struct {
+	Repository QARepository
+	Branch     string
+	SHA        string
+}
+
+type QARepository struct {
+	Owner string `json:"owner"`
+	Name  string `json:"name"`
+	ID    int64  `json:"id"`
+}
+
+func (r QABaseRecovery) valid(pr PRRevision) bool {
+	return r.Baseline.Run.Valid() && r.Baseline.Report.ID.Valid() && r.Previous.Head.SHA == pr.Revision &&
+		r.Previous.Head == r.Current.Head && r.Previous.Base != r.Current.Base &&
+		ValidResourceCommit(r.Previous.Base.SHA) && ValidResourceCommit(r.Current.Base.SHA)
+}
+
 // checkArchivedPlan verifies the original committed version under its task.
 func checkArchivedPlan(db recordGetter, task Task, plan PlanVersion) error {
 	head, _, err := readArtifactHead(db, task.ProjectID, task.ID, plan.ArtifactID)
@@ -122,11 +162,9 @@ func (d HumanDecision) Valid() bool {
 		d.Action == Stop || d.Action == ReturnToShaping || d.Action == Complete) {
 		return false
 	}
-	if d.QABaseRecovery != nil && (d.Action != RetryQA || !d.QABaseRecovery.valid(d.PR) ||
-		d.ReviewedRevision < 3) {
+	if d.QABaseRecovery != nil && (d.Action != RetryQA || !d.QABaseRecovery.valid(d.PR) || d.ReviewedRevision < 3) {
 		return false
 	}
-
 	return validDecisionSubjects(d) && (!d.SplitChild || d.Action != Release && d.Action != Repair && d.Action != RetryQA || d.Handoff != nil)
 }
 
@@ -185,15 +223,6 @@ func decisionDecoder(db recordGetter, task Task) func(string, string, []byte) (H
 			prior, _, err := read(db, namespace, versionKey(row.RetryVersion), decode)
 			if err != nil || prior.InvestigationFailure != decision.PriorInvestigationRetry ||
 				prior.ReviewedRevision < row.TransitionRevision || prior.ReviewedRevision >= decision.ReviewedRevision {
-				return HumanDecision{}, store.ErrCorrupt
-			}
-		}
-
-		if proof := decision.QABaseRecovery; proof != nil {
-			baseline, err := readQABaseline(db, task.ProjectID, proof.Baseline.Run)
-			if err != nil || baseline.TaskID != task.ID || baseline.stageRef() != proof.Baseline ||
-				baseline.Subject != proof.Previous || baseline.Plan != decision.Plan || baseline.Split != task.Split ||
-				baseline.DecisionVersion != decision.Version-1 || baseline.Outcome != QABaselineSucceeded {
 				return HumanDecision{}, store.ErrCorrupt
 			}
 		}

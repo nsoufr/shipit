@@ -1,0 +1,3448 @@
+{
+ "legacy-build.db.gz": {
+  "Tasks": [
+   {
+    "Task": {
+     "id": "7cf173c3f247490d1ee133492720ca9d",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": [],
+     "phase": "qa",
+     "status": "queued",
+     "plan": {
+      "artifact_id": "00f8d048dc286ea8ea094e10dac094d1",
+      "version": 1
+     },
+     "pr": {
+      "identity": "example/project#41",
+      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+     },
+     "decision_version": 1,
+     "revision": 7,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "7cf173c3f247490d1ee133492720ca9d",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "Reviewer",
+      "plan": {
+       "artifact_id": "00f8d048dc286ea8ea094e10dac094d1",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "handoff": {
+       "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+       "graph_revision": "6a5cec364019843bea6124b810af96a560a34f972a59af098ab559c51eab5b49",
+       "repository": {
+        "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+        "common_dir": "/synthetic/shipit-history/.git"
+       },
+       "graph_generation": 0,
+       "prerequisite_ids": []
+      }
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "00f8d048dc286ea8ea094e10dac094d1",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "7cf173c3f247490d1ee133492720ca9d",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     },
+     {
+      "id": "336ee25e6e78926175d2f844404579a3",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "7cf173c3f247490d1ee133492720ca9d",
+      "version": 1,
+      "title": "Build implementation evidence",
+      "provenance": {
+       "source": "harness",
+       "author": "codex",
+       "reference": "run_a0fd7b00f51b68823b404322ff8df7c7"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 21,
+      "sha256": "9ba8bc3d0f9b6e5364593c5e7af0fc9b9ccdd5464949888111abec485ffbfc7d"
+     }
+    ]
+   }
+  ],
+  "Runs": [
+   {
+    "id": "run_a0fd7b00f51b68823b404322ff8df7c7",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "336ee25e6e78926175d2f844404579a3",
+    "task_id": "7cf173c3f247490d1ee133492720ca9d",
+    "task_revision": 5,
+    "phase": "build",
+    "plan": {
+     "artifact_id": "00f8d048dc286ea8ea094e10dac094d1",
+     "version": 1
+    },
+    "pr": {
+     "identity": "",
+     "revision": ""
+    },
+    "decision_version": 1,
+    "build_decision_version": 1,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:05.000000006Z",
+    "harness_adapter": "codex",
+    "build": true
+   }
+  ],
+  "Reservations": [
+   {
+    "id": "336ee25e6e78926175d2f844404579a3",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "7cf173c3f247490d1ee133492720ca9d",
+    "task_revision": 5,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "released_by": "daemon harness runner"
+   }
+  ],
+  "Inbox": [],
+  "Executions": [
+   {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "run_id": "run_a0fd7b00f51b68823b404322ff8df7c7",
+    "task_id": "7cf173c3f247490d1ee133492720ca9d",
+    "claim_id": "336ee25e6e78926175d2f844404579a3",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:05.000000006Z",
+    "finished_at": "2026-01-02T03:04:05.000000006Z",
+    "completion": {
+     "outcome": "succeeded",
+     "exit_code": 0,
+     "observations": [
+      "result"
+     ],
+     "result": {
+      "status": "success"
+     },
+     "stdout": {
+      "unavailable": true
+     },
+     "stderr": {
+      "unavailable": true
+     }
+    },
+    "capacity_released": true
+   }
+  ],
+  "Metrics": {
+   "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+   "from": "2026-01-02T02:04:05.000000006Z",
+   "to": "2026-01-02T04:04:05.000000006Z",
+   "as_of": "2026-01-03T03:04:05.000000006Z",
+   "evidence_watermark": 24,
+   "source_watermark": 24,
+   "caught_up": true,
+   "done_phase": "ship",
+   "phases": [
+    {
+     "phase": "backlog",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "shaping",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "build",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "qa",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 3600,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 1,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "ship",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "tad",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    }
+   ]
+  }
+ },
+ "legacy-decisions.db.gz": {
+  "Tasks": [
+   {
+    "Task": {
+     "id": "30936157ea279f1903add84cd7520b51",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Stopped",
+     "description": "Stopped report",
+     "original_report": "Stopped report",
+     "priority": 4,
+     "labels": [
+      "old"
+     ],
+     "phase": "build",
+     "status": "blocked",
+     "plan": {
+      "artifact_id": "07c9cc184a1153d0837583389cbb9796",
+      "version": 1
+     },
+     "stopped": true,
+     "decision_version": 2,
+     "revision": 6,
+     "created_at": "2026-01-02T04:04:05.000000006Z",
+     "updated_at": "2026-01-02T04:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "30936157ea279f1903add84cd7520b51",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "07c9cc184a1153d0837583389cbb9796",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     },
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "30936157ea279f1903add84cd7520b51",
+      "version": 2,
+      "reviewed_revision": 5,
+      "action": "stop",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "07c9cc184a1153d0837583389cbb9796",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": [
+      "4f3da4c51ddb82aef57ec0e977175d25"
+     ]
+    },
+    "Comments": [
+     {
+      "id": "60865a2e645055787b88d2b842ab2cdf",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "30936157ea279f1903add84cd7520b51",
+      "body": "Stopped comment",
+      "provenance": {
+       "source": "human",
+       "author": "reviewer"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     }
+    ],
+    "Artifacts": [
+     {
+      "id": "07c9cc184a1153d0837583389cbb9796",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "30936157ea279f1903add84cd7520b51",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   },
+   {
+    "Task": {
+     "id": "38d0e054da76cb94624b49c14910671d",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Completed outside",
+     "description": "Completed outside report",
+     "original_report": "Completed outside report",
+     "priority": 4,
+     "labels": [
+      "old"
+     ],
+     "phase": "ship",
+     "status": "complete",
+     "plan": {
+      "artifact_id": "cebca8b870079ce284ea5b69151e9736",
+      "version": 1
+     },
+     "decision_version": 2,
+     "revision": 6,
+     "created_at": "2026-01-02T04:04:05.000000006Z",
+     "updated_at": "2026-01-02T04:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "38d0e054da76cb94624b49c14910671d",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "cebca8b870079ce284ea5b69151e9736",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     },
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "38d0e054da76cb94624b49c14910671d",
+      "version": 2,
+      "reviewed_revision": 5,
+      "action": "complete",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "cebca8b870079ce284ea5b69151e9736",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z",
+      "note": "Completed directly.",
+      "commits": [
+       "deadcafe",
+       "0123456"
+      ]
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [
+     {
+      "id": "da508b163c68ec646ddcccb013c30071",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "38d0e054da76cb94624b49c14910671d",
+      "body": "Completed outside comment",
+      "provenance": {
+       "source": "human",
+       "author": "reviewer"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     }
+    ],
+    "Artifacts": [
+     {
+      "id": "cebca8b870079ce284ea5b69151e9736",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "38d0e054da76cb94624b49c14910671d",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   },
+   {
+    "Task": {
+     "id": "4c5a629edcf41556bcc7f0f88d6757dc",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": null,
+     "phase": "qa",
+     "status": "queued",
+     "plan": {
+      "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+      "version": 1
+     },
+     "pr": {
+      "identity": "example/project#51",
+      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+     },
+     "decision_version": 1,
+     "revision": 7,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "Reviewer",
+      "plan": {
+       "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "handoff": {
+       "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+       "graph_revision": "30fe534aecfddd24051ebafb1bd60f8ad50025ed52660b46ba5e9b1585e6cafa",
+       "repository": {
+        "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+        "common_dir": "/synthetic/shipit-history/.git"
+       },
+       "graph_generation": 0,
+       "prerequisite_ids": []
+      }
+     }
+    ],
+    "Relationships": {
+     "parent_id": "c7c079618795e1fd256f5275669e3293",
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "6b19b4103bc13e6759a3551416a6a80b",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   },
+   {
+    "Task": {
+     "id": "4f3da4c51ddb82aef57ec0e977175d25",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Returned to shaping",
+     "description": "Returned to shaping report",
+     "original_report": "Returned to shaping report",
+     "priority": 4,
+     "labels": [
+      "old"
+     ],
+     "phase": "shaping",
+     "status": "queued",
+     "decision_version": 2,
+     "revision": 6,
+     "created_at": "2026-01-02T04:04:05.000000006Z",
+     "updated_at": "2026-01-02T04:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4f3da4c51ddb82aef57ec0e977175d25",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "f7fdc3b26f458bb1939082b5955c4e7e",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     },
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4f3da4c51ddb82aef57ec0e977175d25",
+      "version": 2,
+      "reviewed_revision": 5,
+      "action": "return_to_shaping",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "f7fdc3b26f458bb1939082b5955c4e7e",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": [
+      "30936157ea279f1903add84cd7520b51"
+     ],
+     "dependent_ids": null
+    },
+    "Comments": [
+     {
+      "id": "6af305f96909b7af4d6fa992154d1c48",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4f3da4c51ddb82aef57ec0e977175d25",
+      "body": "Returned to shaping comment",
+      "provenance": {
+       "source": "human",
+       "author": "reviewer"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     }
+    ],
+    "Artifacts": [
+     {
+      "id": "f7fdc3b26f458bb1939082b5955c4e7e",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4f3da4c51ddb82aef57ec0e977175d25",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   },
+   {
+    "Task": {
+     "id": "a49155eb68960380c5222f13b30002cf",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Repaired",
+     "description": "Repaired report",
+     "original_report": "Repaired report",
+     "priority": 4,
+     "labels": [
+      "old"
+     ],
+     "phase": "build",
+     "status": "queued",
+     "plan": {
+      "artifact_id": "91df3e80e139e89b05742e2cd81fdeba",
+      "version": 1
+     },
+     "pr": {
+      "identity": "example/project#52",
+      "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+     },
+     "pr_head_revision": 7,
+     "decision_version": 2,
+     "build_decision_version": 2,
+     "revision": 8,
+     "created_at": "2026-01-02T04:04:05.000000006Z",
+     "updated_at": "2026-01-02T04:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "a49155eb68960380c5222f13b30002cf",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "91df3e80e139e89b05742e2cd81fdeba",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     },
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "a49155eb68960380c5222f13b30002cf",
+      "version": 2,
+      "reviewed_revision": 7,
+      "action": "repair",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "91df3e80e139e89b05742e2cd81fdeba",
+       "version": 1
+      },
+      "pr": {
+       "identity": "example/project#52",
+       "revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [
+     {
+      "id": "a1333dbc46b17fc983577b1b9083343f",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "a49155eb68960380c5222f13b30002cf",
+      "body": "Repaired comment",
+      "provenance": {
+       "source": "human",
+       "author": "reviewer"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     }
+    ],
+    "Artifacts": [
+     {
+      "id": "91df3e80e139e89b05742e2cd81fdeba",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "a49155eb68960380c5222f13b30002cf",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   },
+   {
+    "Task": {
+     "id": "c7c079618795e1fd256f5275669e3293",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Delivered parent",
+     "description": "",
+     "original_report": "",
+     "priority": 4,
+     "labels": null,
+     "phase": "backlog",
+     "status": "queued",
+     "revision": 1,
+     "created_at": "2026-01-02T04:04:05.000000006Z",
+     "updated_at": "2026-01-02T04:04:05.000000006Z"
+    },
+    "Decisions": [],
+    "Relationships": {
+     "child_ids": [
+      "4c5a629edcf41556bcc7f0f88d6757dc"
+     ],
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": []
+   },
+   {
+    "Task": {
+     "id": "ce014fd0cfa2a2374dd798f43ef0dda5",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Stopped, then returned",
+     "description": "Stopped, then returned report",
+     "original_report": "Stopped, then returned report",
+     "priority": 4,
+     "labels": [
+      "old"
+     ],
+     "phase": "shaping",
+     "status": "waiting_for_user",
+     "decision_version": 3,
+     "revision": 7,
+     "created_at": "2026-01-02T04:04:05.000000006Z",
+     "updated_at": "2026-01-02T04:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "ce014fd0cfa2a2374dd798f43ef0dda5",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "733f64004bd87b5a882d956d8e64cb8a",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     },
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "ce014fd0cfa2a2374dd798f43ef0dda5",
+      "version": 2,
+      "reviewed_revision": 5,
+      "action": "stop",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "733f64004bd87b5a882d956d8e64cb8a",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     },
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "ce014fd0cfa2a2374dd798f43ef0dda5",
+      "version": 3,
+      "reviewed_revision": 6,
+      "action": "return_to_shaping",
+      "actor": "reviewer",
+      "recorded_at": "2026-01-02T04:04:05.000000006Z",
+      "reopened": true
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [
+     {
+      "id": "435586e970e55366808960c2896a4f4c",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "ce014fd0cfa2a2374dd798f43ef0dda5",
+      "body": "Stopped, then returned comment",
+      "provenance": {
+       "source": "human",
+       "author": "reviewer"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z"
+     }
+    ],
+    "Artifacts": [
+     {
+      "id": "733f64004bd87b5a882d956d8e64cb8a",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "ce014fd0cfa2a2374dd798f43ef0dda5",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T04:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   }
+  ],
+  "Runs": [
+   {
+    "id": "run_0e5f9f71082ccb69ddc93e2300db30e6",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "7b75061d37c184389cdf79ae279a38fe",
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "task_revision": 7,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+     "version": 1
+    },
+    "pr": {
+     "identity": "example/project#51",
+     "revision": "dddddddddddddddddddddddddddddddddddddddd"
+    },
+    "decision_version": 1,
+    "build_decision_version": 0,
+    "revision": 1,
+    "state": "prepared",
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "tad": true
+   }
+  ],
+  "Reservations": [
+   {
+    "id": "7b75061d37c184389cdf79ae279a38fe",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "task_revision": 7,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:35.000000006Z",
+    "released_at": "2026-01-02T03:05:35.000000006Z",
+    "tad": true,
+    "released_by": "Shipit monitoring"
+   }
+  ],
+  "Inbox": [
+   {
+    "id": "167d126047653503d5a92af705ebf5ab",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "defect",
+    "message": "Old defect",
+    "provenance": {
+     "source": "harness",
+     "author": "Shipit"
+    },
+    "task_id": "a49155eb68960380c5222f13b30002cf",
+    "action_hint": "shipit tad list",
+    "revision": 1,
+    "created_at": "2026-01-02T04:04:05.000000006Z",
+    "updated_at": "2026-01-02T04:04:05.000000006Z"
+   },
+   {
+    "id": "5143869ca46f1dd4fc28833f04ff3444",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "findings",
+    "message": "Old findings",
+    "provenance": {
+     "source": "harness",
+     "author": "Shipit"
+    },
+    "task_id": "a49155eb68960380c5222f13b30002cf",
+    "action_hint": "shipit tad list",
+    "revision": 1,
+    "created_at": "2026-01-02T04:04:05.000000006Z",
+    "updated_at": "2026-01-02T04:04:05.000000006Z"
+   },
+   {
+    "id": "563389590b4bd0207ade8d0f7fc76f4a",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 2 was missed. Intended due time 2026-01-02T03:04:15.000000006Z. Unsent intent time 2026-01-02T03:04:15.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "0f8d6937e69df89ebeddec8405aa6b70"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 4c5a629edcf41556bcc7f0f88d6757dc, schedule 0f8d6937e69df89ebeddec8405aa6b70, window 2, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Shipit TAD scheduler",
+     "disposition": "acknowledged",
+     "note": "Superseded monitoring schedule.",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "6cc20f9626bea08226ebbe5228a759f5",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 1 was missed. Intended due time 2026-01-02T03:04:05.000000006Z. Unsent intent time 2026-01-02T03:04:05.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "0f8d6937e69df89ebeddec8405aa6b70"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 4c5a629edcf41556bcc7f0f88d6757dc, schedule 0f8d6937e69df89ebeddec8405aa6b70, window 1, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Shipit TAD scheduler",
+     "disposition": "acknowledged",
+     "note": "Superseded monitoring schedule.",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "7398a42c0443b24f86c82c1b4ce26863",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Old missed_tad",
+    "provenance": {
+     "source": "harness",
+     "author": "Shipit"
+    },
+    "task_id": "a49155eb68960380c5222f13b30002cf",
+    "action_hint": "shipit tad list",
+    "revision": 1,
+    "created_at": "2026-01-02T04:04:05.000000006Z",
+    "updated_at": "2026-01-02T04:04:05.000000006Z"
+   },
+   {
+    "id": "7bf1ede919c4b7bd0e5b68fe2d2f7908",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "integration_failure",
+    "message": "Monitoring run run_0e5f9f71082ccb69ddc93e2300db30e6 ended with inconclusive. Fixture stopped before launch.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit monitoring",
+     "reference": "run_0e5f9f71082ccb69ddc93e2300db30e6"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Inspect the exact attempt and retained evidence. Review capability and authority before publishing another plan.",
+    "revision": 1,
+    "created_at": "2026-01-02T03:05:35.000000006Z",
+    "updated_at": "2026-01-02T03:05:35.000000006Z"
+   },
+   {
+    "id": "8059cd64fdeb4213365a01b86ea898a4",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 1 was missed. Intended due time 2026-01-02T03:04:05.000000006Z. Unsent intent time 2026-01-02T03:04:05.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "23b8fa46cea3a0ff843c703655410d1e"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 4c5a629edcf41556bcc7f0f88d6757dc, schedule 23b8fa46cea3a0ff843c703655410d1e, window 1, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Reviewer",
+     "disposition": "acknowledged",
+     "note": "Recorded TAD decision: run",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "82c9b2c477c0cec223f39846a7c36d85",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 2 was missed. Intended due time 2026-01-02T03:04:15.000000006Z. Unsent intent time 2026-01-02T03:04:15.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "23b8fa46cea3a0ff843c703655410d1e"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 4c5a629edcf41556bcc7f0f88d6757dc, schedule 23b8fa46cea3a0ff843c703655410d1e, window 2, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Reviewer",
+     "disposition": "acknowledged",
+     "note": "Recorded TAD decision: run",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "9cceda57e5804cf6f1cd2bf933f398d0",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "decision",
+    "message": "Deployment-probe candidate is ready for review.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit",
+     "reference": "run_d5e269d8b1e9097f65d566b58c4071cb"
+    },
+    "action_hint": "Review the exact candidate and validation with shipit project probe show before making an explicit decision.",
+    "revision": 1,
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "updated_at": "2026-01-02T03:04:05.000000006Z"
+   }
+  ],
+  "Executions": null,
+  "Metrics": {
+   "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+   "from": "2026-01-02T02:04:05.000000006Z",
+   "to": "2026-01-02T04:04:05.000000006Z",
+   "as_of": "2026-01-03T03:04:05.000000006Z",
+   "evidence_watermark": 105,
+   "source_watermark": 105,
+   "caught_up": true,
+   "done_phase": "ship",
+   "phases": [
+    {
+     "phase": "backlog",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "shaping",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "build",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "qa",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 3600,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 1,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "ship",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "tad",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    }
+   ]
+  }
+ },
+ "legacy-history.db.gz": {
+  "Tasks": [
+   {
+    "Task": {
+     "id": "4c5a629edcf41556bcc7f0f88d6757dc",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": null,
+     "phase": "qa",
+     "status": "queued",
+     "plan": {
+      "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+      "version": 1
+     },
+     "pr": {
+      "identity": "example/project#51",
+      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+     },
+     "decision_version": 1,
+     "revision": 7,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "Reviewer",
+      "plan": {
+       "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "handoff": {
+       "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+       "graph_revision": "30fe534aecfddd24051ebafb1bd60f8ad50025ed52660b46ba5e9b1585e6cafa",
+       "repository": {
+        "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+        "common_dir": "/synthetic/shipit-history/.git"
+       },
+       "graph_generation": 0,
+       "prerequisite_ids": []
+      }
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "6b19b4103bc13e6759a3551416a6a80b",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   }
+  ],
+  "Runs": [
+   {
+    "id": "run_0e5f9f71082ccb69ddc93e2300db30e6",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "7b75061d37c184389cdf79ae279a38fe",
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "task_revision": 7,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "6b19b4103bc13e6759a3551416a6a80b",
+     "version": 1
+    },
+    "pr": {
+     "identity": "example/project#51",
+     "revision": "dddddddddddddddddddddddddddddddddddddddd"
+    },
+    "decision_version": 1,
+    "build_decision_version": 0,
+    "revision": 1,
+    "state": "prepared",
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "tad": true
+   }
+  ],
+  "Reservations": [
+   {
+    "id": "7b75061d37c184389cdf79ae279a38fe",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "task_revision": 7,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:35.000000006Z",
+    "released_at": "2026-01-02T03:05:35.000000006Z",
+    "tad": true,
+    "released_by": "Shipit monitoring"
+   }
+  ],
+  "Inbox": [
+   {
+    "id": "563389590b4bd0207ade8d0f7fc76f4a",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 2 was missed. Intended due time 2026-01-02T03:04:15.000000006Z. Unsent intent time 2026-01-02T03:04:15.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "0f8d6937e69df89ebeddec8405aa6b70"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 4c5a629edcf41556bcc7f0f88d6757dc, schedule 0f8d6937e69df89ebeddec8405aa6b70, window 2, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Shipit TAD scheduler",
+     "disposition": "acknowledged",
+     "note": "Superseded monitoring schedule.",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "6cc20f9626bea08226ebbe5228a759f5",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 1 was missed. Intended due time 2026-01-02T03:04:05.000000006Z. Unsent intent time 2026-01-02T03:04:05.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "0f8d6937e69df89ebeddec8405aa6b70"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 4c5a629edcf41556bcc7f0f88d6757dc, schedule 0f8d6937e69df89ebeddec8405aa6b70, window 1, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Shipit TAD scheduler",
+     "disposition": "acknowledged",
+     "note": "Superseded monitoring schedule.",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "7bf1ede919c4b7bd0e5b68fe2d2f7908",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "integration_failure",
+    "message": "Monitoring run run_0e5f9f71082ccb69ddc93e2300db30e6 ended with inconclusive. Fixture stopped before launch.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit monitoring",
+     "reference": "run_0e5f9f71082ccb69ddc93e2300db30e6"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Inspect the exact attempt and retained evidence. Review capability and authority before publishing another plan.",
+    "revision": 1,
+    "created_at": "2026-01-02T03:05:35.000000006Z",
+    "updated_at": "2026-01-02T03:05:35.000000006Z"
+   },
+   {
+    "id": "8059cd64fdeb4213365a01b86ea898a4",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 1 was missed. Intended due time 2026-01-02T03:04:05.000000006Z. Unsent intent time 2026-01-02T03:04:05.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "23b8fa46cea3a0ff843c703655410d1e"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 4c5a629edcf41556bcc7f0f88d6757dc, schedule 23b8fa46cea3a0ff843c703655410d1e, window 1, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Reviewer",
+     "disposition": "acknowledged",
+     "note": "Recorded TAD decision: run",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "82c9b2c477c0cec223f39846a7c36d85",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 2 was missed. Intended due time 2026-01-02T03:04:15.000000006Z. Unsent intent time 2026-01-02T03:04:15.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "23b8fa46cea3a0ff843c703655410d1e"
+    },
+    "task_id": "4c5a629edcf41556bcc7f0f88d6757dc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 4c5a629edcf41556bcc7f0f88d6757dc, schedule 23b8fa46cea3a0ff843c703655410d1e, window 2, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Reviewer",
+     "disposition": "acknowledged",
+     "note": "Recorded TAD decision: run",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "9cceda57e5804cf6f1cd2bf933f398d0",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "decision",
+    "message": "Deployment-probe candidate is ready for review.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit",
+     "reference": "run_d5e269d8b1e9097f65d566b58c4071cb"
+    },
+    "action_hint": "Review the exact candidate and validation with shipit project probe show before making an explicit decision.",
+    "revision": 1,
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "updated_at": "2026-01-02T03:04:05.000000006Z"
+   }
+  ],
+  "Executions": null,
+  "Metrics": {
+   "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+   "from": "2026-01-02T02:04:05.000000006Z",
+   "to": "2026-01-02T04:04:05.000000006Z",
+   "as_of": "2026-01-03T03:04:05.000000006Z",
+   "evidence_watermark": 48,
+   "source_watermark": 48,
+   "caught_up": true,
+   "done_phase": "ship",
+   "phases": [
+    {
+     "phase": "backlog",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "shaping",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "build",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "qa",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 3600,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 1,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "ship",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "tad",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    }
+   ]
+  }
+ },
+ "legacy-intended.db.gz": {
+  "Tasks": [
+   {
+    "Task": {
+     "id": "39b98e9f39807948f072c12e26388330",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": null,
+     "phase": "qa",
+     "status": "queued",
+     "plan": {
+      "artifact_id": "e384b09fb63eaba4a02d5526d04e508c",
+      "version": 1
+     },
+     "pr": {
+      "identity": "example/project#51",
+      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+     },
+     "decision_version": 1,
+     "revision": 7,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "39b98e9f39807948f072c12e26388330",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "Reviewer",
+      "plan": {
+       "artifact_id": "e384b09fb63eaba4a02d5526d04e508c",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "handoff": {
+       "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+       "graph_revision": "2e6d418b6c4d79e8af2361a2e40475cbfb938f573a3dcb330991e89b02149e19",
+       "repository": {
+        "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+        "common_dir": "/synthetic/shipit-history/.git"
+       },
+       "graph_generation": 0,
+       "prerequisite_ids": []
+      }
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "e384b09fb63eaba4a02d5526d04e508c",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "39b98e9f39807948f072c12e26388330",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   }
+  ],
+  "Runs": [
+   {
+    "id": "run_1104234f6b6972407d15fe625aef18ea",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "48a8fc9a1136471686e6be48f1658b6d",
+    "task_id": "39b98e9f39807948f072c12e26388330",
+    "task_revision": 7,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "e384b09fb63eaba4a02d5526d04e508c",
+     "version": 1
+    },
+    "pr": {
+     "identity": "example/project#51",
+     "revision": "dddddddddddddddddddddddddddddddddddddddd"
+    },
+    "decision_version": 1,
+    "build_decision_version": 0,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:35.000000006Z",
+    "harness_adapter": "codex",
+    "tad": true
+   }
+  ],
+  "Reservations": [
+   {
+    "id": "48a8fc9a1136471686e6be48f1658b6d",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "39b98e9f39807948f072c12e26388330",
+    "task_revision": 7,
+    "revision": 1,
+    "reserved_at": "2026-01-02T03:04:35.000000006Z",
+    "tad": true
+   }
+  ],
+  "Inbox": [
+   {
+    "id": "348bf94ec58c882c33c6534a03049211",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 1 was missed. Intended due time 2026-01-02T03:04:05.000000006Z. Unsent intent time 2026-01-02T03:04:05.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "82d15b06ccdd0289621dee92683e050a"
+    },
+    "task_id": "39b98e9f39807948f072c12e26388330",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 39b98e9f39807948f072c12e26388330, schedule 82d15b06ccdd0289621dee92683e050a, window 1, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Reviewer",
+     "disposition": "acknowledged",
+     "note": "Recorded TAD decision: run",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "54e118259eec28e4fd2942634d9a7815",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 1 was missed. Intended due time 2026-01-02T03:04:05.000000006Z. Unsent intent time 2026-01-02T03:04:05.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "5fef542bb31ac21425fe8fe18e63bde6"
+    },
+    "task_id": "39b98e9f39807948f072c12e26388330",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 39b98e9f39807948f072c12e26388330, schedule 5fef542bb31ac21425fe8fe18e63bde6, window 1, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Shipit TAD scheduler",
+     "disposition": "acknowledged",
+     "note": "Superseded monitoring schedule.",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "917437f463cc546e10b11d2c9b72e162",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 2 was missed. Intended due time 2026-01-02T03:04:15.000000006Z. Unsent intent time 2026-01-02T03:04:15.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "82d15b06ccdd0289621dee92683e050a"
+    },
+    "task_id": "39b98e9f39807948f072c12e26388330",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 39b98e9f39807948f072c12e26388330, schedule 82d15b06ccdd0289621dee92683e050a, window 2, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Reviewer",
+     "disposition": "acknowledged",
+     "note": "Recorded TAD decision: run",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "9244639b023df4648d9e9db9debc52b1",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "decision",
+    "message": "Deployment-probe candidate is ready for review.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit",
+     "reference": "run_f304f6d6aa7946a11eccc4de09b91f29"
+    },
+    "action_hint": "Review the exact candidate and validation with shipit project probe show before making an explicit decision.",
+    "revision": 1,
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "updated_at": "2026-01-02T03:04:05.000000006Z"
+   },
+   {
+    "id": "f9420d03c86e0ab51825c8e80c3048cb",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 2 was missed. Intended due time 2026-01-02T03:04:15.000000006Z. Unsent intent time 2026-01-02T03:04:15.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "5fef542bb31ac21425fe8fe18e63bde6"
+    },
+    "task_id": "39b98e9f39807948f072c12e26388330",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 39b98e9f39807948f072c12e26388330, schedule 5fef542bb31ac21425fe8fe18e63bde6, window 2, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Shipit TAD scheduler",
+     "disposition": "acknowledged",
+     "note": "Superseded monitoring schedule.",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   }
+  ],
+  "Executions": [
+   {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "run_id": "run_1104234f6b6972407d15fe625aef18ea",
+    "task_id": "39b98e9f39807948f072c12e26388330",
+    "claim_id": "48a8fc9a1136471686e6be48f1658b6d",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:35.000000006Z"
+   }
+  ],
+  "Metrics": {
+   "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+   "from": "2026-01-02T02:04:05.000000006Z",
+   "to": "2026-01-02T04:04:05.000000006Z",
+   "as_of": "2026-01-03T03:04:05.000000006Z",
+   "evidence_watermark": 50,
+   "source_watermark": 50,
+   "caught_up": true,
+   "done_phase": "ship",
+   "phases": [
+    {
+     "phase": "backlog",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "shaping",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "build",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "qa",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 3600,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 1,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "ship",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "tad",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    }
+   ]
+  }
+ },
+ "legacy-investigation.db.gz": {
+  "Tasks": [
+   {
+    "Task": {
+     "id": "7bd1a9e77b412129fd156930adced283",
+     "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": [],
+     "phase": "shaping",
+     "status": "waiting_for_user",
+     "revision": 4,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "dd10037741833615bf1a5ee8cb74bb08",
+      "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+      "task_id": "7bd1a9e77b412129fd156930adced283",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     },
+     {
+      "id": "e4fb7e37ac5d5bc4a5123cc5ac844d80",
+      "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+      "task_id": "7bd1a9e77b412129fd156930adced283",
+      "version": 1,
+      "title": "Preliminary investigation",
+      "provenance": {
+       "source": "harness",
+       "author": "codex",
+       "reference": "run_22cfa09711efc009e9c9a88ba27cbf8b"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 15,
+      "sha256": "5fb6b783231eac3282cb948c64c7135b3b71128b2201080450c35d8afb47ad78"
+     }
+    ]
+   },
+   {
+    "Task": {
+     "id": "95fa3ee1f93247ae611ef9f78ce265d5",
+     "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": [],
+     "phase": "shaping",
+     "status": "queued",
+     "decision_version": 3,
+     "last_investigation_retry": "run_10b0d86807046cb9343fba34229d0e4c",
+     "revision": 8,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+      "task_id": "95fa3ee1f93247ae611ef9f78ce265d5",
+      "version": 1,
+      "reviewed_revision": 3,
+      "action": "return_to_shaping",
+      "actor": "fixture",
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "investigation_failure": "run_10b0d86807046cb9343fba34229d0e4c"
+     },
+     {
+      "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+      "task_id": "95fa3ee1f93247ae611ef9f78ce265d5",
+      "version": 2,
+      "reviewed_revision": 6,
+      "action": "release",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "1e0ff1bb420f9b9adf361df8a60fbd6b",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "prior_investigation_retry": "run_10b0d86807046cb9343fba34229d0e4c"
+     },
+     {
+      "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+      "task_id": "95fa3ee1f93247ae611ef9f78ce265d5",
+      "version": 3,
+      "reviewed_revision": 7,
+      "action": "return_to_shaping",
+      "actor": "reviewer",
+      "plan": {
+       "artifact_id": "1e0ff1bb420f9b9adf361df8a60fbd6b",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "prior_investigation_retry": "run_10b0d86807046cb9343fba34229d0e4c"
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "1e0ff1bb420f9b9adf361df8a60fbd6b",
+      "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+      "task_id": "95fa3ee1f93247ae611ef9f78ce265d5",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   }
+  ],
+  "Runs": [
+   {
+    "id": "run_10b0d86807046cb9343fba34229d0e4c",
+    "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+    "claim_id": "549d3ca42643e27ea3b4e5e33cf2ac9e",
+    "task_id": "95fa3ee1f93247ae611ef9f78ce265d5",
+    "task_revision": 1,
+    "phase": "backlog",
+    "plan": {
+     "artifact_id": "",
+     "version": 0
+    },
+    "pr": {
+     "identity": "",
+     "revision": ""
+    },
+    "decision_version": 0,
+    "build_decision_version": 0,
+    "revision": 1,
+    "state": "prepared",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "investigation": true
+   },
+   {
+    "id": "run_22cfa09711efc009e9c9a88ba27cbf8b",
+    "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+    "claim_id": "e4fb7e37ac5d5bc4a5123cc5ac844d80",
+    "task_id": "7bd1a9e77b412129fd156930adced283",
+    "task_revision": 1,
+    "phase": "backlog",
+    "plan": {
+     "artifact_id": "",
+     "version": 0
+    },
+    "pr": {
+     "identity": "",
+     "revision": ""
+    },
+    "decision_version": 0,
+    "build_decision_version": 0,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:05.000000006Z",
+    "harness_adapter": "codex",
+    "investigation": true
+   }
+  ],
+  "Reservations": [
+   {
+    "id": "549d3ca42643e27ea3b4e5e33cf2ac9e",
+    "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+    "task_id": "95fa3ee1f93247ae611ef9f78ce265d5",
+    "task_revision": 1,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "released_by": "Shipit investigation"
+   },
+   {
+    "id": "e4fb7e37ac5d5bc4a5123cc5ac844d80",
+    "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+    "task_id": "7bd1a9e77b412129fd156930adced283",
+    "task_revision": 1,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "released_by": "daemon harness runner"
+   }
+  ],
+  "Inbox": [
+   {
+    "id": "549d3ca42643e27ea3b4e5e33cf2ac9e",
+    "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+    "kind": "decision",
+    "message": "Preparation failed.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit investigation",
+     "reference": "run_10b0d86807046cb9343fba34229d0e4c"
+    },
+    "task_id": "95fa3ee1f93247ae611ef9f78ce265d5",
+    "action_hint": "Inspect the fixture.",
+    "revision": 1,
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "updated_at": "2026-01-02T03:04:05.000000006Z"
+   },
+   {
+    "id": "e4fb7e37ac5d5bc4a5123cc5ac844d80",
+    "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+    "kind": "shaping_handoff",
+    "message": "Ready for review.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit investigation",
+     "reference": "run_22cfa09711efc009e9c9a88ba27cbf8b"
+    },
+    "task_id": "7bd1a9e77b412129fd156930adced283",
+    "action_hint": "Run shipit session open --project-id 6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3 --run-id run_22cfa09711efc009e9c9a88ba27cbf8b 7bd1a9e77b412129fd156930adced283 to continue shaping in the original session.",
+    "artifacts": [
+     {
+      "id": "e4fb7e37ac5d5bc4a5123cc5ac844d80",
+      "version": 1
+     },
+     {
+      "id": "dd10037741833615bf1a5ee8cb74bb08",
+      "version": 1
+     }
+    ],
+    "revision": 1,
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "updated_at": "2026-01-02T03:04:05.000000006Z"
+   }
+  ],
+  "Executions": [
+   {
+    "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+    "run_id": "run_22cfa09711efc009e9c9a88ba27cbf8b",
+    "task_id": "7bd1a9e77b412129fd156930adced283",
+    "claim_id": "e4fb7e37ac5d5bc4a5123cc5ac844d80",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:05.000000006Z",
+    "finished_at": "2026-01-02T03:04:05.000000006Z",
+    "completion": {
+     "outcome": "succeeded",
+     "exit_code": 0,
+     "observations": [
+      "result"
+     ],
+     "result": {
+      "status": "success",
+      "continuation": {
+       "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"
+      }
+     },
+     "stdout": {
+      "unavailable": true
+     },
+     "stderr": {
+      "unavailable": true
+     }
+    },
+    "capacity_released": true
+   }
+  ],
+  "Metrics": {
+   "project_id": "6ab7fbf0081db945be11b4be414fd6e8f3a161d4b95718e46b6dd82891b11ff3",
+   "from": "2026-01-02T02:04:05.000000006Z",
+   "to": "2026-01-02T04:04:05.000000006Z",
+   "as_of": "2026-01-03T03:04:05.000000006Z",
+   "evidence_watermark": 34,
+   "source_watermark": 34,
+   "caught_up": true,
+   "done_phase": "ship",
+   "phases": [
+    {
+     "phase": "backlog",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 2,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "shaping",
+     "seconds": 7200,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 3600,
+      "running": 0,
+      "waiting_for_user": 3600
+     },
+     "throughput": 1,
+     "queued_at_end": 1,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "build",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "qa",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "ship",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "tad",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    }
+   ]
+  }
+ },
+ "legacy-prepared.db.gz": {
+  "Tasks": [
+   {
+    "Task": {
+     "id": "7eb22472721f209835ea713b2747febc",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": null,
+     "phase": "qa",
+     "status": "queued",
+     "plan": {
+      "artifact_id": "6ac981b1e7a140b6019e62917d1e0571",
+      "version": 1
+     },
+     "pr": {
+      "identity": "example/project#51",
+      "revision": "dddddddddddddddddddddddddddddddddddddddd"
+     },
+     "decision_version": 1,
+     "revision": 7,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "7eb22472721f209835ea713b2747febc",
+      "version": 1,
+      "reviewed_revision": 4,
+      "action": "release",
+      "actor": "Reviewer",
+      "plan": {
+       "artifact_id": "6ac981b1e7a140b6019e62917d1e0571",
+       "version": 1
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "handoff": {
+       "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+       "graph_revision": "599c0b2c496de898bb66e7aa1a07292112686151195596c2165429cf9f4b50f5",
+       "repository": {
+        "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+        "common_dir": "/synthetic/shipit-history/.git"
+       },
+       "graph_generation": 0,
+       "prerequisite_ids": []
+      }
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "6ac981b1e7a140b6019e62917d1e0571",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "7eb22472721f209835ea713b2747febc",
+      "version": 1,
+      "title": "Implementation plan",
+      "provenance": {
+       "source": "unknown"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 7,
+      "sha256": "0ffc0f69e603e9fcf73bd97ebc1322047f2949634080a98463c20fb1d75e5b9f"
+     }
+    ]
+   }
+  ],
+  "Runs": [
+   {
+    "id": "run_20cda6296423fc78a78aff45f847e068",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "5adecf4ef59647db25b8c7a39a72eb01",
+    "task_id": "7eb22472721f209835ea713b2747febc",
+    "task_revision": 7,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "6ac981b1e7a140b6019e62917d1e0571",
+     "version": 1
+    },
+    "pr": {
+     "identity": "example/project#51",
+     "revision": "dddddddddddddddddddddddddddddddddddddddd"
+    },
+    "decision_version": 1,
+    "build_decision_version": 0,
+    "revision": 1,
+    "state": "prepared",
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "tad": true
+   }
+  ],
+  "Reservations": [
+   {
+    "id": "5adecf4ef59647db25b8c7a39a72eb01",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "7eb22472721f209835ea713b2747febc",
+    "task_revision": 7,
+    "revision": 1,
+    "reserved_at": "2026-01-02T03:04:35.000000006Z",
+    "tad": true
+   }
+  ],
+  "Inbox": [
+   {
+    "id": "2379c08c9f6028beb79d07b52710cefb",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 2 was missed. Intended due time 2026-01-02T03:04:15.000000006Z. Unsent intent time 2026-01-02T03:04:15.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "df246a76e30b11ca5d85461aced79695"
+    },
+    "task_id": "7eb22472721f209835ea713b2747febc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 7eb22472721f209835ea713b2747febc, schedule df246a76e30b11ca5d85461aced79695, window 2, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Reviewer",
+     "disposition": "acknowledged",
+     "note": "Recorded TAD decision: run",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "60693f99aacb4882f9a822d1506e8ee0",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 1 was missed. Intended due time 2026-01-02T03:04:05.000000006Z. Unsent intent time 2026-01-02T03:04:05.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "df246a76e30b11ca5d85461aced79695"
+    },
+    "task_id": "7eb22472721f209835ea713b2747febc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 7eb22472721f209835ea713b2747febc, schedule df246a76e30b11ca5d85461aced79695, window 1, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Reviewer",
+     "disposition": "acknowledged",
+     "note": "Recorded TAD decision: run",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "951639ef97a86744cdf9264caef41d06",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "decision",
+    "message": "Deployment-probe candidate is ready for review.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit",
+     "reference": "run_278a12212dcbd38d202aac03d124bec1"
+    },
+    "action_hint": "Review the exact candidate and validation with shipit project probe show before making an explicit decision.",
+    "revision": 1,
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "updated_at": "2026-01-02T03:04:05.000000006Z"
+   },
+   {
+    "id": "e61b00f6bb71e096ca6f253c9ef7bd50",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 1 was missed. Intended due time 2026-01-02T03:04:05.000000006Z. Unsent intent time 2026-01-02T03:04:05.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "1574c8013876f832ee520f8412c1f1f8"
+    },
+    "task_id": "7eb22472721f209835ea713b2747febc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 7eb22472721f209835ea713b2747febc, schedule 1574c8013876f832ee520f8412c1f1f8, window 1, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Shipit TAD scheduler",
+     "disposition": "acknowledged",
+     "note": "Superseded monitoring schedule.",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   },
+   {
+    "id": "e89c7baadbd849621da82f1e15098614",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "kind": "missed_tad",
+    "message": "Monitoring window 2 was missed. Intended due time 2026-01-02T03:04:15.000000006Z. Unsent intent time 2026-01-02T03:04:15.000000006Z.",
+    "provenance": {
+     "source": "unknown",
+     "author": "Shipit TAD scheduler",
+     "reference": "1574c8013876f832ee520f8412c1f1f8"
+    },
+    "task_id": "7eb22472721f209835ea713b2747febc",
+    "action_hint": "Use shipit tad run, skip or reschedule for task 7eb22472721f209835ea713b2747febc, schedule 1574c8013876f832ee520f8412c1f1f8, window 2, revision 2.",
+    "revision": 2,
+    "created_at": "2026-01-02T03:04:35.000000006Z",
+    "updated_at": "2026-01-02T03:04:35.000000006Z",
+    "resolution": {
+     "actor": "Shipit TAD scheduler",
+     "disposition": "acknowledged",
+     "note": "Superseded monitoring schedule.",
+     "at": "2026-01-02T03:04:35.000000006Z",
+     "revision": 2
+    }
+   }
+  ],
+  "Executions": null,
+  "Metrics": {
+   "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+   "from": "2026-01-02T02:04:05.000000006Z",
+   "to": "2026-01-02T04:04:05.000000006Z",
+   "as_of": "2026-01-03T03:04:05.000000006Z",
+   "evidence_watermark": 45,
+   "source_watermark": 45,
+   "caught_up": true,
+   "done_phase": "ship",
+   "phases": [
+    {
+     "phase": "backlog",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "shaping",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "build",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "qa",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 3600,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 1,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "ship",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "tad",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    }
+   ]
+  }
+ },
+ "legacy-qa-retry.db.gz": {
+  "Tasks": [
+   {
+    "Task": {
+     "id": "028c815273f657b3fa3d5075af373c0b",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Baseline fixture",
+     "description": "",
+     "original_report": "",
+     "priority": 4,
+     "labels": [],
+     "phase": "qa",
+     "status": "queued",
+     "pr": {
+      "identity": "fixture/qa#1",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "external_review": true,
+     "decision_version": 1,
+     "revision": 4,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [
+     {
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "028c815273f657b3fa3d5075af373c0b",
+      "version": 1,
+      "reviewed_revision": 3,
+      "action": "retry_qa",
+      "actor": "reviewer",
+      "pr": {
+       "identity": "fixture/qa#1",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "qa_base_recovery": {
+       "baseline": {
+        "Run": "run_17fd4f5b3c80298aefbdcb42debcc6f4",
+        "Report": {
+         "id": "894a8ff6c1a2aafc5524afde84945f6f",
+         "version": 1
+        }
+       },
+       "previous": {
+        "Pull": {
+         "Repository": {
+          "owner": "fixture",
+          "name": "qa",
+          "id": 7
+         },
+         "Number": 1
+        },
+        "ID": 8,
+        "Head": {
+         "Repository": {
+          "owner": "fixture",
+          "name": "qa",
+          "id": 7
+         },
+         "Branch": "candidate",
+         "SHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "Base": {
+         "Repository": {
+          "owner": "fixture",
+          "name": "qa",
+          "id": 7
+         },
+         "Branch": "main",
+         "SHA": "cccccccccccccccccccccccccccccccccccccccc"
+        }
+       },
+       "current": {
+        "Pull": {
+         "Repository": {
+          "owner": "fixture",
+          "name": "qa",
+          "id": 7
+         },
+         "Number": 1
+        },
+        "ID": 8,
+        "Head": {
+         "Repository": {
+          "owner": "fixture",
+          "name": "qa",
+          "id": 7
+         },
+         "Branch": "candidate",
+         "SHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "Base": {
+         "Repository": {
+          "owner": "fixture",
+          "name": "qa",
+          "id": 7
+         },
+         "Branch": "main",
+         "SHA": "ffffffffffffffffffffffffffffffffffffffff"
+        }
+       }
+      }
+     }
+    ],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "15d212ad04fac2d2260866aa74595190",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "028c815273f657b3fa3d5075af373c0b",
+      "version": 1,
+      "title": "Specialized QA evidence: applicability",
+      "provenance": {
+       "source": "harness",
+       "author": "codex",
+       "reference": "run_8f4ef39f4a06ecde15642baf984e3499"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 23,
+      "sha256": "2839b7f84d8f4e68fb3f6ae8ca30bd242aec6d00b16a483246541efb03a45986"
+     },
+     {
+      "id": "6297b1ce86072bc51dda8628d19c714a",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "028c815273f657b3fa3d5075af373c0b",
+      "version": 1,
+      "title": "Independent QA correctness evidence",
+      "provenance": {
+       "source": "harness",
+       "author": "codex",
+       "reference": "run_fd44826ff0348a88899fa970fa57cab7"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 23,
+      "sha256": "2839b7f84d8f4e68fb3f6ae8ca30bd242aec6d00b16a483246541efb03a45986"
+     },
+     {
+      "id": "894a8ff6c1a2aafc5524afde84945f6f",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "028c815273f657b3fa3d5075af373c0b",
+      "version": 1,
+      "title": "Repository QA baseline evidence",
+      "provenance": {
+       "source": "harness",
+       "author": "codex",
+       "reference": "run_17fd4f5b3c80298aefbdcb42debcc6f4"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 26,
+      "sha256": "df588dee2670ba3bdbf2ca335b798f3b65729164f4473f99b1aeb0a87dba5c31"
+     }
+    ]
+   },
+   {
+    "Task": {
+     "id": "2c8f1c172f4e474742de819a8a5b4eb4",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": null,
+     "phase": "shaping",
+     "status": "waiting_for_user",
+     "revision": 4,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": []
+   }
+  ],
+  "Runs": [
+   {
+    "id": "run_17fd4f5b3c80298aefbdcb42debcc6f4",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "894a8ff6c1a2aafc5524afde84945f6f",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 1,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "",
+     "version": 0
+    },
+    "pr": {
+     "identity": "fixture/qa#1",
+     "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "decision_version": 0,
+    "build_decision_version": 0,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:05.000000006Z",
+    "harness_adapter": "codex",
+    "qa_baseline": true
+   },
+   {
+    "id": "run_8f4ef39f4a06ecde15642baf984e3499",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "15d212ad04fac2d2260866aa74595190",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 2,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "",
+     "version": 0
+    },
+    "pr": {
+     "identity": "fixture/qa#1",
+     "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "decision_version": 0,
+    "build_decision_version": 0,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:05.000000006Z",
+    "harness_adapter": "codex",
+    "qa_specialized": "applicability"
+   },
+   {
+    "id": "run_fd44826ff0348a88899fa970fa57cab7",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "6297b1ce86072bc51dda8628d19c714a",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 2,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "",
+     "version": 0
+    },
+    "pr": {
+     "identity": "fixture/qa#1",
+     "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "decision_version": 0,
+    "build_decision_version": 0,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:05.000000006Z",
+    "harness_adapter": "codex",
+    "qa_correctness": true
+   }
+  ],
+  "Reservations": [
+   {
+    "id": "15d212ad04fac2d2260866aa74595190",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 2,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "qa_specialized": "applicability",
+    "released_by": "daemon harness runner"
+   },
+   {
+    "id": "6297b1ce86072bc51dda8628d19c714a",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 2,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "qa_correctness": true,
+    "released_by": "daemon harness runner"
+   },
+   {
+    "id": "894a8ff6c1a2aafc5524afde84945f6f",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 1,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "released_by": "daemon harness runner"
+   }
+  ],
+  "Inbox": [],
+  "Executions": [
+   {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "run_id": "run_17fd4f5b3c80298aefbdcb42debcc6f4",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "claim_id": "894a8ff6c1a2aafc5524afde84945f6f",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:05.000000006Z",
+    "finished_at": "2026-01-02T03:04:05.000000006Z",
+    "completion": {
+     "outcome": "succeeded",
+     "exit_code": 0,
+     "observations": [
+      "result"
+     ],
+     "result": {
+      "status": "success",
+      "continuation": {
+       "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"
+      }
+     },
+     "stdout": {
+      "unavailable": true
+     },
+     "stderr": {
+      "unavailable": true
+     }
+    },
+    "capacity_released": true
+   },
+   {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "run_id": "run_8f4ef39f4a06ecde15642baf984e3499",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "claim_id": "15d212ad04fac2d2260866aa74595190",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:05.000000006Z",
+    "finished_at": "2026-01-02T03:04:05.000000006Z",
+    "completion": {
+     "outcome": "succeeded",
+     "exit_code": 0,
+     "observations": [
+      "result"
+     ],
+     "result": {
+      "status": "success",
+      "continuation": {
+       "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"
+      }
+     },
+     "stdout": {
+      "unavailable": true
+     },
+     "stderr": {
+      "unavailable": true
+     }
+    },
+    "capacity_released": true
+   },
+   {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "run_id": "run_fd44826ff0348a88899fa970fa57cab7",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "claim_id": "6297b1ce86072bc51dda8628d19c714a",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:05.000000006Z",
+    "finished_at": "2026-01-02T03:04:05.000000006Z",
+    "completion": {
+     "outcome": "succeeded",
+     "exit_code": 0,
+     "observations": [
+      "result"
+     ],
+     "result": {
+      "status": "success",
+      "continuation": {
+       "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"
+      }
+     },
+     "stdout": {
+      "unavailable": true
+     },
+     "stderr": {
+      "unavailable": true
+     }
+    },
+    "capacity_released": true
+   }
+  ],
+  "Metrics": {
+   "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+   "from": "2026-01-02T02:04:05.000000006Z",
+   "to": "2026-01-02T04:04:05.000000006Z",
+   "as_of": "2026-01-03T03:04:05.000000006Z",
+   "evidence_watermark": 45,
+   "source_watermark": 45,
+   "caught_up": true,
+   "done_phase": "ship",
+   "phases": [
+    {
+     "phase": "backlog",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "shaping",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 3600
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "build",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "qa",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 3600,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 1,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "ship",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "tad",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    }
+   ],
+   "lead_time": {
+    "samples": 1,
+    "unknown": 0,
+    "total_seconds": 0
+   }
+  }
+ },
+ "legacy-qa.db.gz": {
+  "Tasks": [
+   {
+    "Task": {
+     "id": "028c815273f657b3fa3d5075af373c0b",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Baseline fixture",
+     "description": "",
+     "original_report": "",
+     "priority": 4,
+     "labels": [],
+     "phase": "ship",
+     "status": "waiting_for_user",
+     "pr": {
+      "identity": "fixture/qa#1",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "external_review": true,
+     "revision": 3,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": [
+     {
+      "id": "15d212ad04fac2d2260866aa74595190",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "028c815273f657b3fa3d5075af373c0b",
+      "version": 1,
+      "title": "Specialized QA evidence: applicability",
+      "provenance": {
+       "source": "harness",
+       "author": "codex",
+       "reference": "run_8f4ef39f4a06ecde15642baf984e3499"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 23,
+      "sha256": "2839b7f84d8f4e68fb3f6ae8ca30bd242aec6d00b16a483246541efb03a45986"
+     },
+     {
+      "id": "6297b1ce86072bc51dda8628d19c714a",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "028c815273f657b3fa3d5075af373c0b",
+      "version": 1,
+      "title": "Independent QA correctness evidence",
+      "provenance": {
+       "source": "harness",
+       "author": "codex",
+       "reference": "run_fd44826ff0348a88899fa970fa57cab7"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 23,
+      "sha256": "2839b7f84d8f4e68fb3f6ae8ca30bd242aec6d00b16a483246541efb03a45986"
+     },
+     {
+      "id": "894a8ff6c1a2aafc5524afde84945f6f",
+      "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+      "task_id": "028c815273f657b3fa3d5075af373c0b",
+      "version": 1,
+      "title": "Repository QA baseline evidence",
+      "provenance": {
+       "source": "harness",
+       "author": "codex",
+       "reference": "run_17fd4f5b3c80298aefbdcb42debcc6f4"
+      },
+      "recorded_at": "2026-01-02T03:04:05.000000006Z",
+      "size": 26,
+      "sha256": "df588dee2670ba3bdbf2ca335b798f3b65729164f4473f99b1aeb0a87dba5c31"
+     }
+    ]
+   },
+   {
+    "Task": {
+     "id": "2c8f1c172f4e474742de819a8a5b4eb4",
+     "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+     "title": "Example task",
+     "description": "Original report",
+     "original_report": "Original report",
+     "priority": 4,
+     "labels": null,
+     "phase": "shaping",
+     "status": "waiting_for_user",
+     "revision": 4,
+     "created_at": "2026-01-02T03:04:05.000000006Z",
+     "updated_at": "2026-01-02T03:04:05.000000006Z"
+    },
+    "Decisions": [],
+    "Relationships": {
+     "child_ids": null,
+     "dependency_ids": null,
+     "dependent_ids": null
+    },
+    "Comments": [],
+    "Artifacts": []
+   }
+  ],
+  "Runs": [
+   {
+    "id": "run_17fd4f5b3c80298aefbdcb42debcc6f4",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "894a8ff6c1a2aafc5524afde84945f6f",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 1,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "",
+     "version": 0
+    },
+    "pr": {
+     "identity": "fixture/qa#1",
+     "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "decision_version": 0,
+    "build_decision_version": 0,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:05.000000006Z",
+    "harness_adapter": "codex",
+    "qa_baseline": true
+   },
+   {
+    "id": "run_8f4ef39f4a06ecde15642baf984e3499",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "15d212ad04fac2d2260866aa74595190",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 2,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "",
+     "version": 0
+    },
+    "pr": {
+     "identity": "fixture/qa#1",
+     "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "decision_version": 0,
+    "build_decision_version": 0,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:05.000000006Z",
+    "harness_adapter": "codex",
+    "qa_specialized": "applicability"
+   },
+   {
+    "id": "run_fd44826ff0348a88899fa970fa57cab7",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "claim_id": "6297b1ce86072bc51dda8628d19c714a",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 2,
+    "phase": "qa",
+    "plan": {
+     "artifact_id": "",
+     "version": 0
+    },
+    "pr": {
+     "identity": "fixture/qa#1",
+     "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "decision_version": 0,
+    "build_decision_version": 0,
+    "revision": 2,
+    "state": "launch_intended",
+    "created_at": "2026-01-02T03:04:05.000000006Z",
+    "launch_intent_at": "2026-01-02T03:04:05.000000006Z",
+    "harness_adapter": "codex",
+    "qa_correctness": true
+   }
+  ],
+  "Reservations": [
+   {
+    "id": "15d212ad04fac2d2260866aa74595190",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 2,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "qa_specialized": "applicability",
+    "released_by": "daemon harness runner"
+   },
+   {
+    "id": "6297b1ce86072bc51dda8628d19c714a",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 2,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "qa_correctness": true,
+    "released_by": "daemon harness runner"
+   },
+   {
+    "id": "894a8ff6c1a2aafc5524afde84945f6f",
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "task_revision": 1,
+    "revision": 2,
+    "reserved_at": "2026-01-02T03:04:05.000000006Z",
+    "released_at": "2026-01-02T03:04:05.000000006Z",
+    "released_by": "daemon harness runner"
+   }
+  ],
+  "Inbox": [],
+  "Executions": [
+   {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "run_id": "run_17fd4f5b3c80298aefbdcb42debcc6f4",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "claim_id": "894a8ff6c1a2aafc5524afde84945f6f",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:05.000000006Z",
+    "finished_at": "2026-01-02T03:04:05.000000006Z",
+    "completion": {
+     "outcome": "succeeded",
+     "exit_code": 0,
+     "observations": [
+      "result"
+     ],
+     "result": {
+      "status": "success",
+      "continuation": {
+       "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"
+      }
+     },
+     "stdout": {
+      "unavailable": true
+     },
+     "stderr": {
+      "unavailable": true
+     }
+    },
+    "capacity_released": true
+   },
+   {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "run_id": "run_8f4ef39f4a06ecde15642baf984e3499",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "claim_id": "15d212ad04fac2d2260866aa74595190",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:05.000000006Z",
+    "finished_at": "2026-01-02T03:04:05.000000006Z",
+    "completion": {
+     "outcome": "succeeded",
+     "exit_code": 0,
+     "observations": [
+      "result"
+     ],
+     "result": {
+      "status": "success",
+      "continuation": {
+       "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"
+      }
+     },
+     "stdout": {
+      "unavailable": true
+     },
+     "stderr": {
+      "unavailable": true
+     }
+    },
+    "capacity_released": true
+   },
+   {
+    "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+    "run_id": "run_fd44826ff0348a88899fa970fa57cab7",
+    "task_id": "028c815273f657b3fa3d5075af373c0b",
+    "claim_id": "6297b1ce86072bc51dda8628d19c714a",
+    "adapter": "codex",
+    "resource_revision": 2,
+    "intended_at": "2026-01-02T03:04:05.000000006Z",
+    "finished_at": "2026-01-02T03:04:05.000000006Z",
+    "completion": {
+     "outcome": "succeeded",
+     "exit_code": 0,
+     "observations": [
+      "result"
+     ],
+     "result": {
+      "status": "success",
+      "continuation": {
+       "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"
+      }
+     },
+     "stdout": {
+      "unavailable": true
+     },
+     "stderr": {
+      "unavailable": true
+     }
+    },
+    "capacity_released": true
+   }
+  ],
+  "Metrics": {
+   "project_id": "4017535467bacf3b604e3665b96c66ed8632bd256620b4b53dc19b1fd75f4012",
+   "from": "2026-01-02T02:04:05.000000006Z",
+   "to": "2026-01-02T04:04:05.000000006Z",
+   "as_of": "2026-01-03T03:04:05.000000006Z",
+   "evidence_watermark": 44,
+   "source_watermark": 44,
+   "caught_up": true,
+   "done_phase": "ship",
+   "phases": [
+    {
+     "phase": "backlog",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "shaping",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 3600
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "build",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "qa",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 1,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "ship",
+     "seconds": 3600,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 3600
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    },
+    {
+     "phase": "tad",
+     "seconds": 0,
+     "status_seconds": {
+      "blocked": 0,
+      "complete": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "waiting_for_user": 0
+     },
+     "throughput": 0,
+     "queued_at_end": 0,
+     "autopilot_runs": 0,
+     "autopilot_failures": 0
+    }
+   ],
+   "lead_time": {
+    "samples": 1,
+    "unknown": 0,
+    "total_seconds": 0
+   }
+  }
+ }
+}

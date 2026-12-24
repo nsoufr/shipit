@@ -426,8 +426,6 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 		hints = append(hints, keyHint{"↑↓", "scroll"})
 	case artifacts:
 		hints = append(hints, keyHint{"⏎", "preview"}, keyHint{"v", "versions"})
-	case monitoring:
-		hints = append(hints, keyHint{"e", "report"})
 	case talks:
 		hints = append(hints, m.talkHint(d)...)
 	case summary:

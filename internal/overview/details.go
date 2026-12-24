@@ -25,7 +25,6 @@ type interactions interface {
 	ListArtifactVersions(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error)
 	ExportArtifact(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, uint64, io.Writer) (tracking.ArtifactVersion, error)
 	ListTaskDecisions(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.HumanDecision], error)
-	InspectTAD(context.Context, project.ID, tracking.TaskID, string) (tracking.TADView, error)
 	NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error)
 	ListInboxEntries(context.Context, project.ID, tracking.InboxFilter, tracking.PageRequest) (tracking.Page[tracking.InboxEntry], error)
 	GetInboxEntry(context.Context, project.ID, tracking.InboxID) (tracking.InboxEntry, error)
@@ -40,7 +39,6 @@ const (
 	comments
 	artifacts
 	decisions
-	monitoring
 	native
 	talks
 	versions
@@ -49,7 +47,7 @@ const (
 	inboxEntry
 )
 
-var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Monitoring", "Native", "Conversations"}
+var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Native", "Conversations"}
 
 type detailLocation struct {
 	owner    project.ID
@@ -61,21 +59,20 @@ type detailLocation struct {
 }
 
 type detailPage struct {
-	task       tracking.Task
-	graph      daemon.RelationshipSnapshot
-	graphErr   error
-	comments   []tracking.Comment
-	artifacts  []tracking.ArtifactVersion
-	decisions  []tracking.HumanDecision
-	monitoring tracking.TADView
-	native     tracking.NativeStatus
-	nativeErr  error
-	inbox      []tracking.InboxEntry
-	entry      tracking.InboxEntry
-	body       string
-	artifact   tracking.ArtifactVersion
-	next       string
-	err        error
+	task      tracking.Task
+	graph     daemon.RelationshipSnapshot
+	graphErr  error
+	comments  []tracking.Comment
+	artifacts []tracking.ArtifactVersion
+	decisions []tracking.HumanDecision
+	native    tracking.NativeStatus
+	nativeErr error
+	inbox     []tracking.InboxEntry
+	entry     tracking.InboxEntry
+	body      string
+	artifact  tracking.ArtifactVersion
+	next      string
+	err       error
 }
 
 type detailLoaded struct {
@@ -149,11 +146,6 @@ func (data *detailPage) readTaskSection(ctx context.Context, client interactions
 	case decisions:
 		result, err := client.ListTaskDecisions(ctx, at.owner, at.task, page)
 		data.decisions, data.next, data.err = result.Items, result.NextCursor, err
-	case monitoring:
-		data.monitoring, data.err = client.InspectTAD(ctx, at.owner, at.task, "")
-		if data.err == nil && data.task.Revision != data.monitoring.TaskRevision {
-			data.err = tracking.ErrConflict
-		}
 	case versions:
 		result, err := client.ListArtifactVersions(ctx, at.owner, at.task, at.artifact.ID, page)
 		data.artifacts, data.next, data.err = result.Items, result.NextCursor, err
@@ -256,15 +248,6 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 		return
 	}
 	d.index = 0
-	if d.panel == monitoring && d.entry != "" && d.data.monitoring.Schedule != nil {
-		d.index = -1
-		for index, job := range d.data.monitoring.Schedule.Jobs {
-			if job.Notice == d.entry {
-				d.index = index
-				break
-			}
-		}
-	}
 	d.restoreSelection(old)
 }
 
@@ -289,10 +272,6 @@ func (d *detailState) itemCount() int {
 		return len(d.data.entry.Artifacts)
 	case artifacts, versions:
 		return len(d.data.artifacts)
-	case monitoring:
-		if schedule := d.data.monitoring.Schedule; schedule != nil {
-			return len(schedule.Jobs)
-		}
 	case native:
 		return len(d.data.native.Candidates)
 	case talks:
@@ -324,9 +303,6 @@ func (d *detailState) itemID(index int) string {
 	case artifacts, versions:
 		item := d.data.artifacts[index]
 		return fmt.Sprintf("%s/%d", item.ID, item.Version)
-	case monitoring:
-		schedule := d.data.monitoring.Schedule
-		return fmt.Sprintf("%s/%d/%d", schedule.ID, index+1, schedule.Jobs[index].Revision)
 	case summary:
 		return d.sections()[index].name
 	case talks:
@@ -426,7 +402,7 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		} else {
 			m.scrollDetail(key, 1)
 		}
-	case "a", "enter", "t", "e":
+	case "a", "enter", "t":
 		if key == "enter" && d.panel == summary && d.taskLoaded() {
 			m.foldSection(key)
 		} else if !d.loading && d.data.err == nil {
@@ -482,12 +458,6 @@ func (m *Model) openSelected(key string) tea.Cmd {
 		at.panel, at.entry = inboxEntry, d.data.inbox[d.index].ID
 	case d.panel == inboxEntry && key == "t" && d.data.entry.TaskID != "":
 		at.task = d.data.entry.TaskID
-		if d.data.entry.Kind == tracking.InboxMissedTAD {
-			at.panel, at.entry = monitoring, d.data.entry.ID
-		}
-	case d.panel == monitoring && key == "e" && d.data.monitoring.Source.QAReport.ID != "":
-		ref := d.data.monitoring.Source.QAReport
-		at.panel, at.artifact = preview, tracking.ArtifactVersion{ID: ref.ID, Version: ref.Version}
 	case d.panel == inboxEntry && key == "enter" && d.selectedID() != "":
 		ref := d.data.entry.Artifacts[d.index]
 		at.panel, at.task, at.artifact = preview, d.data.entry.TaskID, tracking.ArtifactVersion{ID: ref.ID, Version: ref.Version}

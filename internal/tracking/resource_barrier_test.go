@@ -1,17 +1,14 @@
 package tracking
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/contribyard/shipit/internal/config"
-	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/store"
 )
 
@@ -234,38 +231,29 @@ func resourceFixtureProof() *WorktreeIdentity {
 	return &WorktreeIdentity{Checkout: FileIdentity{Device: 1, Inode: 2}, Admin: FileIdentity{Device: 1, Inode: 3}, Name: "checkout"}
 }
 
-func TestArchivedProbeWorkspaceRemainsReadableWithoutMutation(t *testing.T) {
-	local, db := backendFixture(t)
-	spec := resourceFixtureSpec()
-	spec.Shared = []string{}
-	digest := sha256.Sum256([]byte(spec.CommonDir))
-	owner := project.ID(hex.EncodeToString(digest[:]))
-	createProject(t, local, owner)
-	id := RunID("run_" + strings.Repeat("a", 32))
-	probe := ProbeRun{ProjectID: owner, ID: id, Commit: spec.Commit, State: ProbePrepared,
-		Route: config.Route{Harness: config.Codex}, CreatedAt: fixtureTime, UpdatedAt: fixtureTime}
-	raw, err := json.Marshal(probe)
-	require(t, err)
-	require(t, db.Write([]store.Change{
-		{Namespace: probeRuns + string(owner), Key: string(id), Value: raw},
-		{Namespace: projectRepositoryNamespace, Key: string(owner), Value: []byte(spec.CommonDir)},
-	}, []store.NewEvent{{Namespace: "fixture"}}))
-
-	_, err = local.BeginRunResources(owner, id, spec)
-	assertError(t, err, ErrNotFound)
-
-	bundle := RunResources{ProjectID: owner, RunID: id, ResourceSpec: spec, Token: strings.Repeat("b", 32),
-		State: ResourcesReady, Revision: 2, UpdatedAt: fixtureTime, Worktree: resourceFixtureProof()}
-	raw, err = json.Marshal(bundle)
-	require(t, err)
-	overwriteHistory(t, db, resourceNamespace(owner), string(id), raw)
-	got, err := local.GetRunResources(owner, id)
-	require(t, err)
-	assertEqual(t, got, bundle)
-	assertError(t, local.CheckRunResourceRemoval(owner, id), ErrNotFound)
-	_, err = local.AdvanceRunResources(owner, id, bundle.Revision, ResourcesRemoving, bundle.Worktree)
-	assertError(t, err, store.ErrCorrupt)
-	got, err = local.GetRunResources(owner, id)
-	require(t, err)
-	assertEqual(t, got, bundle)
+// A deployment probe had a workspace but no run. Its row stays as it was.
+func TestArchivedProbeWorkspaceStaysUnchanged(t *testing.T) {
+	db := openRetiredDatabase(t, "legacy-decisions.db.gz")
+	local, owner, reading := readRetired(t, db)
+	probes := 0
+	for key, raw := range readRawDatabase(t, db).records[resourceNamespace(owner)] {
+		id := RunID(key)
+		if slices.ContainsFunc(reading.Runs, func(run Run) bool { return run.ID == id }) {
+			continue
+		}
+		probes++
+		var bundle RunResources
+		require(t, json.Unmarshal([]byte(raw), &bundle))
+		_, err := local.GetRunResources(owner, id)
+		assertError(t, err, store.ErrCorrupt)
+		assertError(t, local.CheckRunResourceRemoval(owner, id), ErrNotFound)
+		_, err = local.BeginRunResources(owner, id, bundle.ResourceSpec)
+		assertError(t, err, ErrNotFound)
+		_, err = local.AdvanceRunResources(owner, id, bundle.Revision, ResourcesRemoving, bundle.Worktree)
+		assertError(t, err, store.ErrCorrupt)
+		after, err := db.Get(resourceNamespace(owner), key)
+		require(t, err)
+		assertEqual(t, string(after), raw)
+	}
+	assertEqual(t, probes, 1)
 }

@@ -43,7 +43,6 @@ type OnboardingReceipt struct {
 	Repository   *tracking.ProjectRepository `json:"repository,omitempty"`
 	Project      *tracking.Project           `json:"project,omitempty"`
 	Execution    *tracking.ExecutionControl  `json:"execution,omitempty"`
-	OfferID      tracking.InboxID            `json:"deployment_probe_offer_id,omitempty"`
 	Failure      OnboardingFailure           `json:"failure,omitempty"`
 }
 
@@ -76,15 +75,15 @@ func (r OnboardingReceipt) valid(id project.ID) bool {
 	}
 	switch r.Failure {
 	case "":
-		return registered && r.Execution != nil && r.OfferID == ""
+		return registered && r.Execution != nil
 	case OnboardingBinding:
-		return registered && !bound && r.Execution == nil && r.OfferID == ""
+		return registered && !bound && r.Execution == nil
 	case OnboardingRegistration:
-		return configured && r.Execution == nil && r.OfferID == "" && (registered || r.Registration == "")
+		return configured && r.Execution == nil && (registered || r.Registration == "")
 	case OnboardingConfigUnsure:
-		return r.ConfigStatus == "uncertain" && r.Registration == "" && r.OfferID == ""
+		return r.ConfigStatus == "uncertain" && r.Registration == ""
 	case OnboardingMismatch, OnboardingRepoPath, OnboardingBackend, OnboardingConfig, OnboardingConfigWrite:
-		return r.ConfigStatus == "" && r.Registration == "" && r.OfferID == ""
+		return r.ConfigStatus == "" && r.Registration == ""
 	default:
 		return false
 	}

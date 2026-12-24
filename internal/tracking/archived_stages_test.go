@@ -1,99 +1,18 @@
 package tracking
 
 import (
-	"crypto/sha256"
-	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
-
 	"testing"
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/flow"
-	"github.com/contribyard/shipit/internal/project"
-	"github.com/contribyard/shipit/internal/scm"
 	"github.com/contribyard/shipit/internal/store"
 )
 
-//go:embed testdata/legacy-build.db.gz
-var legacyBuildDB []byte
-
-//go:embed testdata/legacy-investigation.db.gz
-var legacyInvestigationDB []byte
-
-func TestArchivedBuildRunRetainsPublicationMetadata(t *testing.T) {
-	db := openLegacyFixtureDB(t, legacyBuildDB)
-	l := NewLocal(db, func() time.Time { return fixtureTime })
-	projects, err := l.ListProjects(PageRequest{})
-	require(t, err)
-	owner := projects.Items[0].ID
-	page, err := l.ListRuns(owner, PageRequest{})
-	require(t, err)
-	assertEqual(t, len(page.Items), 1)
-	run := page.Items[0]
-	assertEqual(t, run.Build, true)
-	row, err := readBuild(db, owner, run.ID)
-	require(t, err)
-	assertEqual(t, row.Outcome, BuildReady)
-	assertEqual(t, row.Publication.Status, "confirmed")
-	stored, err := db.Get(buildNamespace, string(run.ID))
-	require(t, err)
-	var record struct{ Publication json.RawMessage }
-	require(t, json.Unmarshal(stored, &record))
-	assertEqual(t, string(tadRaw(t, row.Publication)), string(record.Publication))
-	task, err := l.GetTask(owner, run.TaskID)
-	require(t, err)
-	assertEqual(t, row.CurrentPull.Revision(row.SCM.Repository), task.PR)
-	assertEqual(t, run.PR, PRRevision{})
-	process, err := l.GetHarnessExecution(owner, run.ID)
-	require(t, err)
-	assertEqual(t, process.CapacityReleased, true)
-
-	for name, mutate := range map[string]func(*Build){
-		"valid prior linked retry": func(b *Build) {
-			b.Prior, b.DraftFenced, b.Publication, b.PublicationRecordedAt = b.CurrentPull, false, scm.PublicationResult{}, time.Time{}
-		},
-		"valid archived failure": func(b *Build) { b.Outcome = BuildFailed; b.CurrentPull = BuildPull{} },
-		"wrong project": func(b *Build) {
-			b.Repository.CommonDir = "/synthetic/another/.git"
-			sum := sha256.Sum256([]byte(b.Repository.CommonDir))
-			b.ProjectID = project.ID(hex.EncodeToString(sum[:]))
-			b.Repository.ProjectID = b.ProjectID
-		},
-		"wrong task":                    func(b *Build) { b.TaskID = taskID(99) },
-		"wrong adapter":                 func(b *Build) { b.Route.Harness = config.ClaudeCode },
-		"invalid base":                  func(b *Build) { b.BaseSHA = "invalid" },
-		"invalid new branch":            func(b *Build) { b.Branch = "another" },
-		"invalid prior":                 func(b *Build) { b.Prior = BuildPull{Number: 9} },
-		"invalid candidate":             func(b *Build) { b.Candidate.Tree = "invalid" },
-		"invalid push fence":            func(b *Build) { b.Candidate = BuildCandidate{} },
-		"invalid dispatch":              func(b *Build) { b.Publication.ID = "wrong" },
-		"invalid publication timestamp": func(b *Build) { b.Publication = scm.PublicationResult{} },
-		"unobserved branch":             func(b *Build) { b.BranchObserved = false },
-		"wrong current PR head":         func(b *Build) { b.CurrentPull.Head = b.BaseSHA },
-		"ready without a PR":            func(b *Build) { b.CurrentPull = BuildPull{} },
-		"unknown state":                 func(b *Build) { b.Outcome = "unknown" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			changed := row
-			mutate(&changed)
-			replaceEligibilityRow(t, db, buildNamespace, string(run.ID), tadRaw(t, changed))
-			got, err := l.GetRun(owner, run.ID)
-			if name == "valid prior linked retry" || name == "valid archived failure" {
-				require(t, err)
-				assertEqual(t, got, run)
-			} else {
-				assertError(t, err, store.ErrCorrupt)
-				assertEqual(t, got, Run{})
-			}
-		})
-	}
-}
-
 func TestArchivedInvestigationHandoffSurvivesFlowMove(t *testing.T) {
-	db := openLegacyFixtureDB(t, legacyInvestigationDB)
+	db := openRetiredDatabase(t, "legacy-investigation.db.gz")
 	l := NewLocal(db, func() time.Time { return fixtureTime })
 	projects, err := l.ListProjects(PageRequest{})
 	require(t, err)
@@ -143,7 +62,7 @@ func TestArchivedInvestigationHandoffSurvivesFlowMove(t *testing.T) {
 		case "unknown outcome":
 			bad.Outcome = "unknown"
 		}
-		replaceEligibilityRow(t, db, investigationNamespace, string(handoff.ID), tadRaw(t, bad))
+		replaceEligibilityRow(t, db, investigationNamespace, string(handoff.ID), fixtureJSON(t, bad))
 		_, err := l.GetRun(owner, handoff.ID)
 		assertError(t, err, store.ErrCorrupt)
 	}
@@ -165,7 +84,7 @@ func TestArchivedInvestigationHandoffSurvivesFlowMove(t *testing.T) {
 	// A forged launch cannot shorten the revision interval of a failed run.
 	forged := failed
 	forged.State, forged.Revision, forged.LaunchIntentAt = RunLaunchIntended, 2, fixtureTime
-	replaceEligibilityRow(t, db, runNamespace(owner), string(failed.ID), tadRaw(t, runRecord{Kind: forged.State, Run: forged}))
+	replaceEligibilityRow(t, db, runNamespace(owner), string(failed.ID), fixtureJSON(t, runRecord{Kind: forged.State, Run: forged}))
 	_, err = l.GetTaskDecision(owner, failed.TaskID, 1)
 	assertError(t, err, store.ErrCorrupt)
 	replaceEligibilityRow(t, db, runNamespace(owner), string(failed.ID), nil)
@@ -180,13 +99,13 @@ func TestArchivedCompletionAttestationReadsExactCommits(t *testing.T) {
 	task.Phase, task.Status, task.DecisionVersion = PhaseShip, StatusComplete, 1
 	decision := HumanDecision{TaskID: task.ID, ProjectID: owner, Version: 1, ReviewedRevision: before.Revision,
 		Action: Complete, Actor: "fixture", RecordedAt: fixtureTime, Note: "Completed directly.", Commits: CommitRefs{"deadcafe", "0123456"}}
-	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, task))
+	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), fixtureJSON(t, task))
 	replaceDecisionRow(t, db, decision)
 	got, err := l.GetTaskDecision(owner, task.ID, 1)
 	require(t, err)
 	assertEqual(t, got, decision)
 	assertEqual(t, got.Commits.List(), []string{"deadcafe", "0123456"})
-	assertEqual(t, string(tadRaw(t, CommitRefs{})), "[]")
+	assertEqual(t, string(fixtureJSON(t, CommitRefs{})), "[]")
 	for _, refs := range []CommitRefs{{"short"}, {"UPPERCA"}, {"deadbeef", "deadbeef"}} {
 		bad := decision
 		bad.Commits = refs
@@ -214,10 +133,9 @@ func TestArchivedDecisionRejectsAlteredCarriedHandoff(t *testing.T) {
 	owner, id := f.Task.ProjectID, f.Task.ID
 	input := f.Decisions.Items[0]
 	task := f.Task
-	task.Delivery = DeliveryOutcome{}
 	task.Revision++
 	task.DecisionVersion = 2
-	replaceEligibilityRow(t, f.db, taskNamespace(owner), string(id), tadRaw(t, task))
+	replaceEligibilityRow(t, f.db, taskNamespace(owner), string(id), fixtureJSON(t, task))
 	next := input
 	next.Version, next.ReviewedRevision, next.Action, next.PR = 2, task.Revision-1, Repair, task.PR
 	replaceDecisionRow(t, f.db, next)
@@ -250,7 +168,7 @@ func TestArchivedDecisionRejectsAlteredCarriedHandoff(t *testing.T) {
 	shared := planArtifact(t, artifacts, parent)
 	task.Split = SplitOrigin{ParentID: parent.ID, ParentRevision: parent.Revision, SharedPlan: shared, Title: task.Title, Actor: "archived"}
 	task.DecisionVersion = 1
-	replaceEligibilityRow(t, f.db, taskNamespace(owner), string(id), tadRaw(t, task))
+	replaceEligibilityRow(t, f.db, taskNamespace(owner), string(id), fixtureJSON(t, task))
 	replaceEligibilityRow(t, f.db, splitNamespace(owner), string(id), splitPublication(task))
 	input.SplitChild = true
 	replaceDecisionRow(t, f.db, input)
@@ -272,40 +190,42 @@ func TestArchivedDecisionRejectsAlteredCarriedHandoff(t *testing.T) {
 	}
 }
 
-func TestArchivedQARetryValidatesExactBaseline(t *testing.T) {
-	db := openLegacyFixtureDB(t, legacyQADB)
-	l := NewLocal(db, func() time.Time { return fixtureTime })
-	projects, err := l.ListProjects(PageRequest{})
-	require(t, err)
-	owner := projects.Items[0].ID
-	runs, err := l.ListRuns(owner, PageRequest{})
-	require(t, err)
-	var run Run
-	for _, row := range runs.Items {
-		if row.QABaseline {
-			run = row
+// The decision has the whole subject it reviewed, so it reads without the
+// record of the baseline it names.
+func TestArchivedQARetryValidatesReviewedSubject(t *testing.T) {
+	db := openRetiredDatabase(t, "legacy-qa-retry.db.gz")
+	l, owner, reading := readRetired(t, db)
+	var decision HumanDecision
+	for _, task := range reading.Tasks {
+		for _, item := range task.Decisions {
+			if item.QABaseRecovery != nil {
+				decision = item
+			}
 		}
 	}
-	baseline, err := readQABaseline(db, owner, run.ID)
-	require(t, err)
-	task, err := l.GetTask(owner, baseline.TaskID)
-	require(t, err)
-	task.Revision++
-	task.DecisionVersion++
-	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, task))
-	previous := baseline.Subject
-	current := previous
-	current.Base.SHA = strings.Repeat("f", 40)
-	decision := HumanDecision{TaskID: task.ID, ProjectID: owner, Action: RetryQA, Actor: "fixture", Version: task.DecisionVersion,
-		PR: task.PR, ReviewedRevision: task.Revision - 1, RecordedAt: fixtureTime,
-		QABaseRecovery: &QABaseRecovery{Baseline: baseline.stageRef(), Previous: previous, Current: current}}
-	replaceDecisionRow(t, db, decision)
-	got, err := l.GetTaskDecision(owner, task.ID, decision.Version)
-	require(t, err)
-	assertEqual(t, got, decision)
-	replaceEligibilityRow(t, db, qaBaselineNamespace, string(run.ID), nil)
-	_, err = l.GetTaskDecision(owner, task.ID, decision.Version)
-	assertError(t, err, store.ErrCorrupt)
+	assertEqual(t, decision.Action, RetryQA)
+	assertEqual(t, decision.QABaseRecovery.Previous.Head.SHA, decision.PR.Revision)
+	for name, mutate := range map[string]func(*HumanDecision){
+		"another action":        func(d *HumanDecision) { d.Action = Stop },
+		"no prior review":       func(d *HumanDecision) { d.ReviewedRevision = 2 },
+		"no baseline run":       func(d *HumanDecision) { d.QABaseRecovery.Baseline.Run = "" },
+		"no baseline report":    func(d *HumanDecision) { d.QABaseRecovery.Baseline.Report.ID = "" },
+		"another reviewed head": func(d *HumanDecision) { d.QABaseRecovery.Previous.Head.SHA = strings.Repeat("e", 40) },
+		"changed head":          func(d *HumanDecision) { d.QABaseRecovery.Current.Head.Branch = "another" },
+		"unchanged base":        func(d *HumanDecision) { d.QABaseRecovery.Current.Base = d.QABaseRecovery.Previous.Base },
+		"invalid previous base": func(d *HumanDecision) { d.QABaseRecovery.Previous.Base.SHA = "\x1b[31m" },
+		"invalid current base":  func(d *HumanDecision) { d.QABaseRecovery.Current.Base.SHA = "\x1b[31m" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad, recovery := decision, *decision.QABaseRecovery
+			bad.QABaseRecovery = &recovery
+			mutate(&bad)
+			assertEqual(t, bad.Valid(), false)
+			replaceDecisionRow(t, db, bad)
+			_, err := l.GetTaskDecision(owner, bad.TaskID, bad.Version)
+			assertError(t, err, store.ErrCorrupt)
+		})
+	}
 }
 
 func TestArchivedHandoffCanonicalPrerequisites(t *testing.T) {

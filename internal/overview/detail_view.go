@@ -220,8 +220,6 @@ func (d *detailState) hints() string {
 		rest = []keyHint{{"?", "keys"}, {"↑↓", "scroll"}, workflow, {"esc", "back"}}
 	case artifacts:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"⏎", "preview"}, {"v", "versions"}, workflow, {"esc", "back"}}
-	case monitoring:
-		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"e", "report"}, workflow, {"esc", "back"}}
 	case talks:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"esc", "back"}}
 	case summary:
@@ -507,8 +505,6 @@ func (d *detailState) contents(m *Model) []detailRow {
 		return d.entryRows()
 	case summary:
 		return d.taskRows(m)
-	case monitoring:
-		return d.monitoringRows()
 	case native:
 		return d.nativeRows()
 	case preview:
@@ -599,8 +595,7 @@ func taskList(list []tracking.TaskID) string {
 }
 
 // taskRows is the Summary: identity and state rows that always show, then
-// the collapsible sections: the reports, relationships, release and
-// delivery evidence.
+// the collapsible sections: the reports, relationships and release.
 func (d *detailState) taskRows(m *Model) []detailRow {
 	t := d.data.task
 	style := declaredPhase(d.flow, t.Phase).StatusStyles[string(t.Status)]
@@ -681,46 +676,6 @@ func (d *detailState) historyRows() []detailRow {
 	}
 	if len(rows) == 1 {
 		rows = append(rows, textRow("No records on this page"))
-	}
-	return rows
-}
-
-func (d *detailState) monitoringRows() []detailRow {
-	view := d.data.monitoring
-	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d · monitoring plan %d", view.TaskID, view.TaskRevision, view.PlanVersion))}
-	if view.BlockedReason != "" {
-		rows = append(rows, fieldRow("Blocked", evidenceText(view.BlockedReason)))
-	}
-	if view.Source.QAReport.ID != "" {
-		rows = append(rows, fieldRow("QA source", fmt.Sprintf("%s · run %s · report %s/%d · e preview", view.Source.PRSource, view.Source.QARun, view.Source.QAReport.ID, view.Source.QAReport.Version)))
-	}
-	if view.ExecutionGap != "" {
-		rows = append(rows, fieldRow("Gap", evidenceText(view.ExecutionGap)))
-	}
-	if s := view.Schedule; s != nil {
-		rows = append(rows, headingRow("Schedule"), fieldRow("Schedule", fmt.Sprintf("%s · plan %d · deployment %s", s.ID, s.PlanVersion, safe(s.DeploymentID))),
-			fieldRow("Anchor", fmt.Sprintf("%s · %s", d.when(s.Anchor), s.AnchorSource)))
-		if source := s.Source; source.ReleaseDecision != 0 {
-			rows = append(rows, fieldRow("Source", fmt.Sprintf("release %s/%d · decision %d", source.ReleasePlan.ArtifactID, source.ReleasePlan.Version, source.ReleaseDecision)))
-		} else if source.PRSource != "" {
-			rows = append(rows, fieldRow("Source", fmt.Sprintf("PR %s · QA run %s · report %s/%d", source.PRSource, source.QARun, source.QAReport.ID, source.QAReport.Version)))
-		}
-		for i, job := range s.Jobs {
-			selected := i == d.index
-			intent := nestedRow(fieldRow("Intent", fmt.Sprintf("%s · decision %d · inbox %s", d.when(job.Intent), job.Decision, job.Notice)))
-			intent.selected = selected
-			rows = append(rows, recordRow(selected, fmt.Sprintf("Window %d · %s · revision %d · due %s", i+1, job.State, job.Revision, d.when(job.Due))), intent)
-		}
-		for _, gap := range s.Gaps {
-			rows = append(rows, fieldRow("Setup gap", evidenceText(gap)))
-		}
-		for _, a := range view.Attempts {
-			rows = append(rows, fieldRow("Attempt", fmt.Sprintf("window %d · run %s · outcome %s · observed %s", a.Window, a.RunID, a.Outcome, d.when(a.ObservedAt))),
-				nestedRow(fieldRow("Reason", evidenceText(a.Reason))))
-			if a.Evidence != nil {
-				rows = append(rows, nestedRow(fieldRow("Evidence", fmt.Sprintf("native %s/%d", a.Evidence.ID, a.Evidence.Version))))
-			}
-		}
 	}
 	return rows
 }

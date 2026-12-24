@@ -96,7 +96,7 @@ func (m *Model) actions(d *detailState) *confirmation {
 			read.label, read.read = "Acknowledge read", true
 			c.items = append(c.items, read)
 		}
-		if e.Resolution == nil && e.Kind != tracking.InboxMissedTAD {
+		if e.Resolution == nil {
 			for _, disposition := range []tracking.InboxDisposition{tracking.InboxAcknowledged, tracking.InboxDismissed} {
 				resolve := base
 				resolve.label = "Resolve · " + string(disposition)
@@ -104,11 +104,6 @@ func (m *Model) actions(d *detailState) *confirmation {
 				c.items = append(c.items, resolve)
 			}
 		}
-		if e.Kind == tracking.InboxMissedTAD {
-			c.output = "Use t to read this historical monitoring window."
-		}
-	case monitoring:
-		c.output = "Historical monitoring windows are read-only."
 	case native, talks:
 		// The Conversations tab lists, after the conversations, the native
 		// runs that have none. An autopilot conversation stands for its run.

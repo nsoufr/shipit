@@ -213,7 +213,7 @@ func (l *Local) flowAcceptanceWrites(db store.RecordView, p projectRecord, curre
 			if state.Revision != 0 {
 				continue
 			}
-			change, event := deliveryWrite(autopilotNamespace, autopilotKey(owner, phase.Name), AutopilotState{
+			change, event := recordWrite(autopilotNamespace, autopilotKey(owner, phase.Name), AutopilotState{
 				Enabled:  p.RepositoryAutopilotDefaults && phase.Autopilot.Default == "on",
 				Revision: 1,
 			})

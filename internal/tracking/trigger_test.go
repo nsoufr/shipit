@@ -120,7 +120,7 @@ func TestTriggerAutopilotReplacesPendingRetry(t *testing.T) {
 	task, err := local.CreateFlowTask(view, NewTask{Title: "Pending retry"})
 	require(t, err)
 	task.Retry = AutopilotRetry{Attempt: 2, Limit: 3, NotBefore: fixtureTime.Add(time.Hour)}
-	change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), task)
+	change, _ := recordWrite(taskNamespace(owner), string(task.ID), task)
 	require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
 	claim, admitted, err := local.TriggerAutopilot(view, "intake", task.ID, task.Revision, "board operator")
 	require(t, err)
@@ -151,7 +151,7 @@ func TestAutopilotClaimsCountTheirRetrySeries(t *testing.T) {
 	require(t, err)
 	// A stored series that outlived a smaller policy stays within its limit.
 	task.Retry = AutopilotRetry{Attempt: 5, Limit: 5, NotBefore: fixtureTime}
-	change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), task)
+	change, _ := recordWrite(taskNamespace(owner), string(task.ID), task)
 	require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
 	claim, _, err := local.SelectAutopilot(toggled, "intake")
 	require(t, err)
@@ -226,7 +226,7 @@ func TestNativeStatusReportsRunOutcomes(t *testing.T) {
 			current, err := local.GetTask(owner, task.ID)
 			require(t, err)
 			current.Retry.NotBefore = fixtureTime
-			change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), current)
+			change, _ := recordWrite(taskNamespace(owner), string(task.ID), current)
 			require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
 		}
 		claim, _, err := local.SelectAutopilot(toggled, "intake")

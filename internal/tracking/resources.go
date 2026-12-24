@@ -139,11 +139,6 @@ func (l *Local) GetRunResources(owner project.ID, id RunID) (RunResources, error
 			return err
 		}
 		run, binding, err := readRun(view, owner, id)
-		if errors.Is(err, ErrNotFound) {
-			// Historical project probes have their own resource rows.
-			_, _, err = readProbeRun(view, owner, id)
-			return inboxReferenceError(err)
-		}
 		if err == nil && run.State == RunLaunchIntended && bundle.State != ResourcesReady &&
 			requireRunResourceRemoval(view, run, binding.claim) != nil {
 			return store.ErrCorrupt

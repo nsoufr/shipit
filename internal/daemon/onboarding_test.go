@@ -74,7 +74,7 @@ func TestOnboardingRegistrationCASPreservesHistoricalOffer(t *testing.T) {
 	if first.Registration == second.Registration || !first.valid(id) || !second.valid(id) ||
 		*first.Project != *second.Project || first.Project.Revision != 1 ||
 		first.Repository == nil || second.Repository == nil || *first.Repository != *second.Repository ||
-		first.Repository.CommonDir != identity.CommonDir || first.OfferID != "" || second.OfferID != "" {
+		first.Repository.CommonDir != identity.CommonDir {
 		t.Fatalf("contended onboarding = %+v, %+v", first, second)
 	}
 	// Preserve a pre-flow notification at the original deterministic identity.
@@ -91,7 +91,7 @@ func TestOnboardingRegistrationCASPreservesHistoricalOffer(t *testing.T) {
 	onboardingStoreWrite(t, db, "inbox.entries."+string(id), string(offer.ID), body)
 	draft := tracking.ProjectDraft{Name: "keep existing name"}
 	if got := registerOnboarding(local, identity, draft, input); !got.valid(id) || got.Failure != "" ||
-		got.Registration != "existing" || got.Execution == nil || got.OfferID != "" {
+		got.Registration != "existing" || got.Execution == nil {
 		t.Fatalf("historical offer interfered with registration: %+v", got)
 	}
 	if current, err := local.GetInboxEntry(id, offerID); err != nil || current.Message != offer.Message || current.Revision != offer.Revision {

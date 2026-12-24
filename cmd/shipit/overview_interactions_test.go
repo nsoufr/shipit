@@ -98,7 +98,7 @@ func TestOverviewNativeSessionCLISmoke(t *testing.T) {
 		expect(task.Title)
 		send("\r")
 		expect("Original report")
-		send("\t\t\t\t\t")
+		send("\t\t\t\t")
 		expect(string(original.Candidates[0]))
 		send("a")
 		expect("Open native session")
@@ -186,7 +186,7 @@ func TestTask78OverviewOpensANewerCodexSession(t *testing.T) {
 	expect(task.Title)
 	send("\r")
 	expect("Original report")
-	send("\t\t\t\t\t")
+	send("\t\t\t\t")
 	expect("Verified runs")
 	review := func() {
 		t.Helper()

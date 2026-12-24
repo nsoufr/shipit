@@ -36,7 +36,12 @@ type metricWorkflow struct {
 }
 
 func readMetricCheckpoint(view store.RecordView) (uint64, error) {
-	return deliveryRecord[uint64](view, metricCheckpoint, "source")
+	var checkpoint uint64
+	raw, err := view.Get(metricCheckpoint, "source")
+	if raw != nil && err == nil && json.Unmarshal(raw, &checkpoint) != nil {
+		err = store.ErrCorrupt
+	}
+	return checkpoint, err
 }
 
 func metricWatermarks(view store.RecordView) (evidence, head uint64, err error) {
@@ -93,7 +98,7 @@ func (l *Local) catchUpMetrics(ctx context.Context) error {
 				}
 				cursor = entry.ID
 			}
-			change, event := deliveryWrite(metricCheckpoint, "source", cursor)
+			change, event := recordWrite(metricCheckpoint, "source", cursor)
 			finished = cursor == head
 			return append(changes, change), []store.NewEvent{event}, nil
 		})

@@ -32,36 +32,39 @@ const (
 // Run records the exact queued task subject bound to a claim. An intent is
 // durable before launch and carries no process acknowledgement or result.
 type Run struct {
-	Skill                  string            `json:"skill,omitempty"`
-	Interactive            bool              `json:"interactive,omitempty"`
-	Manual                 bool              `json:"manual,omitempty"`
-	ID                     RunID             `json:"id"`
-	ProjectID              project.ID        `json:"project_id"`
-	ClaimID                ClaimID           `json:"claim_id"`
-	TaskID                 TaskID            `json:"task_id"`
-	TaskRevision           uint64            `json:"task_revision"`
-	Phase                  Phase             `json:"phase"`
-	Plan                   PlanVersion       `json:"plan"`
-	PR                     PRRevision        `json:"pr"`
-	DecisionVersion        uint64            `json:"decision_version"`
-	BuildDecisionVersion   uint64            `json:"build_decision_version"`
-	Revision               uint64            `json:"revision"`
-	State                  RunState          `json:"state"`
-	CreatedAt              time.Time         `json:"created_at"`
-	LaunchIntentAt         time.Time         `json:"launch_intent_at,omitzero"`
-	HarnessAdapter         string            `json:"harness_adapter,omitempty"`
-	QACorrectness          bool              `json:"qa_correctness,omitempty"`
-	QASpecialized          QASpecializedKind `json:"qa_specialized,omitempty"`
-	QABaseline             bool              `json:"qa_baseline,omitempty"`
-	Build                  bool              `json:"build,omitempty"`
-	TAD                    bool              `json:"tad,omitempty"`
-	Investigation          bool              `json:"investigation,omitempty"`
-	LastInvestigationRetry RunID             `json:"last_investigation_retry,omitempty"`
+	Skill                string      `json:"skill,omitempty"`
+	Interactive          bool        `json:"interactive,omitempty"`
+	Manual               bool        `json:"manual,omitempty"`
+	ID                   RunID       `json:"id"`
+	ProjectID            project.ID  `json:"project_id"`
+	ClaimID              ClaimID     `json:"claim_id"`
+	TaskID               TaskID      `json:"task_id"`
+	TaskRevision         uint64      `json:"task_revision"`
+	Phase                Phase       `json:"phase"`
+	Plan                 PlanVersion `json:"plan"`
+	PR                   PRRevision  `json:"pr"`
+	DecisionVersion      uint64      `json:"decision_version"`
+	BuildDecisionVersion uint64      `json:"build_decision_version"`
+	Revision             uint64      `json:"revision"`
+	State                RunState    `json:"state"`
+	CreatedAt            time.Time   `json:"created_at"`
+	LaunchIntentAt       time.Time   `json:"launch_intent_at,omitzero"`
+	HarnessAdapter       string      `json:"harness_adapter,omitempty"`
+	// The stage of a run of the retired fixed workflow. No new run has one,
+	// and a run that has one cannot launch.
+	QACorrectness bool   `json:"qa_correctness,omitempty"`
+	QASpecialized string `json:"qa_specialized,omitempty"`
+	QABaseline    bool   `json:"qa_baseline,omitempty"`
+	Build         bool   `json:"build,omitempty"`
+	TAD           bool   `json:"tad,omitempty"`
+	Investigation bool   `json:"investigation,omitempty"`
+
+	LastInvestigationRetry RunID `json:"last_investigation_retry,omitempty"`
 }
 
-func (run Run) qaRunningStage() bool { return run.QACorrectness || run.QASpecialized != "" }
-
-func (run Run) qaStage() bool { return run.QABaseline || run.qaRunningStage() }
+func (run Run) retiredStage() bool {
+	return run.QACorrectness || run.QASpecialized != "" || run.QABaseline || run.Build || run.TAD || run.Investigation
+}
 
 // BindRun records a prepared run for an intact active claim (revision one)
 // at its exact queued task revision. Replaying the original request returns
@@ -88,13 +91,13 @@ func (l *Local) BindRun(owner project.ID, id ClaimID, claimRevision uint64) (Run
 			return err
 		}
 		if run.ID != "" {
-			if run.TAD || run.Investigation || run.Build || run.qaStage() {
+			if run.retiredStage() {
 				return ErrConflict
 			}
 			return nil
 		}
 
-		if binding.claim.QASpecialized != "" || binding.claim.QACorrectness ||
+		if binding.claim.qaStage() ||
 			binding.claim.Revision != claimRevision || binding.task.Revision != binding.claim.TaskRevision {
 			return ErrConflict
 		}
@@ -176,7 +179,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 		if binding.claim.Revision != 1 || binding.task.Revision != run.TaskRevision {
 			return ErrConflict
 		}
-		if run.TAD || run.Investigation || run.Build || run.qaStage() {
+		if run.retiredStage() {
 			return ErrConflict
 		}
 		graph, _, err := readTaskGraphScoped(&observed, owner, run.Skill == "")
@@ -190,7 +193,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 			task, controlTime = binding.task, binding.control.UpdatedAt
 			return checkAutopilotLaunch(&observed, binding, graph, launch)
 		}
-		snapshot, _, err := l.Eligibility(proofs).inspectObserved(&observed, binding.control, graph, binding.task, binding.claim, run.qaRunningStage())
+		snapshot, _, err := l.Eligibility(proofs).inspectObserved(&observed, binding.control, graph, binding.task, binding.claim)
 		if err != nil {
 			return err
 		}
@@ -221,7 +224,7 @@ func (l *Local) recordLaunchIntent(owner project.ID, id RunID, revision uint64, 
 	var events []store.NewEvent
 	if run.Skill != "" && run.TaskID != "" && !run.Interactive {
 		m := cardPosition(task, task.Phase, StatusRunning, "task.run_started", "shipit", run.Skill, run.ID, l.now().UTC())
-		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), m.Task)
+		change, _ := recordWrite(taskNamespace(owner), string(task.ID), m.Task)
 		audit, _ := json.Marshal(m.Audit)
 		changes, events = append(changes, change), append(events, store.NewEvent{Namespace: auditNamespace, Data: audit})
 	}

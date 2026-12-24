@@ -165,8 +165,7 @@ func TestTodoistReconciliationCLIRecovery(t *testing.T) {
 		}
 	}
 	if inbound.Title != "Remote report" || inbound.OriginalReport != "remote original" ||
-		inbound.Phase != tracking.PhaseBacklog || inbound.Status != tracking.StatusQueued || inbound.DecisionVersion != 0 ||
-		inbound.Delivery.State != "" {
+		inbound.Phase != tracking.PhaseBacklog || inbound.Status != tracking.StatusQueued || inbound.DecisionVersion != 0 {
 		t.Fatalf("remote intake granted workflow authority: %+v", inbound)
 	}
 	metricsTo := time.Now().UTC()
@@ -210,7 +209,7 @@ func TestTodoistReconciliationCLIRecovery(t *testing.T) {
 	})
 	current := successJSON[tracking.Task](t, f, "task", "get", "--project-id", string(owner), "--task-id", string(inbound.ID))
 	if current.Description != "remote edit" || current.OriginalReport != "remote original" ||
-		current.Phase != tracking.PhaseBacklog || current.Delivery.State != "" || conflict.Inbox == "" {
+		current.Phase != tracking.PhaseBacklog || conflict.Inbox == "" {
 		t.Fatalf("remote changes corrupted local authority or original content: %+v, %+v", current, conflict)
 	}
 	eventuallyTodoist(t, func() bool {

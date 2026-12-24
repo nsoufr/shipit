@@ -145,7 +145,6 @@ func TestAgentSidebarAndFooterStayPinnedAcrossTabs(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.value.Phase = tracking.PhaseBacklog
 	f.value.Description = strings.Repeat("- line\n", 60)
-	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision}
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	before := detailScreen(m)
 	for _, keys := range [][]rune{{tea.KeyPgDown, tea.KeyPgDown}, {'-'}, {'+'}, {tea.KeyDown, ' '}} {

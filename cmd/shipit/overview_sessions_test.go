@@ -103,7 +103,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	send("r")
 	expect("Shift+← returns to Shipit")
 	send("fail\r")
-	expect("Claude session ended", "No recorded delivery evidence")
+	expect("Claude session ended", "none released")
 	if got := listed(); got != "" {
 		t.Fatalf("ended session listed: %q", got)
 	}
@@ -119,7 +119,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("FIXTURE HARNESS codex on a terminal")
 	send("\x03")
-	expect("Codex session ended", "No recorded delivery evidence")
+	expect("Codex session ended", "none released")
 	log, err := os.ReadFile(filepath.Join(bin, "codex.log"))
 	sessionOK(t, err)
 	if want := "\n||tui.keymap.global.open_agents=[]\n1|Shipit task " + string(task.ID); !strings.Contains(string(log), want) ||
@@ -157,7 +157,7 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	// loaded task evidence after the failure, since a previous detail frame
 	// can still be buffered in the terminal reader.
 	expect("Shipit could not show the session. Check that tmux is on PATH.",
-		"No recorded delivery evidence")
+		"none released")
 	send("s")
 	expect("Run shipit-investigate in Codex")
 	send("\r")

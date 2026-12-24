@@ -59,7 +59,7 @@ func (e *ExecutionEligibility) selectTask(view store.RecordView, control Executi
 			if err := validateSplitPublication(view, owner, task.ID, task); err != nil {
 				return EligibilitySnapshot{}, err
 			}
-			candidate, active, err := e.inspect(view, control, graph, task, row.Value, conditions, false)
+			candidate, active, err := e.inspect(view, control, graph, task, row.Value, conditions)
 			if err != nil {
 				return EligibilitySnapshot{}, err
 			}

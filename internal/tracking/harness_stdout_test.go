@@ -29,7 +29,7 @@ func TestHarnessStdoutsListsFinishedRunsInTheWindow(t *testing.T) {
 		}
 		raw, err := json.Marshal(row)
 		require(t, err)
-		damageDeliveryFixture(t, db, harnessNamespace(owner), string(row.RunID), raw)
+		replaceEligibilityRow(t, db, harnessNamespace(owner), string(row.RunID), raw)
 	}
 	from, to := fixtureTime.Add(-time.Hour), fixtureTime
 	for n := range 70 {
@@ -53,7 +53,7 @@ func TestHarnessStdoutsListsFinishedRunsInTheWindow(t *testing.T) {
 	}
 	_, _, err = local.HarnessStdouts(t.Context(), owner, to, from)
 	assertError(t, err, ErrInvalid)
-	damageDeliveryFixture(t, db, harnessNamespace(owner), fmt.Sprintf("run_%032x", 0), []byte(`{"unknown":1}`))
+	replaceEligibilityRow(t, db, harnessNamespace(owner), fmt.Sprintf("run_%032x", 0), []byte(`{"unknown":1}`))
 	_, _, err = local.HarnessStdouts(t.Context(), owner, from, to)
 	assertError(t, err, store.ErrCorrupt)
 }

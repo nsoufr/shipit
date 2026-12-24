@@ -232,7 +232,7 @@ func TestAutopilotScansPastFirstPage(t *testing.T) {
 		if i > MaxPageSize {
 			task.Priority = P1
 		}
-		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), task)
+		change, _ := recordWrite(taskNamespace(owner), string(task.ID), task)
 		rows = append(rows, change)
 	}
 	require(t, db.Write(rows, []store.NewEvent{{Namespace: "fixture"}}))
@@ -274,7 +274,7 @@ func TestAutopilotRejectsExhaustedClaimGeneration(t *testing.T) {
 	require(t, err)
 	_, err = local.CreateFlowTask(view, NewTask{Title: "Needs a new claim"})
 	require(t, err)
-	change, audit := deliveryWrite(reservationHeadNamespace, reservationHeadKey, reservationHead{Generation: ^uint64(0), Active: 1, UpdatedAt: fixtureTime})
+	change, audit := recordWrite(reservationHeadNamespace, reservationHeadKey, reservationHead{Generation: ^uint64(0), Active: 1, UpdatedAt: fixtureTime})
 	require(t, db.Write([]store.Change{change, {Namespace: reservationHeadNamespace, Key: reservationFormatKey, Value: []byte(reservationFormat)}}, []store.NewEvent{audit}))
 	claim, _, err := local.SelectAutopilot(view, phase.Name)
 	assertError(t, err, ErrConflict)
@@ -302,7 +302,7 @@ func TestAutopilotRunRejectsDriftedBindings(t *testing.T) {
 		func() Run { copy := run; copy.Skill = "different"; return copy }(),
 		func() Run { copy := run; copy.Phase = "different"; return copy }(),
 	} {
-		change, event := deliveryWrite(runNamespace(owner), string(run.ID), runRecord{Kind: damaged.State, Run: damaged})
+		change, event := recordWrite(runNamespace(owner), string(run.ID), runRecord{Kind: damaged.State, Run: damaged})
 		require(t, db.Write([]store.Change{change}, []store.NewEvent{event}))
 		_, err = local.GetRun(owner, run.ID)
 		assertError(t, err, store.ErrCorrupt)
@@ -440,7 +440,7 @@ func TestCorrectionExistingAutopilotClosesInitialization(t *testing.T) {
 	view := FlowView{ProjectID: owner, Definition: flow.Definition{Done: "intake", Phases: []flow.Phase{
 		{Name: "intake", Skills: map[string]string{"inspect": "SKILL.md"}, Autopilot: &flow.Autopilot{Skill: "inspect", Harness: "codex", Default: "on"}},
 	}}}
-	change, event := deliveryWrite(autopilotNamespace, autopilotKey(owner, "intake"), AutopilotState{Revision: 1})
+	change, event := recordWrite(autopilotNamespace, autopilotKey(owner, "intake"), AutopilotState{Revision: 1})
 	require(t, db.Write([]store.Change{change}, []store.NewEvent{event}))
 	got, err := local.ObserveAutopilots(t.Context(), view, "", 0)
 	require(t, err)

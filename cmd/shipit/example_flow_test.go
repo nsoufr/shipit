@@ -23,7 +23,7 @@ func TestExampleFlowReplacesFixedCommandsCLI(t *testing.T) {
 	successJSON[tracking.Project](t, f, "project", "create", "--project-id", owner, "--name", "Example flow")
 	card := successJSON[tracking.Task](t, f, "task", "create", "--project-id", owner, "--title", "Example card")
 	for _, command := range [][]string{
-		{"merge"}, {"pr-review"}, {"task", "decision", "stop"}, {"tad", "plan"}, {"project", "probe"}, {"task", "decision", "release"}, {"task", "workflow"},
+		{"merge"}, {"pr-review"}, {"task", "decision", "stop"}, {"tad"}, {"tad", "list"}, {"tad", "history"}, {"project", "probe"}, {"project", "probe-history"}, {"task", "decision", "release"}, {"task", "workflow"},
 	} {
 		args := append([]string{"--json"}, command...)
 		jsonError(t, f.call(t, append(args, "--help")...), 2, "invalid_arguments")
@@ -141,27 +141,16 @@ func TestExampleFlowReadsLegacyRecordsCLI(t *testing.T) {
 	checkDecision()
 }
 
-func TestExampleFlowFormatsHistoricalEvidence(t *testing.T) {
-	delivered := tracking.Task{Delivery: tracking.DeliveryOutcome{
-		State: tracking.DeliveryDeployed, Aggregate: true,
-		DeploymentID: "retained rollout", Revision: "archive-revision", TimeSource: "actual_deployment",
-		Evidence: "archived observation", Reason: "archived delivery summary",
-	}}
-	for _, want := range []string{"All implementation children delivered", "retained rollout", "archive-revision", "archived observation", "archived delivery summary"} {
-		if text := humanResult(delivered); !strings.Contains(text, want) {
-			t.Fatalf("archived task lost %q: %s", want, text)
-		}
-	}
+func TestExampleFlowFormatsHistoricalDecisions(t *testing.T) {
 	release := tracking.HumanDecision{
 		Action: tracking.Release, Plan: tracking.PlanVersion{ArtifactID: "archive-plan", Version: 2},
 		Handoff: &tracking.ImplementationHandoff{ReleaseReview: tracking.ReleaseReview{SourceCommit: "archive-commit", GraphRevision: "archive-graph"}},
 	}
 	retry := tracking.HumanDecision{
 		Action: tracking.RetryQA, PR: tracking.PRRevision{Identity: "some/project#7", Revision: "archive-head"},
-		PRSource: "archived-intake", QABaseRecovery: &tracking.QABaseRecovery{
-			Baseline: tracking.QAStageRef{Run: "archive-baseline"},
-		},
+		PRSource: "archived-intake", QABaseRecovery: &tracking.QABaseRecovery{},
 	}
+	retry.QABaseRecovery.Baseline.Run = "archive-baseline"
 	for i, decision := range []tracking.HumanDecision{release, retry} {
 		text := humanResult(decision)
 		for _, want := range [][]string{{"archive-plan", "archive-commit", "archive-graph"},

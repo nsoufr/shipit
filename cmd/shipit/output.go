@@ -246,12 +246,6 @@ func humanResult(value any) string {
 			result.PublishedAt.Format(time.RFC3339Nano), result.ScheduledAt.Format(time.RFC3339Nano))
 	case tracking.DailySchedule:
 		return formatDailySchedule(result)
-	case tracking.TADView:
-		return formatTAD(result)
-	case tracking.Page[tracking.TADDecision]:
-		return formatPage(result, formatTADDecision)
-	case tracking.ProbeView:
-		return formatProbe(result)
 	case tracking.ExecutionControl:
 		return formatExecutionControl(result)
 	case tracking.NativeStatus:
@@ -347,21 +341,6 @@ func formatTask(t tracking.Task) string {
 		text += fmt.Sprintf("  Split from: %s (revision %d) by %q\n", t.Split.ParentID, t.Split.ParentRevision, t.Split.Actor)
 		if t.Split.SharedPlan != (tracking.PlanVersion{}) {
 			text += fmt.Sprintf("  Shared plan: %s (version %d)\n", t.Split.SharedPlan.ArtifactID, t.Split.SharedPlan.Version)
-		}
-	}
-	if d := t.Delivery; d.State != "" {
-		text += fmt.Sprintf("  Delivery: %s\n", d.State)
-		if d.Aggregate {
-			text += "  All implementation children delivered\n"
-		}
-		if d.DeploymentID != "" {
-			text += fmt.Sprintf("  Deployment: %q at revision %s (%s)\n", d.DeploymentID, d.Revision, d.TimeSource)
-		}
-		if d.Evidence != "" {
-			text += fmt.Sprintf("  Delivery evidence: %q\n", d.Evidence)
-		}
-		if d.Reason != "" {
-			text += fmt.Sprintf("  Delivery detail: %s\n", d.Reason)
 		}
 	}
 	if t.PRURL != "" {

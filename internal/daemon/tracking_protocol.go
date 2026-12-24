@@ -208,7 +208,7 @@ func trackingPrefix(prefix []byte) bool {
 				decisionGet, decisionList, decisionReleaseClaim, phaseReleaseClaim, phaseRunMethod, dispatchStart:
 				return true
 			default:
-				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String()) || isTADMethod(method.String())
+				return isInboxMethod(method.String()) || isProjectExecutionMethod(method.String())
 			}
 		}
 		if _, err := decoder.ReadValue(); err != nil {
@@ -320,12 +320,6 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		return dispatchUsageRuns(ctx, local, cfg.DataDir, req)
 	case dailyQuery, dailyPublished, dailyScheduleGet, dailyScheduleChange:
 		return dispatchDailyReport(ctx, local, configFile, req)
-	case probeHistory:
-		return track(ctx, req.Params, func(p probeHistoryParams) (tracking.ProbeView, error) {
-			return local.ShowProbe(p.ProjectID, p.ID)
-		})
-	case tadInspect, tadHistory:
-		return dispatchTADHistory(ctx, local, req)
 	case sessionStatus:
 		return track(ctx, req.Params, func(p taskScope) (tracking.NativeStatus, error) {
 			return local.GetNativeStatus(p.ProjectID, p.TaskID)
@@ -515,8 +509,6 @@ var trackingResultDecoders = json.WithUnmarshalers(json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodePageResult[tracking.ArtifactVersion]),
 	json.UnmarshalFunc(decodePageResult[tracking.HumanDecision]),
 	json.UnmarshalFunc(decodePageResult[tracking.InboxEntry]),
-	json.UnmarshalFunc(decodeTADResult[tracking.TADView]),
-	json.UnmarshalFunc(decodeTADResult[tracking.Page[tracking.TADDecision]]),
 ))
 
 func decodeProjectResult(data []byte, project *tracking.Project) error {

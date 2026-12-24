@@ -73,33 +73,6 @@ func TestMetricsLaggingQueryCancellationDoesNotAdvanceCheckpoint(t *testing.T) {
 	}
 }
 
-func TestMetricsTADScheduleRejectsContradictoryCancellation(t *testing.T) {
-	f := openLegacyHistory(t)
-	schedule := *f.Monitoring.Schedule
-	job := &schedule.Jobs[len(schedule.Jobs)-1]
-	job.Revision++
-	job.State = TADSuperseded
-	if !schedule.Valid() {
-		t.Fatal("legacy absent timestamp rejected")
-	}
-	job.SupersededAt = job.Due.Add(time.Second)
-	if !schedule.Valid() {
-		t.Fatal("after-due supersession rejected")
-	}
-	job.SupersededAt = job.Due.Add(-time.Second)
-	if !schedule.Valid() {
-		t.Fatal("prospective supersession rejected")
-	}
-	job.SupersededAt = schedule.CreatedAt.Add(-time.Second)
-	if schedule.Valid() {
-		t.Fatal("supersession before schedule creation accepted")
-	}
-	job.SupersededAt = job.Due.In(time.FixedZone("fixture non-UTC", 3600))
-	if schedule.Valid() {
-		t.Fatal("non-UTC supersession accepted")
-	}
-}
-
 func TestMetricsReplayStopsBeforeReturningIncompleteValues(t *testing.T) {
 	local, db := backendFixture(t)
 	owner := projectID(1)
@@ -159,13 +132,13 @@ func TestMetricsVerifiesCheckpointInEachSnapshot(t *testing.T) {
 	// Observe damage that appears after the read-only current check and
 	// before the report snapshot.
 	ctx := metricsContextHook{Context: t.Context(), onErrorCheck: func() {
-		damageDeliveryFixture(t, db, metricCheckpoint, "source", []byte("damaged"))
+		replaceEligibilityRow(t, db, metricCheckpoint, "source", []byte("damaged"))
 	}}
 	report, err := local.QueryMetrics(ctx, query)
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, report.MetricsValues, (*MetricsValues)(nil))
 
-	change, event := deliveryWrite(metricCheckpoint, "source", uint64(1))
+	change, event := recordWrite(metricCheckpoint, "source", uint64(1))
 	require(t, db.Write([]store.Change{change}, []store.NewEvent{event}))
 	require(t, db.Write(nil, []store.NewEvent{{Namespace: "pending"}}))
 	// The writer snapshot must revalidate the checkpoint observed before

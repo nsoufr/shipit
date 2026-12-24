@@ -39,7 +39,7 @@ type MetricsQuery struct {
 }
 
 func (q MetricsQuery) Valid() bool {
-	return q.ProjectID.Valid() && validTADTime(q.From.UTC()) && validTADTime(q.To.UTC()) &&
+	return q.ProjectID.Valid() && validReportTime(q.From.UTC()) && validReportTime(q.To.UTC()) &&
 		q.From.Before(q.To) && q.To.Sub(q.From) <= maxMetricsWindow
 }
 
@@ -128,13 +128,13 @@ type DeployMetrics struct {
 }
 
 type MonitorMetrics struct {
-	Due                      uint64                `json:"due"`
-	Covered                  uint64                `json:"covered"`
-	SetupGapWindows          uint64                `json:"setup_gap_windows"`
-	UnknownWindowEligibility uint64                `json:"unknown_window_eligibility"`
-	Results                  map[TADOutcome]uint64 `json:"results"`
-	ProductionDefects        uint64                `json:"production_defects"`
-	VerifiedRecovery         DurationMetrics       `json:"verified_recovery"`
+	Due                      uint64            `json:"due"`
+	Covered                  uint64            `json:"covered"`
+	SetupGapWindows          uint64            `json:"setup_gap_windows"`
+	UnknownWindowEligibility uint64            `json:"unknown_window_eligibility"`
+	Results                  map[string]uint64 `json:"results"`
+	ProductionDefects        uint64            `json:"production_defects"`
+	VerifiedRecovery         DurationMetrics   `json:"verified_recovery"`
 }
 
 // QueryMetrics uses the default definition unless the daemon supplies the
@@ -157,7 +157,7 @@ func (l *Local) QueryMetricsWithFlow(ctx context.Context, q MetricsQuery, config
 	result := MetricsReport{MetricsQuery: q}
 	err := l.db.ReadRecords(func(view store.RecordView) error {
 		result.AsOf = l.now().UTC()
-		if !validTADTime(result.AsOf) || result.AsOf.Before(q.To) {
+		if !validReportTime(result.AsOf) || result.AsOf.Before(q.To) {
 			return ErrInvalid
 		}
 		var err error

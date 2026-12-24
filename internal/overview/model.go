@@ -61,7 +61,7 @@ func (m *Model) cardStatus(card boardCard) statusLabel {
 }
 
 // boardCard is one displayed card with the phase whose snapshot supplied it.
-// A delivered task can have both a Ship and a TAD card, so the selection
+// A task can have a card in two phases, such as Ship and TAD, so the selection
 // is the pair of task and phase.
 type boardCard struct {
 	tracking.OverviewCard

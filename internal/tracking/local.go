@@ -64,13 +64,13 @@ func (l *Local) createProject(id project.ID, draft ProjectDraft, definition *flo
 		created, err := commit(l.db, projectNamespace, string(id), nil, record, event)
 		return created.Project, err
 	}
-	projectWrite, _ := deliveryWrite(projectNamespace, string(id), record)
+	projectWrite, _ := recordWrite(projectNamespace, string(id), record)
 	audit, _ := json.Marshal(event)
 	changes := []store.Change{projectWrite}
 	events := []store.NewEvent{{Namespace: auditNamespace, Data: audit}}
 	for _, phase := range definition.Phases {
 		if phase.Autopilot != nil {
-			change, event := deliveryWrite(autopilotNamespace, autopilotKey(id, phase.Name), AutopilotState{
+			change, event := recordWrite(autopilotNamespace, autopilotKey(id, phase.Name), AutopilotState{
 				Enabled: phase.Autopilot.Default == "on", Revision: 1,
 			})
 			changes, events = append(changes, change), append(events, event)
@@ -150,16 +150,7 @@ func newTaskRecord(owner project.ID, draft NewTask, record Task, kind string, at
 }
 
 func (l *Local) GetTask(owner project.ID, id TaskID) (Task, error) {
-	var task Task
-	err := l.db.ReadRecords(func(view store.RecordView) error {
-		var err error
-		task, _, err = readTask(view, owner, id)
-		if err != nil {
-			return err
-		}
-		task.Delivery, err = inspectDelivery(view, task)
-		return err
-	})
+	task, _, err := l.readTask(owner, id)
 	return task, err
 }
 
@@ -422,6 +413,12 @@ func trackingChange(namespace, key string, record any) (store.Change, error) {
 		return store.Change{}, ErrInvalid
 	}
 	return store.Change{Namespace: namespace, Key: key, Value: value}, nil
+}
+
+// recordWrite returns a record change and the event that journals it.
+func recordWrite(namespace, key string, value any) (store.Change, store.NewEvent) {
+	raw, _ := jsonv2.Marshal(value)
+	return store.Change{Namespace: namespace, Key: key, Value: raw}, store.NewEvent{Namespace: namespace, Data: raw}
 }
 
 func commitTracking(db *store.Store, conditions []store.Condition, changes []store.Change, audit ...AuditEvent) error {

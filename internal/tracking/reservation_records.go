@@ -136,8 +136,7 @@ func decodeReservation(namespace, key string, data []byte) (Reservation, error) 
 	claim := raw.Reservation
 	if !claim.ID.Valid() || string(claim.ID) != key || !claim.ProjectID.Valid() ||
 		reservationNamespace(claim.ProjectID) != namespace || !validRunSubject(claim.TaskID, claim.TaskRevision, claim.Autopilot.Skill != "") ||
-		claim.Autopilot != (autopilotClaim{}) && (!claim.Autopilot.valid() || claim.TAD || claim.qaRunningStage()) ||
-		claim.TAD && claim.qaRunningStage() || claim.QASpecialized != "" && (!claim.QASpecialized.valid() || claim.QACorrectness) ||
+		claim.Autopilot != (autopilotClaim{}) && (!claim.Autopilot.valid() || claim.TAD || claim.qaStage()) ||
 		!decodeExecutionTime(raw.ReservedAt, &claim.ReservedAt) {
 		return Reservation{}, store.ErrCorrupt
 	}
@@ -206,7 +205,7 @@ func readClaimTask(view recordGetter, head reservationHead, claim Reservation) (
 	}
 	// Later task revisions may change eligibility without invalidating the claim.
 	if task.Revision == claim.TaskRevision &&
-		(claim.ReservedAt.Before(task.UpdatedAt) || claim.Autopilot.Phase != "" && task.Phase != claim.Autopilot.Phase || (!claim.TAD && !eligibilityStatus(task, claim.qaRunningStage())) || task.Stopped) {
+		(claim.ReservedAt.Before(task.UpdatedAt) || claim.Autopilot.Phase != "" && task.Phase != claim.Autopilot.Phase || !claim.reservable(task) || task.Stopped) {
 		return Task{}, store.ErrCorrupt
 	}
 	return task, nil

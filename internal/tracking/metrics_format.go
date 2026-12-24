@@ -87,8 +87,8 @@ func formatMonitorMetrics(out *strings.Builder, name string, t MonitorMetrics) {
 	fmt.Fprintf(out, "%s TAD: %d/%d due windows covered. %d setup gaps, %d windows with uncertain eligibility.\n",
 		name, t.Covered, t.Due, t.SetupGapWindows, t.UnknownWindowEligibility)
 	fmt.Fprintf(out, "  Passed %d, defect %d, partial %d, inconclusive %d, historical %d, process uncertain %d.\n",
-		t.Results[TADPassed], t.Results[TADDefect], t.Results[TADPartial],
-		t.Results[TADInconclusive], t.Results[TADHistorical], t.Results[TADUncertain])
+		t.Results["passed"], t.Results["confirmed_defect"], t.Results["partial"],
+		t.Results["inconclusive"], t.Results["historical"], t.Results["process_uncertain"])
 	fmt.Fprintf(out, "Production defects: %d. Verified recovery: %s.\n", t.ProductionDefects, FormatMetricDuration(t.VerifiedRecovery))
 }
 

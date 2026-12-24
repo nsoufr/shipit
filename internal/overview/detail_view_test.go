@@ -115,8 +115,6 @@ func TestRelativeTimesUseTheInjectedClock(t *testing.T) {
 func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.graph.ParentID, f.graph.ChildIDs, f.graph.DependencyIDs = "parent-1", []tracking.TaskID{"child-1", "child-2"}, []tracking.TaskID{"dep-1"}
-	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "prod-7", Revision: "rev", Attempt: "a1",
-		ActualAt: fakeNow.Add(-34 * time.Minute), ObservedAt: fakeNow.Add(-45 * time.Second), TimeSource: "probe"}
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	rows := detailScreen(m)
 	if len(rows) != 24 {
@@ -125,7 +123,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	if rows[0] != "Shipit / Fixture project / Original task" {
 		t.Fatalf("breadcrumb = %q", rows[0])
 	}
-	contains(t, rows[1], " Summary   Comments   Artifacts   Decisions   Monitoring   Native   Conversations ")
+	contains(t, rows[1], " Summary   Comments   Artifacts   Decisions   Native   Conversations ")
 	contains(t, rows[2], "│ Agents · none running")
 	contains(t, rows[21], "Skills    s  shipit-shape   c  custom prompt")
 	contains(t, rows[22], "Actions  [a] Move card")
@@ -177,30 +175,18 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 		t.Fatalf("Summary shows the full graph revision instead of its short form: %q", visible(m))
 	}
 	assertOnlyStyles(t, view)
-	// Release and delivery are below the fold and stay reachable by moving
-	// to their sections.
+	// Release is below the fold and stays reachable by moving to its section.
 	for range 20 {
 		key(m, tea.KeyDown, 0)
 	}
-	contains(t, m.View().Content, paint("Delivery", sgrBold))
+	contains(t, m.View().Content, paint("Release", sgrBold))
 	text := visible(m)
 	for _, want := range []string{
 		ruledHeader("▾ Release"),
 		"PR          none",
 		"Plan        none released",
-		ruledHeader("▾ Delivery"),
-		"Deployment  prod-7 · revision rev · attempt a1",
 	} {
 		contains(t, text, want)
-	}
-	// The rest of the delivery is a page down, below the pinned panel.
-	key(m, tea.KeyPgDown, 0)
-	for _, want := range []string{
-		"Actual      2026-12-09 08:26:00Z (34m ago)",
-		"Observed    2026-12-09 08:59:15Z (45s ago)",
-		"Time source probe",
-	} {
-		contains(t, visible(m), want)
 	}
 	// Page Up returns to the top of the Summary.
 	key(m, tea.KeyPgUp, 0)
@@ -418,12 +404,8 @@ func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 		rows[23] != "Keys     ↑↓ select  ⏎ preview  ? keys  esc back" || rows[1] != "" {
 		t.Fatalf("versions frame = %q", rows)
 	}
-	f.monitor.TaskRevision = f.value.Revision
-	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring})
-	if rows := detailScreen(m); rows[23] != "Keys     e report  ? keys  tab view  esc back" {
-		t.Fatalf("monitoring hints = %q", rows[23])
-	}
 	// Without a matching board snapshot the project segment is omitted.
+	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: decisions})
 	m.saved.board.ProjectID = another
 	if rows := detailScreen(m); rows[0] != "Shipit / Original task" {
 		t.Fatalf("breadcrumb borrowed another project's name: %q", rows[0])
@@ -511,38 +493,39 @@ func TestInboxEntryUsesAlignedLabels(t *testing.T) {
 	contains(t, visible(m), "Resolution  open")
 }
 
+// listRecords gives the task 30 artifacts, two rows each.
+func (f *interactionFixture) listRecords() {
+	for i := 1; i <= 30; i++ {
+		f.artifacts = append(f.artifacts, tracking.ArtifactVersion{ID: "evidence", Version: uint64(i), Title: fmt.Sprintf("Record %02d", i), RecordedAt: fakeNow})
+	}
+}
+
 func TestSelectedRecordStaysVisibleFarDownThePage(t *testing.T) {
 	f := newInteractionFixture(t)
-	f.item.Kind = tracking.InboxMissedTAD
-	jobs := make([]tracking.TADJob, 30)
-	for i := range jobs {
-		jobs[i] = tracking.TADJob{Due: fakeNow, Intent: fakeNow, State: tracking.TADSkipped, Revision: uint64(i + 1)}
+	f.listRecords()
+	// Text that imitates a selection marker must not move the viewport.
+	f.artifacts[0].Title = "› Record 01 fake"
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: artifacts})
+	for range 27 {
+		key(m, tea.KeyDown, 0)
 	}
-	jobs[27].Notice = f.item.ID
-	// Provider text that imitates a selection marker must not move the viewport.
-	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision, BlockedReason: "› Window 1 fake\n> Window 2 fake",
-		Schedule: &tracking.TADSchedule{ID: "schedule", Jobs: jobs}}
-	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring, entry: f.item.ID})
 	if m.detail().index != 27 {
-		t.Fatalf("linked window not selected: %d", m.detail().index)
+		t.Fatalf("selected record %d", m.detail().index)
 	}
 	text := visible(m)
-	contains(t, text, "› Window 28 · skipped · revision 28")
-	contains(t, text, "Intent      2026-12-09 09:00:00Z (0s ago)")
+	contains(t, text, "› Record 28 · evidence/28")
+	contains(t, text, "Recorded    2026-12-09 09:00:00Z (0s ago)")
 	if strings.Contains(text, "fake") {
-		t.Fatalf("viewport anchored on provider text instead of the selection: %q", text)
+		t.Fatalf("viewport anchored on recorded text instead of the selection: %q", text)
 	}
 	for range 2 {
 		key(m, tea.KeyDown, 0)
 	}
-	contains(t, visible(m), "› Window 30 · skipped")
-	if rows := detailScreen(m); !strings.HasPrefix(rows[20], "  ") || !strings.Contains(rows[20], "Intent") {
-		t.Fatalf("the selected record's second line is not on screen: %q", rows)
-	}
+	contains(t, visible(m), "› Record 30 · evidence/30")
 	for range 29 {
 		key(m, tea.KeyUp, 0)
 	}
-	contains(t, visible(m), "› Window 1 · skipped")
+	contains(t, visible(m), "› › Record 01 fake · evidence/1")
 }
 
 func TestHistoryAndNativeRowsUseLabelsAndSelectionGlyph(t *testing.T) {
@@ -712,13 +695,10 @@ func TestConfirmationInputsAndDenialsStayInTheBox(t *testing.T) {
 func TestDetailsRenderAtSmallSizesWithoutPanicking(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"first"}}
-	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision, Schedule: &tracking.TADSchedule{
-		ID: "s", Jobs: []tracking.TADJob{{State: tracking.TADMissed, Revision: 1}}}}
 	for _, at := range []detailLocation{
 		{owner: owner, panel: inbox},
 		{owner: owner, panel: inboxEntry, entry: f.item.ID},
 		{owner: owner, task: f.value.ID},
-		{owner: owner, task: f.value.ID, panel: monitoring},
 		{owner: owner, task: f.value.ID, panel: native},
 		{owner: owner, task: f.value.ID, panel: preview, artifact: f.artifact},
 	} {
@@ -837,43 +817,40 @@ func TestInboxEntryRowOrder(t *testing.T) {
 	}
 }
 
-// Monitoring attempts listed after the selectable windows are reachable.
-func TestMonitoringAttemptsBelowSelectionReachable(t *testing.T) {
+// Text listed after the selectable records is reachable.
+func TestRowsBelowSelectionReachable(t *testing.T) {
 	f := newInteractionFixture(t)
-	jobs := []tracking.TADJob{{Due: fakeNow, Intent: fakeNow, State: tracking.TADSkipped, Revision: 1}}
-	var attempts []tracking.TADAttempt
-	for i := 1; i <= 20; i++ {
-		attempts = append(attempts, tracking.TADAttempt{Window: 1, RunID: tracking.RunID(fmt.Sprintf("run-%02d", i)), Reason: "reason"})
+	f.item.ActionHint = ""
+	for i := 1; i <= 40; i++ {
+		f.item.ActionHint += fmt.Sprintf("- hint %02d\n", i)
 	}
-	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision,
-		Schedule: &tracking.TADSchedule{ID: "schedule", Jobs: jobs}, Attempts: attempts}
-	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring})
+	m := openFixture(t, f, detailLocation{owner: owner, panel: inboxEntry, entry: f.item.ID})
 	seen := false
 	for _, k := range []rune{tea.KeyRight, tea.KeyDown, tea.KeyPgDown} {
 		for range 100 {
 			key(m, k, 0)
-			if strings.Contains(visible(m), "run-20") {
+			if strings.Contains(visible(m), "hint 40") {
 				seen = true
 			}
 		}
 	}
 	if !seen {
-		t.Fatalf("last attempt run-20 never reachable; screen:\n%s", visible(m))
+		t.Fatalf("last line hint 40 never reachable; screen:\n%s", visible(m))
 	}
 	// Moving the selection brings it back on screen.
 	key(m, tea.KeyUp, 0)
-	contains(t, visible(m), "› Window 1 · skipped")
+	contains(t, visible(m), "› evidence/2")
 	// Scrolling past either end stops there, so one key moves the view back.
 	for range 100 {
 		key(m, tea.KeyPgDown, 0)
 	}
 	key(m, tea.KeyLeft, 0)
-	contains(t, visible(m), "run-20")
+	contains(t, visible(m), "hint 40")
 	for range 100 {
 		key(m, tea.KeyPgUp, 0)
 	}
 	key(m, tea.KeyRight, 0)
-	if text := visible(m); strings.Contains(text, "Task        task-1") || !strings.Contains(text, "Schedule") {
+	if text := visible(m); strings.Contains(text, "Entry       inbox-1") || !strings.Contains(text, "Kind        findings") {
 		t.Fatalf("view did not stop at the top: %q", text)
 	}
 }
@@ -882,27 +859,23 @@ func TestMonitoringAttemptsBelowSelectionReachable(t *testing.T) {
 // as needed to show it again.
 func TestSelectionMoveAfterManualScrollShowsTheSelection(t *testing.T) {
 	f := newInteractionFixture(t)
-	jobs := make([]tracking.TADJob, 30)
-	for i := range jobs {
-		jobs[i] = tracking.TADJob{Due: fakeNow, Intent: fakeNow, State: tracking.TADSkipped, Revision: uint64(i + 1)}
-	}
-	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision, Schedule: &tracking.TADSchedule{ID: "schedule", Jobs: jobs}}
-	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: monitoring})
+	f.listRecords()
+	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: artifacts})
 	for range 40 {
 		key(m, tea.KeyRight, 0)
 	}
-	if strings.Contains(visible(m), "Window 1 ") {
+	if strings.Contains(visible(m), "Record 01 ") {
 		t.Fatalf("manual scrolling did not move past the selection: %q", visible(m))
 	}
 	key(m, tea.KeyDown, 0)
 	rows := detailScreen(m)
 	// The main column starts below the breadcrumb and tabs.
-	if !strings.HasPrefix(rows[2], "› Window 2 · skipped") {
+	if !strings.HasPrefix(rows[2], "› Record 02 · evidence/2") {
 		t.Fatalf("selection is not the first visible row: %q", rows)
 	}
 	// Moving within the visible range does not scroll.
 	key(m, tea.KeyDown, 0)
-	if rows := detailScreen(m); !strings.HasPrefix(rows[2], "  Window 2 · skipped") {
+	if rows := detailScreen(m); !strings.HasPrefix(rows[2], "  Record 02 · evidence/2") {
 		t.Fatalf("view scrolled while the selection stayed visible: %q", rows)
 	}
 }

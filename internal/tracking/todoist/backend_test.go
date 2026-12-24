@@ -952,7 +952,7 @@ func TestTodoistContentAdoptionKeepsIndependentFieldsAndWorkflowIssues(t *testin
 	checkBackend(t, err)
 	if after.Title != "Remote title" || after.Description != "Local description" || after.Priority != 2 ||
 		!slices.Equal(after.Labels, []string{"remote"}) || after.OriginalReport != task.OriginalReport ||
-		after.DecisionVersion != task.DecisionVersion || after.Phase != tracking.PhaseBacklog || after.Delivery.State != "" {
+		after.DecisionVersion != task.DecisionVersion || after.Phase != tracking.PhaseBacklog {
 		t.Fatalf("conflict adoption rewrote independent fields or workflow: %+v", after)
 	}
 	commitTaskDelta(t, b, row.Project, moved)

@@ -134,8 +134,6 @@ func (m *Model) helpKeys() (string, []string) {
 		keys = append(keys, "Space / ⏎ Enter", "Collapse or expand the selected section", "+ / -", "Expand or collapse every section")
 	case artifacts:
 		keys = append(keys, "⏎ Enter", "Preview the selected version", "v", "Browse versions of the selected artifact")
-	case monitoring:
-		keys = append(keys, "e", "Preview the linked QA report")
 	case talks:
 		keys = append(keys, "⏎ / r", "Attach to the selected conversation while it runs, else review resuming it",
 			"", "An autopilot conversation opens its run's review when ready, and nothing when released",

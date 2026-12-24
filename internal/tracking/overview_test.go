@@ -22,7 +22,7 @@ func TestOverviewSparsePageAndBoardErrors(t *testing.T) {
 		if i == overviewPageSize+1 {
 			task.Phase = PhaseShaping
 		}
-		damageDeliveryFixture(t, db, taskNamespace(owner.ID), string(task.ID), tadRaw(t, task))
+		replaceEligibilityRow(t, db, taskNamespace(owner.ID), string(task.ID), fixtureJSON(t, task))
 	}
 	q := OverviewRequest{ProjectID: owner.ID, Phase: PhaseShaping}
 	read := func(q OverviewRequest) OverviewSnapshot {
@@ -59,21 +59,21 @@ func TestOverviewSparsePageAndBoardErrors(t *testing.T) {
 	_, err = local.Overview(canceled, q)
 	assertError(t, err, context.Canceled)
 
-	damageDeliveryFixture(t, db, metricCheckpoint, "source", []byte("invalid"))
+	replaceEligibilityRow(t, db, metricCheckpoint, "source", []byte("invalid"))
 	unavailable := read(q)
 	assertEqual(t, unavailable.Metrics, (*MetricsReport)(nil))
 	assertEqual(t, len(unavailable.Cards), 1)
 
 	// A board neither validates historical relationships nor projects
 	// delivery through them. Its placement is read from the card.
-	damageDeliveryFixture(t, db, relationshipNamespace, string(owner.ID), []byte("{}"))
+	replaceEligibilityRow(t, db, relationshipNamespace, string(owner.ID), []byte("{}"))
 	intact := read(q)
 	assertEqual(t, intact.Cards, unavailable.Cards)
-	damageDeliveryFixture(t, db, taskNamespace(owner.ID), string(taskID(overviewPageSize+1)), []byte("{}"))
+	replaceEligibilityRow(t, db, taskNamespace(owner.ID), string(taskID(overviewPageSize+1)), []byte("{}"))
 	_, err = local.Overview(t.Context(), q)
 	assertError(t, err, store.ErrCorrupt)
-	damageDeliveryFixture(t, db, taskNamespace(owner.ID), string(taskID(overviewPageSize+1)), nil)
-	damageDeliveryFixture(t, db, splitNamespace(owner.ID), string(taskID(1)), []byte("{}"))
+	replaceEligibilityRow(t, db, taskNamespace(owner.ID), string(taskID(overviewPageSize+1)), nil)
+	replaceEligibilityRow(t, db, splitNamespace(owner.ID), string(taskID(1)), []byte("{}"))
 	q.After = ""
 	_, err = local.Overview(t.Context(), q)
 	assertError(t, err, store.ErrCorrupt)
@@ -108,7 +108,7 @@ func TestOverviewEvidenceLimitLeavesNoPartialCards(t *testing.T) {
 	q := OverviewRequest{ProjectID: owner, Phase: PhaseBacklog}
 	task := createTask(t, local, owner)
 	task.Description = strings.Repeat("X", 17<<20)
-	damageDeliveryFixture(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, task))
+	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), fixtureJSON(t, task))
 	s, err := local.Overview(t.Context(), q)
 	assertError(t, err, ErrOverviewLimit)
 	assertEqual(t, s, OverviewSnapshot{})

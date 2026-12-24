@@ -266,7 +266,7 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 	args = append([]string{"init", "--repo", repo}, skillArgs...)
 	first := successJSON[initResult](t, f, args...)
 	if first.Status != "complete" || first.Project == nil || *first.Project != projectRecord || first.Registration != "existing" ||
-		first.ConfigStatus != "unchanged" || first.OfferID != "" || len(first.NextSteps) != 0 {
+		first.ConfigStatus != "unchanged" || len(first.NextSteps) != 0 {
 		t.Fatalf("reconciliation result = %+v", first)
 	}
 	afterOffer := successJSON[tracking.Page[tracking.InboxEntry]](t, f, "inbox", "list", "--repo", repo)
@@ -489,7 +489,7 @@ func TestOnboardingLateFailuresPreserveKnownState(t *testing.T) {
 	jsonError(t, got, 1, "onboarding_repository_path")
 	found := partialInitReceipt(t, got)
 	if found.Status != "partial" || found.Project == nil || found.Project.ID != owner.ID || found.Registration != "created" ||
-		found.ConfigStatus != "published" || found.OfferID != "" || len(found.Skills) != 0 {
+		found.ConfigStatus != "published" || len(found.Skills) != 0 {
 		t.Fatalf("late unsafe installer path hid successful registration: %+v", found)
 	}
 	wait()
