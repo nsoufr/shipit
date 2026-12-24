@@ -19,7 +19,7 @@ func TestPhaseWatcherCLI(t *testing.T) {
 	proc := f.command(t, "daemon")
 	proc.Env = append(proc.Env, "WATCHER_FIXTURE_ENV=present", "SHIPIT_BUILD_TOKEN_FIXTURE=private")
 	stop := startCLIDaemon(t, proc, f.run)
-	cmd := f.command(t, append([]string{"--json", "init", "--no-service"}, prepareOnboardingSkills(t, f)...)...)
+	cmd := f.command(t, append([]string{"--json", "init"}, prepareOnboardingSkills(t, f)...)...)
 	cmd.Dir = repo
 	var registered observedOnboarding
 	if got := runCommand(t, cmd); got.code != 0 || json.Unmarshal([]byte(got.out), &registered) != nil {

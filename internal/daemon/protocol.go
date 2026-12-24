@@ -10,8 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"net"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/contribyard/shipit/internal/tracking"
@@ -20,7 +18,6 @@ import (
 const (
 	protocolVersion = 1
 	maxFrame        = 4096
-	identityMethod  = "service.identity"
 )
 
 var (
@@ -39,19 +36,6 @@ type Client struct {
 type Health struct {
 	Version int    `json:"version"`
 	Status  string `json:"status"`
-}
-
-// Identity ties a fresh connection to a ready, managed daemon instance.
-type Identity struct {
-	Version int    `json:"version"`
-	PID     int    `json:"pid"`
-	ID      string `json:"id"`
-}
-
-func ValidServiceIdentity(id string) bool {
-	return len(id) == 64 && !strings.ContainsFunc(id, func(r rune) bool {
-		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
-	})
 }
 
 type request struct {
@@ -77,18 +61,6 @@ func (c Client) Health(ctx context.Context) (Health, error) {
 	}
 	if reply.Version != protocolVersion || reply.Status != "ready" {
 		return Health{}, ErrProtocol
-	}
-	return reply, nil
-}
-
-// ServiceIdentity checks the managed daemon on a fresh socket connection.
-func (c Client) ServiceIdentity(ctx context.Context) (Identity, error) {
-	reply, err := probe[Identity](ctx, c, identityMethod)
-	if err != nil {
-		return Identity{}, err
-	}
-	if reply.Version != protocolVersion || reply.PID <= 1 || !ValidServiceIdentity(reply.ID) {
-		return Identity{}, ErrProtocol
 	}
 	return reply, nil
 }
@@ -174,7 +146,13 @@ func exchangeProbe[T any](conn io.ReadWriter, method string) (T, error) {
 // handle serves one request. release gives the connection's request slot
 // back early; a held change wait uses it.
 func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg Config, nativeSlots chan struct{}, release func()) {
-	defer conn.Close()
+	// A stopping daemon keeps the connection of its stop request.
+	held := false
+	defer func() {
+		if !held {
+			_ = conn.Close()
+		}
+	}()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
@@ -187,7 +165,7 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		reply.Error = codeRequestTooLarge
 	case err != nil || json.Unmarshal(frame, &r, json.RejectUnknownMembers(true)) != nil || r.Version <= 0 || r.Method == "":
 		reply.Error = codeInvalidRequest
-	case (r.Method == "health" || r.Method == identityMethod) && r.Params != nil:
+	case r.Method == "health" && r.Params != nil:
 		reply.Error = codeInvalidRequest
 	case r.Version != protocolVersion:
 		reply.Error = codeUnsupportedVersion
@@ -197,8 +175,8 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		return
 	case r.Method == "health":
 		reply.Status = "ready"
-	case r.Method == identityMethod && cfg.ServiceID != "":
-		_ = writeFrame(conn, Identity{Version: protocolVersion, PID: os.Getpid(), ID: cfg.ServiceID})
+	case r.Method == processMethod || r.Method == stopMethod:
+		held = serveProcess(ctx, conn, resources, cfg, r, stop)
 		return
 	case r.Method == sessionOpen:
 		serveNativeOpen(ctx, conn, reader, resources, cfg, nativeSlots, r)

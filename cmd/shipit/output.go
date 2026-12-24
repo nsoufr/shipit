@@ -15,7 +15,6 @@ import (
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
-	"github.com/contribyard/shipit/internal/service"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 	"github.com/contribyard/shipit/internal/tracking/todoist"
@@ -53,12 +52,9 @@ var (
 
 func diagnose(err error) problem {
 	var cliProblem problem
-	var serviceFailure service.Failure
 	switch {
 	case errors.As(err, &cliProblem):
 		return cliProblem
-	case errors.As(err, &serviceFailure) && serviceProblems[serviceFailure].exit != 0:
-		return serviceProblems[serviceFailure]
 	case errors.Is(err, tracking.ErrNativeMissing):
 		return problem{"native_missing", "No verified continuation was found. Check the task and prior managed run.", 5}
 	case errors.Is(err, tracking.ErrNativeAmbiguous):
@@ -80,7 +76,7 @@ func diagnose(err error) problem {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return problem{"canceled", "The command was interrupted.", 130}
 	case errors.Is(err, daemon.ErrUnavailable):
-		return problem{"unavailable", "The local daemon is unavailable. Check its runtime directory and foreground process.", 3}
+		return problem{"unavailable", "The local daemon is unavailable. Run shipit in a terminal to start it.", 3}
 	case errors.Is(err, daemon.ErrUnsafePath), errors.Is(err, store.ErrUnsafeFile):
 		return problem{"unsafe_path", "The daemon data directory, runtime directory or socket path is unsafe.", 1}
 	case errors.Is(err, daemon.ErrSocketInUse), errors.Is(err, store.ErrLocked):
@@ -167,20 +163,13 @@ func writeOutput(ctx context.Context, grace time.Duration, write func() error) e
 	return ctx.Err()
 }
 
-func writeProblem(w io.Writer, err problem, structured bool, serviceState *service.Result) error {
+// writeProblem reports err. runs are the daemon runs that refused a stop.
+func writeProblem(w io.Writer, err problem, structured bool, runs daemonRefusal) error {
 	if structured {
 		return writeJSON(w, struct {
-			Error   problem         `json:"error"`
-			Service *service.Result `json:"service,omitempty"`
-		}{err, serviceState})
-	}
-	if serviceState != nil {
-		if serviceState.Action == "install" && serviceState.UnitFile != "" {
-			err.Message += " The unit file is on disk."
-		}
-		if serviceState.Status != "" {
-			err.Message += fmt.Sprintf(" Observed service state %s.", serviceState.Status)
-		}
+			Error problem       `json:"error"`
+			Runs  daemonRefusal `json:"runs,omitempty"`
+		}{err, runs})
 	}
 	_, writeErr := fmt.Fprintf(w, "shipit: %s\n", err.Message)
 	return writeErr
@@ -212,8 +201,10 @@ func humanResult(value any) string {
 		return formatUpgrade(result)
 	case daemon.Health:
 		return fmt.Sprintf("Daemon %s (protocol %d)\n", result.Status, result.Version)
-	case service.Result:
-		return fmt.Sprintf("User service %s is %s\n", result.Unit, result.Status)
+	case daemonProcess:
+		return formatDaemonProcess(result)
+	case daemonKill:
+		return formatDaemonKill(result)
 	case daemon.TodoistAuthStatus:
 		return formatTodoistAuth(result)
 	case todoist.SyncStatus:

@@ -71,7 +71,7 @@ func TestProjectSkillsUseAcceptedRepositoryBytes(t *testing.T) {
 	repo, linked := prepareOnboardingRepo(t, f)
 	stop := f.startDaemon(t, "daemon")
 	defer stop(syscall.SIGTERM)
-	init := append([]string{"init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)
+	init := append([]string{"init", "--repo", repo}, prepareOnboardingSkills(t, f)...)
 	record := successJSON[initResult](t, f, init...)
 	sessionOK(t, os.Mkdir(filepath.Join(repo, "inspect"), 0700))
 	source := filepath.Join(repo, "inspect", "SKILL.md")
@@ -153,7 +153,7 @@ func TestOverviewFlowSkillPickerCLISmoke(t *testing.T) {
 	repo, linked := prepareOnboardingRepo(t, f)
 	stop := f.startDaemon(t, "daemon")
 	defer stop(syscall.SIGTERM)
-	record := successJSON[initResult](t, f, append([]string{"init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)...)
+	record := successJSON[initResult](t, f, append([]string{"init", "--repo", repo}, prepareOnboardingSkills(t, f)...)...)
 	for _, name := range []string{"audit", "investigate", "ship"} {
 		dir := filepath.Join(repo, "author", name)
 		sessionOK(t, os.MkdirAll(dir, 0700))
@@ -296,7 +296,7 @@ esac
 exec "$SHIPIT_TEST_GIT" "$@"
 `)
 	sessionOK(t, os.Chmod(wrapper, 0700))
-	for _, argv := range [][]string{args, {"init", "--no-service"}} {
+	for _, argv := range [][]string{args, {"init"}} {
 		cmd := f.command(t, append([]string{"--json"}, argv...)...)
 		cmd.Env = append(cmd.Env, "PATH="+bin+":"+os.Getenv("PATH"), "SHIPIT_TEST_GIT="+git)
 		jsonError(t, runCommand(t, cmd), 1, "skill_source")
@@ -325,7 +325,7 @@ func TestInitPreservesRegistrationWhenFlowSkillsNeedAttention(t *testing.T) {
 	source := filepath.Join(repo, "inspect", "SKILL.md")
 	writeOnboardingFile(t, def, `{"phases":[{"name":"intake","skills":{"inspect":"inspect/SKILL.md"}}],"done":"intake"}`)
 	writeOnboardingFile(t, source, "missing frontmatter\n")
-	init := append([]string{"--json", "init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)
+	init := append([]string{"--json", "init", "--repo", repo}, prepareOnboardingSkills(t, f)...)
 	jsonError(t, f.call(t, init...), 1, "skill_source")
 	owner := successJSON[tracking.Project](t, f, "project", "get", "--repo", repo)
 	view := successJSON[observedFlow](t, f, "flow", "show", "--repo", repo)
@@ -353,7 +353,7 @@ func TestOverviewDefaultFlowCardOffersItsDeclaredTADSkill(t *testing.T) {
 	repo, _ := prepareOnboardingRepo(t, f)
 	stop := f.startDaemon(t, "daemon")
 	defer stop(syscall.SIGTERM)
-	record := successJSON[initResult](t, f, append([]string{"init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)...)
+	record := successJSON[initResult](t, f, append([]string{"init", "--repo", repo}, prepareOnboardingSkills(t, f)...)...)
 	scope := []string{"--project-id", string(record.ProjectID)}
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Verify delivery"}, scope...)...)
 	successJSON[struct{ Task tracking.Task }](t, f, append(append([]string{"task", "move"}, scope...),

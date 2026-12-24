@@ -22,8 +22,8 @@ case "$mode" in
         overlay=${CLI_TEST_OVERLAY:-}
         pattern=${CLI_TEST_RUN:-}
         ;;
-    smoke-service-macos)
-        pattern='^TestLaunchdCLISmoke$'
+    smoke-daemon-lifecycle)
+        pattern='^TestDaemon(LifecycleCLISmoke|AutostartRaceCLI)$'
         ;;
     smoke-flow)
         pattern='^Test(ExampleFlow.*|AutopilotHarnessReportsThroughCLI|PhaseScriptCLI|PhaseWatcherCLI|ClaimReleaseCLISmoke)$'

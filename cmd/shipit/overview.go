@@ -81,10 +81,21 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		session.settings.QuotaWarningPercent())
 	model.SetPalette(overview.DetectPalette(os.Getenv))
 	host := session.sessionHost(model)
+	daemonChecked := false
 	for {
 		size, err := foregroundSize(int(os.Stdin.Fd()))
 		if err != nil {
 			return overviewTerminal
+		}
+		// A daemon is started only once every check the overview needs to
+		// open in the foreground has passed: these are the checks of
+		// interactiveTerminal, which shipit init uses.
+		if !daemonChecked {
+			cfg := daemon.Config{DataDir: session.dataDir, RuntimeDir: session.runtime, ConfigFile: session.configFile}
+			if err := ensureDaemon(ctx, session.client, cfg); err != nil {
+				return err
+			}
+			daemonChecked = true
 		}
 		program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(os.Stdin), tea.WithOutput(output),
 			tea.WithWindowSize(int(size.Col), int(size.Row)), tea.WithoutSignalHandler())

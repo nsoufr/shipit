@@ -3,7 +3,7 @@
 Run `make dev` to build and start the checkout's `dev` service, then `make shell`
 to open Bash in that service. Dev Containers prepares and uses the same service.
 Run `make validate` from the host checkout. The Make targets `test`, `test-race`,
-`coverage`, `smoke`, and `smoke-service-macos` also start containers from the host.
+`coverage`, `smoke`, and `smoke-daemon-lifecycle` also start containers from the host.
 `make build`, `make lint`, `make security`, and the other individual smoke targets
 work inside the development shell. The image build fetches pinned dependencies.
 Both services run with loopback only. Run Compose `down` before starting a new
@@ -11,10 +11,10 @@ dev container when its definition changes.
 
 The CLI tests compile the test binary and the matching real CLI in one checks
 container. A fresh checks container runs those binaries. This keeps build and
-earlier validation processes from consuming PID numbers used by the synthetic
-launchd fixture, which reports the actual daemon PID subject to Darwin's limit.
+earlier validation processes out of the PID namespace in which the fixtures
+start, find and stop their own daemons.
 Use `make test-cli` or `make test-cli-race` for focused CLI tests. For example,
-`make test-cli CLI_TEST_RUN='^TestLaunchdCLIConflictsPreserveDefinitions$/^edited_file$'`
+`make test-cli CLI_TEST_RUN='^TestCLI$/^help_command$'`
 runs an individual subtest. Pass a Go overlay visible in the checkout through
 `CLI_TEST_OVERLAY`. Environment and Make command-line assignments both accept
 literal values, including dollar signs in selectors and filenames. Use the

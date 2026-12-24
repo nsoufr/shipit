@@ -70,7 +70,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	sessionOK(t, err)
 	stop := f.startDaemon(t, "daemon")
 	defer stop(syscall.SIGTERM)
-	onboard := f.command(t, append([]string{"init", "--no-service", "--name", "Conversations Fixture"}, prepareOnboardingSkills(t, f)...)...)
+	onboard := f.command(t, append([]string{"init", "--name", "Conversations Fixture"}, prepareOnboardingSkills(t, f)...)...)
 	onboard.Dir = repo
 	if got := runCommand(t, onboard); got.code != 0 {
 		t.Fatalf("onboarding: %#v", got)

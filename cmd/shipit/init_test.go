@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
-	"github.com/contribyard/shipit/internal/service"
 	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -99,7 +97,7 @@ func TestRepositoryOnboardingCLISmoke(t *testing.T) {
 	stop := f.startDaemon(t, "daemon")
 	init := func(dir string, extra ...string) observedOnboarding {
 		t.Helper()
-		args := append([]string{"--json", "init", "--no-service"}, skillArgs...)
+		args := append([]string{"--json", "init"}, skillArgs...)
 		cmd := f.command(t, append(args, extra...)...)
 		cmd.Dir = dir
 		got := runCommand(t, cmd)
@@ -170,7 +168,7 @@ func TestRepositoryOnboardingCLISmoke(t *testing.T) {
 func TestOnboardingRefusesForeignDaemonAndRepoWritePaths(t *testing.T) {
 	f := newCLIFixture(t)
 	repo, _ := prepareOnboardingRepo(t, f)
-	args := append([]string{"init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)
+	args := append([]string{"init", "--repo", repo}, prepareOnboardingSkills(t, f)...)
 
 	t.Run("different data root", func(t *testing.T) {
 		stop := f.startDaemon(t, "daemon")
@@ -190,180 +188,6 @@ func TestOnboardingRefusesForeignDaemonAndRepoWritePaths(t *testing.T) {
 			t.Fatalf("refused onboarding wrote into the repository: %q", after)
 		}
 	})
-}
-
-func TestOnboardingFreshService(t *testing.T) {
-	m := newManagerFixture(t)
-	testOnboardingFreshService(t, m)
-}
-
-func TestFedoraPolicyOnboarding(t *testing.T) {
-	testOnboardingFreshService(t, newFedoraManagerFixture(t))
-}
-
-func TestFedoraPolicyOnboardingConflictAfterPublication(t *testing.T) {
-	m := newFedoraManagerFixture(t)
-	f := m.f
-	repo, _ := prepareOnboardingRepo(t, f)
-	extra := filepath.Join(t.TempDir(), "exec.conf")
-	if err := os.WriteFile(extra, []byte("[Service]\nExecStart=\nExecStart=/bin/false\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	m.mu.Lock()
-	m.dropIns += " " + extra
-	m.mu.Unlock()
-	args := append([]string{"--json", "init", "--repo", repo, "--unit-dir", m.unitDir}, prepareOnboardingSkills(t, f)...)
-	call := func() cliResult {
-		t.Helper()
-		cmd := f.command(t, args...)
-		cmd.Env = append(cmd.Env, "PATH="+m.binDir+":"+os.Getenv("PATH"), "SHIPIT_TEST_SYSTEMCTL_URL="+m.endpoint,
-			"GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
-		return runCommand(t, cmd)
-	}
-	got := call()
-	jsonError(t, got, 6, "service_conflict")
-	receipt := partialInitReceipt(t, got)
-	expectInstall := service.Result{Action: "install", Unit: "shipit.service", UnitFile: "published"}
-	if receipt.Status != "partial" || receipt.Daemon.Status != "unavailable" ||
-		receipt.Daemon.Install == nil || *receipt.Daemon.Install != expectInstall || receipt.Daemon.Start != nil ||
-		receipt.Project != nil || receipt.Config != nil || len(receipt.Skills) != 0 {
-		t.Fatalf("conflicting onboarding receipt: %+v", receipt)
-	}
-	for _, path := range []string{f.config, f.data, f.run, filepath.Join(repo, ".agents", "skills")} {
-		assertOnboardingAbsent(t, path)
-	}
-	published, err := os.Stat(m.unitPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.mu.Lock()
-	calls := append([]string(nil), m.seen...)
-	m.dropIns = fedoraPolicyFixture
-	m.mu.Unlock()
-	if !reflect.DeepEqual(calls, []string{"show", "daemon-reload", "show"}) {
-		t.Fatalf("manager calls before conflict: %v", calls)
-	}
-	got = call()
-	var result initResult
-	if got.code != 0 || json.Unmarshal([]byte(got.out), &result) != nil || result.Status != "complete" ||
-		result.Daemon.Install == nil || result.Daemon.Install.UnitFile != "present" ||
-		result.Daemon.Start == nil || result.Daemon.Start.Status != "running" || result.Project == nil {
-		t.Fatalf("onboarding retry: %#v, receipt %+v", got, result)
-	}
-	after, err := os.Stat(m.unitPath())
-	if err != nil || !os.SameFile(published, after) {
-		t.Fatalf("retry replaced published unit: %v", err)
-	}
-	assertServiceResult(t, m.call(t, "stop"), "stop", "stopped")
-}
-
-func testOnboardingFreshService(t *testing.T, m *managerFixture) {
-	t.Helper()
-	f := m.f
-	repo, _ := prepareOnboardingRepo(t, f)
-	args := append([]string{"--json", "init", "--repo", repo, "--unit-dir", m.unitDir}, prepareOnboardingSkills(t, f)...)
-	call := func(f cliFixture, options ...string) cliResult {
-		t.Helper()
-		cmd := f.command(t, options...)
-		cmd.Env = append(cmd.Env, "PATH="+m.binDir+":"+os.Getenv("PATH"), "SHIPIT_TEST_SYSTEMCTL_URL="+m.endpoint,
-			"GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
-		return runCommand(t, cmd)
-	}
-	got := call(f, args...)
-	var result struct {
-		Status string
-		Daemon initDaemon
-	}
-	if got.code != 0 || json.Unmarshal([]byte(got.out), &result) != nil || result.Status != "complete" ||
-		result.Daemon.Status != "ready" || result.Daemon.Install == nil || result.Daemon.Install.UnitFile != "published" ||
-		result.Daemon.Start == nil || result.Daemon.Start.Status != "running" {
-		t.Fatalf("fresh service onboarding = %#v, receipt = %+v", got, result)
-	}
-	owner := successJSON[tracking.Project](t, f, "project", "get", "--repo", repo)
-	if !owner.ID.Valid() {
-		t.Fatal("project was never registered by the managed daemon")
-	}
-	if got := m.call(t, "stop"); got.code != 0 {
-		t.Fatalf("stop synthetic service: %#v", got)
-	}
-	human := call(f, args[1:]...)
-	if human.code != 0 || !strings.Contains(human.out, "Service definition present") {
-		t.Fatalf("human service receipt: %#v", human)
-	}
-	if got := m.call(t, "stop"); got.code != 0 {
-		t.Fatalf("stop reconciled synthetic service: %#v", got)
-	}
-	foreign := f
-	foreign.data += "-foreign"
-	got = call(foreign, args...)
-	jsonError(t, got, 6, "service_conflict")
-	if _, err := os.Stat(foreign.data); !os.IsNotExist(err) {
-		t.Fatalf("conflicting service touched foreign data: %v", err)
-	}
-
-	f.gitOnlyPATH(t, func(path string) {
-		missingArgs := append([]string(nil), args...)
-		missingArgs[5] = m.unitDir + "-unavailable"
-		cmd := f.command(t, missingArgs...)
-		cmd.Env = append(cmd.Env, "PATH="+path)
-		got := runCommand(t, cmd)
-		jsonError(t, got, 3, "service_manager_unavailable")
-		if _, err := os.Stat(m.unitDir + "-unavailable"); !os.IsNotExist(err) {
-			t.Fatalf("missing manager wrote files: %v", err)
-		}
-	})
-}
-
-func TestOnboardingReportsServicePublicationOnManagerFailure(t *testing.T) {
-	for _, tc := range []struct {
-		name, code, status string
-		exit               int
-		failReload         func(http.ResponseWriter)
-	}{
-		{"rejected", "service_manager_command", "partial", 1, func(w http.ResponseWriter) {
-			w.Header().Set("X-Exit-Code", "2")
-		}},
-		{"interrupted", "service_uncertain", "uncertain", 7, func(w http.ResponseWriter) {
-			w.Header().Set("X-Terminate-Process", "yes")
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newManagerFixture(t)
-			f := m.f
-			repo, _ := prepareOnboardingRepo(t, f)
-			m.onCommand(func(w http.ResponseWriter, args []string) bool {
-				if args[0] != "daemon-reload" {
-					return false
-				}
-				tc.failReload(w)
-				return true
-			})
-			args := append([]string{"--json", "init", "--repo", repo, "--unit-dir", m.unitDir}, prepareOnboardingSkills(t, f)...)
-			cmd := f.command(t, args...)
-			cmd.Env = append(cmd.Env, "PATH="+m.binDir+":"+os.Getenv("PATH"), "SHIPIT_TEST_SYSTEMCTL_URL="+m.endpoint,
-				"GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
-			got := runCommand(t, cmd)
-			jsonError(t, got, tc.exit, tc.code)
-			receipt := partialInitReceipt(t, got)
-			expectInstall := service.Result{Action: "install", Unit: "shipit.service", UnitFile: "published"}
-			if receipt.Status != tc.status || receipt.Daemon.Status != "unavailable" ||
-				receipt.Daemon.Install == nil || *receipt.Daemon.Install != expectInstall || receipt.Daemon.Start != nil ||
-				receipt.Project != nil || receipt.Config != nil || len(receipt.Skills) != 0 {
-				t.Fatalf("service onboarding receipt = %+v", receipt)
-			}
-			if _, err := os.Stat(m.unitPath()); err != nil {
-				t.Fatalf("confirmed service file is missing: %v", err)
-			}
-			for _, path := range []string{f.config, f.data, filepath.Join(repo, ".agents", "skills")} {
-				assertOnboardingAbsent(t, path)
-			}
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			if !reflect.DeepEqual(m.seen, []string{"show", "daemon-reload"}) {
-				t.Fatalf("unexpected manager calls: %v", m.seen)
-			}
-		})
-	}
 }
 
 func (f cliFixture) gitOnlyPATH(t *testing.T, run func(string)) {
@@ -386,7 +210,7 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 	f := newCLIFixture(t)
 	repo, linked := prepareOnboardingRepo(t, f)
 	skillArgs := prepareOnboardingSkills(t, f)
-	args := append([]string{"--json", "init", "--no-service", "--repo", linked}, skillArgs...)
+	args := append([]string{"--json", "init", "--repo", linked}, skillArgs...)
 	stop := f.startDaemon(t, "daemon")
 	defer stop(syscall.SIGTERM)
 	proxy, listener := f.withPeer(t, "lost-onboarding")
@@ -439,7 +263,7 @@ func TestOnboardingReplayAndPartialSkills(t *testing.T) {
 	if len(inbox.Items) != 0 {
 		t.Fatalf("onboarding created an unexpected inbox entry: %+v", inbox)
 	}
-	args = append([]string{"init", "--no-service", "--repo", repo}, skillArgs...)
+	args = append([]string{"init", "--repo", repo}, skillArgs...)
 	first := successJSON[initResult](t, f, args...)
 	if first.Status != "complete" || first.Project == nil || *first.Project != projectRecord || first.Registration != "existing" ||
 		first.ConfigStatus != "unchanged" || first.OfferID != "" || len(first.NextSteps) != 0 {
@@ -537,7 +361,7 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 	f := newCLIFixture(t)
 	repo, _ := prepareOnboardingRepo(t, f)
 	skillArgs := prepareOnboardingSkills(t, f)
-	base := append([]string{"init", "--no-service", "--repo", repo}, skillArgs...)
+	base := append([]string{"init", "--repo", repo}, skillArgs...)
 	call := func(args ...string) cliResult {
 		return f.call(t, append([]string{"--json"}, args...)...)
 	}
@@ -545,7 +369,7 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 		t.Fatalf("init help: %#v", got)
 	}
 	for _, bad := range [][]string{{"unexpected"}, {"--role", "no-spec"}, {"--role", "qa=codex:"},
-		{"--role", "qa=codex", "--role", "qa=claude-code"}, {"--name", ""}, {"--unit-dir", f.root}} {
+		{"--role", "qa=codex", "--role", "qa=claude-code"}, {"--name", ""}, {"--unit-dir", f.root}, {"--no-service"}} {
 		jsonError(t, call(append(append([]string(nil), base...), bad...)...), 2, "invalid_arguments")
 	}
 	jsonError(t, call(append(base, "--name", " ")...), 4, "invalid_input")
@@ -553,11 +377,14 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 	jsonError(t, call(append(base, "--backend", "todoist")...), 1, "unsupported_backend")
 	jsonError(t, call(append(base, "--backend", "bad")...), 1, "configuration_error")
 	jsonError(t, call(append(base, "--role", "qa=claude")...), 1, "configuration_error")
-	jsonError(t, call("init", "--no-service", "--repo", f.root), 1, "project_discovery")
+	jsonError(t, call("init", "--repo", f.root), 1, "project_discovery")
 	got := call(base...)
 	jsonError(t, got, 3, "unavailable")
-	if !strings.Contains(got.errOut, "separate terminal") {
-		t.Fatalf("absent service instructions: %s", got.errOut)
+	if !strings.Contains(got.errOut, "Run shipit in a terminal to start it, then rerun init.") {
+		t.Fatalf("absent daemon instructions: %s", got.errOut)
+	}
+	if receipt := partialInitReceipt(t, got); receipt.Status != "incomplete" || receipt.Daemon.Status != "unavailable" || receipt.Project != nil {
+		t.Fatalf("receipt without a daemon: %+v", receipt)
 	}
 	for _, path := range []string{f.config, f.data, f.run, filepath.Join(repo, ".agents", "skills")} {
 		assertOnboardingAbsent(t, path)
@@ -629,7 +456,7 @@ func TestOnboardingArgumentsConfigAndRepositoryAliases(t *testing.T) {
 func TestOnboardingLateFailuresPreserveKnownState(t *testing.T) {
 	f := newCLIFixture(t)
 	repo, _ := prepareOnboardingRepo(t, f)
-	args := append([]string{"--json", "init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)
+	args := append([]string{"--json", "init", "--repo", repo}, prepareOnboardingSkills(t, f)...)
 	owner, err := project.Discover(t.Context(), repo)
 	if err != nil {
 		t.Fatal(err)
@@ -669,34 +496,10 @@ func TestOnboardingLateFailuresPreserveKnownState(t *testing.T) {
 	assertOnboardingAbsent(t, filepath.Join(repo, "shipit-qa"))
 }
 
-func TestOnboardingServicePathAndHostChecks(t *testing.T) {
-	f := newCLIFixture(t)
-	repo, _ := prepareOnboardingRepo(t, f)
-	global := globalOptions{configDir: f.config, dataDir: f.data, runtimeDir: f.run}
-	state := initDaemon{}
-	opts := initOptions{unitDir: filepath.Join(f.root, "systemd")}
-	if err := opts.startService(t.Context(), global, serviceHost{platform: "other"}, []string{repo}, &state); err != service.ErrUnsupported {
-		t.Fatalf("unsupported manager: %v", err)
-	}
-	host := serviceHost{platform: "linux", executable: func() (string, error) { return "", os.ErrNotExist }}
-	if err := opts.startService(t.Context(), global, host, []string{repo}, &state); err != service.ErrExecutable {
-		t.Fatalf("invalid executable: %v", err)
-	}
-	opts.unitDir = "relative"
-	if err := opts.startService(t.Context(), global, host, []string{repo}, &state); err != service.ErrPath {
-		t.Fatalf("invalid unit directory: %v", err)
-	}
-	opts.unitDir = filepath.Join(repo, "unit")
-	if err := opts.startService(t.Context(), global, host, []string{repo}, &state); err != initRepositoryPath {
-		t.Fatalf("unit directory in repository: %v", err)
-	}
-	assertOnboardingAbsent(t, opts.unitDir)
-}
-
 func TestOnboardingConfigFailureAtRegistrationReceipt(t *testing.T) {
 	f := newCLIFixture(t)
 	repo, _ := prepareOnboardingRepo(t, f)
-	args := append([]string{"--json", "init", "--no-service", "--repo", repo}, prepareOnboardingSkills(t, f)...)
+	args := append([]string{"--json", "init", "--repo", repo}, prepareOnboardingSkills(t, f)...)
 	owner, err := project.Discover(t.Context(), repo)
 	if err != nil {
 		t.Fatal(err)
@@ -723,7 +526,7 @@ func TestOnboardingUsesDefaultBackupDirectory(t *testing.T) {
 	f := newCLIFixture(t)
 	repo, _ := prepareOnboardingRepo(t, f)
 	override := prepareOnboardingSkills(t, f)
-	args := append([]string{"init", "--no-service", "--repo", repo}, override[:len(override)-2]...)
+	args := append([]string{"init", "--repo", repo}, override[:len(override)-2]...)
 	legacy, err := os.ReadFile(filepath.Join("..", "..", "internal", "skills", "testdata", "shipit-qa-v1.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -754,7 +557,7 @@ func TestOnboardingUsesDefaultBackupDirectory(t *testing.T) {
 func TestOnboardingPersistsCanonicalRepositoryForLegacyProject(t *testing.T) {
 	f := newCLIFixture(t)
 	repo, linked := prepareOnboardingRepo(t, f)
-	args := append([]string{"init", "--no-service", "--repo"}, prepareOnboardingSkills(t, f)...)
+	args := append([]string{"init", "--repo"}, prepareOnboardingSkills(t, f)...)
 	stop := f.startDaemon(t, "daemon")
 	legacy := successJSON[tracking.Project](t, f, "project", "create", "--repo", repo,
 		"--name", "Existing name", "--description", "Existing description")
@@ -764,8 +567,8 @@ func TestOnboardingPersistsCanonicalRepositoryForLegacyProject(t *testing.T) {
 	}
 	init := func(dir string) {
 		t.Helper()
-		current := append(append([]string(nil), args[:3]...), dir)
-		current = append(current, args[3:]...)
+		current := append(append([]string(nil), args[:2]...), dir)
+		current = append(current, args[2:]...)
 		receipt := successJSON[struct {
 			Registration string
 			Project      tracking.Project

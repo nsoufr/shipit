@@ -213,9 +213,8 @@ func TestOverviewCLIRecoveryAndInterrupt(t *testing.T) {
 	expect, send, resize, wait := runOverviewTTY(t, cmd)
 	// One-row tabs write each label as one piece.
 	resize(29, 120)
-	expect("daemon disconnected")
-	stop := f.startDaemon(t, "daemon")
-	send("r")
+	// No daemon runs: bare shipit starts one from this terminal.
+	killFixtureDaemon(t, f)
 	expect("No registered projects")
 	scope := []string{"--project-id", strings.Repeat("b", 64)}
 	successJSON[tracking.Project](t, f, append([]string{"project", "create", "--name", "Chosen fixture"}, scope...)...)
@@ -228,11 +227,16 @@ func TestOverviewCLIRecoveryAndInterrupt(t *testing.T) {
 	expect("Shaping 0")
 	expect("no cards on this page")
 	expect("live · as of")
-	stop(syscall.SIGTERM)
+	// The daemon goes away while the overview is open. The overview reports
+	// it and does not start another: only starting shipit does.
+	if got := f.call(t, "daemon", "kill"); got.code != 0 || !strings.HasPrefix(got.out, "Stopped the Shipit daemon (PID ") {
+		t.Fatalf("kill the started daemon: %+v", got)
+	}
 	send("r")
 	expect("daemon disconnected")
 	expect("stale since")
-	stop = f.startDaemon(t, "daemon")
+	noFixtureDaemon(t, f)
+	stop := f.startDaemon(t, "daemon")
 	defer stop(syscall.SIGTERM)
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "After reconnect"}, scope...)...)
 	send("r")

@@ -161,6 +161,7 @@ func (w autopilotWorker) bind(settings config.Config, claim tracking.Reservation
 
 func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string, interactive bool) error {
 	local := w.runner.resources.local
+	defer w.runner.resources.active.begin(run)()
 	if err := w.launch(ctx, settings, view, phase, run, task, input, interactive); err != nil {
 		if errors.Is(err, errClaudeReport) {
 			_, err := local.CreateInboxEntry(run.ProjectID, tracking.InboxDraft{Kind: tracking.InboxIntegrationFailure,
@@ -278,6 +279,7 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 		return nil
 	}
 	if interactive && w.cfg.RuntimeDir != "" && phase.Autopilot.Harness == "codex" && run.TaskID != "" {
+		m.active.session(run.ID)
 		return w.runInteractive(ctx, run, workspace, profile, binary, prompt, task.Title, env, before)
 	}
 	invocation, err := w.invocation(ctx, phase.Autopilot.Harness, profile, prompt, binary)

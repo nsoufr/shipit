@@ -3,7 +3,7 @@
 #
 #   install.sh [--version vX.Y.Z] [--repo OWNER/NAME] [--prefix DIR] [--force]
 #              [--config-dir DIR] [--data-dir DIR] [--runtime-dir DIR]
-#              [--unit-dir DIR] [--backup-dir DIR]
+#              [--backup-dir DIR]
 #
 # Downloads use an authenticated gh, or else GITHUB_TOKEN or GH_TOKEN with
 # read access to the repository. The token is sent only to the GitHub API.
@@ -23,13 +23,12 @@ main() {
     opt_config=
     opt_data=
     opt_runtime=
-    unit_dir=
     backup_dir=
     api_url=https://api.github.com
 
     download=
     staged=
-    service_stopped=0
+    daemon_stopped=0
 
     say() { printf '%s\n' "$*"; }
     fail() {
@@ -39,7 +38,7 @@ main() {
     usage() {
         printf 'install.sh: %s\n' "$1" >&2
         printf '%s\n' 'Usage: install.sh [--version vX.Y.Z] [--repo OWNER/NAME] [--prefix DIR] [--force]' \
-            '                  [--config-dir DIR] [--data-dir DIR] [--runtime-dir DIR] [--unit-dir DIR] [--backup-dir DIR]' >&2
+            '                  [--config-dir DIR] [--data-dir DIR] [--runtime-dir DIR] [--backup-dir DIR]' >&2
         exit 2
     }
 
@@ -53,7 +52,7 @@ main() {
 
     while [ $# -gt 0 ]; do
         case "$1" in
-            --version | --repo | --prefix | --config-dir | --data-dir | --runtime-dir | --unit-dir | --backup-dir)
+            --version | --repo | --prefix | --config-dir | --data-dir | --runtime-dir | --backup-dir)
                 if [ $# -lt 2 ] || [ -z "$2" ]; then usage "$1 needs a value."; fi
                 case "$1" in
                     --version) tag=$2 ;;
@@ -62,7 +61,6 @@ main() {
                     --config-dir) opt_config=$2 ;;
                     --data-dir) opt_data=$2 ;;
                     --runtime-dir) opt_runtime=$2 ;;
-                    --unit-dir) unit_dir=$2 ;;
                     --backup-dir) backup_dir=$2 ;;
                 esac
                 shift 2
@@ -282,9 +280,8 @@ main() {
         say "Installed shipit $version at $target."
         path_hint
         say "Next steps:"
-        say "  shipit service install    # publish the user service (systemd on Linux, launchd on macOS)"
-        say "  shipit service start"
-        say "  shipit init               # in a Git worktree, with the role options you want"
+        say "  shipit         # in a terminal: starts the daemon from your shell and opens the overview"
+        say "  shipit init    # in a Git worktree, with the role options you want"
         exit 0
     fi
 
@@ -293,116 +290,40 @@ main() {
         exit 0
     fi
 
-    # Upgrade. Follow the README update contract: stop, snapshot, replace, start.
+    # Upgrade. Follow the README update contract: stop, snapshot, replace.
     previous=$("$target" version) || fail "The installed $target does not run. Replace it manually."
-    unit_args=
-    if [ -n "$unit_dir" ]; then unit_args=$unit_dir; fi
-    shipit_service() {
-        if [ -n "$unit_args" ]; then "$@" --unit-dir "$unit_args"; else "$@"; fi
-    }
 
-    status_rc=0
-    status_json=$(shipit_service "$target" --json service status 2>"$download/status.err") || status_rc=$?
-    service_state=
-    case "$status_rc" in
-        0)
-            service_state=$(printf '%s\n' "$status_json" | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p')
-            [ -n "$service_state" ] || fail "Unable to read the Shipit service status: $status_json"
-            ;;
-        5) ;;
-        *)
-            cat "$download/status.err" >&2
-            fail "Unable to read the Shipit service status (exit $status_rc). Resolve it with shipit service status before upgrading."
-            ;;
-    esac
-
-    # The saved service definition records the executable and directories.
-    definition=
-    def_exe='' def_config='' def_data='' def_runtime=''
-    if [ -n "$service_state" ]; then
-        if [ "$os" = linux ]; then
-            units=$unit_dir
-            if [ -z "$units" ]; then
-                case "${XDG_CONFIG_HOME:-}" in
-                    /*) units=$XDG_CONFIG_HOME/systemd/user ;;
-                    *) units=$(home_dir)/.config/systemd/user ;;
-                esac
-            fi
-            definition=$units/shipit.service
-            if [ -f "$definition" ]; then
-                line=$(grep '^ExecStart=' "$definition" | head -n 1)
-                case "$line" in
-                    *\\* | *%*) ;;
-                    *)
-                        pattern='^ExecStart=":\([^"]*\)" --config-dir "\([^"]*\)" --data-dir "\([^"]*\)" --runtime-dir "\([^"]*\)" daemon --systemd-notify$'
-                        def_exe=$(printf '%s\n' "$line" | sed -n "s|$pattern|\\1|p")
-                        def_config=$(printf '%s\n' "$line" | sed -n "s|$pattern|\\2|p")
-                        def_data=$(printf '%s\n' "$line" | sed -n "s|$pattern|\\3|p")
-                        def_runtime=$(printf '%s\n' "$line" | sed -n "s|$pattern|\\4|p")
-                        ;;
-                esac
-            fi
-        else
-            units=${unit_dir:-$(home_dir)/Library/LaunchAgents}
-            definition=$units/com.contribyard.shipit.plist
-            if [ -f "$definition" ] && ! grep -q '&' "$definition"; then
-                awk '
-                    /<key>ProgramArguments<\/key>/ { inside = 1; next }
-                    inside && /<\/array>/ { exit }
-                    inside && /<string>/ { sub(/^[ \t]*<string>/, ""); sub(/<\/string>[ \t]*$/, ""); print }
-                ' "$definition" > "$download/arguments"
-                if [ "$(sed -n '2p;4p;6p;8p' "$download/arguments" | tr '\n' ' ')" = "--config-dir --data-dir --runtime-dir daemon " ]; then
-                    def_exe=$(sed -n 1p "$download/arguments")
-                    def_config=$(sed -n 3p "$download/arguments")
-                    def_data=$(sed -n 5p "$download/arguments")
-                    def_runtime=$(sed -n 7p "$download/arguments")
-                fi
-            fi
-        fi
-        if [ -z "$def_exe" ] || [ -z "$def_config" ] || [ -z "$def_data" ] || [ -z "$def_runtime" ]; then
-            fail "Unable to read the service definition $definition. Pass --config-dir, --data-dir and --runtime-dir with the service's saved directories (and --unit-dir for an alternate unit directory)."
-        fi
-        [ "$def_exe" = "$target" ] ||
-            fail "The Shipit service runs $def_exe, not $target. Use --prefix for that executable's directory, or reconcile the service first."
-        for pair in "$opt_config|$def_config" "$opt_data|$def_data" "$opt_runtime|$def_runtime"; do
-            given=${pair%%|*}
-            if [ -n "$given" ] && [ "$(absolute "$given")" != "${pair#*|}" ]; then
-                fail "$given does not match the service definition's ${pair#*|}."
-            fi
-        done
-        config_dir=$def_config
-        data_dir=$def_data
-        runtime_dir=$def_runtime
-    else
-        # Shipit's own precedence: option, Shipit variable, XDG, home default.
-        config_dir=${opt_config:-${SHIPIT_CONFIG_DIR:-}}
-        if [ -z "$config_dir" ]; then
-            case "${XDG_CONFIG_HOME:-}" in
-                /*) config_dir=$XDG_CONFIG_HOME/shipit ;;
-                *) config_dir=$(home_dir)/.config/shipit ;;
-            esac
-        fi
-        data_dir=${opt_data:-${SHIPIT_DATA_DIR:-}}
-        if [ -z "$data_dir" ]; then
-            case "${XDG_DATA_HOME:-}" in
-                /*) data_dir=$XDG_DATA_HOME/shipit ;;
-                *) data_dir=$(home_dir)/.local/share/shipit ;;
-            esac
-        fi
-        runtime_dir=${opt_runtime:-${SHIPIT_RUNTIME_DIR:-}}
-        if [ -z "$runtime_dir" ]; then
-            case "${XDG_RUNTIME_DIR:-}" in
-                /*) runtime_dir=$XDG_RUNTIME_DIR/shipit ;;
-                *) runtime_dir=/tmp/shipit-$(id -u) ;;
-            esac
-        fi
-        config_dir=$(absolute "$config_dir")
-        data_dir=$(absolute "$data_dir")
-        runtime_dir=$(absolute "$runtime_dir")
-        if "$target" --runtime-dir "$runtime_dir" health >/dev/null 2>&1; then
-            fail "A Shipit daemon is running at $runtime_dir without the user service. Stop it and confirm it has exited before upgrading."
-        fi
+    # Shipit's own precedence: option, Shipit variable, XDG, home default.
+    config_dir=${opt_config:-${SHIPIT_CONFIG_DIR:-}}
+    if [ -z "$config_dir" ]; then
+        case "${XDG_CONFIG_HOME:-}" in
+            /*) config_dir=$XDG_CONFIG_HOME/shipit ;;
+            *) config_dir=$(home_dir)/.config/shipit ;;
+        esac
     fi
+    data_dir=${opt_data:-${SHIPIT_DATA_DIR:-}}
+    if [ -z "$data_dir" ]; then
+        case "${XDG_DATA_HOME:-}" in
+            /*) data_dir=$XDG_DATA_HOME/shipit ;;
+            *) data_dir=$(home_dir)/.local/share/shipit ;;
+        esac
+    fi
+    runtime_dir=${opt_runtime:-${SHIPIT_RUNTIME_DIR:-}}
+    if [ -z "$runtime_dir" ]; then
+        case "${XDG_RUNTIME_DIR:-}" in
+            /*) runtime_dir=$XDG_RUNTIME_DIR/shipit ;;
+            # Shipit resolves the system temporary directory, a symlink on macOS.
+            *) runtime_dir=$(cd /tmp && pwd -P)/shipit-$(id -u) ;;
+        esac
+    fi
+    config_dir=$(absolute "$config_dir")
+    data_dir=$(absolute "$data_dir")
+    runtime_dir=$(absolute "$runtime_dir")
+    # The installed executable resolves its own runtime directory unless one
+    # was given here, so both always mean the same daemon.
+    shipit_daemon() {
+        if [ -n "$opt_runtime" ]; then "$target" --runtime-dir "$runtime_dir" "$@"; else "$target" "$@"; fi
+    }
 
     # Shipit's background harness sessions run on its own tmux server.
     socket=$runtime_dir/tmux.sock
@@ -417,28 +338,55 @@ main() {
         fi
     fi
 
-    restore_service() {
-        if [ "$service_stopped" = 1 ]; then
-            say "Restarting the previous Shipit service."
-            shipit_service "$target" service start || true
+    # Stop a running daemon through the installed executable. It asks the
+    # daemon that answers on the runtime socket to shut down and waits until
+    # it is gone. It refuses while daemon runs are in progress unless --force.
+    # Its exit 0 means that the runtime lock is free: a daemon that is still
+    # starting or shutting down holds the lock, and kill then waits and exits
+    # 7. Nothing is snapshotted or replaced while a daemon owns the runtime
+    # directory. health only says whether to mention starting it again.
+    was_running=0
+    if shipit_daemon health >/dev/null 2>&1; then was_running=1; fi
+    kill_rc=0
+    if [ "$force" = 1 ]; then
+        shipit_daemon daemon kill --force || kill_rc=$?
+    else
+        shipit_daemon daemon kill || kill_rc=$?
+    fi
+    case "$kill_rc" in
+        0)
+            # Nothing is restarted. A failure from here on says so.
+            daemon_stopped=$was_running
+            ;;
+        2)
+            # An executable from before shipit daemon kill.
+            if [ "$was_running" = 1 ]; then
+                fail "The installed $previous cannot stop its daemon: it predates shipit daemon kill. Stop the daemon and remove its user service by hand (see \"Moving from the user service\" in the README), then rerun."
+            fi
+            # A failed health does not prove that no daemon is there, and the
+            # old executable cannot say more. The new one, verified above,
+            # can: its daemon ps exits 3 only when nothing answers and the
+            # runtime lock, which every version takes, is free.
+            ps_rc=0
+            if [ -n "$opt_runtime" ]; then
+                "$download/$asset" --runtime-dir "$runtime_dir" daemon ps >/dev/null 2>&1 || ps_rc=$?
+            else
+                "$download/$asset" daemon ps >/dev/null 2>&1 || ps_rc=$?
+            fi
+            if [ "$ps_rc" != 3 ]; then
+                fail "A Shipit daemon may still own $runtime_dir (shipit daemon ps of the new executable exited $ps_rc), and the installed $previous cannot stop it: it predates shipit daemon kill. Stop the daemon and remove its user service by hand (see \"Moving from the user service\" in the README), then rerun. Nothing was replaced."
+            fi
+            ;;
+        6) fail "Daemon runs are in progress. Let them finish, or rerun with --force to interrupt them. Nothing was replaced." ;;
+        *) fail "The Shipit daemon was not stopped (exit $kill_rc). Nothing was replaced." ;;
+    esac
+    start_hint() {
+        if [ "$daemon_stopped" = 1 ]; then
+            say "Run shipit in a terminal to start the daemon again."
         fi
     }
 
-    if [ "$service_state" = running ]; then
-        shipit_service "$target" service stop || fail "Unable to stop the Shipit service."
-        service_stopped=1
-        status_json=$(shipit_service "$target" --json service status) || {
-            restore_service
-            fail "Unable to confirm that the Shipit service stopped."
-        }
-        case "$status_json" in
-            *'"status":"running"'*)
-                fail "The Shipit service is still running after stop. Nothing was replaced."
-                ;;
-        esac
-    fi
-
-    # Private snapshot of the executable, configuration, data and definition.
+    # Private snapshot of the executable, configuration and data.
     if [ -z "$backup_dir" ]; then
         case "${XDG_DATA_HOME:-}" in
             /*) backup_dir=$XDG_DATA_HOME/shipit-backups ;;
@@ -449,7 +397,7 @@ main() {
     for dir in "$config_dir" "$data_dir"; do
         case "$backup_dir/" in
             "$dir/"*)
-                restore_service
+                start_hint
                 fail "The backup directory $backup_dir is inside $dir. Choose another --backup-dir."
                 ;;
         esac
@@ -462,60 +410,35 @@ main() {
         cp -p -- "$target" "$snapshot/shipit" || return 1
         if [ -d "$config_dir" ]; then cp -pR -- "$config_dir" "$snapshot/config" || return 1; fi
         if [ -d "$data_dir" ]; then cp -pR -- "$data_dir" "$snapshot/data" || return 1; fi
-        if [ -n "$definition" ] && [ -f "$definition" ]; then
-            (umask 077 && mkdir -- "$snapshot/service") || return 1
-            cp -p -- "$definition" "$snapshot/service/" || return 1
-        fi
         {
             printf 'created=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             printf 'previous=%s\ninstalled=shipit %s\ncommit=%s\n' "$previous" "$version" "$commit"
             printf 'executable=%s\nconfig_dir=%s\ndata_dir=%s\nruntime_dir=%s\n' "$target" "$config_dir" "$data_dir" "$runtime_dir"
-            printf 'service_definition=%s\nservice_state=%s\n' "$definition" "${service_state:-none}"
         } > "$snapshot/SNAPSHOT.txt" || return 1
     }
     snapshot=
     if ! take_snapshot; then
-        restore_service
+        start_hint
         fail "Unable to take the snapshot in $backup_dir. Nothing was replaced."
     fi
     say "Snapshot: $snapshot"
 
     rollback_hint() {
         say "To roll back to $previous:"
-        say "  1. Stop the service: shipit service stop"
+        say "  1. Stop the daemon: shipit daemon kill"
         say "  2. Move the current $config_dir and $data_dir to a separate private location."
         say "  3. Restore them: cp -pR \"$snapshot/config\" \"$config_dir\" && cp -pR \"$snapshot/data\" \"$data_dir\""
         say "  4. Restore the executable: cp -p \"$snapshot/shipit\" \"$prefix/.shipit.rollback\" && mv -f \"$prefix/.shipit.rollback\" \"$target\""
-        say "  5. Start the service and check: shipit service start && shipit health"
+        say "  5. Run shipit in a terminal to start the daemon, then check: shipit health"
         say "See \"Update and roll back\" in the README."
     }
 
     if ! stage || ! replace; then
-        restore_service
+        start_hint
         fail "Unable to replace $target. The previous executable is unchanged."
     fi
-    service_stopped=0
     say "Upgraded $previous to shipit $version at $target."
-
-    if [ "$service_state" = running ]; then
-        if ! shipit_service "$target" service start; then
-            rollback_hint
-            fail "The upgraded Shipit service did not start."
-        fi
-        attempt=0
-        until "$target" --runtime-dir "$runtime_dir" health; do
-            attempt=$((attempt + 1))
-            if [ "$attempt" -ge 15 ]; then
-                rollback_hint
-                fail "The upgraded Shipit service did not become healthy."
-            fi
-            sleep 1
-        done
-    elif [ -n "$service_state" ]; then
-        say "The Shipit service was $service_state and is left stopped. Start it with: shipit service start"
-    else
-        say "No Shipit user service is installed. To run Shipit as a service: shipit service install && shipit service start"
-    fi
+    say "Nothing was started. Run shipit in a terminal to start the daemon."
     rollback_hint
     path_hint
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -46,6 +47,9 @@ type Resources struct {
 	phaseRuns       *phaseRuns
 	flowCredentials flowCredentials
 	changes         *changeWaits
+	control         *shutdownControl
+	active          activeRuns
+	started         time.Time
 	dataDir         string
 	configFile      string
 	mu              sync.Mutex

@@ -2,7 +2,7 @@
 //
 // The release's own install.sh performs the upgrade: it verifies the
 // executable against SHA256SUMS and RELEASE.txt, snapshots the installation,
-// replaces the executable atomically and restarts the user service. This
+// replaces the executable atomically and stops a running daemon first. This
 // package only reads release metadata and fetches that installer, with the
 // user's own GitHub access: an authenticated gh, else GITHUB_TOKEN or GH_TOKEN.
 package upgrade

@@ -171,7 +171,7 @@ func TestUpgradeCLIRunsReleaseInstallerForItsOwnExecutable(t *testing.T) {
 	config := filepath.Join(c.f.root, "explicit-config")
 
 	got := c.call(t, "--json", "--config-dir", config, "upgrade", "--yes", "--force", "--repo", upgradeTestRepo,
-		"--backup-dir", backups, "--unit-dir", filepath.Join(c.f.root, "units"))
+		"--backup-dir", backups)
 	result := upgradeJSON(t, got)
 	if result != (upgradeResult{Installed: "0.1.0-dev", Release: "v1.2.3", Status: "upgraded", Executable: filepath.Join(c.f.root, "shipit")}) {
 		t.Fatalf("upgrade JSON = %#v", result)
@@ -181,7 +181,7 @@ func TestUpgradeCLIRunsReleaseInstallerForItsOwnExecutable(t *testing.T) {
 		t.Fatalf("stderr = %q", got.errOut)
 	}
 	want := []string{"--version", "v1.2.3", "--repo", upgradeTestRepo, "--prefix", c.f.root, "--force",
-		"--backup-dir", backups, "--unit-dir", filepath.Join(c.f.root, "units"), "--config-dir", config}
+		"--backup-dir", backups, "--config-dir", config}
 	if args := c.installerArgs(t); strings.Join(args, "|") != strings.Join(want, "|") {
 		t.Fatalf("installer args = %q, want %q", args, want)
 	}
@@ -191,7 +191,7 @@ func TestUpgradeCLIRunsReleaseInstallerForItsOwnExecutable(t *testing.T) {
 	}
 
 	human := c.call(t, "upgrade", "--yes", "--repo", upgradeTestRepo, "--version", "1.1.0")
-	if human.code != 0 || human.out != "Shipit upgraded from 0.1.0-dev to v1.1.0 at "+filepath.Join(c.f.root, "shipit")+".\n" {
+	if human.code != 0 || human.out != "Shipit upgraded from 0.1.0-dev to v1.1.0 at "+filepath.Join(c.f.root, "shipit")+".\nRun shipit to start the daemon.\n" {
 		t.Fatalf("human upgrade = %#v", human)
 	}
 	if args := c.installerArgs(t); strings.Join(args, " ") != "--version v1.1.0 --repo "+upgradeTestRepo+" --prefix "+c.f.root {
@@ -269,6 +269,7 @@ func TestUpgradeCLIRefusals(t *testing.T) {
 		{"upgrade", "--repo", "not a repo"},
 		{"upgrade", "--backup-dir", ""},
 		{"upgrade", "--check", "--yes"},
+		{"upgrade", "--unit-dir", "/tmp/units"},
 	} {
 		if got := c.call(t, append([]string{"--json"}, args...)...); got.code != 2 || !strings.Contains(got.errOut, "invalid_arguments") {
 			t.Errorf("%q = %#v", args, got)
@@ -325,8 +326,8 @@ func TestUpgradeHumanResults(t *testing.T) {
 		{upgradeResult{Installed: "1.3.0", Release: "v1.2.3", Status: "newer_installed", Executable: "/bin/shipit"}, "shipit 1.3.0 is installed at /bin/shipit, newer than the latest release v1.2.3. Use --version to install another release.\n"},
 		{upgradeResult{Installed: "1.0.0", Release: "v1.2.3", Status: "available", Executable: "/bin/shipit"}, "shipit 1.0.0 is installed at /bin/shipit.\nRelease v1.2.3 is available. Run shipit upgrade to install it.\n"},
 		{upgradeResult{Installed: "1.3.0", Release: "v1.2.3", Status: "available", Executable: "/bin/shipit", pinned: true}, "shipit 1.3.0 is installed at /bin/shipit.\nRelease v1.2.3 is available. Run shipit upgrade --version v1.2.3 to install it.\n"},
-		{upgradeResult{Installed: "1.3.0", Release: "v1.2.3", Status: "upgraded", Executable: "/bin/shipit"}, "Shipit downgraded from 1.3.0 to v1.2.3 at /bin/shipit.\n"},
-		{upgradeResult{Installed: "0.1.0-dev", Release: "v1.2.3", Status: "upgraded", Executable: "/bin/shipit"}, "Shipit upgraded from 0.1.0-dev to v1.2.3 at /bin/shipit.\n"},
+		{upgradeResult{Installed: "1.3.0", Release: "v1.2.3", Status: "upgraded", Executable: "/bin/shipit"}, "Shipit downgraded from 1.3.0 to v1.2.3 at /bin/shipit.\nRun shipit to start the daemon.\n"},
+		{upgradeResult{Installed: "0.1.0-dev", Release: "v1.2.3", Status: "upgraded", Executable: "/bin/shipit"}, "Shipit upgraded from 0.1.0-dev to v1.2.3 at /bin/shipit.\nRun shipit to start the daemon.\n"},
 	} {
 		if got := humanResult(tt.result); got != tt.want {
 			t.Errorf("humanResult(%#v) = %q, want %q", tt.result, got, tt.want)
