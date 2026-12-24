@@ -201,6 +201,7 @@ func TestManagedWaitRequiresConfirmedStop(t *testing.T) {
 	}{
 		{"canceled", tracking.HarnessCanceled, true, false},
 		{"deadline", tracking.HarnessTimedOut, true, false},
+		{"deadline between checks", tracking.HarnessTimedOut, true, false},
 		{"start timeout", tracking.HarnessUncertain, false, false},
 		{"ambiguous start", tracking.HarnessUncertain, false, false},
 		{"labels drift", tracking.HarnessUncertain, false, false},
@@ -249,6 +250,8 @@ func TestManagedWaitRequiresConfirmedStop(t *testing.T) {
 				expired, cancel := context.WithDeadline(ctx, time.Unix(1, 0))
 				defer cancel()
 				live = expired
+			case "deadline between checks":
+				live = &expiresAfterCheck{Context: ctx}
 			case "ambiguous start":
 				startErr = errors.New("tmux transport interrupted")
 			case "confirmation conflict":
@@ -283,6 +286,21 @@ func TestManagedWaitRequiresConfirmedStop(t *testing.T) {
 			}
 		})
 	}
+}
+
+// expiresAfterCheck is a context whose deadline passes right after its first
+// Err.
+type expiresAfterCheck struct {
+	context.Context
+	checked bool
+}
+
+func (c *expiresAfterCheck) Err() error {
+	if c.checked {
+		return context.DeadlineExceeded
+	}
+	c.checked = true
+	return nil
 }
 
 func TestManagedStartupRejectsUnwritableStopRequest(t *testing.T) {
