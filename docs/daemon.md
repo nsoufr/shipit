@@ -1,82 +1,57 @@
 # Local daemon
 
-To start, inspect or stop the daemon from the terminal, see
-[daemon lifecycle](cli.md#daemon-lifecycle). The daemon is a process started
-from the person's shell. Shipit has no launchd or systemd integration.
+This page describes the daemon's directories, socket protocol and API, for
+people who change Shipit or write a client. To start, inspect or stop the
+daemon, see [daemon lifecycle](cli.md#daemon-lifecycle).
+
+The daemon is a process started from a person's shell. It has no launchd or
+systemd integration.
 
 ## Moving from the user service
 
-Earlier versions ran the daemon as the LaunchAgent
-`com.contribyard.shipit` or the systemd user unit `shipit.service`. Shipit
-no longer installs, starts, stops or reads either, and `shipit service` is
-gone. Nothing removes an old definition for you. One that points at the new
-executable fails to start: its `daemon --launchd-identity=…` or
-`daemon --systemd-notify` argument is rejected as invalid, and a manager
-that restarts it keeps failing. Remove it by hand once.
-
-```sh
-# macOS, in the logged-in user's session
-launchctl bootout "gui/$(id -u)/com.contribyard.shipit"
-rm ~/Library/LaunchAgents/com.contribyard.shipit.plist
-
-# Linux
-systemctl --user disable --now shipit.service
-rm ~/.config/systemd/user/shipit.service
-systemctl --user daemon-reload
-```
-
-Do this before upgrading from an executable that has no
-`shipit daemon kill`: the installer cannot stop that daemon and refuses
-while it answers. Afterwards run `shipit` in a terminal. The data,
-configuration and runtime directories are unchanged.
+v0.5.0 and earlier ran the daemon as the LaunchAgent `com.contribyard.shipit` or
+the systemd user unit `shipit.service`. Nothing removes that definition for
+you; the README has [the commands](../README.md#moving-from-the-user-service).
+Left in place, it fails to start with a newer executable, which rejects its
+`daemon --launchd-identity=…` or `daemon --systemd-notify` argument as invalid.
 
 ## Directories, lock and socket
 
-`daemon.Run(ctx, Config{DataDir: ..., RuntimeDir: ...})` owns the existing
-bbolt store at `DataDir/shipit.db`. Callers supply both directories explicitly.
-Use the resolved Shipit data directory for persistent state and a short
-user-scoped runtime directory for local connections. The daemon creates missing
-directories with mode `0700` and refuses to change permissions on an existing
-directory. The runtime directory must be owned by the effective user with mode
-`0700`. The data directory must be owned by that user with no group or other
-write access. The store independently checks its database and lock files.
+`daemon.Run(ctx, Config{DataDir: ..., RuntimeDir: ...})` owns the bbolt store at
+`DataDir/shipit.db` and serves clients at `RuntimeDir/shipit.sock`. The caller
+supplies both directories.
 
-Both paths must be clean, absolute filesystem paths without symlink components.
-Pass canonical paths when the system exposes a directory through a symlink.
-Ancestors must be owned by the effective user or root. Shared writable ancestors
-must have the sticky bit, which protects entries owned by the effective user.
-The complete socket path is limited to 103 bytes for macOS and Linux.
+- The daemon creates missing directories with mode `0700` and never changes the
+  permissions of an existing one.
+- The runtime directory must belong to the effective user with mode `0700`. The
+  data directory must belong to that user, without write access for others.
+- Both paths must be clean, absolute and without symlink components. Pass
+  canonical paths when the system exposes a directory through a symlink.
+- Ancestors must belong to the effective user or root. Ancestors that others can
+  write need the sticky bit.
+- The socket path is limited to 103 bytes.
+- The two directories may be the same or nested, but not at or beneath the
+  other's reserved names (`shipit.db`, `shipit.db.lock`, `shipit.sock`,
+  `shipit.lock`), compared without case. Startup checks this before it creates
+  anything.
 
-The data and runtime directories may share a path or be nested. Startup rejects
-a directory at or beneath any of the other directory's reserved filenames
-(`shipit.db`, `shipit.db.lock`, `shipit.sock`, and `shipit.lock`)
-before creating any filesystem entries. This comparison ignores case so the
-same configuration rules apply on case-sensitive and case-insensitive volumes.
+The daemon holds an exclusive flock on `RuntimeDir/shipit.lock` and the store's
+own ownership lock. The first keeps one endpoint from two daemons with different
+data directories, the second one database from two daemons with different runtime
+directories. The lock files stay after an exit; the operating system releases
+the locks.
 
-The daemon holds an exclusive flock on the private `RuntimeDir/shipit.lock`
-file and holds the store's existing ownership lock. The runtime lock protects
-one endpoint from daemons configured with different data directories. Store
-ownership protects one database from daemons configured with different runtime
-directories. The lock files persist across exits and the operating system
-releases the locks when the process exits.
+The daemon sets socket mode `0600` before serving. Startup rejects entries at the
+socket path that are not a safe socket. After an abrupt exit, the lock's owner
+reclaims a socket only if it belongs to the effective user, has one link, and
+definitively refuses a connection. Graceful shutdown cancels active connections,
+closes the listener, and unlinks the socket only if the path still refers to the
+inode it bound. The store and the runtime lock are released after serving ends.
 
-`RuntimeDir/shipit.sock` is reserved for Shipit. The daemon and client use only
-Unix stream sockets. The private runtime directory protects the socket during
-creation, and the daemon sets socket mode `0600` before serving. Startup
-rejects non-socket and unsafe filesystem entries. To recover from an abrupt
-exit, the runtime owner can reclaim a socket at the reserved path only when it
-is owned by the effective user, has one link, and a Unix stream connection is
-definitively refused. A successful or inconclusive probe leaves the socket
-alone. Graceful shutdown cancels active connections, closes the listener, and
-unlinks the socket only if the path still refers to the inode it bound. The
-store and runtime lock are released after serving ends.
-
-Filesystem permissions are the access control. Clients running as the daemon
-user are trusted to use the API. The daemon assumes that root and the same user
-keep the selected directories, their ancestors, and lock entries stable during
-use. They should reserve the socket path and avoid racing socket replacement
-against startup or shutdown. If a replacement already exists when cleanup
-checks the path, cleanup leaves it in place.
+Filesystem permissions are the access control: clients running as the daemon's
+user are trusted to use the API. The daemon assumes that root and that user keep
+the directories, their ancestors and the lock files stable while it runs, and do
+not replace the socket during startup or shutdown.
 
 ## Health protocol
 
@@ -112,74 +87,71 @@ returns the corresponding context error.
 
 Two methods let a client see and stop the daemon that answers on the socket.
 They use the version 1 tracking envelope and take no project. A request that
-carries a run-scoped flow credential is denied, as for every method an agent
-run is not explicitly allowed.
+carries a run-scoped flow credential is denied.
 
-`{"version":1,"method":"daemon.process","params":{}}` returns the daemon's
-own account of itself: `pid`, `started_at`, `shipit_version`, `executable`,
-`working_dir`, `start` (`automatic` for a daemon that bare `shipit` started
-detached from a shell, else `foreground`), `config_dir`, `data_dir`,
-`runtime_dir`, `log_file` (empty unless automatic), `active_runs`,
-`managed_sessions` and `runs`. The version, executable, working directory,
-start kind and log file are what the starting command supplied in
-`Config.Start`; the daemon only reports them. `active_runs` counts the daemon
-runs between the start of their execution and its return, held in memory.
-`managed_sessions` counts those that reached an interactive session on
-Shipit's tmux server. `runs` lists at most 32 of them, sorted by run ID,
-each with `project_id`, `task_id`, `phase`, `run_id` and `managed_session`.
-`Client.Process` checks the reply's shape and rejects one for another
-runtime directory, with inconsistent counts, with a version or phase that
-is not plain printable text, with a relative path, a path holding NUL or no
-data directory, with a task ID that is not one, or whose log file is not
-`data_dir/daemon.log` for an automatic start and empty for a foreground
-one. A directory name may hold any other character, so a reader that
-prints these values must escape them, as `shipit daemon ps` does.
+### `daemon.process`
 
-`{"version":1,"method":"daemon.stop","params":{"force":false}}` asks the
-daemon to shut down. With runs in progress and `force` false it replies
+`{"version":1,"method":"daemon.process","params":{}}` returns `pid`,
+`started_at`, `shipit_version`, `executable`, `working_dir`, `start`
+(`automatic` when `shipit` started it detached from a shell, else `foreground`),
+`config_dir`, `data_dir`, `runtime_dir`, `log_file` (empty unless automatic),
+`active_runs`, `managed_sessions` and `runs`.
+
+- The version, executable, working directory, start kind and log file are what
+  the starting command supplied in `Config.Start`.
+- `active_runs` counts the daemon runs between the start of their execution and
+  its return, held in memory. `managed_sessions` counts those that reached an
+  interactive session on Shipit's tmux server.
+- `runs` lists at most 32 of them by run ID, each with `project_id`, `task_id`,
+  `phase`, `run_id` and `managed_session`.
+
+`Client.Process` rejects a reply for another runtime directory, with inconsistent
+counts, a version or phase that is not plain printable text, an invalid path or
+task ID, or a log file that does not fit the start kind. A directory name may
+hold any character but NUL, so escape these values before printing them, as
+`shipit daemon ps` does.
+
+### `daemon.stop`
+
+`{"version":1,"method":"daemon.stop","params":{"force":false}}` asks the daemon
+to shut down. With runs in progress and `force` false, it replies
 `{"stopping":false,"pid":N,"active_runs":N,"runs":[…]}` and keeps serving.
-Otherwise it replies `"stopping":true`, begins the same graceful shutdown as
-an interrupt and keeps the requester's connection open. It closes that
-connection after serving ended, the socket was unlinked, the store was
-closed and the runtime lock was explicitly unlocked. A concurrent interrupt
-or a second stop can end that connection earlier, so its end alone proves
-nothing: `Client.Stop` reads until the close and then waits until the
-socket path is gone and the runtime lock is free, within the caller's wait;
-otherwise it returns `daemon.ErrStopPending`. No signal is sent and no
-PID from disk is used, so a stop can only reach the process that answered
-on this runtime directory's socket.
+Otherwise it replies `"stopping":true`, shuts down as on an interrupt, and closes
+the requester's connection last, after the runtime lock is unlocked. That
+connection can also end earlier, so its end proves nothing: `Client.Stop` then
+waits until the socket is gone and the lock is free, or returns
+`daemon.ErrStopPending`. No signal is sent and no PID from disk is used.
 
-A daemon from before these methods answers `unknown_method`.
+### The runtime lock
 
-`Client.RuntimeHeld` says whether a daemon owns the runtime directory. The
-daemon holds the exclusive runtime lock from before it opens the store
-until after it has removed the socket and closed the store, so a refused or
-absent socket alone does not mean that no daemon is there: with the lock
-held, one is starting or shutting down. Only a free lock means none. The
-question opens the existing lock file read-only, takes the lock shared
-without waiting and releases it at once; it creates nothing and refuses a
-lock file that is not a private regular file. Because that momentary
-shared lock could meet a daemon's own attempt, a daemon asks for its
-exclusive lock up to four times, ten milliseconds apart, before it reports
-the runtime in use. The `shipit` commands rest on this: "no daemon" is
-reported, a daemon is started and an executable is replaced only when the
-lock is free.
+`Client.RuntimeHeld` says whether a daemon owns the runtime directory. A daemon
+holds the lock from before it opens the store until after it has removed the
+socket and closed the store. With the lock held and no answer, a daemon is
+starting or shutting down. Only a free lock means that there is none. The
+`shipit` commands rely on this: they report "no daemon", start one, or replace
+the executable only when the lock is free.
 
-A daemon never has `SHIPIT_FLOW_CREDENTIAL` in its environment, so no
-session it starts later inherits a run's credential. The automatic start
-does not pass that variable on. `shipit daemon` started with it replaces
-itself (`exec`) with the same command and arguments and an environment that
-lacks only that variable, keeping its PID, descriptors and terminal; if
-that fails, no daemon runs. Every other variable is inherited unchanged.
+The question opens the existing lock file read-only, takes the lock shared
+without waiting and releases it at once. It creates nothing and refuses a lock
+file that is not a private regular file. Because that can meet a daemon's own
+attempt, a daemon tries its exclusive lock up to four times, ten milliseconds
+apart, before it reports the runtime in use.
 
-An automatically started daemon writes its output to `DataDir/daemon.log`.
-`daemon.OpenLog` creates it with mode `0600`, append-only and without
-following a symbolic link, after the same directory checks as startup, and
-refuses a file that is not regular, not owned by the effective user, linked
-more than once or accessible to group or other. The open does not block: a
-FIFO at that path is refused whether or not it has a reader.
+### Environment and log
 
-## Project and task API## Project and task API
+A daemon never has `SHIPIT_FLOW_CREDENTIAL` in its environment, so no session it
+starts inherits a run's credential. The automatic start does not pass it on.
+`shipit daemon` started with it replaces itself (`exec`) with the same command
+without that variable, keeping its PID, descriptors and terminal; if that fails,
+no daemon runs. Every other variable is inherited unchanged.
+
+An automatically started daemon writes to `DataDir/daemon.log`. `daemon.OpenLog`
+creates it with mode `0600`, append-only, after the same directory checks as
+startup. It refuses a symbolic link and a file that is not regular, not owned by
+the effective user, linked more than once or accessible to others. The open does
+not block, so a FIFO is refused at once.
+
+## Project and task API
 
 An in-process caller uses the context-aware project and task methods on
 `daemon.Client`. These methods take the same IDs, drafts, revisions and page
@@ -198,7 +170,8 @@ Use the exact method and parameter names below. A frame carries one JSON
 object terminated by a newline. Unknown or duplicate members, null
 parameters, invalid UTF-8 and malformed JSON are rejected. Omit optional
 parameters to use the local defaults. An update replaces all editable
-fields using those defaults for omitted optional fields.
+fields using those defaults for omitted optional fields, except `pr_url`: an
+omitted link is kept and an empty one clears it.
 
 | Method | Required parameters | Optional parameters | Result |
 | --- | --- | --- | --- |
@@ -206,9 +179,9 @@ fields using those defaults for omitted optional fields.
 | `project.get` | `project_id` | | Project |
 | `project.update` | `project_id`, `revision`, `name` | `description` | Project |
 | `project.list` | | `cursor`, `limit` | Project page |
-| `task.create` | `project_id`, `title` | `original_report`, `priority`, `labels` | Task |
+| `task.create` | `project_id`, `title` | `original_report`, `phase`, `pr_url`, `priority`, `labels` | Task |
 | `task.get` | `project_id`, `task_id` | | Task |
-| `task.update` | `project_id`, `task_id`, `revision`, `title` | `description`, `priority`, `labels` | Task |
+| `task.update` | `project_id`, `task_id`, `revision`, `title` | `description`, `pr_url`, `priority`, `labels` | Task |
 | `task.list` | `project_id` | `cursor`, `limit` | Task page |
 
 A successful tracking reply contains `version` and a typed `result` object.
@@ -225,8 +198,8 @@ ID on create. A project page can include different project IDs.
 
 An error reply contains `version` and the `error` code. Tracking requests
 are limited to 1 MiB and tracking responses to 4 MiB, both including the
-newline. The inbox list reply limit is 8 MiB. A request larger than 4096 bytes must identify its tracking
-`method` within the first 4096 bytes. Put `version` and `method` before
+newline. The inbox list reply limit is 8 MiB. A request larger than 4096
+bytes must identify its tracking `method` within the first 4096 bytes. Put `version` and `method` before
 `params` to meet that requirement. The health frame limit remains 4096
 bytes. Use a smaller `limit` when a page exceeds the response budget. A
 single legacy record can itself exceed the budget. The daemon returns an
@@ -262,229 +235,198 @@ submit another change.
 
 ## Dispatch sessions
 
-The daemon starts, records and ends the background sessions of the
-overview's dispatches and conversation resumes, on the tmux server at
-`RuntimeDir/tmux.sock`. They are not daemon runs: `daemon ps` does not
-count them, shutdown and `daemon kill` leave them running, and startup
-recovery does not touch them. Three methods serve them. A run-scoped flow
-credential is denied all three with `flow_credential_denied`.
+The daemon starts, records and ends the background sessions of the overview's
+dispatches and conversation resumes, on the tmux server at
+`RuntimeDir/tmux.sock`. They are not daemon runs: `daemon ps` does not count
+them, shutdown and `daemon kill` leave them running, and startup recovery does
+not touch them. A run-scoped flow credential is denied all three methods with
+`flow_credential_denied`.
 
-- `dispatch.start` takes `project_id`, `task_id`, `harness` (`claude` or
-  `codex`), `kind` (`dispatch` or `resume`), `phase`, `dir` and, for a
-  dispatch, `prompt`, `dispatch_token` and an optional `skill`; for a
-  resume, `conversation`. The whole prompt travels in the request: the
-  method accepts a request of up to 1 MiB like the other long-input
-  methods, and the prompt itself is bounded to 96 KiB, with or without a
-  skill, below the operating system's limit on one argument. Every other
-  method keeps its frame bound. The reply is the session's record. The
-  daemon answers `not_found` for a missing task, `conflict` when a
-  resume's phase is not the task's, `dispatch_directory` when Git does not
-  confirm `dir` as the top level of a working tree of the project,
-  `dispatch_launch` when a configured extra directory is missing,
-  `dispatch_harness` when the harness is not on the daemon's `PATH`,
-  `dispatch_prompt` when the prompt is longer than 96 KiB (a request that
-  is otherwise not one is `invalid_input`), `dispatch_tmux` when the
-  daemon has no tmux 3 or later on its `PATH` or cannot use it, and
-  `dispatch_host` when tmux did not answer in time, could not be asked or
-  refused. It derives the command line, the launch settings and the
-  environment itself; the request cannot name an executable, an argument
-  other than the prompt or the conversation ID, or a variable.
-- `dispatch.end` takes `session`, a name on Shipit's tmux server, ends it
-  and replies with `session` and, for a dispatch session, its closed
-  `record`. `not_found` means that tmux said so: the server has no such
-  session, or no server listens on the socket. The session's record, if
-  open, is then closed on the evidence described under
-  [When a record is closed](#when-a-record-is-closed), and when that
-  evidence is missing the answer is `dispatch_host` and the record stays
-  open. A tmux that could not be asked (not on `PATH`, a socket that
-  refuses the daemon, no answer in time) is `dispatch_host` and concludes
-  nothing.
-- `dispatch.list` takes `project_id` and `task_id` and replies with
-  `sessions`, the task's records newest first, at most 100, and `more`.
+**`dispatch.start`** takes `project_id`, `task_id`, `harness` (`claude` or
+`codex`), `kind` (`dispatch` or `resume`), `phase` and `dir`. A dispatch adds
+`prompt`, `dispatch_token` and an optional `skill`; a resume adds
+`conversation`. The request is limited to 1 MiB and the prompt to 96 KiB, below
+the operating system's limit on one argument. The daemon derives the command
+line, launch settings and environment itself: a request cannot name an
+executable, a variable, or an argument other than the prompt or conversation ID.
+The reply is the session's record.
+
+| Code | Meaning |
+| --- | --- |
+| `not_found` | The task does not exist |
+| `conflict` | A resume's phase is not the task's |
+| `invalid_input` | The request is otherwise not a valid one |
+| `dispatch_directory` | Git does not confirm `dir` as the top level of a working tree of the project |
+| `dispatch_launch` | A configured extra directory is missing |
+| `dispatch_harness` | The harness is not on the daemon's `PATH` |
+| `dispatch_prompt` | The prompt is longer than 96 KiB |
+| `dispatch_tmux` | The daemon has no usable tmux 3 or later on its `PATH` |
+| `dispatch_host` | tmux did not answer in time, could not be asked or refused |
+| `dispatch_busy` | The daemon already works on or keeps waiting 4 starts and ends |
+
+**`dispatch.end`** takes `session`, a name on Shipit's tmux server, ends it, and
+replies with `session` and, for a dispatch session, its closed `record`.
+`not_found` means that tmux said so: the server has no such session, or no
+server listens on the socket. An open record is then closed only on the evidence
+under [When a record is closed](#when-a-record-is-closed); without it the answer
+is `dispatch_host` and the record stays open. A tmux that could not be asked is
+`dispatch_host` too.
+
+**`dispatch.list`** takes `project_id` and `task_id` and replies with `sessions`,
+the task's records newest first, at most 100, and `more`.
 
 ### Bounds
 
-A start and an end have a 30-second budget on both sides in place of the
-usual 2 seconds, since the daemon asks Git, probes the harness and runs
-tmux. Within it every tmux command the daemon runs has its own deadline: 5
-seconds for the list of sessions and for the end of one, 10 seconds for
-the start of one, and 2 seconds for `tmux -V`. A tmux client that does not
-answer by then is killed, and what it left running with its output open
-is not waited for.
+A start and an end have a 30-second budget on both sides instead of the usual 2
+seconds. Within it, each tmux command has its own deadline: 5 seconds to list
+sessions or end one, 10 seconds to start one, 2 seconds for `tmux -V`. A tmux
+client that does not answer by then is killed.
 
-One turn orders every start, end and look at tmux, so a record is never
-closed for a session that is being started. Whoever holds the turn asks
-tmux only within those deadlines, and whoever waits for it gives up when
-its request's context ends, answering `dispatch_host`. The daemon works on
-or keeps waiting at most 4 starts and ends at once and answers another
-with `dispatch_busy` at once, so a tmux server that does not answer holds
-at most 4 of the daemon's 16 request slots, each for at most the budget.
-Every other method, `daemon ps` and `daemon kill` are served meanwhile;
-stopping the daemon cancels the tmux commands in progress, except the
-start of a session, which finishes within its 10 seconds.
+One turn orders every start, end and look at tmux, so a record is never closed
+for a session that is being started. A request that waits for the turn gives up
+with `dispatch_host` when its context ends. At most 4 starts and ends hold or
+wait for the turn, of the daemon's 16 request slots, so `daemon ps`, `daemon
+kill` and every other method are served even when tmux does not answer. Stopping
+the daemon cancels the tmux commands in progress, except the start of a session,
+which finishes within its 10 seconds.
 
 ### A start that fails or is abandoned
 
-Until tmux is asked to create the session, a start follows its request: a
-request that ends leaves nothing. From then on it does not. The tmux
-command runs on a context of the daemon's own, and the session it created
-is recorded even when the request ended meanwhile; the client then sees
-`daemon.ErrUncertainWrite` or its own deadline, and the session is in the
-records.
+Until tmux is asked to create the session, a request that ends leaves nothing.
+From then on the daemon finishes on its own context and records the session, even
+when the request ended. The client then sees `daemon.ErrUncertainWrite` or its
+own deadline.
 
 A start that reports failure leaves no session:
 
-- When tmux was asked for the session and its client failed or did not
-  answer in 10 seconds, the session may exist. The launch file is removed,
-  so a session that had not read it yet exits by itself, and the daemon
-  looks at tmux at once: a session under the name the start chose, with
-  the start's labels and directory and without a record, is ended. When
-  tmux cannot be asked then, the watch below looks again every 2 seconds
-  until tmux answers, and stops after three looks that did not show the
-  session. tmux saying `duplicate session`, or no tmux to run, created
-  nothing.
-- A session that was created and cannot be recorded is ended the same
-  way, at once or by the watch.
+- When tmux failed or did not answer in 10 seconds, the session may exist. The
+  daemon removes the launch file, so a session that had not read it exits by
+  itself, and looks at tmux at once. It ends a session with the start's name,
+  labels and directory and without a record. When tmux cannot be asked, the
+  daemon looks again every 2 seconds, until three looks did not show the session.
+  tmux saying `duplicate session`, or no tmux to run, created nothing.
+- A session that was created and cannot be recorded is ended the same way.
 
-The dispatch token recognises the same dispatch asked again, as after a
-lost reply. Before it starts a session for a dispatch, the daemon looks
-for one with the request's token and the same project, task, harness,
-phase, skill and directory: an open record of it is the reply, and a live
-session with those labels and no record, which an earlier start created
-and could neither record nor end, is recorded and is the reply. No second
-session is started. A request that differs in any of those is another
-dispatch, and a resume, which has no token, always starts a session.
+The dispatch token recognises the same dispatch asked again, as after a lost
+reply. When an open record or a live unrecorded session has the request's token
+and the same project, task, harness, phase, skill and directory, that session is
+the reply and no second one starts. A resume has no token and always starts a
+session.
 
 ### Environment
 
-The session's environment is the daemon's own with four changes. Every
-variable whose name starts with `SHIPIT_` is removed, as for a phase
-script, except the five directory overrides `SHIPIT_CONFIG_DIR`,
-`SHIPIT_DATA_DIR`, `SHIPIT_RUNTIME_DIR`, `SHIPIT_CLAUDE_CONFIG_DIR` and
-`SHIPIT_CODEX_HOME`. The first three are then set to the configuration,
-data and runtime directories this daemon runs with, wherever it got them:
-its `--config-dir`, `--data-dir` and `--runtime-dir` options, its
-environment or the defaults. A `shipit` command run inside the session
-therefore reaches this daemon and its stores, as a daemon run's harness
-does. So a session never has a run-scoped
-`SHIPIT_FLOW_CREDENTIAL`, a released-build token `SHIPIT_BUILD_TOKEN_*` or
-any other variable the daemon reads for itself. `PWD` and `OLDPWD` are
-replaced by `PWD` set to the session's directory. The harness command adds
-what it adds today (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude). The
-probes the daemon runs before a start, such as Codex's `-c … features
-list`, get the same rule: no `SHIPIT_` variable but the overrides.
+A session gets the daemon's environment with these changes:
 
-The same rule, `sessionhost.Environment`, applies to every tmux client
-Shipit runs, in the daemon and in the overview. tmux copies the
-environment of the client that starts its server into the server's global
-environment, which every pane and the `shipit session-exec` launcher start
-with, so no `SHIPIT_*` variable but the five overrides reaches the server.
-Before it creates a session Shipit also removes such variables from the
-global environment of a server that is already running (`set-environment
--g -u`), because a server started by an earlier version, or from a shell
-that exported a build token, lives as long as its sessions. Panes that
-were already running keep what they started with. The harness of a daemon
-run still gets exactly the environment of its launch file and the pane's
-`TERM`, `TMUX` and `TMUX_PANE`. The daemon's working
-directory is not the session's.
+- Every variable whose name starts with `SHIPIT_` is removed, except the
+  directory overrides `SHIPIT_CONFIG_DIR`, `SHIPIT_DATA_DIR`,
+  `SHIPIT_RUNTIME_DIR`, `SHIPIT_CLAUDE_CONFIG_DIR` and `SHIPIT_CODEX_HOME`. A
+  session therefore never has `SHIPIT_FLOW_CREDENTIAL` or a
+  `SHIPIT_BUILD_TOKEN_*`.
+- The first three are set to the directories this daemon runs with, so a `shipit`
+  command inside the session reaches the same daemon.
+- `PWD` is the session's directory, and `OLDPWD` is removed.
+- The harness command adds its own variables
+  (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude).
+
+The probes that the daemon runs before a start follow the same `SHIPIT_` rule,
+and so does every tmux client that Shipit runs, in the daemon and in the overview
+(`sessionhost.Environment`). tmux copies the environment of the client that
+starts its server into the server, and every pane starts with it. Before it
+creates a session, Shipit also removes such variables from a server that is
+already running (`set-environment -g -u`). Panes that were already running keep
+what they started with.
+
+The harness of a daemon run gets exactly the environment of its launch file, plus
+the pane's `TERM`, `TMUX` and `TMUX_PANE`.
 
 ### Records
 
-A record is stored under `tracking.dispatch_sessions.<project>` with the
-key `<task>/<start in nanoseconds>-<session>`, and an index of the open
-records by session name under `tracking.dispatch_sessions_open`; each
-write carries an event in the audit namespace `tracking.dispatch_sessions`,
-which wakes the project's change waits and which metrics and the workflow
-do not read. Besides what the request named, a record holds `server_pid`,
-the process ID of the tmux server the session was started on, which tmux
-reports when it creates the session (`new-session -P -F '#{pid}'`).
+A record is stored under `tracking.dispatch_sessions.<project>` with the key
+`<task>/<start in nanoseconds>-<session>`. `tracking.dispatch_sessions_open`
+indexes the open records by session name. Each write carries an event in the
+audit namespace `tracking.dispatch_sessions`, which wakes the project's change
+waits; metrics and the workflow do not read it. Besides what the request named, a
+record holds `server_pid`, the process ID of the tmux server the session was
+started on.
 
 ### When a record is closed
 
-Every 2 seconds, once at startup and before it starts a session, the
-daemon reads the open records and, only when there are any or a failed
-start is still looked for, asks tmux for the sessions of the server at the
-socket, each with that server's process ID. A record is closed, as
-`exited` when this daemon process had seen the session running and as
-`unobserved` otherwise, on one of two pieces of evidence and nothing else:
+At startup, every 2 seconds and before it starts a session, the daemon reads the
+open records. Only when there are any, or a failed start is still looked for, it
+asks tmux for its sessions. A record is closed on one of two pieces of evidence:
 
-1. The tmux server the session was started on answered with its sessions
-   and the session is not among them. The answer is that server's when
-   the process ID tmux reports is the record's `server_pid`.
-2. The process `server_pid` runs no more: the system has no such process
-   (`kill(pid, 0)` fails with `ESRCH`), or only the entry of one that
-   exited and was not collected yet (state `Z` in Linux's `/proc`). The
-   server then ran no session any more, whatever tmux says or fails to
-   say. This is how the usual end is seen: a tmux server exits with its
-   last session and removes its socket.
+1. The tmux server the session was started on answered, and the session is not
+   in its list. The server is the same when its process ID is the record's
+   `server_pid`.
+2. The process `server_pid` no longer runs: `kill(pid, 0)` fails with `ESRCH`, or
+   Linux's `/proc` shows state `Z`. This is the usual end, because a tmux server
+   exits with its last session.
 
-It concludes nothing when tmux cannot be asked. That covers tmux missing
-from the daemon's `PATH`, a tmux that fails or does not answer in 5
-seconds, a socket that refuses the daemon, and also the two answers that
-mean "no server here": a socket path that does not exist and `no server
-running on …`. A missing socket is what a server that ended leaves, and
-also what a live server has after its socket file was removed, for example
-by a cleaner of temporary files, so by itself it is not evidence; the
-server's process is. A listing by another server process, one that was
-started at the same socket later, says nothing about the sessions of the
-first either. A reused process ID can only keep a record open, never close
-one: a record whose server ended while the machine restarted stays open
-until the process that now has the ID exits.
+The record is `exited` when this daemon process had seen the session running, and
+`unobserved` otherwise.
 
-A record without `server_pid`, which only a daemon built before the field
-existed wrote, takes any server's listing as its own and has no process to
-look for: it stays open until a server at the socket lists its sessions
-without it, or its name is given to a new session.
+Nothing else is evidence. That covers tmux missing from the daemon's `PATH`, a
+tmux that fails or does not answer in 5 seconds, a socket that refuses the
+daemon, a list from another server process, and a missing socket, which a live
+server also has after something removed its socket file. A reused process ID can
+only keep a record open. A record without `server_pid`, from an earlier build,
+takes any server's list as its own.
 
-The overview's listing is not changed by any of this. `sessionhost.Tmux`'s
-`List` still shows no sessions when the socket is missing or cannot be
-connected to; the daemon uses `Sessions` and `Kill`, which keep the three
-answers apart.
+Two more things close a record:
 
-Two more things close a record. `dispatch.end` closes it as `overview`
-after tmux ended the session. An end that tmux did not answer in time may
-still be carried out by the server later; the watch then closes the record
-as `exited`. And recording a session whose name has a record still open
-closes that record as `unobserved`: the server at the socket gave the
-name to a new session, since tmux names one live session at a time, the
-new one with the highest live number plus one.
+- `dispatch.end` closes it as `overview` after tmux ended the session. If tmux
+  did not answer in time and ends it later, the record is closed as `exited`.
+- Recording a session whose name has an open record closes that record as
+  `unobserved`, because tmux gave the name to a new session.
+
+`sessionhost.Tmux`'s `List`, which the overview uses, shows no sessions when the
+socket is missing or cannot be connected to. The daemon uses `Sessions` and
+`Kill`, which keep these answers apart.
 
 ## Project change waits
 
-`project.changes.wait` lets a client such as the overview learn that a
-project changed without polling. Its parameters are `project_id` and an
-optional `after` watermark. The reply is `{"watermark":N,"changed":B}`, where
-`watermark` is the committed event head that metrics report as
-`source_watermark`: the latest event ID, ignoring derived metric checkpoints.
+`project.changes.wait` lets a client such as the overview learn that a project
+changed without polling. It takes `project_id` and an optional `after`
+watermark, and replies `{"watermark":N,"changed":B}`. The watermark is the latest
+committed event ID, ignoring derived metric checkpoints; metrics report it as
+`source_watermark`.
 
 - Without `after`, the daemon replies at once with the current watermark and
-  `changed` false. Use that reply as the first `after`.
-- With `after`, the daemon replies as soon as a committed event after it may
-  concern the project, with `changed` true. Otherwise it replies after 25
-  seconds with `changed` false and the current watermark. An `after` beyond
-  the log, for example after the store was restored, and a backlog of more
-  than 4,096 events reply `changed` true at once.
+  `changed` false. Use it as the first `after`.
+- With `after`, it replies as soon as a later event may concern the project, with
+  `changed` true, or after 25 seconds with `changed` false. An `after` beyond the
+  log, as after a restore, or a backlog of more than 4,096 events replies
+  `changed` true at once.
 - An event concerns a project when its `project_id` (or the `Project` of a
-  Todoist sync event) names it. An event that names no project concerns
-  every project, so a wait can report a change that leaves the project as it
-  was, but never misses one.
+  Todoist sync event) names it. An event that names no project concerns all of
+  them, so a wait can report a change that is not there but never misses one.
 
-The wait only reads. Commits wake it; it reads only the events committed
-since its last check, never the database on a timer. A connection carries
-one request, so it holds one wait. The daemon holds at most 8 waits at once
-and answers another with `wait_limit`. A held wait gives its request slot
-back, so waits never delay other calls. Closing the connection or stopping
-the daemon ends the wait. The client allows 27 seconds for the reply.
+The wait only reads, and commits wake it. A connection holds one wait. The
+daemon holds at most 8 waits at once and answers another with `wait_limit`. A
+held wait gives its request slot back, so it never delays other calls. Closing
+the connection or stopping the daemon ends it. The client allows 27 seconds for
+the reply. A daemon without this method answers `unknown_method`
+(`daemon.ErrUnknownMethod`), and callers keep polling.
 
-There is no separate capability handshake. A daemon from before this method
-answers `unknown_method`, which the client reports as
-`daemon.ErrUnknownMethod`; callers then keep polling.
+## Other methods
+
+`daemon.Client` and the CLI also use these methods. Their behavior is described
+with the feature:
+
+| Methods | See |
+| --- | --- |
+| `flow.show`, `flow.accept`, `flow.run`, `flow.trigger`, `flow.autopilot.toggle`, `flow.script.restart`, `flow.watchers.run`, `flow.release_claim` | [Project flows](flows.md) |
+| `project.onboard`, `project.repository.get` | [Repository onboarding](cli.md#repository-onboarding) |
+| `project.execution.get`, `project.execution.enable`, `project.execution.pause` | [Execution control](project-execution.md#typed-daemon-api) |
+| `session.status`, `session.open` | [Native continuation](harness-execution.md#native-continuation) |
+| `overview.snapshot`, `task.pin.set` | [Overview](overview.md) |
+| `metrics.query`, `usage.runs` | [Metrics](metrics.md), [harness usage](harness-usage.md) |
+| `todoist.*` | [Todoist tracking](todoist-tracking.md) |
 
 ## Task evidence
 
-The version 1 transport also supports these one-request calls. The evidence
-methods use the tracking JSON envelope and metadata frame limits. List
-items and cursor strings are required and cursors are opaque to the client.
+Evidence methods use the tracking JSON envelope and frame limits. List items and
+cursor strings are required, and cursors are opaque to the client.
 
 | Method | Parameters in addition to `project_id` and `task_id` |
 | --- | --- |

@@ -20,8 +20,8 @@ field names are case-sensitive. Local reads, listings, and updates return
 than once, or fails to decode as a JSON string with valid Unicode.
 Rejected updates leave its record and audit events intact.
 Priorities range from P1 (highest) to P4
-(lowest). Zero in an input uses P4. The future Todoist adapter maps these
-priorities to the vendor's values. Labels retain their input order and case.
+(lowest). Zero in an input uses P4. [Todoist](todoist-tracking.md) uses the
+reverse order: its priority 4 is P1. Labels retain their input order and case.
 Each label must be nonempty and have no surrounding whitespace. Duplicate
 labels are rejected.
 

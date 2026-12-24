@@ -1,6 +1,6 @@
 # SCM publication
 
-Build and QA callers can use `scm/publication.Service` with the daemon's existing store handle and a trusted `scm.PublicationProvider`. Task 25 exposes an internal Go boundary. Build and QA integration will supply the caller's authorization, choose when to publish, and decide how evidence relates to a task or run. There is no socket or CLI command for publication in Task 25. Publishing a provider review does not authorize a plan, advance a phase, or interpret provider merge rules.
+Build and QA callers can use `scm/publication.Service` with the daemon's existing store handle and a trusted `scm.PublicationProvider`. It is an internal Go boundary: the caller supplies the authorization, chooses when to publish, and decides how evidence relates to a task or run. No socket method or CLI command publishes. Publishing a provider review does not authorize a plan, advance a phase, or interpret provider merge rules.
 
 ## Intent and credential scope
 

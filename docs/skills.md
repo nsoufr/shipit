@@ -1,17 +1,11 @@
 # Project skills
 
-Each flow phase names its skills and their relative `SKILL.md` paths. An
-accepted repository flow reads those files from its checkout. A named user
-flow reads them relative to the directory containing `config.json`. The
-default flow uses Shipit's embedded investigation, shaping, build, QA, shipping
-and post-deploy verification skills. They report outcomes and move cards
-through the CLI. Each authored file needs a matching
-frontmatter `name`, a description and a Markdown body. A skill used in more
-than one phase can share a name when its authored bytes are identical.
+Each phase of a [flow](flows.md) names its skills and their `SKILL.md` files.
+Shipit installs them in the project so that Codex and Claude Code can load them.
+The default flow uses Shipit's embedded skills for investigation, shaping, build,
+QA, shipping and checks after deployment.
 
 ## Synchronize
-
-Run these commands in a Git worktree:
 
 ```sh
 shipit skills sync
@@ -19,64 +13,73 @@ shipit skills sync --target claude --keep-conflicts
 shipit --json skills sync --target codex
 ```
 
-Shipit installs into the repository's main worktree, even when invoked from
-a linked worktree. For a bare repository, the first linked checkout serves as
-the project worktree. `init` uses the same installer. Shipit also installs skills
-when it prepares an owned worktree. Codex loads project skills from
-`.agents/skills/<name>/SKILL.md` and Claude Code from
-`.claude/skills/<name>/SKILL.md`. See the [Codex documentation](https://learn.chatgpt.com/docs/build-skills) and [Claude Code documentation](https://code.claude.com/docs/en/skills).
+Run it in a Git worktree. Shipit installs into the repository's main worktree,
+also when you run it from a linked one. A bare repository uses its first linked
+checkout. `shipit init` does the same, and Shipit also installs the skills when
+it prepares a worktree of its own.
 
-The installed copies are untracked. Shipit verifies the destination with Git
-and adds specific directory entries to the shared local `info/exclude` file.
-Git-tracked paths are preserved. An exact authored skill already in a
-harness's project directory can run in place. Keep other source files in a
-separate directory when
-you version them in the repository. A repository flow and its referenced
-bytes must be accepted through `shipit flow accept` before installation.
-Default and named user flows can be synchronized in an unregistered checkout.
+| Harness | Installed at |
+| --- | --- |
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `.agents/skills/<name>/SKILL.md` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/<name>/SKILL.md` |
 
-Both harnesses are tried by default. Repeat `--target codex|claude` to choose
-targets. `--codex-executable` and `--claude-executable` override local
-discovery. Probes check the harness executable and version without running
-models. Automatic copies in owned worktrees require no executable probes.
-Human and JSON results report each target, the outcome of each skill and any
-backup path. A target that needs attention returns a partial result with
-exit status 1. Rerunning sync is safe.
+| Option | Meaning |
+| --- | --- |
+| `--target codex\|claude` | Only this harness. Repeat for both, the default |
+| `--replace-conflicts`, `--keep-conflicts` | Answer every [conflict](#updates-and-conflicts) without asking |
+| `--skill-backup-dir DIR` | Where backups go. Default `skill-backups` in the data directory |
+| `--codex-executable`, `--claude-executable PATH` | Use this harness executable |
+
+The command checks each harness's executable and version without running a model.
+It reports each target, each skill and any backup path. If a target needs
+attention, the result is partial and the exit status is 1. Rerunning is safe.
+
+The installed copies are untracked: Shipit adds them to the repository's local
+`info/exclude` and leaves paths tracked by Git alone. A skill that you keep in a
+harness's project directory runs in place. Keep the sources of other versioned
+skills in a separate directory.
+
+Accept a repository flow with `shipit flow accept` before you synchronize its
+skills. The default flow and named user flows also work in an unregistered
+checkout.
+
+## Write a skill
+
+A repository flow reads skills from its checkout, a user flow from the directory
+that holds `config.json`. Each `SKILL.md` needs a frontmatter `name` that matches
+the name in the flow, a description and a Markdown body. Two phases can share a
+name when the files are identical. Skills report outcomes and move cards
+[through the CLI](flows.md#move-a-card-or-report-a-skill-result).
 
 ## Updates and conflicts
 
-An intact Shipit copy is updated automatically after its prior bytes are
-backed up. A receipt identifies the exact installed bytes. Edits, unmanaged
-entries, unrecognized entries and duplicate project skill names require
-consent. On an interactive terminal, `r` replaces, `k` keeps, `ra` replaces all,
-`ka` keeps all, and Enter keeps. `--replace-conflicts` and `--keep-conflicts`
-make these choices for noninteractive sync. Without a choice, the existing
-files are preserved and the conflict is reported.
+An intact Shipit copy is backed up and updated automatically. A receipt in the
+file identifies the installed bytes. These need your consent: an edited copy, an
+entry that Shipit did not install, one it does not recognize, and a duplicate of
+the same skill name.
 
-Replacement backs up the entire conflicting entry, including companions
-and any links, before publishing the new skill. Backups go in
-`skill-backups` in the Shipit data directory, or in the directory supplied
-with `--skill-backup-dir`. A kept conflict counts as synchronized and is
-remembered while both the conflict and its source skill remain unchanged.
-Automatic worktree setup preserves conflicts. A changed installed copy or
-an extra file in an owned worktree still blocks automatic worktree cleanup.
+On a terminal, sync asks for each: `r` replaces, `k` or Enter keeps, `ra`
+replaces all, `ka` keeps all. Without a terminal or an option, conflicts are left
+unchanged and reported.
 
-The board can dispatch an intact current copy by name. When the selected
-harness lacks that copy in the launch worktree, the review says `sent inline`
-and dispatch includes the full authored `SKILL.md` text. Repository source
-files must match the current acceptance before dispatch.
+Replacing first backs up the whole entry, with companions and links. A kept
+conflict counts as synchronized and is remembered until it or its source skill
+changes. In its own worktrees, Shipit always keeps conflicts. A changed copy or
+an extra file there still blocks the automatic cleanup of the worktree.
+
+If the harness has no intact current copy when you run a skill from the board,
+Shipit sends the full `SKILL.md` text instead, and the review says `sent inline`.
+Repository skills must match the current acceptance.
 
 ## Retire earlier user-wide copies
 
-Earlier Shipit versions installed five entries named `shipit-investigate`,
-`shipit-shape`, `shipit-delegate`, `shipit-qa` and `shipit-tad`. After syncing a
-project, review those exact entries under `~/.agents/skills` and the Claude
-Code `skills` directory (usually `~/.claude/skills`, or below your
-`CLAUDE_CONFIG_DIR`). Also check any former Codex `CODEX_HOME/skills`,
-Claude `commands` or explicitly configured legacy directories you used.
+Early Shipit builds installed `shipit-investigate`, `shipit-shape`,
+`shipit-delegate`, `shipit-qa` and `shipit-tad` for the whole user account. Such
+copies can shadow project skills. After syncing a project, look for those exact
+names in `~/.agents/skills` and in Claude Code's `skills` directory (usually
+`~/.claude/skills`, or under your `CLAUDE_CONFIG_DIR`). Also check a former
+`CODEX_HOME/skills`, Claude `commands` and any legacy directory you configured.
 
-For each entry, verify the Shipit receipt at the end of `SKILL.md` or confirm
-its origin from your earlier installation records. Move only those
-verified Shipit entries to a private backup directory outside harness
-discovery roots. Keep unrelated skills, commands and any custom entries
-you still want. This also avoids personal copies shadowing project skills.
+For each entry, check the Shipit receipt at the end of `SKILL.md`, or your own
+installation records. Move only verified Shipit entries to a private backup
+directory that no harness reads. Keep unrelated skills and commands.
