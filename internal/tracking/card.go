@@ -277,7 +277,9 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 	}
 	reported := marker.ReportRevision > started && (marker.TerminalReport || marker.ReportedFailure || task.Status != StatusRunning)
 	runRevision := max(marker.ReportRevision, started)
-	unchanged := task.onlyEditedSince(runRevision)
+	// Recovery, which has no phase policy, leaves a card edited after the
+	// run's final report to whoever works on it now.
+	unchanged := task.Revision == runRevision || (policy.phase != "" || !reported) && task.onlyEditedSince(runRevision)
 	failCard := (!reported || crashed && !policy.knownExit) && unchanged &&
 		(policy.phase == "" || task.Phase == policy.phase)
 	marker.Finished = true

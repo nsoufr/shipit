@@ -217,6 +217,55 @@ func TestTask77LinkKeepsRetryAndRecovery(t *testing.T) {
 	})
 }
 
+// Recovery fails a card its run left running, edited or not. An edit made
+// after the run's final report belongs to a card the run already handed over.
+func TestTask77RecoveryOfAnEditedCard(t *testing.T) {
+	edit := func(t *testing.T, l *liveRun) {
+		task := l.current(t)
+		_, err := l.local.UpdateTask(l.owner, task.ID, task.Revision, tracking.TaskDraft{Title: "Edited by the user", Priority: task.Priority})
+		resourceOK(t, err)
+	}
+	report := func(input tracking.CardUpdate) func(*testing.T, *liveRun) {
+		return func(t *testing.T, l *liveRun) {
+			_, err := l.report(t, input)
+			resourceOK(t, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		acts   []func(*testing.T, *liveRun)
+		phase  tracking.Phase
+		status tracking.Status
+	}{
+		"never reported":        {[]func(*testing.T, *liveRun){edit}, "build", tracking.StatusFailed},
+		"progress then edit":    {[]func(*testing.T, *liveRun){report(tracking.CardUpdate{Status: tracking.StatusRunning}), edit}, "build", tracking.StatusFailed},
+		"handed over to run QA": {[]func(*testing.T, *liveRun){report(tracking.CardUpdate{Status: tracking.StatusComplete, Phase: "qa", DestinationStatus: tracking.StatusRunning}), edit}, "qa", tracking.StatusRunning},
+		"finished in place":     {[]func(*testing.T, *liveRun){report(tracking.CardUpdate{Status: tracking.StatusComplete, Phase: "build", DestinationStatus: tracking.StatusRunning}), edit, edit}, "build", tracking.StatusRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachLaunch(t, func(t *testing.T, l *liveRun) {
+				l.lease(t, l.grant())
+				for _, act := range c.acts {
+					act(t, l)
+				}
+				before := l.current(t)
+				resourceOK(t, l.local.RecoverInterruptedExecutions(t.Context()))
+				after := l.current(t)
+				if after.Phase != c.phase || after.Status != c.status || after.Title != before.Title {
+					t.Fatalf("recovery left %s/%s %q, want %s/%s", after.Phase, after.Status, after.Title, c.phase, c.status)
+				}
+				if c.status == tracking.StatusRunning && !reflect.DeepEqual(after, before) {
+					t.Fatalf("recovery changed the card: %+v", after)
+				}
+				entries, err := l.local.ListInboxEntries(l.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+				resourceOK(t, err)
+				if len(entries.Items) != 1 || entries.Items[0].Kind != tracking.InboxInterruptedRun {
+					t.Fatalf("recovery notices: %+v", entries.Items)
+				}
+			})
+		})
+	}
+}
+
 // The user's own edits of a running card leave the run able to link.
 func TestTask77RunLinksAfterContentEditsAndProgress(t *testing.T) {
 	eachLaunch(t, func(t *testing.T, l *liveRun) {
