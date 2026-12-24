@@ -605,6 +605,11 @@ func TestSessionCLIAttachDrainAndOutputFailure(t *testing.T) {
 					return
 				}
 				_, err := io.WriteString(slave, "final provider text\n")
+				// macOS drops what is still unread when a nonblocking terminal
+				// closes. A provider's exit waits for it, so this waits too.
+				for unread := 1; err == nil && unread > 0; time.Sleep(time.Millisecond) {
+					unread, err = unix.IoctlGetInt(int(slave.Fd()), unix.TIOCOUTQ)
+				}
 				wrote <- errors.Join(err, slave.Close())
 			}()
 			err = attachTestTerminal(ctx, output, provider, done)
