@@ -55,6 +55,16 @@ type Autopilot struct {
 	Harness     string  `json:"harness"`
 	Default     string  `json:"default,omitempty"`
 	Script      string  `json:"script,omitempty"`
+	Timeout     *string `json:"timeout,omitempty"`
+}
+
+// RunLimit returns how long one run of the phase's skill may take.
+func (a Autopilot) RunLimit() time.Duration {
+	if a.Timeout == nil {
+		return 30 * time.Minute
+	}
+	limit, _ := time.ParseDuration(*a.Timeout)
+	return limit
 }
 
 // RetryPolicy returns the automatic retry limit and the initial backoff.
@@ -198,6 +208,9 @@ func (p Phase) validate(done bool) error {
 		}
 		if delay < 10*time.Second || delay > time.Hour {
 			return fmt.Errorf("autopilot backoff must be a duration from 10s to 1h")
+		}
+		if limit := a.RunLimit(); limit < time.Minute || limit > 24*time.Hour {
+			return fmt.Errorf("autopilot timeout must be a duration from 1m to 24h")
 		}
 		if _, found := p.Skills[a.Skill]; !found {
 			return fmt.Errorf("autopilot skill must name a skill of this phase")
