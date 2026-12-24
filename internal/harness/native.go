@@ -20,6 +20,10 @@ var (
 	ErrNativeIncompatible = errors.New("installed harness does not advertise the supported native resume interface")
 )
 
+// NativeReleases names, for a person, the releases whose sessions
+// NativeCommand reopens.
+const NativeReleases = "Codex " + codexReferenceVersion + " or later, or Claude Code " + claudeReferenceVersion + " or later in 2.x"
+
 func IsNativeAdapter(adapter string) bool { return adapter == "codex" || adapter == "claude" }
 
 // NativeSessionID accepts only a complete UUID, never a name, prefix or path.
@@ -73,7 +77,7 @@ func NativeCommand(ctx context.Context, adapter, override, session, dir, termina
 func nativeResumeArgs(adapter, session, dir, version, help string, env []string) ([]string, []string, error) {
 	if adapter == "codex" {
 		options := cliHelpOptions(codexHelpOption, help)
-		if version != codexRelease || !strings.Contains(help, "Usage: codex resume [OPTIONS] [SESSION_ID]") ||
+		if !codexResumeRelease(version) || !strings.Contains(help, "Usage: codex resume [OPTIONS] [SESSION_ID]") ||
 			options["--no-daemon"] == "" || options["--cd"] == "" {
 			return nil, nil, ErrNativeIncompatible
 		}
@@ -88,8 +92,27 @@ func nativeResumeArgs(adapter, session, dir, version, help string, env []string)
 		append(env, "CLAUDE_CODE_DISABLE_AGENT_VIEW=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"), nil
 }
 
-// codexRelease is the Codex release whose interfaces Shipit verified.
-const codexRelease = "codex-cli 0.174.0"
+const (
+	codexReferenceVersion = "0.174.0"
+	// codexRelease is the Codex release whose interfaces Shipit verified.
+	codexRelease = "codex-cli " + codexReferenceVersion
+)
+
+// codexResumeRelease accepts a codex --version banner of the reference
+// release or any later one: the caller checks that the CLI's own help still
+// offers the interface. A prerelease precedes its release.
+func codexResumeRelease(banner string) bool {
+	match := codexVersionLine.FindStringSubmatch(banner)
+	if match == nil {
+		return false
+	}
+	release, _, _ := strings.Cut(match[1], "+")
+	release, _, prerelease := strings.Cut(release, "-")
+	v, ok := parseRelease(release)
+	ref, _ := parseRelease(codexReferenceVersion)
+	order := slices.Compare(v[:], ref[:])
+	return ok && (order > 0 || order == 0 && !prerelease)
+}
 
 // Shipit's own sessions keep the person in Shipit's background session
 // instead of the harness's own view of its agents, for that process only:

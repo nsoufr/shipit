@@ -31,7 +31,7 @@ var (
 	claudeHelpChoices = regexp.MustCompile(`\(choices:\s*([^)]*)\)`)
 	// Components have no leading zeros and at most nine digits, so they
 	// always fit an int.
-	claudeRelease = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+	releaseNumbers = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
 )
 
 // Claude describes a local executable advertising the supported print
@@ -93,20 +93,21 @@ func claudeBannerRelease(banner string) (string, error) {
 // compatibleClaudeRelease accepts a strict X.Y.Z release of the reference
 // major at or after the reference.
 func compatibleClaudeRelease(release string) (string, error) {
-	v, ok := parseClaudeRelease(release)
+	v, ok := parseRelease(release)
 	if !ok {
 		return "", fmt.Errorf("%w: unrecognized Claude Code version output", ErrClaudeIncompatible)
 	}
-	ref, _ := parseClaudeRelease(claudeReferenceVersion)
+	ref, _ := parseRelease(claudeReferenceVersion)
 	if v[0] != ref[0] || slices.Compare(v[:], ref[:]) < 0 {
 		return "", fmt.Errorf("%w: found Claude Code %s, requires %d.x at or after %s", ErrClaudeIncompatible, release, ref[0], claudeReferenceVersion)
 	}
 	return release, nil
 }
 
-func parseClaudeRelease(release string) ([3]int, bool) {
+// parseRelease reads a strict X.Y.Z release.
+func parseRelease(release string) ([3]int, bool) {
 	var v [3]int
-	match := claudeRelease.FindStringSubmatch(release)
+	match := releaseNumbers.FindStringSubmatch(release)
 	if match == nil {
 		return v, false
 	}

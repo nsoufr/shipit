@@ -65,8 +65,13 @@ func diagnose(err error) problem {
 		return problem{"native_workspace", "The prior run's owned workspace is unavailable or ambiguous. Inspect its resource journal and Git worktree registration.", 6}
 	case errors.Is(err, tracking.ErrNativeBusy), errors.Is(err, daemon.ErrNativeClients):
 		return problem{"native_busy", "Shipit cannot start another native session. Check session status and open terminals.", 6}
-	case errors.Is(err, harness.ErrNativeUnavailable), errors.Is(err, harness.ErrNativeIncompatible):
-		return problem{"native_cli", "The daemon could not find a compatible Codex or Claude Code CLI. Check its PATH and supported versions.", 1}
+	case errors.Is(err, harness.ErrNativeUnavailable):
+		return problem{"native_cli", "The daemon could not find the codex or claude command. Add it to PATH in the shell that starts the daemon, " +
+			"run shipit daemon kill and then shipit, and try again.", 1}
+	case errors.Is(err, harness.ErrNativeIncompatible):
+		return problem{"native_cli", "Opening the session needs " + harness.NativeReleases + ". The CLI the daemon found is not one of these " +
+			"releases, lacks the resume options Shipit uses, or failed to answer --version or --help in time. " +
+			"Check it in a terminal, update it if needed and try again.", 1}
 	case errors.Is(err, daemon.ErrNativeTerminal):
 		return problem{"native_terminal", "Open the session from a foreground terminal with TERM and a known window size.", 4}
 	case errors.Is(err, daemon.ErrNativeReply):

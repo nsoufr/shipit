@@ -145,10 +145,12 @@ func waitInteractive(ctx, live context.Context, host sessionhost.Host, local *tr
 			}
 		}
 		if stop == "" {
+			// Read once: the limit can pass between two reads.
+			ended := live.Err()
 			switch {
-			case errors.Is(live.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+			case errors.Is(ended, context.DeadlineExceeded) && ctx.Err() == nil:
 				stop = tracking.HarnessTimedOut
-			case live.Err() != nil:
+			case ended != nil:
 				stop = tracking.HarnessCanceled
 			case startErr != nil || !started && now().After(startDeadline):
 				stop = tracking.HarnessStartFailed

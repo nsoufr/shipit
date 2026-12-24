@@ -53,10 +53,15 @@ func nativeFlowCLIFixture(t *testing.T) (cliFixture, tracking.Task, string, stri
 	bin := filepath.Join(f.root, "synthetic-providers")
 	sessionOK(t, os.Mkdir(bin, 0700))
 	marker := filepath.Join(f.root, "batch-count")
+	// A test can install another Codex with a file beside the executable:
+	// codex.version is its banner, and codex.keys makes the resumed session
+	// answer each line it reads until it is told to end.
 	script := `#!/bin/sh
 set -eu
 case "$*" in
---version) printf 'codex-cli 0.174.0\n'; exit ;;
+--version)
+    if [ -f "$0.version" ]; then /bin/cat "$0.version"; else printf 'codex-cli 0.174.0\n'; fi
+    exit ;;
 "exec --help")
     printf '%s\n' 'Usage: codex exec [OPTIONS] [PROMPT]' '  [PROMPT] read from stdin' '  --json JSON output' '  --model <MODEL> Model' '  --sandbox <MODE>' '          [possible values: read-only, workspace-write]' '  --color <COLOR>' '          [possible values: never]'
     exit ;;
@@ -70,6 +75,20 @@ if [ "$1" = resume ]; then
     test "$4" = "$(pwd -P)"
     test "$5" = '` + cliNativeUUID + `'
     test "$(git rev-parse HEAD)" = ` + commit + `
+    if [ -f "$0.keys" ]; then
+        printf 'Waiting for keys in %s\n' "$(stty size)"
+        while IFS= read -r line; do
+            case "$line" in
+            size) printf 'size is %s\n' "$(stty size)" ;;
+            end)
+                i=0
+                while [ "$i" -lt 400 ]; do printf 'closing line %s\n' "$i"; i=$((i + 1)); done
+                exit ;;
+            *) printf 'read <%s>\n' "$line" ;;
+            esac
+        done
+        exit 9
+    fi
     printf 'Same phase skill conversation\n'
     IFS= read -r line
     test "$line" = 'Operator resumed the skill'

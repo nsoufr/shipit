@@ -237,7 +237,7 @@ It is live while a running session carries the same run and harness. Otherwise i
 | no continuation | ` · no continuation`, faint | Every other run: process status uncertain, continuation unavailable, still recorded as running, not listed by the status, one that borrowed the main checkout and is not listed as released, or a candidate while native ownership is held | Says `A verified run and available native ownership are required.` |
 
 - Enter or `r` on a live conversation attaches to its session at once.
-- Enter or `r` on a ready autopilot conversation opens the **Open native session** review of its run, the same review a `Native · run` row opens. On a released one Enter, `r` and `a` open nothing: no action box and no confirmation, because the row already says why. For every other run, also while ownership is held, it offers nothing and says the native tab's `A verified run and available native ownership are required.` An autopilot conversation never takes the plain resume review, which would bypass the native ownership checks.
+- Enter or `r` on a ready autopilot conversation opens the **Open native session** review of its run, the same review a `Native · run` row opens. Enter or `y` there opens the session in this terminal (see [Native handoff](#native-handoff)). On a released one Enter, `r` and `a` open nothing: no action box and no confirmation, because the row already says why. For every other run, also while ownership is held, it offers nothing and says the native tab's `A verified run and available native ownership are required.` An autopilot conversation never takes the plain resume review, which would bypass the native ownership checks.
 - The Keys row names what Enter does on the selected row: `⏎ / r attach` on a live conversation, whatever started it, and on a live run row; `⏎ / r open run` on a ready autopilot conversation and on a `Native · run` row whose review is offered; `⏎ / r resume` only on an ended dispatched conversation; and no Enter hint when nothing is offered or nothing is selected.
 - Enter or `r` on any other conversation reviews `Resume Claude conversation`, naming the conversation and its directory; Enter or `y` resumes it in a new background session (foreground without tmux) in the directory it was recorded in: `claude --resume <id>` or `codex resume <id>`, with the harness's view off as for a dispatch (see [Harness views](#harness-views)). The launch first checks with Git that the directory is still the top level of a worktree of this project and refuses otherwise: `The conversation's directory is no longer a worktree of this project, so Shipit will not resume it there.` Detaching, returning and ending work as for a dispatch. The daemon starts a background resume and records its session as it does a dispatch's; a resume changes no task or native session record and starts no daemon execution.
 - **Daemon-recorded native runs**, below the conversations, lists only the runs that have no conversation in the list: a run whose conversation is listed above is not repeated there as a live run row, a `Native · run` row, a `Released · run` line or a history line, and its conversation stands for it with the same verified path. The runs that remain keep theirs: Enter attaches to a live run and reviews **Open native session** for a verified run with the same ownership checks as the Native tab, and held ownership offers nothing. A run whose workspace was released follows them as a `Released · run <id> · workspace released` line that cannot be selected; the Native tab lists the same runs under **Released runs**. When every run of the task has its conversation above and ownership is not held, the section has nothing to show and is omitted with its heading; `Native ownership is held. Inspect shipit session status.` keeps it. While the conversation list is partial, failed, still loading or unavailable, every run is listed there as before. When the list arrives while a run's row is selected, the selection moves to that run's conversation. The daemon's records are unchanged, and the agent sidebar keeps one row per daemon run.
@@ -411,7 +411,21 @@ again. Provider hints are displayed as evidence.
 ## Native handoff
 
 Until [Task 61](#tabs-task-61), select a verified run under Native and use a to choose **Open native session**.
-Shipit returns the foreground terminal to the stored harness and session,
-using its original workspace. The overview then restores its terminal and
-reloads the task evidence. If ownership is held or the outcome is uncertain,
-inspect `shipit session status` before opening again.
+Enter or `y` in its review opens the session; the other workflow actions are
+confirmed with `y` alone. Shipit returns the foreground terminal to the stored
+harness and session, using its original workspace. When the harness exits, the
+overview restores its terminal, reloads the task evidence and takes the next
+key you type.
+
+When the session does not open, the line under the tabs gives the reason
+`shipit session open` gives for the same error, wrapped to the terminal. On a
+short terminal it takes at most half of the rows the breadcrumb, the tabs and
+the footer leave, and one row while a box to confirm or a menu is open; `…` ends
+a reason that was cut. For example, a Codex that is too old, or that did not
+answer the daemon's check, shows `Opening the session needs Codex 0.174.0 or
+later, or Claude Code 2.1.337 or later in 2.x. …`. An uncertain
+outcome still reads `Outcome uncertain. Inspect refreshed evidence or session
+status before choosing another action.`, and a task that changed since it was
+displayed `Subject changed or was removed. Review refreshed evidence and choose
+again.` If ownership is held or the outcome is uncertain, inspect
+`shipit session status` before opening again.

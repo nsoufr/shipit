@@ -201,6 +201,8 @@ func (d *detailState) hints() string {
 		case len(c.values) < len(c.inputs):
 			// Typed characters belong to the input, so ? is not a key here.
 			return detailHints(keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
+		case c.items[c.index].session.RunID != "":
+			return detailHints(keyHint{"?", "keys"}, keyHint{"⏎ / y", "open"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
 		default:
 			return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
 		}
@@ -301,7 +303,17 @@ func (m *Model) detailView() []string {
 func (m *Model) detailHeader(d *detailState) []string {
 	lines := []string{m.breadcrumb(d), d.tabs()}
 	if d.output != "" {
-		lines = append(lines, d.output)
+		// The reason a session did not open can be longer than a line. It
+		// gives way to a box to confirm, and always to the body and the footer.
+		rows := max(1, (m.height-6)/2)
+		if d.confirmation != nil || m.menu != nil || m.move != nil {
+			rows = 1
+		}
+		lines = append(lines, strings.Split(ansi.Wrap(d.output, m.width, ""), "\n")...)
+		if len(lines) > 2+rows {
+			lines = lines[:2+rows]
+			lines[1+rows] = ansi.Truncate(lines[1+rows], m.width-1, "") + "…"
+		}
 	}
 	if m.result != "" {
 		lines = append(lines, m.result)
@@ -859,6 +871,8 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		add(paint("⏎", sgrBold) + " launch   " + paint("h", sgrBold) + " harness   " + paint("esc", sgrBold) + " cancel")
 	case resume:
 		add(paint("⏎", sgrBold) + " resume   " + paint("esc", sgrBold) + " cancel")
+	case item.session.RunID != "":
+		add(paint("⏎ / y", sgrBold) + " open   " + paint("esc", sgrBold) + " cancel")
 	default:
 		add(paint("y", sgrBold) + " confirm   " + paint("esc", sgrBold) + " cancel")
 	}
