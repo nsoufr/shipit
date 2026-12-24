@@ -8,7 +8,6 @@ import (
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/scm"
-	"github.com/contribyard/shipit/internal/scm/publication"
 	"github.com/contribyard/shipit/internal/store"
 )
 
@@ -71,7 +70,7 @@ type Build struct {
 	DraftFenced    bool
 	BranchObserved bool
 	BranchHead     string
-	Publication    publication.Result
+	Publication    scm.PublicationResult
 	CurrentPull    BuildPull
 	Outcome        BuildOutcome
 	// PublicationRecordedAt is when Shipit recorded this run's verified new
@@ -111,10 +110,10 @@ func (b Build) valid() bool {
 	if b.DraftFenced && (b.Candidate == (BuildCandidate{}) || b.Prior != (BuildPull{})) {
 		return false
 	}
-	if b.Publication != (publication.Result{}) && (!b.DraftFenced || b.Publication.ID != string(b.RunID)) {
+	if b.Publication != (scm.PublicationResult{}) && (!b.DraftFenced || b.Publication.ID != string(b.RunID)) {
 		return false
 	}
-	if !b.PublicationRecordedAt.IsZero() && (b.Publication == (publication.Result{}) || b.Prior != (BuildPull{})) {
+	if !b.PublicationRecordedAt.IsZero() && (b.Publication == (scm.PublicationResult{}) || b.Prior != (BuildPull{})) {
 		return false
 	}
 	if b.BranchHead != "" && (!b.BranchObserved || !validBuildOID(b.BranchHead)) {

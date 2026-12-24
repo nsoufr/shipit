@@ -1,16 +1,13 @@
-// Package scm defines vendor-neutral source-control primitives.
+// Package scm keeps the pull request identities and publication receipts that
+// stored records contain. Shipit no longer observes or writes pull requests.
 package scm
 
 import (
-	"context"
-	"time"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
-
-// Observer collects evidence for a pull request. Callers must check the error,
-// coherence and relevant listing completeness before relying on the evidence.
-type Observer interface {
-	Observe(context.Context, PullRequest) (Observation, error)
-}
 
 // Repository names a repository on the configured provider. ID is the
 // provider's stable identifier, when known.
@@ -25,152 +22,48 @@ type PullRequest struct {
 	Number     int
 }
 
-type Revision struct {
-	Repository *Repository
-	Ref        string
+type PublicationRevision struct {
+	Repository Repository
+	Branch     string
 	SHA        string
 }
 
-// Listing records evidence from a bounded provider endpoint. Complete means
-// all accessible pages of that endpoint were observed. It does not establish
-// historical exhaustiveness or coverage of provider branch rules.
-type Listing[T any] struct {
-	Items    []T
-	Complete bool
+// PublicationResult is the outcome a Build record kept of its draft PR.
+type PublicationResult struct {
+	ID      string
+	Status  string
+	Receipt PublicationReceipt
 }
 
-type Actor struct {
-	ID    int64
-	Login string
+type PublicationReceipt struct {
+	Pull     PullRequest
+	PullID   int64
+	ObjectID int64
+	AuthorID int64
+	Head     PublicationRevision
+	Base     PublicationRevision
+	Review   string
+	Evidence string
 }
 
-type Check struct {
-	ID         int64
-	Name       string
-	SHA        string
-	State      string
-	Conclusion *string
-	AppID      *int64
-	SuiteID    *int64
-	StartedAt  *time.Time
-	FinishedAt *time.Time
-	URL        *string
+var repositoryComponent = regexp.MustCompile(`^[a-z0-9_.-]{1,100}$`)
+
+func (r Repository) ValidPublicationRepository() bool {
+	return r.ID > 0 && repositoryComponent.MatchString(r.Owner) && repositoryComponent.MatchString(r.Name) &&
+		r.Owner != "." && r.Owner != ".." && r.Name != "." && r.Name != ".."
 }
 
-type CommitStatus struct {
-	ID          int64
-	Context     string
-	State       string
-	Description *string
-	TargetURL   *string
-	CreatedAt   *time.Time
-	Actor       *Actor
+// ValidBranch accepts unqualified Git branch names.
+func ValidBranch(name string) bool {
+	if name == "" || name == "@" || len(name) > 255 || !utf8.ValidString(name) || strings.HasPrefix(name, "-") ||
+		strings.HasPrefix(name, "refs/") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, " ~^:?*[\\") || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	for component := range strings.SplitSeq(name, "/") {
+		if component == "" || strings.HasPrefix(component, ".") || strings.HasSuffix(component, ".lock") {
+			return false
+		}
+	}
+	return true
 }
-
-type Review struct {
-	ID          int64
-	CommitSHA   *string
-	State       string
-	Actor       *Actor
-	Body        *string
-	SubmittedAt *time.Time
-	URL         *string
-}
-
-type Comment struct {
-	ID                int64
-	Actor             *Actor
-	Body              *string
-	CreatedAt         *time.Time
-	UpdatedAt         *time.Time
-	URL               *string
-	CommitSHA         *string
-	OriginalCommitSHA *string
-	ReviewID          *int64
-	ReplyToID         *int64
-	Path              *string
-	Line              *int
-	OriginalLine      *int
-}
-
-type Merge struct {
-	SHA   *string
-	At    *time.Time
-	Actor *Actor
-}
-
-// Observation binds Checks and Statuses to Head.SHA in
-// CommitEvidenceRepository. Discussion belongs to PullRequest.
-// Coherent means the opening and closing metadata reads matched on identity,
-// revisions and lifecycle. Individual reads are independent.
-type Observation struct {
-	PullRequest              PullRequest
-	CommitEvidenceRepository Repository
-	ID                       int64
-	Head                     Revision
-	Base                     Revision
-	Title                    *string
-	Body                     *string
-	URL                      *string
-	Actor                    *Actor
-	State                    *string
-	Draft                    *bool
-	Mergeable                *bool
-	MergeState               *string
-	Merged                   *bool
-	UpdatedAt                *time.Time
-	ClosedAt                 *time.Time
-	TestMergeSHA             *string
-	Merge                    *Merge
-	Coherent                 bool
-	Checks                   Listing[Check]
-	Statuses                 Listing[CommitStatus]
-	StatusState              *string
-	Reviews                  Listing[Review]
-	Comments                 Listing[Comment]
-	InlineComments           Listing[Comment]
-}
-
-type ErrorKind string
-
-const (
-	InvalidInput   ErrorKind = "invalid input"
-	Authentication ErrorKind = "authentication"
-	Permission     ErrorKind = "permission"
-	Unavailable    ErrorKind = "absent or inaccessible"
-	RateLimited    ErrorKind = "rate limited"
-	Protocol       ErrorKind = "protocol"
-	Limit          ErrorKind = "limit"
-	Incoherent     ErrorKind = "incoherent"
-	Transport      ErrorKind = "transport"
-	Rejected       ErrorKind = "rejected"
-)
-
-// Error contains safe diagnostic metadata. Operation names are fixed by the
-// adapter, and never include credentials, provider data or request URLs.
-type Error struct {
-	Kind       ErrorKind
-	Operation  string
-	HTTPStatus int
-	RetryAt    *time.Time
-}
-
-func (e *Error) Error() string {
-	return "SCM " + e.Operation + ": " + string(e.Kind)
-}
-
-// MergeGate captures one local readiness conclusion from provider or Shipit evidence.
-type MergeGate struct {
-	Name     string `json:"name"`
-	Context  string `json:"context,omitempty"`
-	AppID    int64  `json:"app_id,omitempty"`
-	State    string `json:"state"`
-	Bypassed bool   `json:"bypassed,omitempty"`
-}
-
-const (
-	MergePassed  = "passed"
-	MergeMissing = "missing"
-	MergeBlocked = "blocked"
-	MergeUnknown = "unknown"
-)

@@ -13,7 +13,7 @@ import (
 	"github.com/contribyard/shipit/internal/config"
 	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
-	"github.com/contribyard/shipit/internal/scm/publication"
+	"github.com/contribyard/shipit/internal/scm"
 	"github.com/contribyard/shipit/internal/store"
 )
 
@@ -37,7 +37,12 @@ func TestArchivedBuildRunRetainsPublicationMetadata(t *testing.T) {
 	row, err := readBuild(db, owner, run.ID)
 	require(t, err)
 	assertEqual(t, row.Outcome, BuildReady)
-	assertEqual(t, row.Publication.Status, publication.Confirmed)
+	assertEqual(t, row.Publication.Status, "confirmed")
+	stored, err := db.Get(buildNamespace, string(run.ID))
+	require(t, err)
+	var record struct{ Publication json.RawMessage }
+	require(t, json.Unmarshal(stored, &record))
+	assertEqual(t, string(tadRaw(t, row.Publication)), string(record.Publication))
 	task, err := l.GetTask(owner, run.TaskID)
 	require(t, err)
 	assertEqual(t, row.CurrentPull.Revision(row.SCM.Repository), task.PR)
@@ -48,7 +53,7 @@ func TestArchivedBuildRunRetainsPublicationMetadata(t *testing.T) {
 
 	for name, mutate := range map[string]func(*Build){
 		"valid prior linked retry": func(b *Build) {
-			b.Prior, b.DraftFenced, b.Publication, b.PublicationRecordedAt = b.CurrentPull, false, publication.Result{}, time.Time{}
+			b.Prior, b.DraftFenced, b.Publication, b.PublicationRecordedAt = b.CurrentPull, false, scm.PublicationResult{}, time.Time{}
 		},
 		"valid archived failure": func(b *Build) { b.Outcome = BuildFailed; b.CurrentPull = BuildPull{} },
 		"wrong project": func(b *Build) {
@@ -65,7 +70,7 @@ func TestArchivedBuildRunRetainsPublicationMetadata(t *testing.T) {
 		"invalid candidate":             func(b *Build) { b.Candidate.Tree = "invalid" },
 		"invalid push fence":            func(b *Build) { b.Candidate = BuildCandidate{} },
 		"invalid dispatch":              func(b *Build) { b.Publication.ID = "wrong" },
-		"invalid publication timestamp": func(b *Build) { b.Publication = publication.Result{} },
+		"invalid publication timestamp": func(b *Build) { b.Publication = scm.PublicationResult{} },
 		"unobserved branch":             func(b *Build) { b.BranchObserved = false },
 		"wrong current PR head":         func(b *Build) { b.CurrentPull.Head = b.BaseSHA },
 		"ready without a PR":            func(b *Build) { b.CurrentPull = BuildPull{} },

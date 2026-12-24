@@ -179,8 +179,6 @@ expected=$(printf '%s\n' 'build' \
     'checks --no-print-directory smoke-native-session' \
     'checks --no-print-directory smoke-skills' \
     'checks --no-print-directory smoke-onboarding' \
-    'checks --no-print-directory smoke-scm-observation' \
-    'checks --no-print-directory smoke-scm-publication' \
     'checks --no-print-directory smoke-tad-history' \
     'checks --no-print-directory smoke-todoist' \
     'checks --no-print-directory smoke-todoist-reconciliation' \
