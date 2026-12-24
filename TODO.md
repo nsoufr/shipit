@@ -2153,7 +2153,7 @@ Ignored `artifacts/validation/80/`. The work was done by a Claude agent in place
 
 Approved by the user on 2026-12-24. The daemon had a second way to resume a conversation, beside tmux sessions and the Conversations tab: `shipit session open` ran the harness on a terminal that the daemon passed over its socket. The user asked to remove it. On 2026-12-23 they also said that they need to open every session the autopilot started, so that ability stays. PRODUCT.md "Workflow" and "Commands and onboarding" are the contract, and [reopening an ended run](docs/harness-execution.md#reopening-an-ended-run) describes it.
 
-1. Remove `shipit session open` and `shipit session status`, the terminal bridge, passing terminals over the socket, the `session.status` and `session.open` methods, their client slots, leases and records, the **Open native session** action and the Native tab.
+1. Remove `shipit session open` and `shipit session status`, the terminal bridge, passing terminals over the socket, the `session.status` and `session.open` methods, their client slots, leases and records, the **Open native session** action and what was left of the Native tab.
 2. Enter on a `ready` run in Conversations reviews it and resumes its conversation in a session on Shipit's tmux server, for Codex and Claude, on macOS and Linux. Enter on a live one attaches. Released runs and runs without a continuation open nothing and say why.
 3. Keep what the old way guaranteed: the daemon resolves and verifies the conversation and the checkout, a stale review is refused, an open session keeps the workspace and the card, and one conversation has one session.
 4. Keep the run information that the overview shows. It now comes from `task.runs`.
@@ -2171,3 +2171,15 @@ Not in this task: the sessions of dispatches and of the person's own conversatio
 - The schema stays at version 2. The previous version opens the database and reads a reopened run's record as an ordinary one, which holds neither the workspace nor the card there. End these sessions before a rollback.
 - `task.runs` replaces `session.status`, so the overview and the daemon must be the same version, as after every upgrade.
 - `github.com/muesli/cancelreader` is now an indirect requirement, and `github.com/creack/pty` is used only by tests.
+
+### Evidence
+
+Ignored `artifacts/validation/81/`. The work was done by a Claude agent in place of the one AGENTS.md names, as the user approved. The logs in `green/` name the tree they ran on, which is the tree of `b6055b9` *Describe how an ended autopilot run is reopened*. This evidence was added after it.
+
+- Before, the code of `304f83a` *Record the Task 80 evidence* wrote `internal/tracking/testdata/native/sessions.db.gz`, with an old attempt in each state: ended, failed to start, uncertain, held, and with no known end (`pre/generate.log`).
+- Red: `red/mutations.log` (exit 0) breaks 15 protections of the new path one at a time, such as the hold on the workspace, on admission and on launch, the review's revision, the second open, the checkout's ownership, the live-process check, the environment and the release check. Tests fail for each. The first version of the tests missed the second open of a card with two conversations. There is no log of the new tests failing before the code existed.
+- Rollback: `rollback/rollback.log` (exit 0). The previous version opens the database that the new one wrote, reads and ends the records of reopened runs, and still sees the old attempts as held. It lets the workspace of an open run session be removed.
+- Green, exit 0: lint, security (gosec, 0 issues, the 7 existing annotations, 209 sources), the foundation and flow smokes, the CLI runner test, the packages with `-race`, the CLI suite, and coverage: 20,741 covered, 0 uncovered, 20,741 statements. `make test-cli-race` ran in four parts by `CLI_TEST_RUN`, as in Task 80, with all 139 tests passed (`green/cli-race-part0.log` to `part3.log`).
+- Native macOS 27.2.1, arm64, with cross-built binaries, fake harnesses and a private root (`native-macos/`). `drive/drive.txt` is a real terminal: an autopilot run ends, the overview reopens it, Ctrl+C reaches the harness, Shift+Left leaves it, it survives the overview and the daemon, and it ends by itself and with `x`. A Codex 0.173.0 and a missing tmux are refused with their reasons. The previous binary then served the same directories while the session ran. The tests of this path, Claude included, pass natively (`cli-tests.log`, `daemon-tests.log`).
+- Native failures that are not of this task: `TestTask76ReviewServerGoneNeedsEvidence` and the `TestManaged` tests that use `/bin/true`, which macOS does not have. They fail the same way on `304f83a` *Record the Task 80 evidence* (`base-sessionhost-tests.log`, `base-daemon-tests.log`).
+- The full `make validate` was not run, as the task directs.
