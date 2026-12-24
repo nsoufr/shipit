@@ -1972,3 +1972,31 @@ Ignored `artifacts/validation/76/`. Every log starts with the commit and the dir
 - Probe replay: the reviewer's probes, unchanged, through the same overlays on `d6d0d5e`: `fix1/review-replay/probes-1.log` (4 probes pass, exit 0) and `probes-2.log` (2 probes pass, exit 0).
 - The full `make validate` was not run, as the task directs.
 - The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/76/validate` on `327485d`, in a clean clone on OrbStack, exited **0**: lint, build, the normal suite, the race packages, the four race CLI shards (151 tests), coverage (**22,931 covered, 0 uncovered, 22,931 total statements**), every smoke and gosec (0 issues, 7 annotations, none new) passed. `validate/` holds its receipts and the launcher's stdout, stderr and exit file.
+
+## Task 77 — A run links its PR and has a configurable time limit
+
+Requested and approved by the user on 2026-12-23: a daemon Build run can link the pull request it opened to its own card, and the fixed 30-minute limit of a run becomes configurable per phase. PRODUCT.md "Autopilot", docs/flows.md and docs/cli.md are the contract.
+
+1. Link. With a run-scoped credential of the agent role, `task update --pr-url URL` is allowed for the card that run is running. The CLI sends a complete draft, so the daemon compares title, description, priority and labels with the current card in the transaction that writes the link. A run may add a missing link or repeat the same one. Watchers, phase scripts and runs without a card stay denied.
+2. Binding. The run must still hold the card: same project, task and run as the credential, started, not finished, no final report, the card running in the run's phase, and nothing but content edits since the run's start or its last progress report.
+3. After the link. The card's revision changes, so the run rereads it before `task report`. Retry and restart recovery treat the link like any other content edit made during a run.
+4. Time limit. `autopilot.timeout` is an optional duration from 1m to 24h, 30m when omitted. An omitted field leaves the serialized definition as it was. Managed Codex sessions and headless Codex and Claude runs use the limit of the declaration they were launched with. What happens at the limit is unchanged.
+5. Skill. `shipit-delegate` (bundle version 18) links the pull request, rereads the card and reports. It creates an inbox item only when linking is refused.
+
+Not in this task: any other content edit by a run, clearing or replacing a link by a run, new overview or `flow show` text (neither shows `retries` or `backoff` today).
+
+### Decisions
+
+- Refusals use the existing codes: `flow_credential_denied` for anything outside the permission, `invalid_input` for a malformed URL, `conflict` for a stale revision.
+- The narrower rule for a card that left the run: one moved away and back by hand is refused, although it is running again. So is one whose content a Todoist import changed during the run, because that import does not record its edit as a content edit of the run. The run then takes the inbox route.
+- Repeating the same link commits a revision, like any other `task update`.
+- The audit event stays `task.updated`, with the run in `run_id` and the run's skill as the actor. The event already had both fields.
+- Restart recovery changed. After a daemon restart, a run that could not be confirmed stopped used to leave its card `running` if the card's content had been edited meanwhile. A link would have made that common, so recovery now accepts content edits as the retry path already did.
+- Todoist does not project the link, before or after this task.
+
+### Left open
+
+- An executable from before this task rejects a configuration or repository flow that declares `timeout` (strict JSON). Upgrade the daemon and every `shipit` on the PATH first.
+- A Todoist content import during a run also breaks the run's retry and recovery proof, as it did before this task.
+- The limit is tested with a fake clock for a managed session, and at the harness invocation for headless runs. No test waits out a configured limit in a headless run.
+- Native macOS is unverified: the checks ran in the Linux devcontainer, with the Darwin vet and build only.
