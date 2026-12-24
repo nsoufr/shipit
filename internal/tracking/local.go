@@ -202,6 +202,13 @@ func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64,
 	if record.Revision != expectedRevision || record.Revision == math.MaxUint64 {
 		return Task{}, ErrConflict
 	}
+	record, event := l.updateTaskContent(record, draft)
+	return commit(l.db, taskNamespace(owner), string(id), previous, record, event)
+}
+
+// updateTaskContent applies a complete draft to a task. An edit of a running
+// card extends the proof that only content changed since its run started.
+func (l *Local) updateTaskContent(record Task, draft TaskDraft) (Task, AuditEvent) {
 	edits := record.RunContentEdits
 	if record.FlowCard && record.Status == StatusRunning {
 		if edits.Through != record.Revision {
@@ -210,12 +217,12 @@ func (l *Local) UpdateTask(owner project.ID, id TaskID, expectedRevision uint64,
 		edits.Through = record.Revision + 1
 		record.RunContentEdits = edits
 	}
-	record, event := l.editTaskContent(record, draft, "task.updated")
+	updated, event := l.editTaskContent(record, draft, "task.updated")
 	if draft.PRURL != nil {
-		event.PreviousPRURL, event.PRURL = record.PRURL, *draft.PRURL
-		record.PRURL = *draft.PRURL
+		event.PreviousPRURL, event.PRURL = updated.PRURL, *draft.PRURL
+		updated.PRURL = *draft.PRURL
 	}
-	return commit(l.db, taskNamespace(owner), string(id), previous, record, event)
+	return updated, event
 }
 
 func (l *Local) updatedAt(previous time.Time) time.Time {

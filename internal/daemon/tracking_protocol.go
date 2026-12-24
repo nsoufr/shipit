@@ -370,6 +370,9 @@ func dispatchTracking(ctx context.Context, local *tracking.Local, req request, c
 		})
 	case taskUpdate:
 		return track(ctx, req.Params, func(p taskDraft) (tracking.Task, error) {
+			if req.Credential != "" {
+				return local.LinkRunPR(p.ProjectID, p.TaskID, p.Revision, req.flowRun, p.TaskDraft)
+			}
 			return local.UpdateTask(p.ProjectID, p.TaskID, p.Revision, p.TaskDraft)
 		})
 	case taskList:
@@ -421,6 +424,8 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codePhaseCapacity
 	case errors.Is(err, tracking.ErrInvalid):
 		return nil, codeInvalidInput
+	case errors.Is(err, tracking.ErrRunLink):
+		return nil, codeFlowDenied
 	case errors.Is(err, tracking.ErrNotFound):
 		return nil, codeNotFound
 	case errors.Is(err, tracking.ErrClaimRunMismatch):

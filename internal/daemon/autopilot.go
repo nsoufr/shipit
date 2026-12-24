@@ -386,7 +386,7 @@ func (w autopilotWorker) invocation(ctx context.Context, provider string, p conf
 		Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilotTimeout})
 	if err == nil && p.AllowShipitCLI {
 		for _, command := range []string{
-			"task get", "task report", "task move", "task create", "inbox create",
+			"task get", "task report", "task move", "task update", "task create", "inbox create",
 			"task artifact get", "task artifact list", "task artifact versions", "task artifact export --stdout",
 			"task decision get", "task decision list", "task comment get", "task comment list",
 		} {

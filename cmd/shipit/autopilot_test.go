@@ -171,6 +171,12 @@ read_evidence other-export artifact export --stdout --task-id "$other_task" --ar
 read_evidence other-comments comment list --task-id "$other_task"
 read_evidence other-comment comment get --task-id "$other_task" --comment-id "$other_comment"
 read_evidence other-decisions decision list --task-id "$other_task"
+pr=https://github.com/example/widgets/pull/42
+read_evidence retitled-link update --task-id "$task" --revision "$revision" --pr-url "$pr" --title Retitled
+read_evidence other-link update --task-id "$other_task" --revision 1 --pr-url "$pr"
+read_evidence own-link update --task-id "$task" --revision "$revision" --pr-url "$pr"
+read_evidence own-linked get --task-id "$task"
+revision=$(sed -n 's/.*"revision":\([0-9]*\).*/\1/p' "$evidence/own-linked.out")
 "$SHIPIT_BIN" --json task report --project-id "$project" --task-id "$task" --revision "$revision" --run-id "$run" --actor fixture --status complete --to-phase done --summary "Synthetic skill completed." >%s
 exec sleep 45
 `, quoteBuildFixtureArg(evidenceDir), quoteBuildFixtureArg(f.binary),
@@ -299,6 +305,9 @@ exec sleep 45
 	for {
 		current := successJSON[tracking.Task](t, f, "task", "get", "--project-id", string(registered.Owner), "--task-id", string(task.ID))
 		if current.Phase == "done" && current.Status == tracking.StatusComplete {
+			if current.PRURL != "https://github.com/example/widgets/pull/42" || current.Title != task.Title {
+				t.Fatalf("the run did not link its pull request: %+v", current)
+			}
 			break
 		}
 		if current.Status == tracking.StatusFailed || time.Now().After(deadline) {
@@ -374,6 +383,13 @@ exec sleep 45
 			t.Fatalf("stdout export = %#v, want exact artifact bytes", got)
 		}
 	})
+	t.Run("own link", func(t *testing.T) {
+		got := readResult("own-link")
+		var linked tracking.Task
+		if got.code != 0 || got.errOut != "" || json.Unmarshal([]byte(got.out), &linked) != nil || linked.PRURL != "https://github.com/example/widgets/pull/42" {
+			t.Fatalf("credential did not link the assigned card: %+v", got)
+		}
+	})
 	for _, name := range []string{"conflicting-export", "repeated-stdout", "false-stdout"} {
 		t.Run(name, func(t *testing.T) {
 			jsonError(t, readResult(name), 2, "invalid_arguments")
@@ -381,7 +397,7 @@ exec sleep 45
 		})
 	}
 	for _, name := range []string{"other-artifact", "other-decision", "other-artifact-list", "other-versions",
-		"other-export", "other-comments", "other-comment", "other-decisions"} {
+		"other-export", "other-comments", "other-comment", "other-decisions", "retitled-link", "other-link"} {
 		t.Run(name, func(t *testing.T) {
 			jsonError(t, readResult(name), 4, "flow_credential_denied")
 		})
