@@ -113,6 +113,8 @@ func callTracking[P, R any](ctx context.Context, c Client, method string, params
 		timeout = todoistAuthRPCBudget
 	case method == changeWaitMethod:
 		timeout = changeWaitTimeout + ioTimeout
+	case isDispatchMethod(method):
+		timeout = dispatchBudget
 	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	return exchangeTracking(ctx, conn, frame, method, validResult, mutates)

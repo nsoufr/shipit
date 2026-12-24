@@ -408,7 +408,7 @@ func reopenLines(c *confirmation, request Reopen) []string {
 	where := " in " + safe(request.Conversation.Dir)
 	if c.background {
 		return []string{"Resumes " + name + where + " in a background session. " + sessionhost.ReturnKeys + " returns here and leaves it running.",
-			"Shipit checks the directory is still a worktree of this project, records nothing and starts no daemon run."}
+			"Shipit checks the directory is still a worktree of this project. The daemon records the session and starts no daemon run."}
 	}
 	return []string{"Resumes " + name + where + " and returns on exit.",
 		"Shipit checks the directory is still a worktree of this project, records nothing and starts no background run."}

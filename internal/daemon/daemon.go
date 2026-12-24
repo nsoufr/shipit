@@ -150,6 +150,9 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	if resources.changes == nil {
 		resources.changes = newChangeWaits(changeWaitTimeout)
 	}
+	if resources.dispatch == nil {
+		resources.dispatch = newDispatchSessions(resources.local, cfg)
+	}
 	resources.todoistAuth = newTodoistAuth(ctx, cfg, os.Getenv("SHIPIT_TODOIST_OAUTH_FIXTURE"))
 
 	resources.todoist = todoist.NewBackend(db, resources.local, resources.todoistAuth.trackingClient, time.Now, func(owner project.ID) (tracking.FlowView, error) {
@@ -166,6 +169,7 @@ func serve(ctx context.Context, listener *net.UnixListener, resources *Resources
 	requests.Go(func() { loopTodoist(ctx, resources.todoist) })
 	requests.Go(func() { loopFlows(ctx, resources.local, 15*time.Second) })
 	requests.Go(func() { loopDailyReports(ctx, resources.local, 15*time.Second, cfg.ConfigFile) })
+	requests.Go(func() { loopDispatchSessions(ctx, resources.dispatch, dispatchWatchInterval) })
 	if runner != nil {
 		autopilot := resources.phaseRuns.worker
 		requests.Go(func() { autopilot.loop(ctx) })

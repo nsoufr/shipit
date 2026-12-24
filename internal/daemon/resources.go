@@ -48,6 +48,7 @@ type Resources struct {
 	flowCredentials flowCredentials
 	changes         *changeWaits
 	control         *shutdownControl
+	dispatch        *dispatchSessions
 	active          activeRuns
 	started         time.Time
 	dataDir         string

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -101,18 +103,29 @@ func (t *Tmux) Start(ctx context.Context, spec Spec) (Session, error) {
 	if err == nil {
 		err = os.WriteFile(launch, data, 0o600)
 	}
+	var out string
 	if err == nil {
-		_, err = t.run(ctx, startArgs(name, spec, append(slices.Clone(t.launcher), launch))...)
+		t.clean(ctx)
+		out, err = t.run(ctx, startArgs(name, spec, append(slices.Clone(t.launcher), launch))...)
 	}
 	if err != nil {
+		// Without its launch file a session that was created after all
+		// has nothing to run.
 		_ = os.Remove(launch)
+		var asked *tmuxError
+		if errors.As(err, &asked) && !strings.Contains(asked.stderr, "duplicate session") {
+			return Session{ID: name, Labels: spec.Labels, Dir: spec.Dir}, errors.Join(ErrUncertain, err)
+		}
 		return Session{}, err
 	}
-	return Session{ID: name, Labels: spec.Labels, Dir: spec.Dir, Started: time.Now().Truncate(time.Second)}, nil
+	// new-session printed the server's process ID.
+	server, _ := strconv.Atoi(strings.TrimSpace(out))
+	return Session{ID: name, Labels: spec.Labels, Dir: spec.Dir, Started: time.Now().Truncate(time.Second), Server: server}, nil
 }
 
 // startArgs creates the detached session and configures it in one tmux
 // command sequence, so the session is ready to attach when Start returns.
+// new-session prints the process ID of the server (-P -F).
 func startArgs(name string, spec Spec, command []string) []string {
 	// set-option takes a pane target: the session's current pane.
 	target := "=" + name + ":"
@@ -123,7 +136,7 @@ func startArgs(name string, spec Spec, command []string) []string {
 		return r
 	}, spec.Title), "#", "##")
 	sequence := [][]string{
-		append([]string{"new-session", "-d", "-s", name}, command...),
+		append([]string{"new-session", "-d", "-P", "-F", "#{pid}", "-s", name}, command...),
 		{"set-option", "-t", target, "@shipit-project", spec.Labels.Project},
 		{"set-option", "-t", target, "@shipit-task", spec.Labels.Task},
 		{"set-option", "-t", target, "@shipit-harness", spec.Labels.Harness},
@@ -171,37 +184,71 @@ func tmuxArg(arg string) string {
 
 // listFormat separates fields with |, which no name, time or label holds:
 // tmux before 3.4 prints a tab as _. The directory comes last and may.
-const listFormat = "#{session_name}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-phase}|#{@shipit-conversation}|#{@shipit-dispatch-token}|#{@shipit-run}|#{@shipit-dir}"
+const listFormat = "#{session_name}|#{pid}|#{session_created}|#{@shipit-project}|#{@shipit-task}|#{@shipit-harness}|#{@shipit-kind}|#{@shipit-phase}|#{@shipit-conversation}|#{@shipit-dispatch-token}|#{@shipit-run}|#{@shipit-dir}"
 
 // List reports the labelled sessions on Shipit's server, newest first.
-// Without a server there are none, and no tmux process is started.
+// Without a server there are none, and no tmux process is started. A socket
+// that cannot be connected to counts as no server here: List is what a
+// person sees, and concludes nothing durable.
 func (t *Tmux) List(ctx context.Context) ([]Session, error) {
 	if _, err := os.Lstat(t.socket); err != nil {
 		return nil, nil
 	}
-	out, err := t.run(ctx, "list-sessions", "-F", listFormat)
+	sessions, err := t.Sessions(ctx)
 	var stopped *tmuxError
-	if errors.As(err, &stopped) && stopped.noServer() {
+	if errors.Is(err, ErrNoServer) || errors.As(err, &stopped) && stopped.noServer() {
 		return nil, nil
 	}
+	return sessions, err
+}
+
+// Sessions asks Shipit's server for its labelled sessions, newest first,
+// each with the process ID of the server. Unlike List it keeps apart a
+// server that answered, a socket no server listens on, which is
+// ErrNoServer, and a server that could not be asked, which is any other
+// error: tmux missing, a socket that refuses this user, a server that
+// does not answer before ctx ends.
+func (t *Tmux) Sessions(ctx context.Context) ([]Session, error) {
+	if _, err := os.Lstat(t.socket); errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNoServer
+	}
+	out, err := t.run(ctx, "list-sessions", "-F", listFormat)
 	if err != nil {
-		return nil, err
+		return nil, answer(err)
 	}
 	var sessions []Session
 	for line := range strings.Lines(out) {
-		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 11)
-		if len(field) != 11 || !strings.HasPrefix(field[0], namePrefix) {
+		field := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 12)
+		if len(field) != 12 || !strings.HasPrefix(field[0], namePrefix) {
 			continue
 		}
-		created, err := strconv.ParseInt(field[1], 10, 64)
-		labels := Labels{Project: field[2], Task: field[3], Harness: field[4], Kind: field[5], Phase: field[6], Conversation: field[7], DispatchToken: field[8], Run: field[9]}
+		server, _ := strconv.Atoi(field[1])
+		created, err := strconv.ParseInt(field[2], 10, 64)
+		labels := Labels{Project: field[3], Task: field[4], Harness: field[5], Kind: field[6], Phase: field[7], Conversation: field[8], DispatchToken: field[9], Run: field[10]}
 		if err != nil || !labels.valid() {
 			continue
 		}
-		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[10], Started: time.Unix(created, 0)})
+		sessions = append(sessions, Session{ID: field[0], Labels: labels, Dir: field[11], Started: time.Unix(created, 0), Server: server})
 	}
 	slices.SortFunc(sessions, newestFirst)
 	return sessions, nil
+}
+
+// answer reads what tmux said when a command on a session failed: that no
+// server listens on the socket is ErrNoServer, that the server has no such
+// session is ErrNotFound, and anything else stays what it is, a tmux that
+// could not be asked.
+func answer(err error) error {
+	var said *tmuxError
+	switch {
+	case !errors.As(err, &said):
+		return err
+	case said.gone():
+		return errors.Join(ErrNoServer, err)
+	case strings.Contains(said.stderr, "can't find session"):
+		return errors.Join(ErrNotFound, err)
+	}
+	return err
 }
 
 // newestFirst orders sessions by start, newest first, then by name, so the
@@ -228,13 +275,18 @@ func (t *Tmux) Attach(ctx context.Context, id string, term Terminal) (Ending, er
 	return Exited, nil
 }
 
-// Kill ends the session and its harness.
+// Kill ends the session and its harness. It reports ErrNotFound only when
+// the server says it has no such session, and ErrNoServer, which is also an
+// ErrNotFound, when no server listens on the socket. Any other error is a
+// tmux that could not be asked, and says nothing about the session.
 func (t *Tmux) Kill(ctx context.Context, id string) error {
-	if !t.has(ctx, id) {
-		return ErrNotFound
+	if _, err := os.Lstat(t.socket); errors.Is(err, fs.ErrNotExist) {
+		return ErrNoServer
 	}
-	_, err := t.run(ctx, "kill-session", "-t", "="+id)
-	return err
+	if _, err := t.run(ctx, "kill-session", "-t", "="+id); err != nil {
+		return answer(err)
+	}
+	return nil
 }
 
 func (t *Tmux) has(ctx context.Context, id string) bool {
@@ -260,9 +312,35 @@ type tmuxError struct {
 func (e *tmuxError) Error() string { return "tmux: " + e.err.Error() + ": " + e.stderr }
 func (e *tmuxError) Unwrap() error { return e.err }
 
-// noServer is a socket that no tmux server listens on.
+// noServer is a socket this client could not connect to, for any reason.
 func (e *tmuxError) noServer() bool {
 	return strings.Contains(e.stderr, "no server running") || strings.Contains(e.stderr, "error connecting to")
+}
+
+// gone is a socket no server listens on: tmux says "no server running on"
+// when the connection is refused, and names the missing file when the
+// socket path does not exist. Another connection error, such as a
+// permission, is a server that could not be asked.
+func (e *tmuxError) gone() bool {
+	return strings.Contains(e.stderr, "no server running on") ||
+		strings.Contains(e.stderr, "error connecting to") && strings.Contains(e.stderr, "(No such file or directory)")
+}
+
+// ServerGone reports evidence that the process pid, a tmux server, runs no
+// more: the system has no such process, or keeps only the entry of one
+// that exited and was not collected yet, which Linux shows as state Z.
+// Without that evidence, and for an unknown pid, it reports false.
+func ServerGone(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return true
+	}
+	// The state follows the command name, which is in parentheses.
+	stat, _ := os.ReadFile(filepath.Clean(filepath.Join("/proc", strconv.Itoa(pid), "stat")))
+	after := bytes.LastIndex(stat, []byte(") "))
+	return after >= 0 && len(stat) > after+2 && stat[after+2] == 'Z'
 }
 
 func (t *Tmux) run(ctx context.Context, args ...string) (string, error) {
@@ -271,6 +349,9 @@ func (t *Tmux) run(ctx context.Context, args ...string) (string, error) {
 		return "", err
 	}
 	cmd := command(ctx, argv, clientEnv(), "")
+	// A client that ctx ended is killed; what it started may still hold
+	// its output open, which Run then stops waiting for.
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -279,12 +360,55 @@ func (t *Tmux) run(ctx context.Context, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// inheritedOverrides are the only SHIPIT_ variables that leave the process
+// that holds them: the directory overrides, which a shipit command run
+// inside a session needs to reach the same daemon and harness stores.
+var inheritedOverrides = []string{"SHIPIT_CONFIG_DIR", "SHIPIT_DATA_DIR", "SHIPIT_RUNTIME_DIR", "SHIPIT_CLAUDE_CONFIG_DIR", "SHIPIT_CODEX_HOME"}
+
+// Inherited reports whether a variable of the process that starts a
+// session, or Shipit's tmux server, may reach them. Shipit reads its own
+// settings and secrets from SHIPIT_ variables, such as a run-scoped
+// SHIPIT_FLOW_CREDENTIAL and a released-build token SHIPIT_BUILD_TOKEN_*:
+// none of them is inherited but the directory overrides.
+func Inherited(name string) bool {
+	return !strings.HasPrefix(name, "SHIPIT_") || slices.Contains(inheritedOverrides, name)
+}
+
+// Environment is env without the variables that are not Inherited. It is
+// the one rule for the environment of a session the daemon starts for a
+// dispatch and for the tmux client, whose environment the server it starts
+// keeps as the global environment of every pane.
+func Environment(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return !Inherited(name)
+	})
+}
+
 // clientEnv is this environment without the person's tmux session, so tmux
-// neither refuses to nest nor connects to their server.
+// neither refuses to nest nor connects to their server, and without what
+// is not Inherited, so the server a client starts never holds it.
 func clientEnv() []string {
-	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	return slices.DeleteFunc(Environment(os.Environ()), func(kv string) bool {
 		return strings.HasPrefix(kv, "TMUX=") || strings.HasPrefix(kv, "TMUX_PANE=")
 	})
+}
+
+// clean removes from a running server's global environment the variables
+// that are not Inherited. A server started by an earlier Shipit, or by a
+// client that held them, keeps them for as long as it has sessions; this
+// keeps them from the panes started from now on. Without a server there is
+// nothing to do, and a server that cannot be asked is left as it is.
+func (t *Tmux) clean(ctx context.Context) {
+	if _, err := os.Lstat(t.socket); err != nil {
+		return
+	}
+	out, _ := t.run(ctx, "show-environment", "-g")
+	for line := range strings.Lines(out) {
+		if name, _, set := strings.Cut(strings.TrimSuffix(line, "\n"), "="); set && !Inherited(name) {
+			_, _ = t.run(ctx, "set-environment", "-g", "-u", name)
+		}
+	}
 }
 
 // launchSpec is the launch file: what the launcher runs.

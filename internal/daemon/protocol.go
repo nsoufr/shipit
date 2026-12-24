@@ -181,6 +181,11 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 	case r.Method == sessionOpen:
 		serveNativeOpen(ctx, conn, reader, resources, cfg, nativeSlots, r)
 		return
+	case isDispatchMethod(r.Method):
+		_ = conn.SetDeadline(time.Now().Add(dispatchBudget))
+		reply.Result, reply.Error = resources.dispatch.serve(ctx, r)
+		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
+		return
 	case r.Method == changeWaitMethod:
 		serveChangeWait(ctx, conn, reader, resources, r, release)
 		return

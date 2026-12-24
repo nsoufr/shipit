@@ -1,14 +1,15 @@
 // Package sessionhost runs the interactive harness sessions the overview
 // dispatches. A host starts a session, shows it in this terminal until the
 // person leaves it or it ends, lists the sessions it still runs and ends
-// them. Shipit records nothing about them in workflow state: the host is
-// the only source of what is running.
+// them. Nothing about them is workflow state: the host is the only source
+// of what is running.
 //
-// Tmux keeps sessions running in the background on a dedicated server.
-// Foreground runs a session in this terminal until it exits, as before
-// background sessions existed. A future Shipit-owned host, such as PTYs the
-// daemon holds, implements the same Host and replaces Tmux without changes
-// to the overview.
+// Tmux keeps sessions running in the background on a dedicated server. The
+// daemon starts and ends the sessions there, and the overview lists them
+// and attaches to them. Foreground runs a session in this terminal until it
+// exits, as before background sessions existed. A future Shipit-owned host,
+// such as PTYs the daemon holds, implements the same Host and replaces Tmux
+// without changes to the overview.
 package sessionhost
 
 import (
@@ -30,6 +31,12 @@ var (
 	ErrUnavailable = errors.New("session host unavailable")
 	// ErrNotFound is a session the host does not run.
 	ErrNotFound = errors.New("session not found")
+	// ErrNoServer is a host whose server does not exist, so it runs no
+	// session: every session is not found.
+	ErrNoServer = fmt.Errorf("%w: no session server", ErrNotFound)
+	// ErrUncertain is a start that failed after the host was asked to
+	// create the session, which may exist. Start then names the session.
+	ErrUncertain = errors.New("session may have started")
 	// ErrSpec is a session request a host refuses before it starts.
 	ErrSpec = errors.New("invalid session spec")
 )
@@ -71,6 +78,9 @@ type Session struct {
 	Labels  Labels
 	Dir     string
 	Started time.Time
+	// Server is the process ID of the server that runs the session, when
+	// the host has one and reported it.
+	Server int
 }
 
 // Ending is why Attach returned.

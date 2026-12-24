@@ -245,11 +245,16 @@ func TestBackgroundSessionsNeedAHost(t *testing.T) {
 	}
 	key(m, 'c', 0)
 	contains(t, visible(m), "and returns on exit.")
+	contains(t, visible(m), "Shipit records nothing and starts no background run.")
 	m, _ = withSessions(t, f)
 	key(m, 'c', 0)
 	contains(t, visible(m), "in a background session. Shift+← returns")
 	contains(t, visible(m), "here and leaves it running.")
-	contains(t, visible(m), "Shipit records nothing and starts no daemon run.")
+	contains(t, visible(m), "The daemon records the session and starts no")
+	contains(t, visible(m), "daemon run.")
+	if strings.Contains(visible(m), "records nothing") {
+		t.Fatal("a background dispatch says it records nothing")
+	}
 	// Without sessions, r reloads.
 	key(m, tea.KeyEscape, 0)
 	if cmd := key(m, 'r', 0); cmd == nil {

@@ -68,7 +68,14 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	sessionOK(t, err)
 	linkedRoot, err := filepath.EvalSymlinks(linked)
 	sessionOK(t, err)
-	stop := f.startDaemon(t, "daemon")
+	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": conversationHarness, "codex": conversationHarness})
+	link := filepath.Join(bin, "tmux")
+	sessionOK(t, os.Symlink(tmux, link))
+	// The daemon starts the sessions, so the harnesses and tmux are on its
+	// PATH, as they are in the shell that starts it.
+	server := f.command(t, "daemon")
+	server.Env = append(server.Env, "PATH="+bin)
+	stop := startCLIDaemon(t, server, f.run)
 	defer stop(syscall.SIGTERM)
 	onboard := f.command(t, append([]string{"init", "--name", "Conversations Fixture"}, prepareOnboardingSkills(t, f)...)...)
 	onboard.Dir = repo
@@ -77,9 +84,6 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	}
 	scope := []string{"--project-id", string(owner.ID)}
 	task := successJSON[tracking.Task](t, f, append([]string{"task", "create", "--title", "Broken login"}, scope...)...)
-	bin := dispatchPath(t, f, "harness-bin", map[string]string{"claude": conversationHarness, "codex": conversationHarness})
-	link := filepath.Join(bin, "tmux")
-	sessionOK(t, os.Symlink(tmux, link))
 	socket := filepath.Join(f.run, "tmux.sock")
 	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
 	listed := func() string {
@@ -172,14 +176,14 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	if got := launched("codex"); !reflect.DeepEqual(got, []string{linkedRoot, "", "resume", "-c", "tui.keymap.global.open_agents=[]", codexID}) {
 		t.Fatalf("codex resumed with %q", got)
 	}
-	// Without the harness on PATH, the resume says so.
+	// Without the harness on the daemon's PATH, the resume says so.
 	codex := filepath.Join(bin, "codex")
 	sessionOK(t, os.Rename(codex, codex+".off"))
 	send("\x1b[B")
 	send("\r")
 	expect("Resume Codex conversation")
 	send("\r")
-	expectReturned("Codex is not on PATH.")
+	expectReturned("Codex is not on PATH for the Shipit daemon.")
 	sessionOK(t, os.Rename(codex+".off", codex))
 	// A directory that is no longer a worktree of the project is refused.
 	sessionOK(t, os.RemoveAll(linked))

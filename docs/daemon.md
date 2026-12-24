@@ -260,6 +260,195 @@ the caller does not guarantee rollback. Read the current records and
 revision to reconcile an uncertain write before deciding whether to
 submit another change.
 
+## Dispatch sessions
+
+The daemon starts, records and ends the background sessions of the
+overview's dispatches and conversation resumes, on the tmux server at
+`RuntimeDir/tmux.sock`. They are not daemon runs: `daemon ps` does not
+count them, shutdown and `daemon kill` leave them running, and startup
+recovery does not touch them. Three methods serve them. A run-scoped flow
+credential is denied all three with `flow_credential_denied`.
+
+- `dispatch.start` takes `project_id`, `task_id`, `harness` (`claude` or
+  `codex`), `kind` (`dispatch` or `resume`), `phase`, `dir` and, for a
+  dispatch, `prompt`, `dispatch_token` and an optional `skill`; for a
+  resume, `conversation`. The whole prompt travels in the request: the
+  method accepts a request of up to 1 MiB like the other long-input
+  methods, and the prompt itself is bounded to 96 KiB, with or without a
+  skill, below the operating system's limit on one argument. Every other
+  method keeps its frame bound. The reply is the session's record. The
+  daemon answers `not_found` for a missing task, `conflict` when a
+  resume's phase is not the task's, `dispatch_directory` when Git does not
+  confirm `dir` as the top level of a working tree of the project,
+  `dispatch_launch` when a configured extra directory is missing,
+  `dispatch_harness` when the harness is not on the daemon's `PATH`,
+  `dispatch_prompt` when the prompt is longer than 96 KiB (a request that
+  is otherwise not one is `invalid_input`), `dispatch_tmux` when the
+  daemon has no tmux 3 or later on its `PATH` or cannot use it, and
+  `dispatch_host` when tmux did not answer in time, could not be asked or
+  refused. It derives the command line, the launch settings and the
+  environment itself; the request cannot name an executable, an argument
+  other than the prompt or the conversation ID, or a variable.
+- `dispatch.end` takes `session`, a name on Shipit's tmux server, ends it
+  and replies with `session` and, for a dispatch session, its closed
+  `record`. `not_found` means that tmux said so: the server has no such
+  session, or no server listens on the socket. The session's record, if
+  open, is then closed on the evidence described under
+  [When a record is closed](#when-a-record-is-closed), and when that
+  evidence is missing the answer is `dispatch_host` and the record stays
+  open. A tmux that could not be asked (not on `PATH`, a socket that
+  refuses the daemon, no answer in time) is `dispatch_host` and concludes
+  nothing.
+- `dispatch.list` takes `project_id` and `task_id` and replies with
+  `sessions`, the task's records newest first, at most 100, and `more`.
+
+### Bounds
+
+A start and an end have a 30-second budget on both sides in place of the
+usual 2 seconds, since the daemon asks Git, probes the harness and runs
+tmux. Within it every tmux command the daemon runs has its own deadline: 5
+seconds for the list of sessions and for the end of one, 10 seconds for
+the start of one, and 2 seconds for `tmux -V`. A tmux client that does not
+answer by then is killed, and what it left running with its output open
+is not waited for.
+
+One turn orders every start, end and look at tmux, so a record is never
+closed for a session that is being started. Whoever holds the turn asks
+tmux only within those deadlines, and whoever waits for it gives up when
+its request's context ends, answering `dispatch_host`. The daemon works on
+or keeps waiting at most 4 starts and ends at once and answers another
+with `dispatch_busy` at once, so a tmux server that does not answer holds
+at most 4 of the daemon's 16 request slots, each for at most the budget.
+Every other method, `daemon ps` and `daemon kill` are served meanwhile;
+stopping the daemon cancels the tmux commands in progress, except the
+start of a session, which finishes within its 10 seconds.
+
+### A start that fails or is abandoned
+
+Until tmux is asked to create the session, a start follows its request: a
+request that ends leaves nothing. From then on it does not. The tmux
+command runs on a context of the daemon's own, and the session it created
+is recorded even when the request ended meanwhile; the client then sees
+`daemon.ErrUncertainWrite` or its own deadline, and the session is in the
+records.
+
+A start that reports failure leaves no session:
+
+- When tmux was asked for the session and its client failed or did not
+  answer in 10 seconds, the session may exist. The launch file is removed,
+  so a session that had not read it yet exits by itself, and the daemon
+  looks at tmux at once: a session under the name the start chose, with
+  the start's labels and directory and without a record, is ended. When
+  tmux cannot be asked then, the watch below looks again every 2 seconds
+  until tmux answers, and stops after three looks that did not show the
+  session. tmux saying `duplicate session`, or no tmux to run, created
+  nothing.
+- A session that was created and cannot be recorded is ended the same
+  way, at once or by the watch.
+
+The dispatch token recognises the same dispatch asked again, as after a
+lost reply. Before it starts a session for a dispatch, the daemon looks
+for one with the request's token and the same project, task, harness,
+phase, skill and directory: an open record of it is the reply, and a live
+session with those labels and no record, which an earlier start created
+and could neither record nor end, is recorded and is the reply. No second
+session is started. A request that differs in any of those is another
+dispatch, and a resume, which has no token, always starts a session.
+
+### Environment
+
+The session's environment is the daemon's own with four changes. Every
+variable whose name starts with `SHIPIT_` is removed, as for a phase
+script, except the five directory overrides `SHIPIT_CONFIG_DIR`,
+`SHIPIT_DATA_DIR`, `SHIPIT_RUNTIME_DIR`, `SHIPIT_CLAUDE_CONFIG_DIR` and
+`SHIPIT_CODEX_HOME`. The first three are then set to the configuration,
+data and runtime directories this daemon runs with, wherever it got them:
+its `--config-dir`, `--data-dir` and `--runtime-dir` options, its
+environment or the defaults. A `shipit` command run inside the session
+therefore reaches this daemon and its stores, as a daemon run's harness
+does. So a session never has a run-scoped
+`SHIPIT_FLOW_CREDENTIAL`, a released-build token `SHIPIT_BUILD_TOKEN_*` or
+any other variable the daemon reads for itself. `PWD` and `OLDPWD` are
+replaced by `PWD` set to the session's directory. The harness command adds
+what it adds today (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude). The
+probes the daemon runs before a start, such as Codex's `-c … features
+list`, get the same rule: no `SHIPIT_` variable but the overrides.
+
+The same rule, `sessionhost.Environment`, applies to every tmux client
+Shipit runs, in the daemon and in the overview. tmux copies the
+environment of the client that starts its server into the server's global
+environment, which every pane and the `shipit session-exec` launcher start
+with, so no `SHIPIT_*` variable but the five overrides reaches the server.
+Before it creates a session Shipit also removes such variables from the
+global environment of a server that is already running (`set-environment
+-g -u`), because a server started by an earlier version, or from a shell
+that exported a build token, lives as long as its sessions. Panes that
+were already running keep what they started with. The harness of a daemon
+run still gets exactly the environment of its launch file and the pane's
+`TERM`, `TMUX` and `TMUX_PANE`. The daemon's working
+directory is not the session's.
+
+### Records
+
+A record is stored under `tracking.dispatch_sessions.<project>` with the
+key `<task>/<start in nanoseconds>-<session>`, and an index of the open
+records by session name under `tracking.dispatch_sessions_open`; each
+write carries an event in the audit namespace `tracking.dispatch_sessions`,
+which wakes the project's change waits and which metrics and the workflow
+do not read. Besides what the request named, a record holds `server_pid`,
+the process ID of the tmux server the session was started on, which tmux
+reports when it creates the session (`new-session -P -F '#{pid}'`).
+
+### When a record is closed
+
+Every 2 seconds, once at startup and before it starts a session, the
+daemon reads the open records and, only when there are any or a failed
+start is still looked for, asks tmux for the sessions of the server at the
+socket, each with that server's process ID. A record is closed, as
+`exited` when this daemon process had seen the session running and as
+`unobserved` otherwise, on one of two pieces of evidence and nothing else:
+
+1. The tmux server the session was started on answered with its sessions
+   and the session is not among them. The answer is that server's when
+   the process ID tmux reports is the record's `server_pid`.
+2. The process `server_pid` runs no more: the system has no such process
+   (`kill(pid, 0)` fails with `ESRCH`), or only the entry of one that
+   exited and was not collected yet (state `Z` in Linux's `/proc`). The
+   server then ran no session any more, whatever tmux says or fails to
+   say. This is how the usual end is seen: a tmux server exits with its
+   last session and removes its socket.
+
+It concludes nothing when tmux cannot be asked. That covers tmux missing
+from the daemon's `PATH`, a tmux that fails or does not answer in 5
+seconds, a socket that refuses the daemon, and also the two answers that
+mean "no server here": a socket path that does not exist and `no server
+running on …`. A missing socket is what a server that ended leaves, and
+also what a live server has after its socket file was removed, for example
+by a cleaner of temporary files, so by itself it is not evidence; the
+server's process is. A listing by another server process, one that was
+started at the same socket later, says nothing about the sessions of the
+first either. A reused process ID can only keep a record open, never close
+one: a record whose server ended while the machine restarted stays open
+until the process that now has the ID exits.
+
+A record without `server_pid`, which only a daemon built before the field
+existed wrote, takes any server's listing as its own and has no process to
+look for: it stays open until a server at the socket lists its sessions
+without it, or its name is given to a new session.
+
+The overview's listing is not changed by any of this. `sessionhost.Tmux`'s
+`List` still shows no sessions when the socket is missing or cannot be
+connected to; the daemon uses `Sessions` and `Kill`, which keep the three
+answers apart.
+
+Two more things close a record. `dispatch.end` closes it as `overview`
+after tmux ended the session. An end that tmux did not answer in time may
+still be carried out by the server later; the watch then closes the record
+as `exited`. And recording a session whose name has a record still open
+closes that record as `unobserved`: the server at the socket gave the
+name to a new session, since tmux names one live session at a time, the
+new one with the highest live number plus one.
+
 ## Project change waits
 
 `project.changes.wait` lets a client such as the overview learn that a
