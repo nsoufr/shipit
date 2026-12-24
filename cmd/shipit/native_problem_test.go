@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -60,5 +62,28 @@ func TestTask78NativeOpenReasons(t *testing.T) {
 	if missing, old := diagnose(harness.ErrNativeUnavailable), diagnose(harness.ErrNativeIncompatible); missing.Code != "native_cli" || old.Code != "native_cli" ||
 		missing.exit != 1 || old.exit != 1 || missing.Message == old.Message || !strings.Contains(old.Message, "Claude Code 2.1.337 or later") {
 		t.Errorf("CLI problems %+v and %+v", missing, old)
+	}
+}
+
+// A CLI that failed to answer the daemon's checks is not called an old one.
+func TestTask78NativeOpenReasonCoversASilentCLI(t *testing.T) {
+	dir := t.TempDir()
+	codex := filepath.Join(dir, "codex")
+	for name, script := range map[string]string{
+		"probe failed":      "exit 9",
+		"probe did not end": "exec /bin/sleep 30",
+		"help failed":       `[ "$1" = --version ] || exit 9; echo 'codex-cli 0.179.0'`,
+		"old release":       "echo 'codex-cli 0.173.0'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			sessionOK(t, os.WriteFile(codex, []byte("#!/bin/sh\n"+script+"\n"), 0700))
+			_, err := harness.NativeCommand(t.Context(), "codex", codex, cliNativeUUID, dir, "xterm")
+			got := diagnose(err)
+			// The daemon's reply does not tell these apart.
+			if got.Code != "native_cli" || !strings.Contains(got.Message, "is not one of these releases, lacks the resume options Shipit uses, "+
+				"or failed to answer --version or --help in time") {
+				t.Fatalf("%v is explained as %+v", err, got)
+			}
+		})
 	}
 }
