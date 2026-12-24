@@ -26,10 +26,17 @@ func (l *Local) LinkRunPR(owner project.ID, id TaskID, revision uint64, runID Ru
 			return nil, nil, err
 		}
 		run, marker, err := readCardRun(db, owner, id, runID)
-		if err != nil && !errors.Is(err, ErrConflict) {
+		if errors.Is(err, ErrConflict) {
+			return nil, nil, ErrRunLink
+		}
+		if err != nil {
 			return nil, nil, err
 		}
-		if err != nil || !task.heldBy(run, marker) || !draft.onlyLinks(task) {
+		started, err := run.hasStarted(db)
+		if err != nil {
+			return nil, nil, inboxReferenceError(err)
+		}
+		if !started || !task.heldBy(run, marker) || !draft.onlyLinks(task) {
 			return nil, nil, ErrRunLink
 		}
 		draft.Labels = task.Labels

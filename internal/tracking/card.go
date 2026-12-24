@@ -112,9 +112,12 @@ func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revisi
 	}
 	var changes []store.Change
 	if input.RunID != "" {
-		_, marker, err := readCardRun(db, owner, taskID, input.RunID)
+		run, marker, err := readCardRun(db, owner, taskID, input.RunID)
 		if err != nil {
 			return CardReceipt{}, nil, err
+		}
+		if started, err := run.hasStarted(db); err != nil || !started {
+			return CardReceipt{}, nil, errors.Join(ErrConflict, err)
 		}
 		marker.ReportRevision = mutation.Task.Revision
 		marker.TerminalReport = marker.TerminalReport || input.Status != StatusRunning || input.TargetStatus() != StatusRunning
@@ -123,9 +126,9 @@ func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revisi
 	return mutation, changes, nil
 }
 
-// readCardRun reads a run that may still write to a card. It refuses, with
-// ErrConflict, a daemon run of another card, one that did not start or one
-// that ended. An ID that names no daemon run has no Skill.
+// readCardRun reads a run that may still write to a card once it has started.
+// It refuses, with ErrConflict, a daemon run of another card, one without a
+// launch or one that ended. An ID that names no daemon run has no Skill.
 func readCardRun(db recordGetter, owner project.ID, task TaskID, id RunID) (Run, cardRun, error) {
 	run, _, err := readRun(db, owner, id)
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -141,13 +144,17 @@ func readCardRun(db recordGetter, owner project.ID, task TaskID, id RunID) (Run,
 	if marker.Finished {
 		return Run{}, cardRun{}, ErrConflict
 	}
-	if run.Interactive {
-		row, err := readHarnessRow(db, owner, run.ID)
-		if err != nil || !row.InteractiveStarted {
-			return Run{}, cardRun{}, errors.Join(ErrConflict, err)
-		}
-	}
 	return run, marker, nil
+}
+
+// hasStarted reports whether a launched run started. Only a managed session
+// confirms its start separately from its launch.
+func (r Run) hasStarted(db recordGetter) (bool, error) {
+	if !r.Interactive {
+		return true, nil
+	}
+	row, err := readHarnessRow(db, r.ProjectID, r.ID)
+	return row.InteractiveStarted, err
 }
 
 // onlyEditedSince reports whether only content edits followed a revision at

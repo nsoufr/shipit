@@ -540,13 +540,40 @@ func TestTask77RunCannotLinkACardThatLeftIt(t *testing.T) {
 
 // Unreadable run evidence is the store's fault, not a refusal the run can read as final.
 func TestTask77CorruptRunEvidence(t *testing.T) {
-	l := newLiveRun(t, false).started(t)
-	l.lease(t, l.grant())
-	resourceOK(t, l.db.Write([]store.Change{{Namespace: "execution.card_runs." + string(l.owner) + "." + string(l.task.ID),
-		Key: string(l.run.ID), Value: []byte("{}")}}, []store.NewEvent{{Namespace: "fixture"}}))
-	_, err := l.link(t, l.task, runPR)
-	resourceError(t, err, store.ErrCorrupt)
-	if after := l.current(t); after.PRURL != "" {
-		t.Fatalf("linked on corrupt evidence: %+v", after)
+	for name, c := range map[string]struct {
+		interactive bool
+		change      func(*liveRun) store.Change
+	}{
+		"card run": {false, func(l *liveRun) store.Change {
+			return store.Change{Namespace: "execution.card_runs." + string(l.owner) + "." + string(l.task.ID), Key: string(l.run.ID), Value: []byte("{}")}
+		}},
+		"managed launch": {true, func(l *liveRun) store.Change {
+			return store.Change{Namespace: "execution.harness." + string(l.owner), Key: string(l.run.ID), Value: []byte("{}")}
+		}},
+		"missing managed launch": {true, func(l *liveRun) store.Change {
+			return store.Change{Namespace: "execution.harness." + string(l.owner), Key: string(l.run.ID), Delete: true}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLiveRun(t, c.interactive).started(t)
+			l.lease(t, l.grant())
+			resourceOK(t, l.db.Write([]store.Change{c.change(l)}, []store.NewEvent{{Namespace: "fixture"}}))
+			_, err := l.link(t, l.task, runPR)
+			resourceError(t, err, store.ErrCorrupt)
+			if after := l.current(t); after.PRURL != "" {
+				t.Fatalf("linked on corrupt evidence: %+v", after)
+			}
+		})
 	}
+	t.Run("a report still conflicts", func(t *testing.T) {
+		l := newLiveRun(t, true).started(t)
+		l.lease(t, l.grant())
+		resourceOK(t, l.db.Write([]store.Change{{Namespace: "execution.harness." + string(l.owner), Key: string(l.run.ID), Value: []byte("{}")}},
+			[]store.NewEvent{{Namespace: "fixture"}}))
+		_, err := l.report(t, tracking.CardUpdate{Status: tracking.StatusComplete})
+		resourceError(t, err, tracking.ErrConflict)
+		_, err = l.local.UpdateCard(l.view, l.task.ID, l.task.Revision, tracking.CardUpdate{Status: tracking.StatusComplete, Actor: "shipit-delegate", Summary: "Done", RunID: l.run.ID}, true)
+		resourceError(t, err, tracking.ErrConflict)
+		resourceError(t, err, store.ErrCorrupt)
+	})
 }
