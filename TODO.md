@@ -2021,3 +2021,42 @@ Ignored `artifacts/validation/77/`. Every log starts with the commit and the dir
 - The reviewer's probes, unchanged, on `2137c78`: `fix1/probes/`. The CLI and flow probes exit 0. The daemon probe exits 1 only for the two recovery cases under "Left open", which fail the same way with the recovery rule from before this task. The probes for the three corrected defects pass.
 - `fix1/work/mutation-run-clears.log` lets a run clear the link: the client's empty-link cases fail, which they could not do before the correction.
 - Green after the correction, all on `2137c78`; `fix1/green/summary.txt` lists each log: the regressions, the tracking, daemon, flow and overview packages, and the autopilot, flow, example flow and tracking CLI tests, each with and without `-race`; lint; security (gosec, 0 issues, no new annotation); the foundation, daemon, CLI, tracking API and execution recovery smokes; and the Darwin vet and build for arm64 and amd64, all exit 0. Coverage: 22,978 covered, 0 uncovered, 22,978 statements. `TestTodoistReconciliationCLIRecovery` did not fail in these runs. The full `make validate` is left to the coordinator.
+
+## Task 78 — Open an autopilot run's session on macOS and newer Codex
+
+Reported by the user on 2026-12-23: on their Mac, **Open native session** on an ended Codex autopilot conversation (`◇ Codex · autopilot · ready`) did nothing, and they need to open every session the autopilot started. Four causes, reproduced on the installed build: Enter was ignored in that one review; the daemon demanded exactly Codex 0.174.0 and the Mac has 0.179.0; the overview hid the reason; and on macOS the opened session would have taken no key, because `/dev/tty` was opened nonblocking and macOS cannot poll that device with kqueue, so its first read failed. PRODUCT.md "Commands and onboarding", docs/overview.md "Native handoff", docs/harness-execution.md "Native continuation" and docs/cli.md "Native sessions" are the contract.
+
+1. Confirm. Enter or `y` opens the reviewed native session, and the box, the footer and the help say so. Every other action confirmation keeps `y` alone.
+2. Codex releases. A `codex --version` of 0.174.0 or later is accepted, without an upper limit, when `codex resume --help` offers the session ID operand, `--no-daemon` and `--cd`. Older, unrecognized and prerelease-of-0.174.0 versions, and a CLI without the interface, are refused as before. The agents-key check (`CodexAgentsKeyOffSupported`) is unchanged: it trusts exactly 0.174.0 and probes any other release.
+3. Reasons. A native session that does not open shows, in the overview, the message `shipit session open` gives for the same error. A missing CLI and an incompatible one now have separate messages under the same `native_cli` code; the second names Codex 0.174.0 or later and Claude Code 2.1.337 or later in 2.x.
+4. Terminal. Keys, window size, output and exit work the same on macOS and Linux, and no key is taken after the session ended.
+
+Unchanged: native ownership, which runs are candidates, the daemon protocol. A run whose workspace was released still cannot be opened.
+
+### Decisions
+
+- `/dev/tty` stays the terminal, so it is always the controlling one, and the foreground check stays. It is opened blocking, and `github.com/muesli/cancelreader` waits for its keys: select for `/dev/tty` on macOS, epoll on Linux. Bubble Tea already brought that module in at the same version, so only its `// indirect` mark in go.mod changed. No platform-specific file was needed.
+- The bridge returns only after it stopped reading keys. It now stops when the provider's side of the PTY closes, not only at the daemon's final reply: until this task a key typed in that short gap was taken and lost, on Linux too.
+- The rest of the path needed no change on macOS. A PTY master received over the socket works with Go's poller there (deadlines, close), ends with EOF where Linux gives EIO, and delivers a child's whole final output (`native-macos/ptyprobe.txt`). `/dev/tty` is used nowhere else in the repository.
+- The overview keeps its own text for an uncertain outcome and for a subject that changed or was removed, because it says more about what to check first than the CLI's. Held ownership shows the CLI's `Shipit cannot start another native session. …`, above the tab's own `Native ownership is held`.
+- The line under the tabs wraps instead of being cut at the terminal width, since these reasons are longer than a line. This applies to every result shown there.
+- The incompatible-CLI message names both harnesses, because the daemon's error code does not say which one was checked and the protocol stays as it is.
+- Two CLI test helpers read the terminal settings through the PTY master instead of the slave. macOS revokes the slave when the session it controls ends, which made those tests fail natively for a reason of their own.
+
+### Left open
+
+- No real Codex was started. The interface of 0.179.0 comes from the coordinator's reading of its `--version` and `resume --help`; the tests and the native check use fakes with that interface.
+- A key typed after the exit key but before the harness closed its terminal still goes to the harness, as with any program.
+- Three daemon tests fail natively on macOS, where they had not run before: `TestNativeSessionSmoke`, `TestNativeCancelAndProviderExit` and the Claude case of `TestNativeOpenRefusals`. Their fixtures wait for the provider's exit before reading its terminal, and macOS holds that exit until the output is read (`native-macos/exitprobe.txt`). The real bridge always reads. They pass on Linux and were not changed.
+- On macOS a program that writes and closes a nonblocking terminal by itself can lose what is still unread. A provider process that writes and exits lost nothing in 5,000 runs (`native-macos/drainprobe-50000.txt`); one that makes its terminal nonblocking was not measured.
+- Native macOS was checked on arm64 only, with macOS's own terminal driver under tmux. amd64 has the vet and build only.
+
+### Evidence
+
+Ignored `artifacts/validation/78/`. Every log starts with the commit and the dirty files and ends with the command's exit code.
+
+- Red, with only tests written: `red/packages.log` (exit 1), `red/cli-linux.log` (exit 2) and, natively on macOS, `red/darwin-native.log` (exit 1). The last one shows the terminal defect: `TestSessionCLIInteractive` waited for a key's answer that never came. Its `ENOTTY` failures come from the test helpers named under Decisions. `red/fixture-errors/` keeps earlier runs with mistakes in the tests themselves.
+- Green, all on `4082c1d` *Let the session test's provider text be read before its terminal closes*; `green/summary.txt` lists each log: the harness, overview, daemon and session host packages and the session, overview, dispatch and autopilot CLI tests, with and without `-race`; five repeats of the session tests; lint; security (gosec, 0 issues, no new annotation); the foundation, daemon, native session, overview and overview interactions smokes; and the Darwin vet and build for arm64 and amd64, all exit 0. Coverage: 23,010 covered, 0 uncovered, 23,010 statements (`green/coverage-gate.txt`).
+- Native macOS tests on `4082c1d`: `native-macos/cli-tests.log`, 19 tests three times, exit 0. On the commit before, `7363595` *Document opening an autopilot run's session on macOS and newer Codex*, the third round stopped in `TestSessionCLIAttachDrainAndOutputFailure` (`native-macos/7363595/cli-tests.log`, exit 2): its fixture closed a nonblocking terminal whose text was still unread, macOS dropped the text, and the test waited forever. The fixture now waits for the text to be read; 100 repeats pass (`work/darwin3.log`). `native-macos/package-tests.log` and `package-tests-rest.log` (both exit 2) hold the three daemon tests under "Left open"; the harness tests pass there.
+- Native macOS by hand, with the real binary in a real terminal under an isolated root, a fake Codex 0.179.0 and an autopilot run: `native-macos/drive/`. `overview.txt` has Enter and `y` opening the ended conversation, keys including Ctrl-C, Ctrl-Z, Esc and an arrow, a resize, 1,500 closing lines, the return, the next key reaching the overview, and the two refusals. `session-open.txt` has the same through `shipit session open`, with the terminal settings compared before and after, a hangup, and Codex 0.173.0 refused. The binary is byte-identical to the one built from `4082c1d`.
+- The full `make validate` was not run, as the task directs.
