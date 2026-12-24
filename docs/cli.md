@@ -325,7 +325,8 @@ copies the original report to the initial description. Task updates accept
 `--title`, `--description`, `--pr-url`, `--priority`, and `--label` or
 `--clear-labels`. Priorities run from 1 (highest) to 4 (lowest and default).
 Repeat `--label` to send the complete replacement label list. Use
-`--description=` to clear the description. The original report is immutable.
+`--description=` to clear the description and `--pr-url=` to clear the pull
+request link. The original report is immutable.
 
 Updates use the supplied revision from a previous result. Shipit reads
 the record, checks that revision, merges only the fields named on the

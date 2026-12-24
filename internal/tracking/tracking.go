@@ -122,7 +122,9 @@ type NewTask struct {
 
 // TaskDraft supplies every editable field of an existing task.
 type TaskDraft struct {
-	PRURL       *string  `json:"pr_url,omitempty"`
+	// PRURL keeps the task's link when nil and clears it when empty.
+	// omitempty would leave the empty link out too.
+	PRURL       *string  `json:"pr_url,omitzero"`
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	Priority    Priority `json:"priority"`

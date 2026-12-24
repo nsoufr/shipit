@@ -356,9 +356,8 @@ func TestTask77RunMayOnlyAddTheLink(t *testing.T) {
 	t.Run("with a link", func(t *testing.T) {
 		_, err := l.link(t, l.current(t), runPR)
 		resourceOK(t, err)
+		// "empty link" now asks to clear the card's link.
 		refused(t, append(edits, refusal{"replaced link", to("https://github.com/example/widgets/pull/43"), ErrFlowCredential}))
-		// The Go client leaves an empty link out of the request.
-		raw(t, map[string]string{`"pr_url":""`: "flow_credential_denied"})
 	})
 	t.Run("the user is not limited", func(t *testing.T) {
 		t.Setenv(FlowLeaseEnv, "")
@@ -370,6 +369,47 @@ func TestTask77RunMayOnlyAddTheLink(t *testing.T) {
 			t.Fatalf("user edit: %+v", got)
 		}
 	})
+}
+
+// A draft without a link keeps the card's link; an empty link clears it.
+func TestTask77UserClearsTheLink(t *testing.T) {
+	l := newLiveRun(t, false).started(t)
+	linked, err := l.link(t, l.task, runPR)
+	resourceOK(t, err)
+	draft := linkDraft(linked, "")
+	draft.PRURL = nil
+	kept, err := l.client.UpdateTask(t.Context(), l.owner, linked.ID, linked.Revision, draft)
+	resourceOK(t, err)
+	if kept.PRURL != runPR {
+		t.Fatalf("an edit without a link changed it: %+v", kept)
+	}
+	cleared, err := l.link(t, kept, "")
+	resourceOK(t, err)
+	if cleared.PRURL != "" || cleared.Revision != kept.Revision+1 || !reflect.DeepEqual(l.current(t), cleared) {
+		t.Fatalf("cleared card: %+v", cleared)
+	}
+	audits := l.audits(t)
+	if event := audits[len(audits)-1]; event.Kind != "task.updated" || event.PreviousPRURL != runPR || event.PRURL != "" || event.Revision != cleared.Revision {
+		t.Fatalf("audit of the cleared link: %+v", event)
+	}
+}
+
+// Only the empty link changes on the wire: a nil link stays out of the request.
+func TestTask77UpdateRequestLink(t *testing.T) {
+	t.Setenv(FlowLeaseEnv, "")
+	task := tracking.TaskID(strings.Repeat("a", 32))
+	link, empty := runPR, ""
+	for _, c := range []struct {
+		url  *string
+		wire string
+	}{{nil, ""}, {&link, `"pr_url":"` + runPR + `",`}, {&empty, `"pr_url":"",`}} {
+		frame, err := trackingRequest(taskUpdate, taskDraft{taskScope{projectScope{projectTwo}, task}, 3, tracking.TaskDraft{PRURL: c.url, Title: "Title", Priority: tracking.P2, Labels: []string{}}})
+		resourceOK(t, err)
+		want := fmt.Sprintf(`{"version":1,"method":"task.update","params":{"project_id":%q,"task_id":%q,"revision":3,%s"title":"Title","description":"","priority":2,"labels":[]}}`+"\n", projectTwo, task, c.wire)
+		if string(frame) != want {
+			t.Errorf("request = %s, want %s", frame, want)
+		}
+	}
 }
 
 // The run is held to the card while it runs it: once the card left it, by a
