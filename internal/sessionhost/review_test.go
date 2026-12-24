@@ -207,6 +207,15 @@ func TestTask76ReviewStartSaysWhenASessionMayExist(t *testing.T) {
 	run.Run, run.Kind = "run_0123456789abcdef0123456789abcdef", "build"
 	first, err := host.Start(ctx, Spec{Dir: dir, Argv: []string{sleeper}, Labels: run})
 	ok(t, err)
+	// The launcher takes its launch file before the next start, which
+	// writes and removes the file of the same run name.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if entries, err := os.ReadDir(filepath.Join(runtime, "sessions")); err == nil && len(entries) == 0 {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the run's launch file was not taken: %v %v", entries, err)
+		}
+	}
 	// The name of a run is fixed: tmux refuses a second session under it.
 	if got, err := host.Start(ctx, Spec{Dir: dir, Argv: []string{sleeper}, Labels: run}); err == nil || errors.Is(err, ErrUncertain) || got != (Session{}) {
 		t.Fatalf("a duplicate start: %+v %v", got, err)
