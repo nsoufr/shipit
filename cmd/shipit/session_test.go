@@ -807,6 +807,38 @@ func TestTask78SessionBridgeWaitsForASlowTerminal(t *testing.T) {
 	}
 }
 
+// After the exit the limit is for a terminal that takes nothing: a slow one
+// gets the text it was being given, however long it takes.
+func TestTask78SessionOutputOutlastsTheLimitWhileTheTerminalReads(t *testing.T) {
+	person, tty := personTerminal(t)
+	_, err := term.MakeRaw(int(tty.Fd()))
+	sessionOK(t, errors.Join(err, unix.SetNonblock(int(tty.Fd()), true)))
+	done := make(chan struct{})
+	close(done)
+	want := bytes.Repeat([]byte("0123456789abcdef"), 200<<10/16)
+	begin := time.Now()
+	wrote := make(chan error, 1)
+	go func() {
+		n, err := terminalOutput{tty, t.Context(), done}.Write(want)
+		if err == nil && (n != len(want) || time.Since(begin) < drainLimit) {
+			err = fmt.Errorf("wrote %d of %d bytes in %v", n, len(want), time.Since(begin))
+		}
+		wrote <- err
+	}()
+	got := make([]byte, len(want))
+	sessionOK(t, person.SetReadDeadline(time.Now().Add(20*time.Second)))
+	for read := 0; read < len(got); time.Sleep(20 * time.Millisecond) {
+		n, err := person.Read(got[read:min(read+4096, len(got))])
+		if read += n; err != nil {
+			t.Fatalf("terminal got %d of %d bytes: %v", read, len(got), err)
+		}
+	}
+	sessionOK(t, <-wrote)
+	if !bytes.Equal(got, want) {
+		t.Fatal("the text was changed on the way")
+	}
+}
+
 // Where keys are awaited with select, a descriptor it cannot take refuses the
 // session before the daemon is asked: its keys could not be left in time.
 func TestTask78SessionCLIWithTooManyOpenFiles(t *testing.T) {
