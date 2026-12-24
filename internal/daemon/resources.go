@@ -300,8 +300,14 @@ func (m *Resources) advanceResources(ctx context.Context, bundle tracking.RunRes
 	return m.local.AdvanceRunResources(bundle.ProjectID, bundle.RunID, bundle.Revision, state, proof)
 }
 
+// RunCheckoutRoot is the directory that holds a project's run
+// directories. A run's checkout is <root>/<run>/checkout-<run>.
+func RunCheckoutRoot(dataDir string, owner project.ID) string {
+	return filepath.Join(dataDir, workspaceDirectory, string(owner))
+}
+
 func resourceRunDirectory(dataDir string, owner project.ID, run tracking.RunID) string {
-	return filepath.Join(dataDir, workspaceDirectory, string(owner), string(run))
+	return filepath.Join(RunCheckoutRoot(dataDir, owner), string(run))
 }
 
 // IsRunCheckout recognizes the reserved directory of a detached run checkout.

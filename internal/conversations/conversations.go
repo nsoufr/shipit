@@ -2,7 +2,8 @@
 // Shipit task by reading the harnesses' own transcript stores. It derives
 // everything on each read and records nothing: a conversation belongs to a
 // task when its first user message names the task, as every overview
-// dispatch prompt does, and it ran in one of the project's worktrees.
+// dispatch prompt and every daemon run prompt does, and it ran in one of
+// the project's worktrees or, for a daemon run, in that run's own checkout.
 //
 // Transcripts are untrusted. A source reads only regular files beneath its
 // store, never through a symlink out of it, at most maxFiles files per find
@@ -46,13 +47,22 @@ type Conversation struct {
 	Phase string
 	// DispatchToken correlates a fresh session with its initial prompt.
 	DispatchToken string
+	// Run is the daemon run whose prompt opened the conversation. It is
+	// empty for a conversation a person dispatched.
+	Run string
 }
 
 // Query names a task and the directories its conversations may run in:
-// the project's worktrees, as absolute paths.
+// the project's worktrees, as absolute paths, and the roots of its run
+// checkouts.
 type Query struct {
 	Task string
 	Dirs []string
+	// RunRoots are the directories that hold the project's run checkouts,
+	// as absolute paths. A checkout is root/<run>/checkout-<run>; it need
+	// not exist any more, and it holds only the conversation its own run's
+	// daemon prompt opened.
+	RunRoots []string
 }
 
 // Source lists one harness's conversations of a task.
@@ -197,6 +207,23 @@ func clean(s string) string {
 	}, s)
 }
 
+var runName = regexp.MustCompile(`^run_[0-9a-f]{32}$`)
+
+// checkoutRun is the run whose checkout dir is beneath one of the roots,
+// or empty. It compares paths only: a released run's checkout is gone.
+func checkoutRun(roots []string, dir string) string {
+	run := filepath.Base(filepath.Dir(dir))
+	if !filepath.IsAbs(dir) || !runName.MatchString(run) {
+		return ""
+	}
+	for _, root := range roots {
+		if dir == filepath.Join(root, run, "checkout-"+run) {
+			return run
+		}
+	}
+	return ""
+}
+
 const utf8Error = '�'
 
 // store reads transcripts beneath one root and remembers what each file
@@ -287,13 +314,19 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 		}
 		seen[f.path] = c
 		h := c.head
-		inWorktree := slices.Contains(q.Dirs, h.dir)
-		bounded = bounded || h.bounded && (h.dir == "" || inWorktree)
-		if h.id == "" || !inWorktree || !mentions(h.first, q.Task) {
+		inWorktree, checkout := slices.Contains(q.Dirs, h.dir), checkoutRun(q.RunRoots, h.dir)
+		listed := inWorktree || checkout != ""
+		bounded = bounded || h.bounded && (h.dir == "" || listed)
+		if h.id == "" || !listed || !mentions(h.first, q.Task) {
 			continue
 		}
 		text := promptText(h.first)
-		if daemonPrompt(text, q.Task) {
+		daemon, owner, run, runPhase, skill := daemonRun(text)
+		// A daemon run prompt is the conversation of the task its own
+		// envelope names, and of no task without one, whatever its
+		// untrusted text quotes. A run checkout holds only the
+		// conversation of its own run.
+		if daemon && owner != q.Task || !inWorktree && run != checkout {
 			continue
 		}
 		if harness == "claude" && !c.titled {
@@ -301,9 +334,12 @@ func (s *store) read(ctx context.Context, root *os.Root, harness string, files [
 			seen[f.path] = c
 		}
 		title, phase, token := dispatchTitle(h.first, text, q.Task)
+		if run != "" {
+			title, phase, token = firstTitle(skill, title), runPhase, ""
+		}
 		found = append(found, Conversation{Harness: harness, ID: h.id, Dir: h.dir, Started: h.started,
 			Updated: f.info.ModTime(), Summary: summarize(h.first), Title: firstTitle(c.head.title, titles[h.id], title),
-			Phase: phase, DispatchToken: token})
+			Phase: phase, DispatchToken: token, Run: run})
 	}
 	s.cache = seen
 	if bounded || ctx.Err() != nil {

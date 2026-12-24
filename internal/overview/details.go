@@ -296,7 +296,7 @@ func (d *detailState) itemCount() int {
 	case native:
 		return len(d.data.native.Candidates)
 	case talks:
-		return len(d.talkItems()) + len(d.liveRuns) + len(d.talkRunIDs(d.data.native.Candidates))
+		return len(d.talkItems()) + len(d.runSessions()) + len(d.unlistedRuns(d.data.native.Candidates))
 	case summary:
 		// A reload keeps the previous sections until it lands, so the
 		// selected header is restored by name.
@@ -334,10 +334,11 @@ func (d *detailState) itemID(index int) string {
 			return "conversation/" + items[index].Harness + "/" + items[index].ID
 		}
 		index -= len(d.talkItems())
-		if index < len(d.liveRuns) {
-			return "live/" + d.liveRuns[index].ID
+		sessions := d.runSessions()
+		if index < len(sessions) {
+			return "live/" + sessions[index].ID
 		}
-		return "native/" + string(d.talkRunIDs(d.data.native.Candidates)[index-len(d.liveRuns)])
+		return "native/" + string(d.unlistedRuns(d.data.native.Candidates)[index-len(sessions)])
 	default: // native
 		return string(d.data.native.Candidates[index])
 	}
@@ -471,7 +472,9 @@ func (m *Model) openSelected(key string) tea.Cmd {
 	d := m.detail()
 	at := detailLocation{owner: d.owner, task: d.task}
 	if key == "a" {
-		d.confirmation = m.actions(d)
+		if !m.releasedTalk(d) {
+			d.confirmation = m.actions(d)
+		}
 		return nil
 	}
 	switch {

@@ -318,19 +318,23 @@ func TestSummariesAreOneSanitizedBoundedLine(t *testing.T) {
 	}
 }
 
-func TestTask60MainWorktreeDaemonPromptIsNotAConversation(t *testing.T) {
+func TestTask74MainWorktreeDaemonPromptsAreListedWithTheirRun(t *testing.T) {
 	root, work := t.TempDir(), "/work/repo"
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	run := "run_0123456789abcdef0123456789abcdef"
 	brief := "Shipit task " + task + " in project p (phase build, revision 2, run " + run +
 		").\nUse the executable in SHIPIT_BIN with task report and --run-id " + run + " to report the outcome."
 	claudeFile(t, root, work, idA, now, claudeUser(t, work, "/shipit-build "+brief, nil))
-	claudeFile(t, root, work, idB, now, claudeUser(t, work, "Shipit sent the shipit-build skill inline because the harness lacks its current version. Follow its instructions for the task below.\n\n# Skill\n\n"+brief, nil))
+	claudeFile(t, root, work, idB, now, claudeUser(t, work, inlineRun("shipit-build", "# Skill", runBrief(task, "build", run, nonce, "Fix login", "Detail", "")), nil))
 	claudeFile(t, root, work, idC, now, claudeUser(t, work, "Review this prior prompt:\n"+brief, nil))
 	found, err := NewClaude(root).Find(t.Context(), Query{Task: task, Dirs: []string{work}})
 	ok(t, err)
-	if len(found) != 1 || found[0].ID != idC {
-		t.Fatalf("shared main checkout included daemon prompts or excluded a manual conversation: %+v", found)
+	// A run that borrowed the main checkout is listed with its run; a
+	// conversation that only quotes the daemon's prompt has none.
+	if len(found) != 3 || found[0].ID != idA || found[0].Run != run || found[1].ID != idB || found[1].Run != run ||
+		found[0].Title != "shipit-build" || found[1].Title != "shipit-build" || found[0].Phase != "build" ||
+		found[2].ID != idC || found[2].Run != "" {
+		t.Fatalf("shared main checkout conversations: %+v", found)
 	}
 }
 

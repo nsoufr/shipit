@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -156,12 +157,42 @@ printf 'ACK %s %s\n' "$answer" "$(stty size)" >&2
 					storeLine(t, map[string]any{"type": "event_msg", "payload": map[string]string{"type": "user_message", "message": "Shipit task " + string(task.ID)}}),
 				time.Date(2026, 9, 10, 11, 12, 0, 0, time.UTC))
 		}
+		// Task 74: the daemon's own prompt in a run checkout is the run's
+		// conversation, also after the run's worktree was removed.
+		removed := tracking.RunID("run_" + strings.Repeat("f", 32))
+		gone := filepath.Join(filepath.Dir(owned.Directory), string(removed), "checkout-"+string(removed))
+		if _, err := os.Lstat(gone); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("removed checkout fixture exists: %v", err)
+		}
+		autopilot := map[string]tracking.RunID{"22222222-2222-4222-8222-222222222222": owned.RunID, "33333333-3333-4333-8333-333333333333": removed}
+		for id, run := range autopilot {
+			dir := owned.Worktree
+			if run == removed {
+				dir = gone
+			}
+			prompt := fmt.Sprintf("$shipit-delegate Shipit task %s in project %s (phase build, revision 2, run %s).\nUse the executable in SHIPIT_BIN with task report and --run-id %s to report the outcome.\n", task.ID, identity.ID, run, run)
+			storeFile(t, filepath.Join(codec, "sessions", "2026", "09", "10", "rollout-"+id+".jsonl"),
+				storeLine(t, map[string]any{"type": "session_meta", "payload": map[string]string{"id": id, "cwd": dir}})+
+					storeLine(t, map[string]any{"type": "event_msg", "payload": map[string]string{"type": "user_message", "message": prompt}}),
+				time.Date(2026, 9, 10, 11, 12, 0, 0, time.UTC))
+		}
 		overview, err := overviewCommand(t.Context(), globalOptions{configDir: f.config, dataDir: f.data, runtimeDir: f.run})
 		sessionOK(t, err)
 		found, err := overview.(overviewSession).conversationFinder(conversations.NewClaude(""), conversations.NewCodex(codec))(t.Context(), identity.ID, task.ID)
 		sessionOK(t, err)
-		if len(found) != 1 || found[0].Dir != repo {
-			t.Errorf("conversation scan included the daemon-owned worktree: %+v", found)
+		// A conversation a person started in the daemon-owned worktree
+		// stays out of the scan.
+		if len(found) != 3 {
+			t.Fatalf("conversation scan found %+v", found)
+		}
+		for _, c := range found {
+			run, daemonRun := autopilot[c.ID]
+			switch {
+			case daemonRun && (c.Run != string(run) || c.Phase != "build" || c.Title != "shipit-delegate" || (run == removed) != (c.Dir == gone)):
+				t.Errorf("autopilot conversation %+v, want run %s", c, run)
+			case !daemonRun && (c.Dir != repo || c.Run != ""):
+				t.Errorf("conversation scan included the daemon-owned worktree: %+v", c)
+			}
 		}
 	})
 	subject := []string{"--project-id", string(identity.ID), string(task.ID)}

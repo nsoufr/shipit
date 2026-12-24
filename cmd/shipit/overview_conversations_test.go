@@ -123,7 +123,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 		t.Helper()
 		expect(status)
 		// The status can render before the reloaded detail accepts actions.
-		expect("Conversations in this project's worktrees")
+		expect("Daemon-recorded native runs")
 	}
 	detach := func() {
 		t.Helper()
@@ -136,7 +136,7 @@ func TestOverviewConversationsCLISmoke(t *testing.T) {
 	send("\r")
 	expect("2 conversations")
 	send("v")
-	expect("Conversations in this project's worktrees")
+	expect("Daemon-recorded native runs")
 	expect("Claude · 1m ago")
 	expect("“Recorded Claude title”")
 	expect("Codex · 2h ago")
