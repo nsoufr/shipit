@@ -298,7 +298,9 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	if item := c.items[c.index]; item.reopen.Conversation.ID != "" {
 		return m.reopenKey(d, item, key)
 	}
-	if key != "y" {
+	// Enter opens a session, as it launches and resumes one. Every other
+	// action needs y.
+	if key != "y" && (key != "enter" || c.items[c.index].session.RunID == "") {
 		return nil
 	}
 	req, err := c.items[c.index].withInput(c.values)

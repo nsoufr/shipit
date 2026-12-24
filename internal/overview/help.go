@@ -107,6 +107,9 @@ func (m *Model) helpKeys() (string, []string) {
 			return "Launch", []string{"⏎ / y", "Open the harness with this request", "h", "Switch between Claude and Codex",
 				"↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 		}
+		if c.items[c.index].session.RunID != "" {
+			return "Open session", []string{"⏎ / y", "Open the session in this terminal", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
+		}
 		return "Review", []string{"y", "Confirm the displayed subject", "↑ ↓ / PgUp / PgDn", "Scroll", "Esc", "Cancel"}
 	}
 	back := []string{"r", "Reload", "Esc", "Back"}
