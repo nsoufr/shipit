@@ -161,7 +161,8 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	send("s")
 	expect("Run shipit-investigate in Codex")
 	send("\r")
-	expect("Shipit could not start a session for Codex. Check tmux and try again.")
+	// The daemon shares this test's PATH: it is the one without tmux.
+	expect("tmux 3 or later is missing or unusable for the Shipit daemon.")
 	sessionOK(t, os.Symlink(tmux, link))
 	send("r")
 	expect("Shift+← returns to Shipit")
