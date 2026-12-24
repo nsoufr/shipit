@@ -2085,3 +2085,30 @@ One adversarial review of `eb8034e` *Record the Task 78 evidence* (`review/`) ha
 - Output through the bridge, measured with a fast terminal (`fix1/work/throughput-*.log`): about 12 MB/s on macOS, where a blocking terminal gave 1, and 17 to 25 MB/s on Linux, where it gave 92 to 127.
 
 After the correction round, the timeout failure it reported was confirmed by reading `waitInteractive` and fixed by the coordinator. The function read the run's context twice, so a limit that passed between the two reads recorded the run as `canceled` instead of `timed_out`. This is older than Task 77. `TestManagedWaitRequiresConfirmedStop/deadline_between_checks` makes the limit pass exactly there: `fix2/red.log` (exit 1) on the old code, `fix2/green.log` and `fix2/green-race.log` after the fix.
+
+## Task 79 — Remove the unused GitHub SCM adapter
+
+Approved by the user on 2026-12-24. No production package imports `internal/scm/github`; the skills, watchers and scripts of the flow do the pull request work. PRODUCT.md "Architecture and data" and "Commands and onboarding" are the contract.
+
+1. Remove `internal/scm/github`, `internal/scmsmoke`, the publication journal in `internal/scm/publication`, and the observation, intake, publication-intent and merge types of `internal/scm`.
+2. Remove the `smoke-scm-observation` and `smoke-scm-publication` targets and the docs `scm-merge.md`, `scm-observation.md` and `scm-publication.md`.
+3. Keep what decodes old Build, QA and delivery records and the project's SCM binding, with the same validation and JSON form.
+
+Not in this task: those old records themselves, the six-phase example's scripts and the bundled skills.
+
+### Decisions
+
+- `internal/scm` keeps `Repository`, `PullRequest`, `PublicationRevision`, `PublicationReceipt`, `ValidPublicationRepository` and `ValidBranch`. The journal's `Result` moved there as `PublicationResult`, so the `publication` package is gone. Its status and evidence are plain strings, since no code names their values any more.
+- Rows that an old daemon left in the `scm-publication` namespace stay in the database unread, as before this task.
+- PRODUCT.md no longer lists `shipit pr-review` and `shipit merge`: neither command exists.
+- go.mod is unchanged. The adapter used only the standard library and packages of this repository.
+
+### Evidence
+
+Ignored `artifacts/validation/79/`. The work was done by a Claude agent in place of the one AGENTS.md names, as the user approved. The logs in `green/` name the tree they ran on, which is the tree of `350284a` *Remove the unused GitHub SCM adapter*.
+
+- Before, on the code of `31dc533` *Merge pull request #20 from nsoufr/concise-docs*: `base/importers.log` lists every package's imports. `base/characterization.log` (exit 0) runs the new checks of the kept validation and JSON form, and the archived record tests, before anything was removed. `base/fixture-errors/` keeps two runs with a mistake in a new assertion.
+- Red: `red/cli-runner.log` (exit 2), with only the runner's expected smoke list changed.
+- Green, all exit 0: the CLI runner test, the scm, config and tracking packages, lint, security (gosec, 0 issues, the 7 existing annotations, 231 sources), the foundation smoke, the packages with `-race`, and coverage, which also ran the CLI suite: 21,976 covered, 0 uncovered, 21,976 statements.
+- `go mod tidy -diff` exits 1 with the same difference before and after (`base/mod-tidy.log`, `green/mod-tidy.log`): the grouping of three direct requirements and some go.sum lines. No requirement became unused.
+- The full `make validate` was not run, as the task directs. No CLI source file changed.
