@@ -22,7 +22,8 @@ Define reusable flows in Shipit's `config.json` and select one in the registered
             "harness": "codex",
             "default": "off",
             "retries": 5,
-            "backoff": "1m"
+            "backoff": "1m",
+            "timeout": "30m"
           }
         },
         {
@@ -235,9 +236,19 @@ delays are 1m, 2m, 4m, 8m and 16m. If the sixth run fails, the card becomes
 Both fields follow the strict JSON rules and editing either in a repository
 flow requires reacceptance of that phase's declaration.
 
+The `timeout` field limits how long one run of the phase's skill may take
+(duration 1m–24h, default `"30m"`). It applies to every daemon run of the
+phase: an automatic claim, a retry, a manual trigger and a `flow run` from the
+phase script. Each run keeps the limit of the declaration it was launched
+with, so an edit applies from the next launch. A run that reaches its limit is
+stopped, recorded as timed out and handled as a process failure. The field
+follows the same strict JSON and reacceptance rules. A Shipit version from
+before this field rejects a flow that declares it.
+
 The card and audit retain the retry schedule across daemon restarts. An
 explicit card move or report takes precedence over a stale exit and clears
-the retry state. Content edits preserve it. A terminal `task report` ends
+the retry state. Content edits, including the run's own pull request link,
+preserve it. A terminal `task report` ends
 the series even if the harness subsequently fails. A harness-level failure
 without a terminal card report and a confirmed timeout can retry. A failure preparing the launch or a
 daemon cancellation follows the existing failure path. Explicit `flow run`
@@ -396,10 +407,24 @@ and the board shows an enabled autopilot as paused.
 The daemon supplies a run-scoped credential and its absolute executable
 path in `SHIPIT_BIN`. The run-scoped credential confines a delegated process
 that uses it to the operations assigned to its role. An agent can report on
-and move its assigned card and create cards and inbox items in its project.
+and move its assigned card, link that card's pull request, and create cards
+and inbox items in its project.
 A watcher can report on and move its assigned card. A phase script can submit
 `flow run` for its own project and phase. No run-scoped credential can use
 `flow trigger`, `flow script restart` or `flow watchers run`.
+
+An agent links the pull request it opened with `task update --pr-url URL` and
+the card's current revision, then rereads the card, because the link changes
+its revision. The daemon compares the whole edit with the current card and
+accepts only a missing link or the same link again. It refuses with
+`flow_credential_denied` a change to the title, description, priority or
+labels, a cleared or replaced link, and a card its run no longer holds:
+one that anyone moved, or whose final result the run already reported. It also
+refuses the link when a Todoist import changed the card's content during the
+run. The `shipit-delegate` skill answers a refused link with an inbox item that
+asks the user to attach it. An invalid URL is `invalid_input` and an outdated
+revision is `conflict`. The audit event names the run and its skill. Watchers
+and phase scripts cannot update a card's content.
 
 Agents and watchers with a card grant can use these reads for that exact
 project and task. Pass `--project-id` and `--task-id` to identify the card.

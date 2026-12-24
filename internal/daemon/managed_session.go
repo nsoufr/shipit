@@ -28,13 +28,13 @@ func (w autopilotWorker) interactiveCodex(dir, prompt string, profile config.Lau
 	})
 }
 
-func (w autopilotWorker) runInteractive(ctx context.Context, run tracking.Run, owned OwnedResources, profile config.LaunchProfile,
+func (w autopilotWorker) runInteractive(ctx context.Context, limit time.Duration, run tracking.Run, owned OwnedResources, profile config.LaunchProfile,
 	binary, prompt, title string, env []string, before func(context.Context) error) error {
 	host := sessionhost.NewTmux(w.cfg.RuntimeDir, []string{binary, "session-exec"})
-	return w.runInteractiveOn(ctx, host, run, owned, profile, prompt, title, env, before)
+	return w.runInteractiveOn(ctx, host, limit, run, owned, profile, prompt, title, env, before)
 }
 
-func (w autopilotWorker) runInteractiveOn(ctx context.Context, host sessionhost.Host, run tracking.Run, owned OwnedResources, profile config.LaunchProfile,
+func (w autopilotWorker) runInteractiveOn(ctx context.Context, host sessionhost.Host, limit time.Duration, run tracking.Run, owned OwnedResources, profile config.LaunchProfile,
 	prompt, title string, env []string, before func(context.Context) error) error {
 	cmd, err := w.interactiveCodex(owned.Worktree, prompt, profile)
 	if err != nil {
@@ -108,7 +108,7 @@ func (w autopilotWorker) runInteractiveOn(ctx context.Context, host sessionhost.
 		settled = true
 		return err
 	}
-	live, cancel := context.WithTimeout(ctx, autopilotTimeout)
+	live, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()

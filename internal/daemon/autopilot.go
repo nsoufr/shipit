@@ -22,8 +22,6 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-const autopilotTimeout = 30 * time.Minute
-
 var errClaudeReport = errors.New("Claude Code cannot report through Bash with this launch profile. Configure launch.claude-code for this phase with a non-plan permission and allow_shipit_cli, and check Claude Code permissions.allow and deny policy.")
 
 type autopilotWorker struct {
@@ -280,9 +278,9 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 	}
 	if interactive && w.cfg.RuntimeDir != "" && phase.Autopilot.Harness == "codex" && run.TaskID != "" {
 		m.active.session(run.ID)
-		return w.runInteractive(ctx, run, workspace, profile, binary, prompt, task.Title, env, before)
+		return w.runInteractive(ctx, phase.Autopilot.RunLimit(), run, workspace, profile, binary, prompt, task.Title, env, before)
 	}
-	invocation, err := w.invocation(ctx, phase.Autopilot.Harness, profile, prompt, binary)
+	invocation, err := w.invocation(ctx, phase.Autopilot, profile, prompt, binary)
 	if err != nil {
 		return err
 	}
@@ -359,21 +357,21 @@ func promptExcerpt(value string, limit int) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(value[:min(len(value), limit)], ""), "\x00", "")
 }
 
-func (w autopilotWorker) invocation(ctx context.Context, provider string, p config.LaunchProfile, prompt, binary string) (harness.Invocation, error) {
+func (w autopilotWorker) invocation(ctx context.Context, autopilot *flow.Autopilot, p config.LaunchProfile, prompt, binary string) (harness.Invocation, error) {
 	if p.MissingDir() != "" {
 		return harness.Invocation{}, tracking.ErrInvalid
 	}
-	if provider == "claude-code" && (p.Permission == "plan" || p.Permission != "auto" && !p.AllowShipitCLI) {
+	if autopilot.Harness == "claude-code" && (p.Permission == "plan" || p.Permission != "auto" && !p.AllowShipitCLI) {
 		return harness.Invocation{}, errClaudeReport
 	}
 	options := harness.LaunchOptions{Effort: p.Effort, Approval: p.Approval, AddDirs: p.AddDirs}
-	if provider == "codex" {
+	if autopilot.Harness == "codex" {
 		adapter, err := harness.DiscoverCodex(ctx, w.cfg.nativeCodexPath)
 		if err != nil {
 			return harness.Invocation{}, err
 		}
 		access := harness.CodexAccess(p.Sandbox)
-		return adapter.Invocation(harness.CodexRequest{Model: p.Model, Access: access, UseDefaultAccess: true, Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilotTimeout})
+		return adapter.Invocation(harness.CodexRequest{Model: p.Model, Access: access, UseDefaultAccess: true, Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilot.RunLimit()})
 	}
 	adapter, err := harness.DiscoverClaude(ctx, w.cfg.nativeClaudePath)
 	if err != nil {
@@ -383,10 +381,10 @@ func (w autopilotWorker) invocation(ctx context.Context, provider string, p conf
 		prompt += "\nFor Shipit Bash commands, use this literal executable path with --json, followed by the subcommand: " + binary
 	}
 	attempt, err := adapter.Invocation(harness.ClaudeRequest{Model: p.Model, Permission: harness.ClaudePermission(p.Permission),
-		Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilotTimeout})
+		Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilot.RunLimit()})
 	if err == nil && p.AllowShipitCLI {
 		for _, command := range []string{
-			"task get", "task report", "task move", "task create", "inbox create",
+			"task get", "task report", "task move", "task update", "task create", "inbox create",
 			"task artifact get", "task artifact list", "task artifact versions", "task artifact export --stdout",
 			"task decision get", "task decision list", "task comment get", "task comment list",
 		} {

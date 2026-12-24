@@ -1972,3 +1972,52 @@ Ignored `artifacts/validation/76/`. Every log starts with the commit and the dir
 - Probe replay: the reviewer's probes, unchanged, through the same overlays on `d6d0d5e`: `fix1/review-replay/probes-1.log` (4 probes pass, exit 0) and `probes-2.log` (2 probes pass, exit 0).
 - The full `make validate` was not run, as the task directs.
 - The committed-tree gate `make validate VALIDATION_DIR=artifacts/validation/76/validate` on `327485d`, in a clean clone on OrbStack, exited **0**: lint, build, the normal suite, the race packages, the four race CLI shards (151 tests), coverage (**22,931 covered, 0 uncovered, 22,931 total statements**), every smoke and gosec (0 issues, 7 annotations, none new) passed. `validate/` holds its receipts and the launcher's stdout, stderr and exit file.
+
+## Task 77 — A run links its PR and has a configurable time limit
+
+Requested and approved by the user on 2026-12-23: a daemon Build run can link the pull request it opened to its own card, and the fixed 30-minute limit of a run becomes configurable per phase. PRODUCT.md "Autopilot", docs/flows.md and docs/cli.md are the contract.
+
+1. Link. With a run-scoped credential of the agent role, `task update --pr-url URL` is allowed for the card that run is running. The CLI sends a complete draft, so the daemon compares title, description, priority and labels with the current card in the transaction that writes the link. A run may add a missing link or repeat the same one. Watchers, phase scripts and runs without a card stay denied.
+2. Binding. The run must still hold the card: same project, task and run as the credential, started, not finished, no final report, the card running in the run's phase, and nothing but content edits since the run's start or its last progress report.
+3. After the link. The card's revision changes, so the run rereads it before `task report`. Retry and restart recovery treat the link like any other content edit made during a run.
+4. Time limit. `autopilot.timeout` is an optional duration from 1m to 24h, 30m when omitted. An omitted field leaves the serialized definition as it was. Managed Codex sessions and headless Codex and Claude runs use the limit of the declaration they were launched with. What happens at the limit is unchanged.
+5. Skill. `shipit-delegate` (bundle version 18) links the pull request, rereads the card and reports. It creates an inbox item only when linking is refused.
+
+Not in this task: any other content edit by a run, clearing or replacing a link by a run, new overview or `flow show` text (neither shows `retries` or `backoff` today).
+
+### Decisions
+
+- Refusals use the existing codes: `flow_credential_denied` for anything outside the permission, `invalid_input` for a malformed URL, `conflict` for a stale revision.
+- The narrower rule for a card that left the run: one moved away and back by hand is refused, although it is running again. So is one whose content a Todoist import changed during the run, because that import does not record its edit as a content edit of the run. The run then takes the inbox route.
+- Repeating the same link commits a revision, like any other `task update`.
+- The audit event stays `task.updated`, with the run in `run_id` and the run's skill as the actor. The event already had both fields.
+- Restart recovery changed. After a daemon restart, a run that could not be confirmed stopped used to leave its card `running` if the card's content had been edited meanwhile. A link would have made that common, so recovery now accepts content edits as the retry path already did, but only while the run has no final report. A card edited after the run's final report stays as it is, as before this task (correction).
+- Clearing a link (correction). `--pr-url=` clears a card's link for the user. The Go client used to leave an empty link out of the request, so the command kept the link, wrote a revision and answered `uncertain_write`. A draft without a link still keeps it, and no other field or stored record changes form. A run that asks to clear a link is refused through the same client.
+- Unreadable evidence (correction). When a managed run's launch record is unreadable or missing, linking answers `corrupt_store` instead of `flow_credential_denied`. A report on an unreadable record still answers `conflict`.
+- Todoist does not project the link, before or after this task.
+
+### Left open
+
+- An executable from before this task rejects a configuration or repository flow that declares `timeout` (strict JSON). Upgrade the daemon and every `shipit` on the PATH first.
+- A Todoist content import during a run also breaks the run's retry and recovery proof, as it did before this task.
+- The limit is tested with a fake clock for a managed session, and at the harness invocation for headless runs. No test waits out a configured limit in a headless run.
+- Restart recovery turns a card its run already reported `complete` into `failed` when the daemon dies before it records the run's exit and nobody touched the card since. A hand-over to QA `queued` ends as `qa/failed`, and so does one to QA `running`. Both existed before this task (`review/daemon-base-rule.log`, cases `link_reported_to_qa_queued` and `link_reported_to_qa_running`).
+- A link URL may contain Unicode direction characters, and the overview's card details show the link without `safe()` (`internal/overview/detail_view.go:598`), so a crafted link can be displayed misleadingly.
+- Two other request fields use a pointer with `omitempty`, `artifact_id` of an artifact upload and `actor` of the execution controls. An empty value is refused before anything is written, so neither has the clearing defect.
+- Native macOS is unverified: the checks ran in the Linux devcontainer, with the Darwin vet and build only.
+- `shipit project todoist sync` can answer `conflict` when the daemon's own background sync writes the connection record between the command's read and its write. This predates the task and is not changed here; it made one coverage run fail (see Evidence).
+
+### Evidence
+
+Ignored `artifacts/validation/77/`. Every log starts with the commit and the dirty files and ends with the command's exit code.
+
+- Red, with the tests written and only function signatures changed: `red/daemon.log` (exit 1), `red/flow.log` (exit 1) and `red/cli.log` (exit 2). `red/recovery.log` (exit 1) is a second red, with linking in place and before the recovery fix: the linked card stayed `running` after a restart. It also shows a mistake in a test of the user's own edits, corrected with that fix. `red/fixture-errors/daemon.log` keeps a first daemon run whose failures came from an incomplete fixture and proves nothing about the feature.
+- Mutations: `work/mutations.log` and `work/mutations2.log` remove or weaken nine conditions of the permission and the limit, one at a time. Eight make a test fail. Removing the explicit `running` status check does not, because the content-edit rule already refuses the cards those tests cover; the check is kept as a second guard.
+- Green, all on `b32b598` *Document the run's pull request link and the autopilot time limit*; `green/summary.txt` lists each log: the regressions and the touched packages with and without `-race`, lint, security (gosec, 0 issues, no new annotation), the foundation, daemon, CLI, skills, tracking API and execution recovery smokes, the autopilot, flow, tracking and skills CLI tests with and without `-race`, and the Darwin vet and build for arm64 and amd64, all exit 0. Coverage: 22,971 covered, 0 uncovered, 22,971 statements (`green/coverage.log`, exit 0).
+- Coverage ran twice on `b32b598`. The first run (`green/first-coverage/`, exit 2) stopped when `TestTodoistReconciliationCLIRecovery` got `conflict` from `project todoist sync`. The command reads the connection record and writes it back only if it is unchanged, while the daemon's sync writes the same record. `todoist-base-probe.log` runs the production code of `98a03fb` *Record the Task 76 gate* with a 700 ms pause between that read and write: 3 of 3 runs fail with the same conflict. `todoist-head-repeat.log` passes 10 of 10 without the pause. This task changes no Todoist code.
+- The full `make validate` was not run, as the task directs.
+- Review of `7359b38` *Record the Task 77 evidence*: `review/` holds the probes, their overlays and logs. It found the three defects under "(correction)" above and the missing Todoist sentence in docs/flows.md, now added.
+- Correction, in `fix1/`. Red on the code of `7359b38` with only the tests changed: `red/daemon.log` and `red/cli.log`, both exit 1. The fixes are `45cbf2d` *Let the user clear a card's pull request link*, `ff4f0ea` *Keep a finished run's edited card when the daemon recovers*, `6a19482` *Report unreadable launch evidence to a run that links its pull request* and `2137c78` *Document that a Todoist import refuses the run's link*.
+- The reviewer's probes, unchanged, on `2137c78`: `fix1/probes/`. The CLI and flow probes exit 0. The daemon probe exits 1 only for the two recovery cases under "Left open", which fail the same way with the recovery rule from before this task. The probes for the three corrected defects pass.
+- `fix1/work/mutation-run-clears.log` lets a run clear the link: the client's empty-link cases fail, which they could not do before the correction.
+- Green after the correction, all on `2137c78`; `fix1/green/summary.txt` lists each log: the regressions, the tracking, daemon, flow and overview packages, and the autopilot, flow, example flow and tracking CLI tests, each with and without `-race`; lint; security (gosec, 0 issues, no new annotation); the foundation, daemon, CLI, tracking API and execution recovery smokes; and the Darwin vet and build for arm64 and amd64, all exit 0. Coverage: 22,978 covered, 0 uncovered, 22,978 statements. `TestTodoistReconciliationCLIRecovery` did not fail in these runs. The full `make validate` is left to the coordinator.

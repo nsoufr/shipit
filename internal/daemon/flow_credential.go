@@ -66,6 +66,12 @@ func (c *flowCredentials) allows(req *request) bool {
 		req.flowRun = grant.run
 		return (grant.role == flowAgent || grant.role == flowWatcher) && grant.task != "" && grant.task == subject.TaskID &&
 			(subject.RunID == "" || subject.RunID == grant.run)
+	case taskUpdate:
+		// The run may only link the pull request of its own card, which
+		// tracking.LinkRunPR enforces against the current card.
+		req.flowRun = grant.run
+		return grant.role == flowAgent && grant.run != "" && grant.task != "" && grant.task == subject.TaskID &&
+			(subject.RunID == "" || subject.RunID == grant.run)
 	case taskCreate, inboxCreate:
 		return grant.role == flowAgent
 	case phaseRunMethod:

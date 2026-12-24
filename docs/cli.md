@@ -322,16 +322,21 @@ for the `get`, `enable` and `pause` commands.
 
 Project scope applies to every row except `project list`. Task creation
 copies the original report to the initial description. Task updates accept
-`--title`, `--description`, `--priority`, and `--label` or
+`--title`, `--description`, `--pr-url`, `--priority`, and `--label` or
 `--clear-labels`. Priorities run from 1 (highest) to 4 (lowest and default).
 Repeat `--label` to send the complete replacement label list. Use
-`--description=` to clear the description. The original report is immutable.
+`--description=` to clear the description and `--pr-url=` to clear the pull
+request link. The original report is immutable.
 
 Updates use the supplied revision from a previous result. Shipit reads
 the record, checks that revision, merges only the fields named on the
 command line, and submits one compare-and-swap update. If the revision
 is already stale or a concurrent edit wins, Shipit returns `conflict`.
 Read the current record before submitting another edit.
+
+A daemon run can use `task update` only to add the pull request link of its
+own card, with `--pr-url` alone. See
+[run-scoped credentials](flows.md#flow-control-unattended-execution-and-recovery).
 
 A list returns one page in ascending ID order. Page size defaults to 50
 and accepts 1 through 100. Use the returned `next_cursor` value as

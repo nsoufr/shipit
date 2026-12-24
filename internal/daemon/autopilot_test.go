@@ -387,7 +387,7 @@ exit 9
 	w := autopilotWorker{Config{nativeClaudePath: fixture, nativeCodexPath: filepath.Join(t.TempDir(), "missing-codex")}, runner}
 	profile := config.LaunchProfile{Model: claudeFixtureModel, Effort: "low", Permission: "acceptEdits", AllowShipitCLI: true, AddDirs: []string{f.data}}
 	large := strings.Repeat("text ", 14<<10)
-	invocation, err := w.invocation(t.Context(), "claude-code", profile, large, "/fixture/shipit")
+	invocation, err := w.invocation(t.Context(), &flow.Autopilot{Harness: "claude-code"}, profile, large, "/fixture/shipit")
 	resourceOK(t, err)
 	args := strings.Join(invocation.Args, " ")
 	if !strings.HasPrefix(invocation.Stdin, large) || invocation.Adapter != "claude" || !strings.Contains(args, "--permission-mode=acceptEdits") ||
@@ -397,7 +397,7 @@ exit 9
 	}
 	// Check the complete set so a new write or broader wildcard cannot silently gain permission.
 	wantTools := []string{
-		"task get", "task report", "task move", "task create", "inbox create",
+		"task get", "task report", "task move", "task update", "task create", "inbox create",
 		"task artifact get", "task artifact list", "task artifact versions", "task artifact export --stdout",
 		"task decision get", "task decision list", "task comment get", "task comment list",
 	}
@@ -414,13 +414,13 @@ exit 9
 		t.Errorf("Claude allow-list = %q, want %q", gotTools, wantTools)
 	}
 	profile.AddDirs = nil
-	_, err = w.invocation(t.Context(), "codex", profile, "fixture", "/fixture/shipit")
+	_, err = w.invocation(t.Context(), &flow.Autopilot{Harness: "codex"}, profile, "fixture", "/fixture/shipit")
 	resourceError(t, err, harness.ErrCodexUnavailable)
 	w.cfg.nativeClaudePath = w.cfg.nativeCodexPath
-	_, err = w.invocation(t.Context(), "claude-code", profile, "fixture", "/fixture/shipit")
+	_, err = w.invocation(t.Context(), &flow.Autopilot{Harness: "claude-code"}, profile, "fixture", "/fixture/shipit")
 	resourceError(t, err, harness.ErrClaudeUnavailable)
 	profile.AddDirs = []string{w.cfg.nativeCodexPath}
-	_, err = w.invocation(t.Context(), "codex", profile, "fixture", "/fixture/shipit")
+	_, err = w.invocation(t.Context(), &flow.Autopilot{Harness: "codex"}, profile, "fixture", "/fixture/shipit")
 	resourceError(t, err, tracking.ErrInvalid)
 }
 
@@ -840,7 +840,7 @@ func TestAutopilotFailedClaimPublicationKeepsExactOwnership(t *testing.T) {
 
 func TestCorrectionCodexSandboxUnset(t *testing.T) {
 	w := autopilotWorker{cfg: Config{nativeCodexPath: nativeFixturePath(t, autopilotCodexProbe)}}
-	invocation, err := w.invocation(t.Context(), "codex", config.LaunchProfile{}, "fixture", "/fixture/shipit")
+	invocation, err := w.invocation(t.Context(), &flow.Autopilot{Harness: "codex"}, config.LaunchProfile{}, "fixture", "/fixture/shipit")
 	resourceOK(t, err)
 	if strings.Contains(strings.Join(invocation.Args, " "), "--sandbox") {
 		t.Fatalf("unset sandbox was elevated: %q", invocation.Args)
@@ -851,7 +851,7 @@ func TestCorrectionClaudeRejectsPlanMode(t *testing.T) {
 	w := autopilotWorker{cfg: Config{nativeClaudePath: nativeFixturePath(t, `#!/bin/sh
 exit 9
 `)}}
-	_, err := w.invocation(t.Context(), "claude-code", config.LaunchProfile{Permission: "plan"}, "fixture", "/fixture/shipit")
+	_, err := w.invocation(t.Context(), &flow.Autopilot{Harness: "claude-code"}, config.LaunchProfile{Permission: "plan"}, "fixture", "/fixture/shipit")
 	if err == nil || !strings.Contains(err.Error(), "permissions.allow") {
 		t.Fatalf("plan mode can start without Bash authorization: %v", err)
 	}

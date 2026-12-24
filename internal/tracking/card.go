@@ -112,33 +112,55 @@ func prepareCardUpdate(db store.RecordView, view FlowView, taskID TaskID, revisi
 	}
 	var changes []store.Change
 	if input.RunID != "" {
-		run, _, err := readRun(db, owner, input.RunID)
-		if err != nil && !errors.Is(err, ErrNotFound) {
+		run, marker, err := readCardRun(db, owner, taskID, input.RunID)
+		if err != nil {
 			return CardReceipt{}, nil, err
 		}
-		if run.Skill != "" && (run.TaskID != taskID || run.State != RunLaunchIntended) {
-			return CardReceipt{}, nil, ErrConflict
-		}
-		key := string(input.RunID)
-		namespace := cardRunNamespace(owner, taskID)
-		marker, _, err := read(db, namespace, key, decodeCardRun)
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			return CardReceipt{}, nil, err
-		}
-		if marker.Finished {
-			return CardReceipt{}, nil, ErrConflict
-		}
-		if run.Interactive {
-			row, err := readHarnessRow(db, owner, run.ID)
-			if err != nil || !row.InteractiveStarted {
-				return CardReceipt{}, nil, errors.Join(ErrConflict, err)
-			}
+		if started, err := run.hasStarted(db); err != nil || !started {
+			return CardReceipt{}, nil, errors.Join(ErrConflict, err)
 		}
 		marker.ReportRevision = mutation.Task.Revision
 		marker.TerminalReport = marker.TerminalReport || input.Status != StatusRunning || input.TargetStatus() != StatusRunning
-		changes = append(changes, cardRunChange(namespace, key, marker))
+		changes = append(changes, cardRunChange(cardRunNamespace(owner, taskID), string(input.RunID), marker))
 	}
 	return mutation, changes, nil
+}
+
+// readCardRun reads a run that may still write to a card once it has started.
+// It refuses, with ErrConflict, a daemon run of another card, one without a
+// launch or one that ended. An ID that names no daemon run has no Skill.
+func readCardRun(db recordGetter, owner project.ID, task TaskID, id RunID) (Run, cardRun, error) {
+	run, _, err := readRun(db, owner, id)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Run{}, cardRun{}, err
+	}
+	if run.Skill != "" && (run.TaskID != task || run.State != RunLaunchIntended) {
+		return Run{}, cardRun{}, ErrConflict
+	}
+	marker, _, err := read(db, cardRunNamespace(owner, task), string(id), decodeCardRun)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return Run{}, cardRun{}, err
+	}
+	if marker.Finished {
+		return Run{}, cardRun{}, ErrConflict
+	}
+	return run, marker, nil
+}
+
+// hasStarted reports whether a launched run started. Only a managed session
+// confirms its start separately from its launch.
+func (r Run) hasStarted(db recordGetter) (bool, error) {
+	if !r.Interactive {
+		return true, nil
+	}
+	row, err := readHarnessRow(db, r.ProjectID, r.ID)
+	return row.InteractiveStarted, err
+}
+
+// onlyEditedSince reports whether only content edits followed a revision at
+// which a run was running the card.
+func (t Task) onlyEditedSince(running uint64) bool {
+	return t.Revision == running || t.Status == StatusRunning && t.RunContentEdits == (runContentEdits{From: running, Through: t.Revision})
 }
 
 func cardPosition(task Task, phase Phase, status Status, kind, actor, summary string, run RunID, at time.Time) CardReceipt {
@@ -262,8 +284,9 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 	}
 	reported := marker.ReportRevision > started && (marker.TerminalReport || marker.ReportedFailure || task.Status != StatusRunning)
 	runRevision := max(marker.ReportRevision, started)
-	unchanged := task.Revision == runRevision || policy.phase != "" && task.Status == StatusRunning &&
-		task.RunContentEdits == (runContentEdits{From: runRevision, Through: task.Revision})
+	// Recovery, which has no phase policy, leaves a card edited after the
+	// run's final report to whoever works on it now.
+	unchanged := task.Revision == runRevision || (policy.phase != "" || !reported) && task.onlyEditedSince(runRevision)
 	failCard := (!reported || crashed && !policy.knownExit) && unchanged &&
 		(policy.phase == "" || task.Phase == policy.phase)
 	marker.Finished = true

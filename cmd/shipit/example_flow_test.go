@@ -71,6 +71,14 @@ func TestExampleFlowLinkedCardCLI(t *testing.T) {
 	if human := f.call(t, read...); human.code != 0 || !strings.Contains(human.out, replacement) {
 		t.Fatalf("expected the linked PR in human output: %+v", human)
 	}
+	unlink := append([]string{"task", "update", "--task-id", string(card.ID), "--revision", "2", "--pr-url="}, scope...)
+	cleared := successJSON[tracking.Task](t, f, unlink...)
+	if stored := successJSON[tracking.Task](t, f, read...); cleared.PRURL != "" || cleared.Revision != 3 || !reflect.DeepEqual(stored, cleared) {
+		t.Fatalf("unexpected cleared link: %+v, stored %+v", cleared, stored)
+	}
+	if human := f.call(t, read...); human.code != 0 || strings.Contains(human.out, "Pull request") {
+		t.Fatalf("expected no linked PR in human output: %+v", human)
+	}
 	jsonError(t, f.call(t, append([]string{"--json"}, append(update, "--pr-url", pr)...)...), 6, "conflict")
 }
 
