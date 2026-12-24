@@ -2000,3 +2000,14 @@ Not in this task: any other content edit by a run, clearing or replacing a link 
 - A Todoist content import during a run also breaks the run's retry and recovery proof, as it did before this task.
 - The limit is tested with a fake clock for a managed session, and at the harness invocation for headless runs. No test waits out a configured limit in a headless run.
 - Native macOS is unverified: the checks ran in the Linux devcontainer, with the Darwin vet and build only.
+- `shipit project todoist sync` can answer `conflict` when the daemon's own background sync writes the connection record between the command's read and its write. This predates the task and is not changed here; it made one coverage run fail (see Evidence).
+
+### Evidence
+
+Ignored `artifacts/validation/77/`. Every log starts with the commit and the dirty files and ends with the command's exit code.
+
+- Red, with the tests written and only function signatures changed: `red/daemon.log` (exit 1), `red/flow.log` (exit 1) and `red/cli.log` (exit 2). `red/recovery.log` (exit 1) is a second red, with linking in place and before the recovery fix: the linked card stayed `running` after a restart. It also shows a mistake in a test of the user's own edits, corrected with that fix. `red/fixture-errors/daemon.log` keeps a first daemon run whose failures came from an incomplete fixture and proves nothing about the feature.
+- Mutations: `work/mutations.log` and `work/mutations2.log` remove or weaken nine conditions of the permission and the limit, one at a time. Eight make a test fail. Removing the explicit `running` status check does not, because the content-edit rule already refuses the cards those tests cover; the check is kept as a second guard.
+- Green, all on `b32b598` *Document the run's pull request link and the autopilot time limit*; `green/summary.txt` lists each log: the regressions and the touched packages with and without `-race`, lint, security (gosec, 0 issues, no new annotation), the foundation, daemon, CLI, skills, tracking API and execution recovery smokes, the autopilot, flow, tracking and skills CLI tests with and without `-race`, and the Darwin vet and build for arm64 and amd64, all exit 0. Coverage: 22,971 covered, 0 uncovered, 22,971 statements (`green/coverage.log`, exit 0).
+- Coverage ran twice on `b32b598`. The first run (`green/first-coverage/`, exit 2) stopped when `TestTodoistReconciliationCLIRecovery` got `conflict` from `project todoist sync`. The command reads the connection record and writes it back only if it is unchanged, while the daemon's sync writes the same record. `todoist-base-probe.log` runs the production code of `98a03fb` *Record the Task 76 gate* with a 700 ms pause between that read and write: 3 of 3 runs fail with the same conflict. `todoist-head-repeat.log` passes 10 of 10 without the pause. This task changes no Todoist code.
+- The full `make validate` was not run, as the task directs.
