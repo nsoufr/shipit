@@ -2137,3 +2137,14 @@ Kept as they were: decisions, pinned plans, comments, artifacts, relationships, 
 - A `missed_tad` inbox entry has no window to open any more. The overview offers the same resolutions as for any other entry, and `t` opens the task.
 - Session and script environments still leave out `SHIPIT_BUILD_TOKEN_*`: a shell may still export one.
 - PRODUCT.md no longer says that a parent completes when its children are delivered and stays out of throughput. The aggregate delivery record was the only code behind it, and the metrics of Task 55 count every card.
+
+### Evidence
+
+Ignored `artifacts/validation/80/`. The work was done by a Claude agent in place of the one AGENTS.md names, as the user approved. The logs in `green/` name the tree they ran on, which is the tree of `b5297b3` *Describe the flow's rules without the fixed workflow*. This evidence was added after it.
+
+- Before, on the code of `7ea6b2a` *Record the Task 79 evidence*: that code wrote eight databases with every removed record kind and the four decision kinds. `base/characterization.log` (exit 0) records what it reads from them, apart from the delivery text.
+- Red: `red/previous-code.log` (exit 2) runs the new tests on the earlier code, where the removed commands still exist and a damaged retired row hides its task. `red/cli-runner.log` (exit 2) has only the runner's expected smoke list changed. `red/tracking.log` failed because of a mistake in the test and proves nothing.
+- Rollback: `rollback/rollback.log` (exit 0). The new code opens the eight databases, edits, moves, reports and admits work, and backs them up. The previous version then opens the results and reads the same deliveries, monitoring attempts and probes. The live database was not read.
+- Green, exit 0: lint, security (gosec, 0 issues, the 7 existing annotations, 208 sources), the foundation and flow smokes, the CLI runner test, the packages with `-race`, the CLI suite, and coverage: 21,120 covered, 0 uncovered, 21,120 statements.
+- `make test-cli-race` exits 2 (`green/cli-race.log`): all tests in one process pass the 10-minute limit, with 88 passed and none failed when it stopped. `7ea6b2a` *Record the Task 79 evidence* stops the same way after 90 (`base/cli-race.log`). The same target in four parts by `CLI_TEST_RUN` exits 0 each time, with all 154 tests passed (`green/cli-race-part0.log` to `part3.log`). The full gate already splits its race stage in four.
+- The full `make validate` was not run, as the task directs.
