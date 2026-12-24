@@ -666,7 +666,11 @@ foreground terminal to continue the conversation in the run's owned worktree.
 Use `--run-id ID` before the task ID when multiple runs qualify. Both
 commands accept `--project-id ID` or `--repo DIR` before the task ID.
 The native UI uses the controlling terminal. `--json` returns a structured
-status or exit receipt on stdout. If an opening loses its reply, check status
+status or exit receipt on stdout. Opening needs Codex 0.174.0 or later, or
+Claude Code 2.1.337 or later in 2.x, on the daemon's PATH, with the resume
+options Shipit uses in its help. Both failures are `native_cli` (exit 1): one
+message names these releases, the other says that the daemon found no `codex`
+or `claude`. If an opening loses its reply, check status
 before trying again. [Native execution and ownership](harness-execution.md#native-continuation)
 
 ## Review an outside pull request
