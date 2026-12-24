@@ -89,6 +89,66 @@ func TestNativeCommandCompatibility(t *testing.T) {
 	}
 }
 
+// A Codex release at or after the reference reopens a conversation when its
+// own help offers the exact interface Shipit uses. There is no ceiling.
+func TestTask78NativeCodexReleases(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "codex")
+	// The help of codex-cli 0.179.0, shortened to its layout.
+	const help = `Resume a previous interactive session (picker by default; use --last to continue the most recent)
+
+Usage: codex resume [OPTIONS] [SESSION_ID] [PROMPT]
+
+Options:
+      --last
+          Continue the most recent session without showing the picker
+      --no-daemon
+          Run with an embedded app server
+  -C, --cd <DIR>
+          Tell the agent to use the specified directory as its working root
+`
+	for _, tc := range []struct {
+		name, version, help string
+		want                bool
+	}{
+		{"reference", "codex-cli 0.174.0", help, true},
+		{"patch", "codex-cli 0.174.1", help, true},
+		{"the user's", "codex-cli 0.179.0", help, true},
+		{"numeric order", "codex-cli 0.1000.0", help, true},
+		{"next major", "codex-cli 1.0.0", help, true},
+		{"later prerelease", "codex-cli 0.180.0-alpha.2", help, true},
+		{"build metadata", "codex-cli 0.174.0+build-7", help, true},
+		{"older", "codex-cli 0.173.9", help, false},
+		{"much older", "codex-cli 0.99.0", help, false},
+		{"prerelease of the reference", "codex-cli 0.174.0-rc.1", help, false},
+		{"other banner", "codex 0.179.0", help, false},
+		{"two numbers", "codex-cli 0.179", help, false},
+		{"two lines", "codex-cli 0.179.0\ncodex-cli 0.179.0", help, false},
+		{"no version", "", help, false},
+		{"no session operand", "codex-cli 0.179.0", strings.Replace(help, "[SESSION_ID]", "[NAME]", 1), false},
+		{"no daemon option", "codex-cli 0.179.0", strings.Replace(help, "--no-daemon", "--embedded", 1), false},
+		{"no directory option", "codex-cli 0.179.0", strings.Replace(help, "--cd ", "--workdir ", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := "#!/bin/sh\ncase \"$*\" in\n--version) printf '%s\\n' '" + tc.version + "';;\n" +
+				"'resume --help') /bin/cat <<'HELP'\n" + tc.help + "HELP\n;;\n*) exit 99;;\nesac\n"
+			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cmd, err := NativeCommand(t.Context(), "codex", path, testNativeID, dir, "xterm")
+			if !tc.want {
+				if cmd != nil || !errors.Is(err, ErrNativeIncompatible) {
+					t.Fatalf("command=%v error=%v, want a refusal", cmd, err)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(cmd.Args, []string{path, "resume", "--no-daemon", "--cd", dir, testNativeID}) || cmd.Dir != dir {
+				t.Fatalf("command=%v error=%v", cmd, err)
+			}
+		})
+	}
+}
+
 func TestManagedCodexLaunchUsesNativeEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "codex")
