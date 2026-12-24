@@ -26,6 +26,7 @@ import (
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
 	"github.com/creack/pty"
+	"github.com/muesli/cancelreader"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 	"strings"
@@ -280,7 +281,9 @@ func runNativeCLI(t *testing.T, cmd *exec.Cmd) (*os.File, *bytes.Buffer, *bytes.
 		_ = master.Close()
 	})
 	sessionOK(t, pty.Setsize(master, &pty.Winsize{Rows: 17, Cols: 63}))
-	initial, err := term.GetState(int(slave.Fd()))
+	// The master reports the slave's settings, also on macOS, which revokes
+	// the slave when the session it controls ends.
+	initial, err := term.GetState(int(master.Fd()))
 	sessionOK(t, err)
 	cmd.Stdin = slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
@@ -298,7 +301,7 @@ func runNativeCLI(t *testing.T, cmd *exec.Cmd) (*os.File, *bytes.Buffer, *bytes.
 	return master, &out, &errOut, func() error {
 		select {
 		case err := <-done:
-			restored, stateErr := term.GetState(int(slave.Fd()))
+			restored, stateErr := term.GetState(int(master.Fd()))
 			sessionOK(t, stateErr)
 			if !reflect.DeepEqual(restored, initial) {
 				t.Fatal("CLI did not restore the terminal's initial settings")
@@ -532,9 +535,41 @@ func TestSessionCLITerminalFailures(t *testing.T) {
 	if err := resizeNativeTerminal(int(slave.Fd()), nil); err == nil {
 		t.Fatal("resized a missing terminal")
 	}
-	if _, err := attachNativeTerminal(t.Context(), slave, -1, p, nil); !errors.Is(err, unix.EBADF) {
+	if err := attachNativeTerminal(t.Context(), closed, nil, p, nil); !errors.Is(err, unix.EBADF) {
 		t.Fatalf("setup accepted a closed input terminal: %v", err)
 	}
+	if err := attachNativeTerminal(t.Context(), slave, nil, closed, nil); err == nil {
+		t.Fatal("setup accepted a closed provider terminal")
+	}
+	// Only the controlling terminal of the foreground job is opened.
+	for _, path := range []string{filepath.Join(f.root, "missing"), "/dev/null", slave.Name()} {
+		if _, _, _, err := openNativeTerminal(path); !errors.Is(err, daemon.ErrNativeTerminal) {
+			t.Fatalf("opened %s: %v", path, err)
+		}
+	}
+}
+
+// providerPTY is a provider's terminal whose master is nonblocking, as the
+// daemon client receives it.
+func providerPTY(t *testing.T) (*os.File, *os.File) {
+	t.Helper()
+	master, slave, err := pty.Open()
+	sessionOK(t, err)
+	fd, err := unix.FcntlInt(master.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	sessionOK(t, errors.Join(err, master.Close()))
+	sessionOK(t, unix.SetNonblock(fd, true))
+	provider := os.NewFile(uintptr(fd), "provider")
+	t.Cleanup(func() { _ = provider.Close(); _ = slave.Close() })
+	return provider, slave
+}
+
+func attachTestTerminal(ctx context.Context, tty, provider *os.File, done <-chan struct{}) error {
+	keys, err := cancelreader.NewReader(tty)
+	if err != nil {
+		return err
+	}
+	defer keys.Close()
+	return attachNativeTerminal(ctx, tty, keys, provider, done)
 }
 
 func TestSessionCLIAttachDrainAndOutputFailure(t *testing.T) {
@@ -544,13 +579,10 @@ func TestSessionCLIAttachDrainAndOutputFailure(t *testing.T) {
 			sessionOK(t, err)
 			defer ttyMaster.Close()
 			defer tty.Close()
-			provider, slave, err := pty.Open()
-			sessionOK(t, err)
-			defer provider.Close()
-			defer slave.Close()
+			provider, slave := providerPTY(t)
 			output := tty
 			if scenario == "attached output failure" {
-				output, err = os.Open("/dev/null")
+				output, err = os.OpenFile(tty.Name(), os.O_RDONLY|unix.O_NOCTTY, 0)
 				sessionOK(t, err)
 				defer output.Close()
 			}
@@ -575,7 +607,7 @@ func TestSessionCLIAttachDrainAndOutputFailure(t *testing.T) {
 				_, err := io.WriteString(slave, "final provider text\n")
 				wrote <- errors.Join(err, slave.Close())
 			}()
-			_, err = attachNativeTerminal(ctx, output, int(tty.Fd()), provider, done)
+			err = attachTestTerminal(ctx, output, provider, done)
 			sessionOK(t, <-wrote)
 			switch scenario {
 			case "attached output failure":
@@ -597,6 +629,69 @@ func TestSessionCLIAttachDrainAndOutputFailure(t *testing.T) {
 			sessionOK(t, err)
 			if !reflect.DeepEqual(initial, restored) {
 				t.Fatal("terminal modes changed after drain")
+			}
+		})
+	}
+}
+
+// The bridge stops reading the terminal as soon as the provider's side has
+// closed, so a key typed then belongs to whoever reads the terminal next.
+func TestTask78SessionBridgeLeavesTheNextKey(t *testing.T) {
+	for _, ended := range []string{"provider closed its terminal", "daemon reported the exit"} {
+		t.Run(ended, func(t *testing.T) {
+			ttyMaster, tty, err := pty.Open()
+			sessionOK(t, err)
+			defer ttyMaster.Close()
+			defer tty.Close()
+			provider, slave := providerPTY(t)
+			done := make(chan struct{})
+			attached := make(chan error, 1)
+			go func() { attached <- attachTestTerminal(t.Context(), tty, provider, done) }()
+			_, err = io.WriteString(ttyMaster, "for the provider\n")
+			sessionOK(t, err)
+			line := make([]byte, 64)
+			n, err := slave.Read(line)
+			if got := string(line[:n]); err != nil || got != "for the provider\n" {
+				t.Fatalf("provider read %q, %v", got, err)
+			}
+			if ended == "provider closed its terminal" {
+				// Without the bridge's leave, every key is taken from here.
+				sessionOK(t, slave.Close())
+				for deadline := time.Now().Add(5 * time.Second); ; {
+					_, err = io.WriteString(ttyMaster, "k")
+					sessionOK(t, err)
+					time.Sleep(50 * time.Millisecond)
+					ready := []unix.PollFd{{Fd: int32(tty.Fd()), Events: unix.POLLIN}}
+					if n, _ := unix.Poll(ready, 0); n == 1 {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the bridge kept taking keys after the provider's terminal closed")
+					}
+				}
+			}
+			close(done)
+			sessionOK(t, <-attached)
+			_, err = io.WriteString(ttyMaster, "next\n")
+			sessionOK(t, err)
+			next := make(chan string, 1)
+			go func() {
+				var got string
+				for !strings.HasSuffix(got, "\n") {
+					n, err := tty.Read(line)
+					if got += string(line[:n]); err != nil {
+						break
+					}
+				}
+				next <- got
+			}()
+			select {
+			case got := <-next:
+				if strings.Trim(got, "k") != "next\n" {
+					t.Fatalf("next reader got %q", got)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the bridge took the next key")
 			}
 		})
 	}

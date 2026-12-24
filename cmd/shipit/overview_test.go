@@ -121,7 +121,8 @@ func runOverviewTTYOrdered(t *testing.T, cmd *exec.Cmd) (expect func(...string),
 	t.Cleanup(func() { _ = master.Close(); _ = slave.Close() })
 	// Tall enough for the task details and its pinned footer.
 	sessionOK(t, pty.Setsize(master, &pty.Winsize{Rows: 30, Cols: 120}))
-	initial, err := term.GetState(int(slave.Fd()))
+	// macOS revokes the slave when the session it controls ends.
+	initial, err := term.GetState(int(master.Fd()))
 	sessionOK(t, err)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
@@ -194,7 +195,7 @@ func runOverviewTTYOrdered(t *testing.T, cmd *exec.Cmd) (expect func(...string),
 		case <-time.After(5 * time.Second):
 			t.Fatal("overview did not quit")
 		}
-		restored, err := term.GetState(int(slave.Fd()))
+		restored, err := term.GetState(int(master.Fd()))
 		sessionOK(t, err)
 		if !reflect.DeepEqual(initial, restored) {
 			t.Fatal("overview left terminal modes changed")

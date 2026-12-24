@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -101,7 +103,7 @@ func TestOverviewNativeSessionCLISmoke(t *testing.T) {
 		send("a")
 		expect("Open native session")
 		send("\r")
-		expect("confirm")
+		expect("re-checks this subject")
 		return cmd, expect, send, wait
 	}
 	_, expect, send, wait := ready()
@@ -157,6 +159,76 @@ func TestOverviewNativeSessionCLISmoke(t *testing.T) {
 		t.Fatalf("native continuation started another batch %q, %v", launches, err)
 	}
 
+}
+
+// A person opens the ended session of a daemon run from the overview with
+// Enter, on a Codex newer than the verified one: keys, window size and
+// output pass both ways, and after the session ends the overview is back
+// and takes the very next key, as often as they do it.
+func TestTask78OverviewOpensANewerCodexSession(t *testing.T) {
+	f, task, repo, _, stop := nativeFlowCLIFixture(t)
+	defer stop(syscall.SIGTERM)
+	codex := filepath.Join(f.root, "synthetic-providers", "codex")
+	version := func(banner string) {
+		t.Helper()
+		sessionOK(t, os.WriteFile(codex+".version", []byte(banner+"\n"), 0600))
+	}
+	version("codex-cli 0.179.0")
+	sessionOK(t, os.WriteFile(codex+".keys", nil, 0600))
+	cmd := f.command(t)
+	cmd.Dir = repo
+	ordered, send, resize, wait := runOverviewTTYOrdered(t, cmd)
+	expect := func(fragment string) {
+		t.Helper()
+		ordered(fragment)
+	}
+	expect("live · as of")
+	expect(task.Title)
+	send("\r")
+	expect("Original report")
+	send("\t\t\t\t\t")
+	expect("Verified runs")
+	review := func() {
+		t.Helper()
+		send("a")
+		expect("Open native session")
+		send("\r")
+		expect("re-checks this subject")
+	}
+	for round, columns := range []uint16{101, 110} {
+		review()
+		send("\r")
+		expect("Waiting for keys in 30 ")
+		send("typed in the overview\n")
+		expect("read <typed in the overview>")
+		resize(29, columns)
+		send("size\n")
+		expect(fmt.Sprintf("size is 29 %d", columns))
+		send("end\n")
+		// The whole final output arrives before the overview returns.
+		ordered("closing line 399", "Native session returned")
+		status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(task.ProjectID), string(task.ID))
+		if status.Last == nil || status.Last.State != tracking.NativeExited || *status.Last.ExitCode != 0 {
+			t.Fatalf("round %d did not end the session: %+v", round, status.Last)
+		}
+		resize(30, 120)
+		expect("exited")
+	}
+	// The CLI's reason for the same error is what the overview shows.
+	version("codex-cli 0.173.0")
+	review()
+	send("\r")
+	expect("Codex 0.174.0 or later")
+	open := f.call(t, "--json", "session", "status", "--project-id", string(task.ProjectID), string(task.ID))
+	if open.code != 0 || strings.Contains(open.out, "launch_intended") {
+		t.Fatalf("a refused CLI left an attempt: %+v", open)
+	}
+	sessionOK(t, os.Remove(codex))
+	review()
+	send("\r")
+	expect("could not find")
+	send("q")
+	wait(0)
 }
 
 func TestOverviewRenameTaskCLI(t *testing.T) {

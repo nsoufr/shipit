@@ -16,6 +16,7 @@ import (
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/tracking"
+	"github.com/muesli/cancelreader"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -74,28 +75,14 @@ func runNativeTerminal(ctx context.Context, client daemon.Client, owner project.
 	if !harness.ValidTerminal(terminal) {
 		return nil, daemon.ErrNativeTerminal
 	}
-	fd, err := unix.Open("/dev/tty", unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, daemon.ErrNativeTerminal
-	}
-	tty := os.NewFile(uintptr(fd), "/dev/tty")
-	var inputDone <-chan struct{}
-	defer func() {
-		_ = tty.Close()
-		if inputDone != nil {
-			// The provider master is already closed by the client. Wait for
-			// the input bridge to leave before giving stdin back to the TUI.
-			<-inputDone
-		}
-	}()
-	size, err := foregroundSize(fd)
+	tty, keys, size, err := openNativeTerminal("/dev/tty")
 	if err != nil {
 		return nil, err
 	}
+	defer tty.Close()
+	defer keys.Close()
 	got, err := client.OpenReviewedNativeSession(ctx, owner, task, run, terminal, size.Row, size.Col, func(master *os.File, done <-chan struct{}) error {
-		var attachErr error
-		inputDone, attachErr = attachNativeTerminal(ctx, tty, fd, master, done)
-		return attachErr
+		return attachNativeTerminal(ctx, tty, keys, master, done)
 	}, review)
 	if err != nil {
 		return nil, err
@@ -112,6 +99,30 @@ func runNativeTerminal(ctx context.Context, client daemon.Client, owner project.
 	}
 }
 
+// openNativeTerminal opens the controlling terminal while this process is its
+// foreground job, with a reader of its keys that can be stopped without
+// taking one. The descriptor blocks: macOS cannot poll /dev/tty with kqueue,
+// so Go would treat a nonblocking one as a file whose reads and writes fail
+// with EAGAIN. The reader waits with select there and with epoll on Linux.
+func openNativeTerminal(path string) (*os.File, cancelreader.CancelReader, *unix.Winsize, error) {
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, nil, daemon.ErrNativeTerminal
+	}
+	tty := os.NewFile(uintptr(fd), path)
+	keys, err := cancelreader.NewReader(tty)
+	if err != nil {
+		_ = tty.Close()
+		return nil, nil, nil, daemon.ErrNativeTerminal
+	}
+	size, err := foregroundSize(fd)
+	if err != nil {
+		_, _ = keys.Close(), tty.Close()
+		return nil, nil, nil, err
+	}
+	return tty, keys, size, nil
+}
+
 func foregroundSize(fd int) (*unix.Winsize, error) {
 	group, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
 	if err != nil || group != unix.Getpgrp() {
@@ -124,10 +135,14 @@ func foregroundSize(fd int) (*unix.Winsize, error) {
 	return size, nil
 }
 
-func attachNativeTerminal(ctx context.Context, tty *os.File, fd int, master *os.File, done <-chan struct{}) (inputDone <-chan struct{}, err error) {
+// attachNativeTerminal bridges the terminal and the provider's terminal until
+// the daemon reports the end of the session. It returns once nothing reads
+// the terminal any more, so the next key belongs to its next reader.
+func attachNativeTerminal(ctx context.Context, tty *os.File, keys cancelreader.CancelReader, master *os.File, done <-chan struct{}) (err error) {
+	fd := int(tty.Fd())
 	state, err := term.MakeRaw(fd)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { err = errors.Join(err, term.Restore(fd, state)) }()
 	changes := make(chan os.Signal, 1)
@@ -135,18 +150,25 @@ func attachNativeTerminal(ctx context.Context, tty *os.File, fd int, master *os.
 	defer signal.Stop(changes)
 
 	if err := resizeNativeTerminal(fd, master); err != nil {
-		return nil, err
+		return err
 	}
 
 	input := make(chan struct{})
 	go func() {
 		defer close(input)
-		_, _ = io.Copy(master, tty)
+		_, _ = io.Copy(master, keys)
+	}()
+	defer func() {
+		keys.Cancel()
+		// A provider that reads nothing can hold a write.
+		_ = master.SetWriteDeadline(time.Now())
+		<-input
 	}()
 	output := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(tty, master)
-		// Linux PTY masters end with EIO once the last slave closes.
+		// Linux PTY masters end with EIO once the last slave closes, and
+		// macOS ones with EOF.
 		var terminalErr *os.PathError
 		if errors.Is(err, unix.EIO) && errors.As(err, &terminalErr) && terminalErr.Op == "read" {
 			err = nil
@@ -156,29 +178,33 @@ func attachNativeTerminal(ctx context.Context, tty *os.File, fd int, master *os.
 	for {
 		select {
 		case <-ctx.Done():
-			return input, ctx.Err()
+			return ctx.Err()
 		case err := <-output:
 			if err != nil {
-				return input, err
+				return err
 			}
+			// The provider's terminal is closed: no key can reach it.
+			keys.Cancel()
 			output = nil
 		case <-changes:
 			// A resize can race the provider's exit. The final reply
 			// still determines whether the daemon has termination proof.
 			_ = resizeNativeTerminal(fd, master)
 		case <-done:
+			keys.Cancel()
 			if output == nil {
-				return input, nil
+				return nil
 			}
-			timer := time.NewTimer(250 * time.Millisecond)
-			defer timer.Stop()
+			// A process the provider left behind can keep its terminal open.
+			_ = master.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
 			select {
 			case err := <-output:
-				return input, err
-			case <-timer.C:
-				return input, nil
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					err = nil
+				}
+				return err
 			case <-ctx.Done():
-				return input, ctx.Err()
+				return ctx.Err()
 			}
 		}
 	}

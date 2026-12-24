@@ -122,6 +122,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		default:
 			review := tracking.NativeOpenReview{TaskRevision: request.Revision, LastAttempt: request.Last}
 			_, err = runNativeTerminal(ctx, session.client, request.ProjectID, request.TaskID, request.RunID, &review)
+			err = nativeProblem(err)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -134,6 +135,22 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		_ = errors.As(err, &known)
 		model.ReturnFromNative(err, known.Message)
 	}
+}
+
+// nativeProblem gives a native session that did not open the reason the CLI
+// shows for the same error. An uncertain outcome, a reviewed subject that
+// changed and an error without a reason of its own stay as they are: the
+// overview's text for them says what to check before acting again.
+func nativeProblem(err error) error {
+	for _, own := range []error{daemon.ErrNativeReply, daemon.ErrUncertainWrite, context.DeadlineExceeded, tracking.ErrConflict, tracking.ErrNotFound} {
+		if errors.Is(err, own) {
+			return err
+		}
+	}
+	if reason := diagnose(err); reason.Code != "internal_error" {
+		return reason
+	}
+	return err
 }
 
 // terminal is the person's terminal, which sessions are shown in.
