@@ -1,6 +1,11 @@
 # Project metrics
 
-Run `shipit metrics --project-id ID --from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z` against the daemon. Use `--repo PATH` to select a project by checkout or put `--json` before `metrics` for the machine-readable report. The UTC window includes its start and excludes its end, spans at most 366 days, and ends at or before the daemon's current time. Metrics use the effective flow even while a repository edit awaits acceptance. They remain available from local evidence while Todoist is unavailable.
+```sh
+shipit metrics --from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z
+shipit --json metrics --project-id ID --from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z
+```
+
+Run it in the project's worktree, or select a project with `--repo DIR` or `--project-id ID`. The UTC window includes its start and excludes its end, spans at most 366 days, and ends at or before the daemon's current time. Metrics use the effective flow even while a repository edit awaits acceptance. They remain available from local evidence while Todoist is unavailable.
 
 ## How figures are counted
 
@@ -8,7 +13,7 @@ The report lists each current phase in declaration order, including empty phases
 
 | Figure | Evidence |
 | --- | --- |
-| Phase time and time by status | Seconds spent in each audited phase and status, clipped to the window. An open interval ends at the window boundary. All six statuses appear, including Complete. |
+| Phase time and time by status | Seconds spent in each audited phase and status, clipped to the window. An open interval ends at the window boundary. The six default statuses always appear, including Complete, and custom ones when they have time. |
 | Throughput | Audited exits to a different phase during the window. Each departure counts, including a later departure after a return. A status change within the phase leaves throughput unchanged. |
 | Queue | Cards in Queued immediately before the window end. Time spent queued also appears in the status breakdown. |
 | Autopilot runs | Managed skill runs with recorded launch intent during the window, including runs requested by a phase script with or without a card. The phase is the one the run was bound to. |
@@ -20,7 +25,7 @@ A known intake can establish a phase interval for an imported card, but its orig
 
 ## Evidence and historical reports
 
-Each response includes an observation time and source and evidence watermarks. The daemon advances the phase checkpoint in up to four batches of 512 retained events per query. An upgrade derives phase facts from the original audit events and leaves legacy facts and snapshots intact. A lagging response carries watermarks with `caught_up: false`. Repeat the query to advance catch-up. A current checkpoint uses a read-only snapshot. Replay accepts at most 250,000 records and 64 MiB of encoded evidence. A timeout or `metrics_evidence_limit` error returns no aggregate values.
+Each response includes an observation time and source and evidence watermarks. The daemon advances the phase checkpoint in up to four batches of 512 retained events per query. A lagging response carries watermarks with `caught_up: false`. Repeat the query to advance catch-up. A current checkpoint uses a read-only snapshot. Replay accepts at most 250,000 records and 64 MiB of encoded evidence. A timeout or `metrics_evidence_limit` error returns no aggregate values.
 
 The overview and daily report use this projection with their respective windows. Previously published daily reports retain their original figures and presentation. Delivery, deployment, PR publication and monitoring records remain available through existing task and evidence views.
 

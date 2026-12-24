@@ -33,7 +33,6 @@ bytewise key order from an exclusive key and returns independent copies.
 New databases use schema version 2. The version 1 fixture has the same records
 and ordered event keys and derives the next ID from the last key. The upgrade
 sets the bbolt event sequence and updates the version in one transaction.
-This format is a migration fixture. Task 03 introduces the store.
 Open checks the existing file and schema before opening it for writes. Empty,
 incompatible, and structurally corrupt files cause an error and remain in
 place. The file must contain every page required by the latest transaction.

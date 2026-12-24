@@ -1,7 +1,7 @@
 # Handoff: Overview board redesign
 
 Written 2026-12-10 from the design canvas "Shipit screens", frame "Board · Overview tab".
-Canvas (private to Nando): https://claude.ai/artifact/NuPYFcNJFQvbG4uBwjKWCB#artboard-Main
+The canvas is private and is not linked here.
 
 This is a design proposal, not an accepted task. PRODUCT.md stays authoritative and
 AGENTS.md's protocol applies. Three parts of the design conflict with the current

@@ -45,8 +45,8 @@ requires a matching start and completion with the same item ID and tool name.
 The record is observed as `oversized_progress`, and its raw bytes stay in the
 stdout artifact. Such a record may be at most 512 KiB. Stdout capture is
 limited to 1 MiB and its truncation already invalidates the stream, so a
-ceiling of 1 MiB or more could never apply. 512 KiB is over 30 times the largest
-record seen in practice and leaves half the capture for the rest of the stream. Anything else above 16 KiB stays invalid: a Codex agent
+ceiling of 1 MiB or more could never apply. 512 KiB leaves half the
+capture for the rest of the stream. Anything else above 16 KiB stays invalid: a Codex agent
 message, error item or turn record, a Claude result or system record, an
 unfinished record, a record whose identity is not within the prefix in that
 order, and any record above the ceiling. The runner adds no buffering,

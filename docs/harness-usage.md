@@ -1,17 +1,15 @@
 # Harness token and quota accounting
 
-Task 48 counts the tokens Shipit's harnesses use for a project and shows the
-rate-limit windows the harnesses report for the account. This page records
-what the pinned harnesses actually write, then how Shipit reads it. The
+Shipit counts the tokens its harnesses use for a project and shows the
+rate-limit windows they report for the account. This page records what the
+harnesses write, then how Shipit reads it. The
 fixtures in `internal/usage` and `internal/conversations` are synthetic and
 copy only these field names and shapes.
 
 ## What the harnesses write
 
-Checked read-only on 2026-12-10 against Codex 0.174.0 and Claude Code
-2.1.341, by listing field names and value types of their own session files
-and the Claude Code executable's embedded SDK documentation. No session
-content, path or value was copied, and no model was called.
+These formats were checked against the session files of Codex 0.174.0 and
+Claude Code 2.1.341. Other versions can differ.
 
 ### Codex rollouts
 

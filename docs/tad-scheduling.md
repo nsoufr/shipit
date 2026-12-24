@@ -1,6 +1,7 @@
 # Monitoring after delivery
 
-> Historical reference for records written by releases through Task 56.
+> Historical reference. It describes records written by Shipit before project
+> flows. No published release has this behavior or its setup commands.
 > For current setup and actions, see [project flows](flows.md) and the
 > [six-phase example](../examples/six-phase/README.md).
 
