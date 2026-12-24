@@ -332,15 +332,15 @@ labels for `List`.
 ## Task details
 
 Enter on a card opens the task. Tab and Shift-Tab move between Summary, Comments,
-Artifacts, Decisions, Monitoring, Native and Conversations. Esc returns, arrows
+Artifacts, Decisions, Native and Conversations. Esc returns, arrows
 select or scroll, Page Up and Page Down change page, and `r` reloads.
 
 | Tab | Contents |
 | --- | --- |
-| Summary | ID, revision, phase, status, project and pull request, then foldable sections: original report, current description when it differs, relationships, release and delivery |
+| Summary | ID, revision, phase, status, project and pull request, then foldable sections: original report, current description when it differs, relationships and release |
 | Comments | Task comments |
 | Artifacts | Artifacts by version. `v` lists versions and Enter previews one |
-| Decisions, Monitoring | Recorded decisions, delivery checks and their gaps. On Monitoring, `e` previews the linked QA report |
+| Decisions | Recorded decisions |
 | Native | Verified daemon runs, for the [native handoff](#native-handoff) |
 | Conversations | [Every Claude and Codex conversation of the task](#conversations) |
 
@@ -501,7 +501,6 @@ evidence, `t` opens its task, and `a` opens the actions menu.
 
 - **Acknowledge read** and **Resolve** are separate. Opening an entry does neither.
   A resolution, acknowledged or dismissed, records only that.
-- `t` on a missed-monitoring entry opens its historical window.
 - **Move card** and **Rename task** ask for no actor label. The inbox actions do;
   the label is audit text.
 
@@ -530,7 +529,7 @@ Not implemented yet. [PRODUCT.md](../PRODUCT.md) states the contract, and the
 
 ### Tabs
 
-The tabs become Summary, Details, Comments, Artifacts, Decisions, Monitoring and
+The tabs become Summary, Details, Comments, Artifacts, Decisions and
 Conversations. Details holds the task's identity and Relationships: graph, parent,
 children, depends on, dependents, split from and shared plan.
 

@@ -93,7 +93,7 @@ create durable issues.
   owner stays unknown, only references are kept.
 - Full snapshots contain active resources only, so absence does not prove completion or
   deletion.
-- Local releases, evidence, execution history and monitoring stay authoritative. Completion,
+- Local releases, evidence and execution history stay authoritative. Completion,
   deletion, status or phase changes made in Todoist cannot authorize local workflow.
 
 ### Conflicts
@@ -216,9 +216,6 @@ The status is a label in the reserved `shipit-status-` namespace. The `v1` value
 - Completing a native task can affect its descendants, so Shipit's `complete` stays a label. Dependencies and
   the workflow state of children stay local.
   [Task placement and completion](https://developer.todoist.com/api/v1/)
-
-Historical delivery is in `shipit task get`, and recorded monitoring windows in `shipit tad list --task-id
-TASK_ID`.
 
 ## Provider adapter
 

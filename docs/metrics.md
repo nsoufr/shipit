@@ -27,7 +27,7 @@ A known intake can establish a phase interval for an imported card, but its orig
 
 Each response includes an observation time and source and evidence watermarks. The daemon advances the phase checkpoint in up to four batches of 512 retained events per query. A lagging response carries watermarks with `caught_up: false`. Repeat the query to advance catch-up. A current checkpoint uses a read-only snapshot. Replay accepts at most 250,000 records and 64 MiB of encoded evidence. A timeout or `metrics_evidence_limit` error returns no aggregate values.
 
-The overview and daily report use this projection with their respective windows. Previously published daily reports retain their original figures and presentation. Delivery, deployment, PR publication and monitoring records remain available through existing task and evidence views.
+The overview and daily report use this projection with their respective windows. Previously published daily reports retain their original figures and presentation. The delivery, deployment, publication and monitoring records of earlier versions stay in the database without a reader.
 
 ## Tokens and quota
 

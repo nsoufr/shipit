@@ -209,8 +209,8 @@ shipit --json task report --task-id ID --revision 9 --actor review-skill --statu
 The JSON receipt has `task` and `audit`. The audit records the actor label, the old
 and new position, summary, run ID, revision and time, and for a report its status.
 Card and audit are committed together. After a revision conflict, read the card again
-before you retry. Plan, pull request, delivery and monitoring evidence stay
-readable.
+before you retry. The plan, pull request and recorded decisions
+stay readable.
 
 A move does not stop an interrupted process or free its slot. See
 [claim release](#release-the-claim-of-a-run-without-a-card).

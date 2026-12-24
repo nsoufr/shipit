@@ -2112,3 +2112,28 @@ Ignored `artifacts/validation/79/`. The work was done by a Claude agent in place
 - Green, all exit 0: the CLI runner test, the scm, config and tracking packages, lint, security (gosec, 0 issues, the 7 existing annotations, 231 sources), the foundation smoke, the packages with `-race`, and coverage, which also ran the CLI suite: 21,976 covered, 0 uncovered, 21,976 statements.
 - `go mod tidy -diff` exits 1 with the same difference before and after (`base/mod-tidy.log`, `green/mod-tidy.log`): the grouping of three direct requirements and some go.sum lines. No requirement became unused.
 - The full `make validate` was not run, as the task directs. No CLI source file changed.
+
+## Task 80 — Remove the records of the fixed workflow
+
+Approved by the user on 2026-12-24, knowing that the contract promised to keep this history readable. The flow framework replaced the workflow that wrote these records. PRODUCT.md "Flow definition", "Workflow" and "Deployment and TAD" are the contract, and [local persistence](docs/persistence.md#records-of-the-earlier-workflow) lists the stored rows.
+
+1. Remove `shipit tad` and `shipit project probe-history` with their daemon methods, the Monitoring tab, the Delivery section of the task Summary and the delivery text of `shipit task get`.
+2. Remove the code that read monitoring, deployment-probe, delivery, QA and Build records, the rest of `internal/scm`, the `smoke-tad-history` target and the docs `tad-scheduling.md`, `deployment-observation.md`, `qa-baseline.md` and `released-build.md`.
+3. Databases of earlier versions keep opening and working. No stored row is deleted, rewritten or made up.
+4. Restore two rules that Task 79 dropped from PRODUCT.md, now for the flow's skills, watchers and scripts: do not modify a contributor's code when reviewing their pull request, and never request an admin bypass when merging.
+
+Kept as they were: decisions, pinned plans, comments, artifacts, relationships, the inbox with its old kinds, moves and reports, stopped tasks, claims and their release, metrics, daily reports and Todoist. The TAD phase, the bundled skills and the six-phase example do not change. Native sessions are the next task.
+
+### Decisions
+
+- The schema stays at version 2 and rows without a reader stay in the database. Damage in one of them no longer hides the records beside it: a task, run or decision used to fail to read when its delivery, QA or Build row was corrupt.
+- `Run` and `Reservation` keep the flags of the old stages (`qa_correctness`, `qa_specialized`, `qa_baseline`, `build`, `tad`, `investigation`), because these rows are decoded strictly. They say only that the run or claim is old: it lists, recovers and releases, and can never bind or launch.
+- An active monitoring claim without its run records still fails closed, since nothing proves that its process never ran.
+- Investigation records keep their reader. Decisions and native sessions depend on them.
+- A `retry_qa` decision keeps the reviewed base it recorded, with small types of its own. It no longer needs the QA baseline row it names.
+- `delivery` was never stored in a task row; `task get` and `task list` added it. If a row had one, it would be ignored when read and dropped by the next edit. Every other old field survives an edit.
+- The configuration still accepts a project's `build_scm` and `tad_offsets_seconds`, does not interpret them, and writes them back when it edits the project. Rejecting them would stop the daemon from starting.
+- A daily report published by an earlier version keeps its monitoring figures, so the types that show them stay.
+- A `missed_tad` inbox entry has no window to open any more. The overview offers the same resolutions as for any other entry, and `t` opens the task.
+- Session and script environments still leave out `SHIPIT_BUILD_TOKEN_*`: a shell may still export one.
+- PRODUCT.md no longer says that a parent completes when its children are delivered and stays out of throughput. The aggregate delivery record was the only code behind it, and the metrics of Task 55 count every card.

@@ -506,9 +506,6 @@ Task-scoped methods also take `task_id`. A split identifies its parent with
 | `task.report` | `revision`, `actor`, `status`, `summary`, optional `phase`, `destination_status`, and `run_id` | Card and audit receipt |
 | `decision.get` | `version` | Historical decision |
 | `decision.list` | Optional `limit` and `cursor` | Historical decision page |
-| `project.probe.show` | Optional `id` | Archived deployment probe |
-| `tad.inspect` | Optional `schedule_id` | Historical monitoring evidence |
-| `tad.history` | `schedule_id`, `window`, optional `limit` and `cursor` | Historical window decision page |
 
 A relationship acknowledgement echoes the project, task, method and
 applicable IDs. It also succeeds when the requested relationship already

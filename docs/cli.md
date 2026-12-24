@@ -22,7 +22,7 @@ shipit task update --help    # show a command's arguments
 | `session` | [Native sessions](#native-sessions) |
 | `metrics`, `report` | [Project metrics](metrics.md), [daily reports](daily-reports.md) |
 | `todoist`, `project todoist`, `project settings` | [Todoist tracking](todoist-tracking.md) |
-| `tad`, `project probe-history`, `task decision` | [Historical records](#card-placement-and-historical-decisions) |
+| `task decision` | [Historical records](#card-placement-and-historical-decisions) |
 | `upgrade` | [Releases](releases.md#upgrade) |
 
 ## Project flows
@@ -479,15 +479,15 @@ different request, or a competing graph edit, returns `conflict`.
 outcome. Both take the card's current revision and an audit actor. See
 [reports and moves](flows.md#move-a-card-or-report-a-skill-result).
 
-These commands read evidence recorded by earlier versions:
+These commands read the human decisions that earlier versions recorded:
 
 | Command | Reads |
 | --- | --- |
 | `task decision get --task-id ID --version N` | One decision |
 | `task decision list --task-id ID` | A task's decisions |
-| `tad list --task-id ID [--schedule-id SCHEDULE]` | Monitoring schedules |
-| `tad history --task-id ID --schedule-id SCHEDULE --window N` | A window's decisions |
-| `project probe-history [RUN_ID]` | An archived deployment probe, or the latest |
+
+Shipit has no command for the other
+[records of the earlier workflow](persistence.md#records-of-the-earlier-workflow).
 
 ### Releasing an interrupted run's claim
 
