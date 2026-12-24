@@ -2148,3 +2148,26 @@ Ignored `artifacts/validation/80/`. The work was done by a Claude agent in place
 - Green, exit 0: lint, security (gosec, 0 issues, the 7 existing annotations, 208 sources), the foundation and flow smokes, the CLI runner test, the packages with `-race`, the CLI suite, and coverage: 21,120 covered, 0 uncovered, 21,120 statements.
 - `make test-cli-race` exits 2 (`green/cli-race.log`): all tests in one process pass the 10-minute limit, with 88 passed and none failed when it stopped. `7ea6b2a` *Record the Task 79 evidence* stops the same way after 90 (`base/cli-race.log`). The same target in four parts by `CLI_TEST_RUN` exits 0 each time, with all 154 tests passed (`green/cli-race-part0.log` to `part3.log`). The full gate already splits its race stage in four.
 - The full `make validate` was not run, as the task directs.
+
+## Task 81 — Open an ended autopilot run in an ordinary session
+
+Approved by the user on 2026-12-24. The daemon had a second way to resume a conversation, beside tmux sessions and the Conversations tab: `shipit session open` ran the harness on a terminal that the daemon passed over its socket. The user asked to remove it. On 2026-12-23 they also said that they need to open every session the autopilot started, so that ability stays. PRODUCT.md "Workflow" and "Commands and onboarding" are the contract, and [reopening an ended run](docs/harness-execution.md#reopening-an-ended-run) describes it.
+
+1. Remove `shipit session open` and `shipit session status`, the terminal bridge, passing terminals over the socket, the `session.status` and `session.open` methods, their client slots, leases and records, the **Open native session** action and the Native tab.
+2. Enter on a `ready` run in Conversations reviews it and resumes its conversation in a session on Shipit's tmux server, for Codex and Claude, on macOS and Linux. Enter on a live one attaches. Released runs and runs without a continuation open nothing and say why.
+3. Keep what the old way guaranteed: the daemon resolves and verifies the conversation and the checkout, a stale review is refused, an open session keeps the workspace and the card, and one conversation has one session.
+4. Keep the run information that the overview shows. It now comes from `task.runs`.
+
+Not in this task: the sessions of dispatches and of the person's own conversations, managed Codex runs, claim release and the bundled skills.
+
+### Decisions
+
+- A reopened run is a dispatch session record with the run's ID, written before tmux starts the session. One more index points from a card to its last such record. The card and the workspace are held while that record is open, so there is no second lease to release. Removal, admission, launch and a second open read the same rows in the transaction that commits them.
+- Without a usable tmux a run is not reopened. A foreground session would leave its workspace unprotected.
+- The session's name comes from the run, so tmux itself refuses a second one. A plain resume of a conversation that is open for its run is refused, and the reverse.
+- The session uses the project's launch settings and the environment of every session the daemon starts. The old way forced Claude's manual permission mode, passed no launch settings and used a shorter list of variables. Shipit's own credential and `SHIPIT_*` variables still never reach it.
+- Rows of the old native sessions and their leases stay in the database, unread. One left held or uncertain holds nothing: the daemon that owned its terminal has stopped, and it could otherwise block a card forever. Its harness may have survived, so removing the workspace of an ended run now looks for a process working in it, and keeps the workspace when it finds one or cannot look. This applies to every ended run with a continuation, so a server that a run left behind also keeps its workspace.
+- Only a process of the run's own harness stops an open. A failed check does not. On macOS the check sees only the program's name, so a harness under a wrapper with another name is missed.
+- The schema stays at version 2. The previous version opens the database and reads a reopened run's record as an ordinary one, which holds neither the workspace nor the card there. End these sessions before a rollback.
+- `task.runs` replaces `session.status`, so the overview and the daemon must be the same version, as after every upgrade.
+- `github.com/muesli/cancelreader` is now an indirect requirement, and `github.com/creack/pty` is used only by tests.

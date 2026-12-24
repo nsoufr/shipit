@@ -316,8 +316,8 @@ configuration.
   sidebar and reviews say `This Codex does not accept Shipit's keymap override, so
   its agents key still opens Codex's own agents view.`
 
-Sessions opened through the [native handoff](#native-handoff) run `codex resume
---no-daemon --cd <dir> <id>`, without this override.
+A [reopened autopilot run](#reopen-an-autopilot-run) also turns off Claude's
+background tasks and runs Codex without its shared app server.
 
 ### Session hosts
 
@@ -332,7 +332,7 @@ labels for `List`.
 ## Task details
 
 Enter on a card opens the task. Tab and Shift-Tab move between Summary, Comments,
-Artifacts, Decisions, Native and Conversations. Esc returns, arrows
+Artifacts, Decisions and Conversations. Esc returns, arrows
 select or scroll, Page Up and Page Down change page, and `r` reloads.
 
 | Tab | Contents |
@@ -341,7 +341,6 @@ select or scroll, Page Up and Page Down change page, and `r` reloads.
 | Comments | Task comments |
 | Artifacts | Artifacts by version. `v` lists versions and Enter previews one |
 | Decisions | Recorded decisions |
-| Native | Verified daemon runs, for the [native handoff](#native-handoff) |
 | Conversations | [Every Claude and Codex conversation of the task](#conversations) |
 
 On Summary, Up and Down select a section, Space or Enter folds it, and `+` and `-`
@@ -373,8 +372,8 @@ columns. It shows:
 | --- | --- | --- | --- |
 | Running session | `●` | `Claude · running · started 7m ago`, with the conversation's title | Its number |
 | Ended session | `○` | `Claude · ended 5m ago` | Through `v` |
-| Daemon run | `◇` | `Claude · daemon run · 32m ago` | Through Native or Conversations |
-| Finished daemon run | `✕` failed or timed out, `✓` reported | `Claude · run 6/6 · manual · failed · 4m ago`, with its reason | Through Native or Conversations |
+| Daemon run | `◇` | `Claude · daemon run · 32m ago` | Through Conversations |
+| Finished daemon run | `✕` failed or timed out, `✓` reported | `Claude · run 6/6 · manual · failed · 4m ago`, with its reason | Through Conversations |
 
 A row belongs to the phase recorded when its work started: on the run record, in
 the dispatch line of the conversation's first message, or in the session's label.
@@ -416,8 +415,8 @@ Conversations · 4
     Codex · 2d ago
     “Why does Shipit task 1a2b… fail?”
     /home/you/dev/project-linked · 0199b8f0-…
-Daemon-recorded native runs
-  Native · run run_7e8f…
+Daemon runs
+  Claude · ready · run run_7e8f…
 ```
 
 `●` marks a live conversation and `◇` an autopilot one. The heading has no count
@@ -427,9 +426,9 @@ while the list is loading, partial or unavailable.
 | --- | --- |
 | Live, of either origin | Attaches to its session |
 | Ended, not autopilot | Reviews resuming it in a new session, in the directory it was recorded in |
-| Autopilot, `ready` | Reviews **Open native session** for its run. See [native handoff](#native-handoff) |
+| Autopilot, `ready` | Reviews [reopening its run](#reopen-an-autopilot-run) |
 | Autopilot, `released` | Nothing. Shipit removed the run's workspace |
-| Autopilot, `no continuation` | Says `A verified run and available native ownership are required.` The run is uncertain, unavailable, still recorded as running, used the main checkout, or native ownership is held |
+| Autopilot, `no continuation` | Says `This run cannot be reopened:` and why: the run is still recorded as running, its process is uncertain, it has no continuation, or it used the main checkout |
 
 An autopilot conversation never takes the plain resume, which would bypass the
 ownership checks. A plain resume first checks with Git that the directory is still
@@ -437,8 +436,8 @@ a worktree of the project, else it refuses: `The conversation's directory is no
 longer a worktree of this project, so Shipit will not resume it there.` It changes
 no task.
 
-**Daemon-recorded native runs** lists the runs that have no conversation above:
-live, verified, and released ones, which cannot be selected. While the conversation
+**Daemon runs** lists the runs that have no conversation above:
+live, ready, and released ones, which cannot be selected. While the conversation
 list is incomplete, it lists every run.
 
 ### Which conversations belong to a task
@@ -509,18 +508,30 @@ applies. After a denial or an uncertain result, look at the refreshed records
 before you choose again. `Subject changed or was removed` means that the record changed
 since it was displayed. Provider hints are displayed as evidence.
 
-## Native handoff
+## Reopen an autopilot run
 
-This continues the conversation of a finished daemon run, in the worktree it ran
-in. Choose a verified run on the Native tab and **Open native session** under `a`,
-or a `ready` conversation in Conversations. Enter or `y` opens it in this terminal.
-When the harness exits, the overview returns and reloads the task.
+Enter on a `ready` run continues its conversation in the worktree it ran in, after
+a review. It opens in a [background session](#background-sessions) like any other:
+Shift+← leaves it running, Enter or `r` returns, `x` ends it, and it outlives the
+overview and the daemon. It works for Codex and Claude, on macOS and Linux.
 
-It needs Codex 0.174.0 or later, or Claude Code 2.1.337 or later in 2.x, and works
-on macOS and Linux. When the session does not open, the line under the tabs gives
-the same reason as [`shipit session open`](cli.md#native-sessions). If the outcome
-is uncertain or ownership is held, check `shipit session status` before opening
-again.
+While the session is open, Shipit keeps the run's workspace and starts no run on
+the card. End the session when you are done. A second open of the same run shows
+the same session.
+
+| Message | What to do |
+| --- | --- |
+| `Reopening an autopilot run needs tmux 3 or later on PATH.` | Install tmux. There is no foreground session for a run |
+| `The card has a running agent, or this conversation is already open in another session. …` | Return to that session with `r`, or end it |
+| `The card changed since the review. …` | Review the run again |
+| `The daemon has no verified conversation of this run, …` | Nothing: the run recorded no conversation ID |
+| `The run's checkout is released, changed place or is no longer the one Shipit made. …` | Inspect the checkout and its Git worktree registration |
+| `A Codex process still runs in the run's checkout. …` | End that process |
+| `Resuming the run needs Codex 0.174.0 or later, or Claude Code 2.1.337 or later in 2.x. …` | Check the CLI in a terminal, and update it if needed |
+
+The messages about the daemon, tmux and `PATH` are those of
+[every session](#the-daemon-owns-the-sessions). See
+[what the daemon checks](harness-execution.md#reopening-an-ended-run).
 
 ## Planned changes
 
@@ -533,12 +544,7 @@ The tabs become Summary, Details, Comments, Artifacts, Decisions and
 Conversations. Details holds the task's identity and Relationships: graph, parent,
 children, depends on, dependents, split from and shared plan.
 
-There is no Native tab. Conversations lists the conversations, then **Daemon runs**:
-an Attempt row with the harness, state and short ID of the last native attempt, then
-each verified run with its harness, state, recorded time and short ID. Enter on a
-run opens the **Open daemon run** review, with the checks and handoff of today's
-**Open native session**. While native ownership is held or uncertain, the Attempt
-row says so and the review offers nothing.
+Each daemon run also gets its recorded time.
 
 ### Names before IDs
 

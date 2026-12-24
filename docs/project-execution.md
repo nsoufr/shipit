@@ -67,8 +67,9 @@ state, and the card's dependencies when present.
 
 The run and claim remain available in local history after release, and a
 finished run with a recorded harness session stays listed on its task as a
-released run. Native
-handoff owns the recorded session separately. Claims account for Shipit
+released run. While a session that
+[reopened a run](harness-execution.md#reopening-an-ended-run) is open, no run of its
+card is admitted. Claims account for Shipit
 runs, and harnesses enforce their own capacity for nested agent sessions.
 
 ## Startup recovery

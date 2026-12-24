@@ -19,7 +19,6 @@ shipit task update --help    # show a command's arguments
 | `flow` | [Project flows](#project-flows) |
 | `skills` | [Project skills](skills.md) |
 | `inbox` | [Inbox](#inbox) |
-| `session` | [Native sessions](#native-sessions) |
 | `metrics`, `report` | [Project metrics](metrics.md), [daily reports](daily-reports.md) |
 | `todoist`, `project todoist`, `project settings` | [Todoist tracking](todoist-tracking.md) |
 | `task decision` | [Historical records](#card-placement-and-historical-decisions) |
@@ -533,51 +532,6 @@ The socket is restricted to your user, and any of your processes can call these
 operations. The actor label is stored for audit and proves nothing. Use decision
 commands only for explicit human choices: task reports, artifact provenance and
 agent outcomes do not authorize them.
-
-## Native sessions
-
-```sh
-shipit session status <task>              # runs and the last handoff
-shipit session open <task>                # continue the run's conversation in this terminal
-shipit session open --run-id ID <task>    # when several runs qualify
-```
-
-Options, including `--project-id ID` or `--repo DIR`, go before the task ID.
-
-`open` continues the conversation of a finished run in the worktree it ran in.
-It needs a foreground terminal and Codex 0.174.0 or later, or Claude Code
-2.1.337 or later in 2.x, on the daemon's `PATH`. It works on macOS and Linux.
-
-`status` lists up to 32 runs of each kind:
-
-- **Selectable runs**: verified, with their original isolated workspace. You can
-  open these.
-- **Released runs** (`released_runs` in JSON): finished, workspace gone. Display
-  only.
-- **Other daemon runs** (`historical_runs`): `running`, `process_uncertain` or
-  `continuation_unavailable` in `candidate_details.state`. Display only.
-
-A skill run also shows, when known, its number in the retry series, its outcome
-(reported, failed or timed out), `manual` if it was triggered, and a short
-reason, such as `run 6/6 · failed` and `exited without a task report`. In JSON
-these are the optional `outcome`, `manual`, `attempt`, `limit` and `reason` of
-`candidate_details`.
-
-| Error | Exit | Meaning |
-| --- | --- | --- |
-| `native_cli` | 1 | The daemon found no `codex` or `claude`, or the one it found is too old, has no usable resume options, or took more than 3 seconds to answer `--version` or `--help`. The message says which |
-| `native_terminal` | 4 | Not a foreground terminal, or, on macOS, a process with about 1,020 open files, which cannot read the session's keys |
-| `native_missing` | 5 | No verified continuation |
-| `native_ambiguous` | 6 | Several runs qualify. Pass `--run-id` |
-| `native_workspace` | 6 | The run's workspace is unavailable or ambiguous |
-| `native_busy` | 6 | Another native session is open or uncertain |
-| `native_unsupported` | 4 | The run recorded no usable session identity |
-| `native_start_failed`, `native_exit_failed` | 1 | The harness could not start, or exited with a nonzero status |
-| `native_ownership_uncertain` | 7 | The harness stopped responding and its end is not confirmed. Shipit keeps the worktree |
-| `native_reply_uncertain` | 7 | The outcome is unknown. Check `session status` before opening again |
-
-With `--json`, stdout has a structured status or exit receipt. See
-[native execution and ownership](harness-execution.md#native-continuation).
 
 ## Review an outside pull request
 

@@ -298,12 +298,12 @@ stop Codex. The run holds its slot until the process is confirmed stopped.
 To queue a failed card again at once, press [Shift+R](overview.md#run-automations-by-hand)
 on the board, or use `task move` to the same phase with `--status queued`.
 
-A run appears in Conversations and `shipit session status` from its launch, with its
+A run appears in Conversations from its launch, with its
 outcome (reported, failed or timed out), its number in the series, `manual` for a
-triggered run, and a short reason. After an isolated run has stopped, the
-[native handoff](overview.md#native-handoff) continues it. Shipit keeps the card's
-latest eligible workspace and cleans up older ones, except those with edits,
-ambiguous ownership or a held session. Runs in the main worktree and released
+triggered run, and a short reason. After an isolated run has stopped, you can
+[reopen its conversation](overview.md#reopen-an-autopilot-run). Shipit keeps the
+card's latest eligible workspace and cleans up older ones, except those with edits,
+ambiguous ownership, an open session or a process still running in them. Runs in the main worktree and released
 workspaces are display-only.
 
 ### Trigger automations by hand

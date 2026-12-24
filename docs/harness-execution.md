@@ -138,7 +138,7 @@ prevent acceptance. The runner's stdout and observation limits still apply.
 [Codex 0.174.0 event types](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/exec/src/exec_events.rs),
 [Codex 0.174.0 JSONL emitter](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs).
 
-Session identity and result are evidence about the invocation. See native resume below.
+Session identity and result are evidence about the invocation. See [Reopening an ended run](#reopening-an-ended-run).
 
 ## Claude Code adapter
 
@@ -152,7 +152,7 @@ release whose local help was inspected. `--version` must be exactly
 `X.Y.Z (Claude Code)` without leading zeros; an older release, another major
 or unrecognized output is incompatible, and the error names the release found
 and the range required. The adapter reports the detected release. Execution,
-native resume and skill installation share this rule. The required flags and the allowed
+reopening a run and skill installation share this rule. The required flags and the allowed
 values under each relevant option must appear in that help. Account access
 and model availability require a native session and are outside discovery.
 [CLI reference](https://code.claude.com/docs/en/cli-reference).
@@ -221,103 +221,94 @@ The normalized result occupies one slot in the existing observation budget.
 If stdout is partial, malformed, oversized or truncated, the runner
 discards the result. Unknown or conflicting records and an unfinished
 Claude turn also prevent acceptance. Process proof and capacity release
-remain independent of the output. Native resume and workflow decisions
+remain independent of the output. Reopening the run and workflow decisions
 are separate operations.
 
-## Native continuation
+## Reopening an ended run
 
-`shipit session open <task>` opens the verified native conversation from a
-prior managed run in that run's existing owned workspace. Resolve the project
-from the current Git checkout or use `--project-id ID` or `--repo DIR` before
-the task ID. `shipit session status <task>` shows the most recent handoff and
-up to 32 selectable run IDs. It also lists up to 32 released runs, newest
-kept: finished runs with a recorded session whose workspace is no longer
-ready. Autopilot releases a clean workspace when its run ends, so its runs
-appear there. A released run is display-only history; opening it is refused
-because its original worktree is gone. When several runs can resume, use
-`shipit session open --run-id ID <task>` to select an exact verified run.
-The daemon uses the run's normalized continuation and the existing Git
-registration and inode ownership checks. A modified, still-owned checkout can
-be reopened for work in progress. Cleanup applies its own existing checks.
-If the source repository or owned worktree is unavailable, inspect the
-resource journal and Git registration. The daemon refuses the launch before
-recording an attempt.
+A person can continue the conversation of an ended autopilot run, for Codex and
+Claude, on macOS and Linux. It opens in an ordinary session on Shipit's tmux
+server, from [Conversations](overview.md#reopen-an-autopilot-run) in the overview.
+Without a usable tmux the daemon refuses: a session in the foreground would leave
+the run's workspace unprotected.
 
-The daemon records a unique launch attempt, its exact task, run, adapter,
-canonical session UUID and workspace revision before starting the provider.
-The daemon holds the task and adapter/session keys together. Only the live
-caller that committed intent may start the process or complete that attempt.
-One private Unix socket stays open through the handoff. The daemon sends a
-PTY master descriptor to the CLI. A separate POSIX session owns the PTY slave
-as its controlling terminal and uses it for all three provider streams.
-The foreground CLI uses its controlling terminal, temporarily changes its
-line discipline to raw mode and restores the saved settings on return.
-It opens `/dev/tty` as a blocking descriptor, because macOS cannot poll that
-device with kqueue, and waits for keys with select on macOS and epoll on Linux.
-Select takes no descriptor of 1024 or more, so on macOS a CLI with that many
-open files refuses the session before it asks the daemon.
-It stops reading keys once the provider's side of the PTY closes or the daemon
-reports the exit, and returns only after that, so a key typed next is left for
-the overview or the shell. While the session runs the descriptor is nonblocking,
-so a terminal that stopped reading cannot hold a write: 250 ms after the daemon
-reports the exit without the terminal taking anything, the CLI drops the rest of
-the provider's text and returns. Nothing of the session is written afterwards.
-It copies terminal bytes, applies the initial size and relays SIGWINCH
-through the PTY window-size ioctl on Linux and macOS. Keyboard control bytes
-reach the provider through the slave. External interrupt, termination, hangup,
-quit, suspend signals or loss of the control socket end the CLI attachment
-and request cancellation through the daemon's live direct-child handle.
-Shipit saves process metadata without capturing native terminal content.
-A CLI killed before it can restore termios can leave the local terminal in
-raw mode. Resetting that terminal is independent of the daemon's ownership
-state. The daemon accepts up to four simultaneous native attachments so
-metadata requests can still reach it.
+The client names the project, the task, the run and the task revision that the
+person reviewed. The daemon finds the rest in its own records and checks, in this
+order:
 
-A committed known start failure or a reaped direct child with an absent
-original private group releases the exact hold. The group is probed for up to
-five seconds after the reap. Cancellation still needs this
-proof. A remaining or unqueryable group leaves an `uncertain` hold, even
-when an exit code was observed. A daemon crash or loss of its terminal commit
-leaves `launch_intended` durable, which can represent a live attempt or a
-lost result. Run `session status` after a lost reply. There is no automatic
-restart, restart-time PID check or force-clear. When proof never commits,
-Shipit retains the hold and protects the owned workspace. A stale completion
-cannot clear a newer attempt. A native exit leaves task decisions and workflow
-as they were. Workspace cleanup is a separate operation.
+1. The task is at the reviewed revision and no launched run occupies it.
+2. The run's process ended, its result has a verified conversation ID, and its
+   own workspace is still ready.
+3. The harness on the daemon's `PATH` is a supported release and its help offers
+   the exact resume form below.
+4. The checkout is the one that Shipit made: the same Git registration,
+   directories and inodes. Edits in it are fine.
+5. No process of that harness runs in the checkout. A development server that the
+   run left does not block it.
 
-Cancellation before the request is sent reports an interruption. If the
-request was sent and cancellation interrupts the final reply, Shipit reports
-an unknown outcome. Check `session status` for the durable result before
-trying again.
+### One session, and what it holds
 
-This exclusivity covers Shipit-owned openings. Processes launched independently
-and tools that detach from the provider's owned process group fall outside
-the proof. Shipit uses only the following interactive entry points.
+- The record of the session is committed before tmux is asked to start it. The
+  same transaction reads the task, the run and the workspace again, so an open that
+  races a workspace removal, an admission or another open has one winner.
+- While the record is open, the run's workspace is not removed, whether by the
+  cleanup of superseded workspaces or by request, and autopilot, `flow run` and
+  `flow trigger` admit no run of the card. Dispatches and your other conversations
+  are not affected.
+- The session's name comes from the run, `shipit-resume-run_<id>`, so tmux refuses
+  a second one. Opening the run again returns the same session. A conversation that
+  is already open in another recorded session is refused.
+- The hold ends when the record closes: with `x`, or when the daemon
+  [observes the end](daemon.md#when-a-record-is-closed), also after a restart. A tmux
+  that cannot be asked closes nothing.
+- If the daemon stopped while tmux was starting the session, the record has no
+  tmux server yet. The next look at tmux confirms the session when it is listed.
+  After three answers without it, the record closes.
 
-- Codex CLI at or after 0.174.0, without an upper limit, with
-  `resume --no-daemon --cd <owned-worktree> <uuid>`. Its `--version` must be
-  one `codex-cli X.Y.Z` line and its `resume --help` must offer the session ID
-  operand, `--no-daemon` and `--cd`. A prerelease of 0.174.0 is older than it.
-  The explicit cwd selects the owned workspace. The embedded server stays
-  with the interactive CLI. Shipit uses no picker, latest-session or fork
-  option. [Codex CLI reference](https://learn.chatgpt.com/docs/cli/reference)
-- Claude Code 2.x at or after 2.1.337, validated by capability probes, with
-  `--resume <uuid> --permission-mode manual`.
-  The documented manual/default permission setting enables native prompts.
-  A session-configuring flag such as `--permission-mode` makes Claude refuse
-  attachment to an already-running background conversation. Shipit sets
-  `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` and
-  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` only in the child environment.
-  These controls disable agent view and supported background operations.
-  MCP tasks, Monitor and independently detached tools have their own behavior.
+The task and its workflow do not change. Input typed in the session is not
+recorded.
+
+### Commands and environment
+
+- Codex 0.174.0 or later, without an upper limit, runs
+  `resume --no-daemon --cd <workspace> [settings] <uuid>`. `--version` must be one
+  `codex-cli X.Y.Z` line, and `resume --help` must offer the session ID operand,
+  `--no-daemon` and `--cd`. A prerelease of 0.174.0 is older than it. The app server
+  is embedded, so it ends with the session. Shipit uses no picker, latest-session
+  or fork option.
+  [Codex CLI reference](https://learn.chatgpt.com/docs/cli/reference)
+- Claude Code 2.x at or after 2.1.337 runs `[settings] --resume <uuid>`, with
+  `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`
+  for that process only, so its work ends with the session. MCP tasks, Monitor and
+  tools that detach themselves have their own behavior.
   [Claude session behavior](https://code.claude.com/docs/en/sessions)
   [CLI reference](https://code.claude.com/docs/en/cli-reference)
   [Environment variables](https://code.claude.com/docs/en/env-vars)
 
-Capability probes run fixed version and help commands on the daemon user's
-PATH. Interactive resume preserves the existing native environment allowlist
-including native config and authentication locations, with a validated TERM
-from the CLI. Interactive permission prompts and saved settings remain with the
-native provider. Shipit passes no model override, automatically retried request,
-trust persistence, extra worktree or permission bypass. The local compatibility
-check does not verify account access or the existence of the native transcript.
+The settings are the project's [launch settings](configuration.md#launch-settings)
+for that harness and the task's phase, permission mode included. The environment is
+that of [every session the daemon starts](daemon.md#environment): no run credential
+and no `SHIPIT_` variable except the directory overrides. The probes do not verify
+account access or that the harness still has the transcript.
+
+### What the process check cannot see
+
+The check in step 5 looks for a process whose working directory is in the checkout
+and whose command names the harness. On macOS it sees only the program's name, so a
+harness that a wrapper runs under another name, such as `node`, is missed. A check
+that fails does not stop the open. A process that left the checkout is not found
+either.
+
+### Records of earlier versions
+
+Until Task 81 the overview and `shipit session open` ran the harness on a terminal
+that the daemon passed to them, with an attempt and two leases in the database.
+These rows stay there and nothing reads them. One that was left `launch_intended` or
+`uncertain` no longer holds its card or its workspace. The daemon that owned it has
+stopped, but its harness may still run, so before the daemon removes the workspace
+of an ended run it looks for a process working in it. When it finds one, or cannot
+look, it keeps the workspace and tries again after the card's next run.
+
+An earlier binary still opens the database. It sees the record of a reopened run as
+an ordinary session record, which protects neither the workspace nor the card. End
+these sessions before you go back to one.

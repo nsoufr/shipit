@@ -239,7 +239,7 @@ The daemon starts, records and ends the background sessions of the overview's
 dispatches and conversation resumes, on the tmux server at
 `RuntimeDir/tmux.sock`. They are not daemon runs: `daemon ps` does not count
 them, shutdown and `daemon kill` leave them running, and startup recovery does
-not touch them. A run-scoped flow credential is denied all three methods with
+not touch them. A run-scoped flow credential is denied all four methods with
 `flow_credential_denied`.
 
 **`dispatch.start`** takes `project_id`, `task_id`, `harness` (`claude` or
@@ -263,6 +263,21 @@ The reply is the session's record.
 | `dispatch_tmux` | The daemon has no usable tmux 3 or later on its `PATH` |
 | `dispatch_host` | tmux did not answer in time, could not be asked or refused |
 | `dispatch_busy` | The daemon already works on or keeps waiting 4 starts and ends |
+| `run_busy` | A resume's conversation is open in a session that reopened its run |
+
+**`dispatch.open_run`** takes `project_id`, `task_id`, `run_id` and the reviewed task
+`revision`, and [reopens the ended run](harness-execution.md#reopening-an-ended-run).
+The reply is the session's record, with the run in `run`; asked again while that
+session runs, it is the same record. Besides the codes above:
+
+| Code | Meaning |
+| --- | --- |
+| `conflict` | The task is no longer at the reviewed revision |
+| `run_busy` | A run occupies the card, or the conversation is open in another session |
+| `run_missing` | The run has not ended for certain, or has no verified conversation |
+| `run_workspace` | The run's workspace is not ready, or is not the one Shipit made |
+| `run_process` | The harness still runs in the workspace |
+| `run_harness` | The harness is not a supported release or lacks the resume form |
 
 **`dispatch.end`** takes `session`, a name on Shipit's tmux server, ends it, and
 replies with `session` and, for a dispatch session, its closed `record`.
@@ -311,7 +326,7 @@ The dispatch token recognises the same dispatch asked again, as after a lost
 reply. When an open record or a live unrecorded session has the request's token
 and the same project, task, harness, phase, skill and directory, that session is
 the reply and no second one starts. A resume has no token and always starts a
-session.
+session, except that a run has at most one.
 
 ### Environment
 
@@ -326,7 +341,8 @@ A session gets the daemon's environment with these changes:
   command inside the session reaches the same daemon.
 - `PWD` is the session's directory, and `OLDPWD` is removed.
 - The harness command adds its own variables
-  (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude).
+  (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude, and
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` when it reopens a run).
 
 The probes that the daemon runs before a start follow the same `SHIPIT_` rule,
 and so does every tmux client that Shipit runs, in the daemon and in the overview
@@ -348,6 +364,11 @@ audit namespace `tracking.dispatch_sessions`, which wakes the project's change
 waits; metrics and the workflow do not read it. Besides what the request named, a
 record holds `server_pid`, the process ID of the tmux server the session was
 started on.
+
+The record of a reopened run also has `run`, and is written before its session
+starts, without `server_pid` until tmux shows the session.
+`tracking.dispatch_sessions_run` points from a card to the last such record. The card
+and the run's workspace are held while that record is open.
 
 ### When a record is closed
 
@@ -372,12 +393,14 @@ server also has after something removed its socket file. A reused process ID can
 only keep a record open. A record without `server_pid`, from an earlier build,
 takes any server's list as its own.
 
-Two more things close a record:
+More things close a record:
 
 - `dispatch.end` closes it as `overview` after tmux ended the session. If tmux
   did not answer in time and ends it later, the record is closed as `exited`.
 - Recording a session whose name has an open record closes that record as
   `unobserved`, because tmux gave the name to a new session.
+- The record of a reopened run without `server_pid` is closed when tmux refused the
+  start, or after three answers from tmux that do not list its session.
 
 `sessionhost.Tmux`'s `List`, which the overview uses, shows no sessions when the
 socket is missing or cannot be connected to. The daemon uses `Sessions` and
@@ -418,7 +441,7 @@ with the feature:
 | `flow.show`, `flow.accept`, `flow.run`, `flow.trigger`, `flow.autopilot.toggle`, `flow.script.restart`, `flow.watchers.run`, `flow.release_claim` | [Project flows](flows.md) |
 | `project.onboard`, `project.repository.get` | [Repository onboarding](cli.md#repository-onboarding) |
 | `project.execution.get`, `project.execution.enable`, `project.execution.pause` | [Execution control](project-execution.md#typed-daemon-api) |
-| `session.status`, `session.open` | [Native continuation](harness-execution.md#native-continuation) |
+| `task.runs`, `dispatch.open_run` | [Reopening an ended run](harness-execution.md#reopening-an-ended-run) |
 | `overview.snapshot`, `task.pin.set` | [Overview](overview.md) |
 | `metrics.query`, `usage.runs` | [Metrics](metrics.md), [harness usage](harness-usage.md) |
 | `todoist.*` | [Todoist tracking](todoist-tracking.md) |

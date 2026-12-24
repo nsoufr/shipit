@@ -63,6 +63,10 @@ lists, and startup recovery and
 [claim release](cli.md#releasing-an-interrupted-runs-claim) treat it like any other
 interrupted run. It can never launch again.
 
+`execution.native_sessions*` holds the attempts and leases of the terminal bridge
+that Task 81 removed. They are also kept and unread, and
+[hold nothing](harness-execution.md#records-of-earlier-versions).
+
 A task shows no delivery. No version stored one in the task row: earlier versions
 added it when they read the task. A task edit keeps every other recorded field.
 
