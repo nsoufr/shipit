@@ -510,6 +510,30 @@ func TestTmuxListsOnlyShipitSessionsAndKills(t *testing.T) {
 	}
 }
 
+// A caller can name a session: tmux then refuses a second one of that name
+// for as long as the first lives.
+func TestTask81TmuxStartsOneSessionPerGivenName(t *testing.T) {
+	host, _ := newTmux(t)
+	dir := shortDir(t)
+	spec := Spec{Name: "shipit-resume-one", Dir: dir, Argv: []string{harness(t, dir, "sleeper", "exec sleep 60\n")}, Labels: labels}
+	first, err := host.Start(t.Context(), spec)
+	ok(t, err)
+	if _, err := host.Start(t.Context(), spec); err == nil || errors.Is(err, ErrUncertain) {
+		t.Fatalf("second session of the name: %v", err)
+	}
+	listed, err := host.List(t.Context())
+	ok(t, err)
+	if len(listed) != 1 || listed[0] != first || first.ID != spec.Name || first.Server <= 0 {
+		t.Fatalf("started %+v, listed %+v", first, listed)
+	}
+	ok(t, host.Kill(t.Context(), spec.Name))
+	again, err := host.Start(t.Context(), spec)
+	ok(t, err)
+	if again.ID != spec.Name {
+		t.Fatalf("after the first ended: %+v", again)
+	}
+}
+
 // The order is newest first, then by name.
 func TestSessionOrder(t *testing.T) {
 	sessions := []Session{{ID: "shipit-a-claude-1", Started: time.Unix(1, 0)}, {ID: "shipit-a-claude-2", Started: time.Unix(2, 0)},

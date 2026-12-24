@@ -95,6 +95,8 @@ func (t *Tmux) Start(ctx context.Context, spec Spec) (Session, error) {
 	name := base + strconv.Itoa(n)
 	if spec.Labels.Run != "" {
 		name = namePrefix + spec.Labels.Run
+	} else if spec.Name != "" {
+		name = spec.Name
 	}
 	launch := filepath.Join(t.specs, name+".json")
 	// The spec holds only strings, so it always encodes.
