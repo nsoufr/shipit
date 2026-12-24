@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -89,5 +90,39 @@ func TestTask78AReturnReasonIsReadableInANarrowTerminal(t *testing.T) {
 	}
 	if lines := strings.Count(strings.TrimRight(screen, "\n"), "\n") + 1; lines > m.height {
 		t.Fatalf("%d lines in a terminal of %d:\n%s", lines, m.height, screen)
+	}
+}
+
+// However small the terminal and long the reason, the footer and the task
+// stay on screen, and a review shows its box before a key can confirm it.
+func TestTask78ALongReasonLeavesTheBodyAndTheFooter(t *testing.T) {
+	reason := "Opening the session needs one release or another. " + strings.Repeat("The CLI the daemon found is not one of them. ", 5) + "Try again."
+	for _, width := range []int{20, 40, 60, 80, 120} {
+		for height := 8; height <= 30; height++ {
+			f, live := autopilotFixture(t)
+			m, _ := talking(t, f, autopilotTalks(), nil, live)
+			m.width, m.height = width, height
+			m.ReturnFromNative(tracking.ErrNativeWorkspace, reason)
+			drain(m, m.resume)
+			rows := strings.Split(visible(m), "\n")
+			if len(rows) != height || !strings.HasPrefix(rows[height-1], "Keys ") || !strings.HasPrefix(rows[2], "Opening the session") {
+				t.Fatalf("%dx%d after the refusal:\n%s", width, height, strings.Join(rows, "\n"))
+			}
+			if _, _, space := m.detailFrame(m.detail()); space < 1 || len(m.detailHeader(m.detail()))+space >= height {
+				t.Fatalf("%dx%d leaves %d rows of the task:\n%s", width, height, space, strings.Join(rows, "\n"))
+			}
+			enterTalk(t, m, 1, tea.KeyEnter)
+			box, _, _ := m.detail().confirmation.lines(width)
+			rows = strings.Split(visible(m), "\n")
+			// Breadcrumb, tabs, one row of the reason, the box and the keys.
+			for i := range min(len(box), height-4) {
+				if len(rows) != height || rows[3+i] != ansi.Truncate(ansi.Strip(box[i]), width, "") {
+					t.Fatalf("%dx%d review:\n%s", width, height, strings.Join(rows, "\n"))
+				}
+			}
+			if !strings.HasPrefix(rows[height-1], "? keys") {
+				t.Fatalf("%dx%d review without its keys:\n%s", width, height, strings.Join(rows, "\n"))
+			}
+		}
 	}
 }

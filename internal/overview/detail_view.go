@@ -303,8 +303,17 @@ func (m *Model) detailView() []string {
 func (m *Model) detailHeader(d *detailState) []string {
 	lines := []string{m.breadcrumb(d), d.tabs()}
 	if d.output != "" {
-		// The reason a session did not open can be longer than a line.
+		// The reason a session did not open can be longer than a line. It
+		// gives way to a box to confirm, and always to the body and the footer.
+		rows := max(1, (m.height-6)/2)
+		if d.confirmation != nil || m.menu != nil || m.move != nil {
+			rows = 1
+		}
 		lines = append(lines, strings.Split(ansi.Wrap(d.output, m.width, ""), "\n")...)
+		if len(lines) > 2+rows {
+			lines = lines[:2+rows]
+			lines[1+rows] = ansi.Truncate(lines[1+rows], m.width-1, "") + "…"
+		}
 	}
 	if m.result != "" {
 		lines = append(lines, m.result)

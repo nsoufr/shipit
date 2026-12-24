@@ -418,9 +418,12 @@ overview restores its terminal, reloads the task evidence and takes the next
 key you type.
 
 When the session does not open, the line under the tabs gives the reason
-`shipit session open` gives for the same error, wrapped to the terminal. For
-example, a Codex that is too old shows `Opening the session needs Codex
-0.174.0 or later, or Claude Code 2.1.337 or later in 2.x. …`. An uncertain
+`shipit session open` gives for the same error, wrapped to the terminal. On a
+short terminal it takes at most half of the rows the breadcrumb, the tabs and
+the footer leave, and one row while a box to confirm or a menu is open; `…` ends
+a reason that was cut. For example, a Codex that is too old, or that did not
+answer the daemon's check, shows `Opening the session needs Codex 0.174.0 or
+later, or Claude Code 2.1.337 or later in 2.x. …`. An uncertain
 outcome still reads `Outcome uncertain. Inspect refreshed evidence or session
 status before choosing another action.`, and a task that changed since it was
 displayed `Subject changed or was removed. Review refreshed evidence and choose
