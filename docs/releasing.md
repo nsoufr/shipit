@@ -1,7 +1,7 @@
 # Releasing Shipit (agent runbook)
 
-Follow this when the user asks for a release ("faz uma release", "release
-v1.2.3", "publish a new version"). That request authorizes pushing the
+Follow this when the user asks for a release ("release v1.2.3", "publish a
+new version"). That request authorizes pushing the
 version tag and publishing that one GitHub Release. It does not authorize
 upgrading the user's installed Shipit or stopping its daemon: do that only when asked,
 with `shipit upgrade` (see the last step).
@@ -117,7 +117,8 @@ instead.
 Only when the user asks. `shipit upgrade` stops a running daemon, takes a
 private snapshot and replaces `~/.local/bin/shipit`. It starts nothing: the
 user runs `shipit` in a terminal afterwards.
-Before running it, check for active work as the README's "Update and roll
-back" section describes. Execution is normally paused; do not change that.
+Before running it, check for active work with `shipit daemon ps`. When the installed
+version is v0.5.0 or earlier, the user service must be removed first (see the
+README's "Moving from the user service"). Execution is normally paused; do not change that.
 Run it on the user's terminal so they can confirm, or with `--yes` when they
 asked for the upgrade explicitly, and report the snapshot path it prints.
