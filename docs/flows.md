@@ -419,10 +419,12 @@ its revision. The daemon compares the whole edit with the current card and
 accepts only a missing link or the same link again. It refuses with
 `flow_credential_denied` a change to the title, description, priority or
 labels, a cleared or replaced link, and a card its run no longer holds:
-one that anyone moved, or whose final result the run already reported. An
-invalid URL is `invalid_input` and an outdated revision is `conflict`. The audit event names
-the run and its skill. Watchers and phase scripts cannot update a card's
-content.
+one that anyone moved, or whose final result the run already reported. It also
+refuses the link when a Todoist import changed the card's content during the
+run. The `shipit-delegate` skill answers a refused link with an inbox item that
+asks the user to attach it. An invalid URL is `invalid_input` and an outdated
+revision is `conflict`. The audit event names the run and its skill. Watchers
+and phase scripts cannot update a card's content.
 
 Agents and watchers with a card grant can use these reads for that exact
 project and task. Pass `--project-id` and `--task-id` to identify the card.
