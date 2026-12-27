@@ -2237,3 +2237,14 @@ This Mac was slow during the correction. An endpoint security extension is activ
   - The CLI suite failed `TestAutopilotHarnessReportsThroughCLI` and then reached its 10-minute limit. The test gives its synthetic harness 8 s for 25 `shipit` commands. In coverage mode each command also writes counters to the file share. In the CLI suite, on the same tree and without counters, the test passed in 6.76 s, and the 90 tests before the one that was interrupted took about 2 minutes instead of 10. The slow file share is the likely cause of both. By reading, the commands that ran out of time do not use the code that changed. No measurement from that moment proves it.
 - `interrupted/` keeps the runs that were stopped or started in the wrong place.
 - The full gate of `e1e890d` *Release a reopened run's hold after a reused process ID* is recorded by the coordinator in `artifacts/validation/81/gate-e1e890d/`.
+
+#### Full gate
+
+The stages of `make validate` ran in two lanes at the same time, in clean clones, one receipt for each stage (`receipts.txt`). They are the same targets as the single command.
+
+- `gate-e1e890d/`, *Release a reopened run's hold after a reused process ID*: everything passed except coverage, exit 2, with 20,832 of 20,833 statements. The process check that finds nothing on macOS had no test. *Cover a process check that finds nothing on macOS* (`0983647`) adds it.
+- `gate-0983647/`: coverage passed. `make test` exited 2: `TestDaemonAutostartFailureNamesTheLog` reported an empty terminal. The terminal helper chose at random between the output and the end of a command that ends at once. *Read a command's last output before calling its end a test failure* (`29ed12e`) fixes the helper. Repeated 25 times, the test failed three times before and never after (`gate-29ed12e/repeat-before.log`, `repeat-after.log`).
+- `gate-29ed12e/`: coverage exited 2: `TestDaemonLifecycleCLISmoke` still saw the process of a killed daemon. `daemon kill` returns when the runtime directory is free, just before the process ends. *Wait for the killed daemon's process before requiring it gone* (`3cd87f7`) waits up to 5 s for it.
+- `gate-3cd87f7/`: every stage exit 0: lint, build, the CLI runner test, test, test-race, coverage (20,833 covered, 0 uncovered, 20,833 statements), all smokes and security. `make release` of the same commit also exited 0.
+
+Both test races existed before Tasks 79 to 81. No production code changed after `e1e890d`. The race lanes of `0983647` and `29ed12e` were stopped when their commit was replaced.
