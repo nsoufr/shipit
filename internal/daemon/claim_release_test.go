@@ -150,6 +150,13 @@ func TestWorkspaceProcessScanners(t *testing.T) {
 	if !slices.Equal(found, []tracking.LiveProcess{{PID: 201, Command: "node"}}) {
 		t.Fatalf("unexpected lsof scan: %+v", found)
 	}
+	// Without a process in the directory, no command lines are looked up.
+	found, err = lsofWorkspaceProcesses(dir, func() ([]byte, error) { return []byte("p202\nczsh\nfcwd\nn" + root + "\n"), nil },
+		func() map[int]string { t.Error("command lines were read for an empty directory"); return nil })
+	resourceOK(t, err)
+	if len(found) != 0 {
+		t.Fatalf("a process outside the directory was found: %+v", found)
+	}
 	_, err = lsofWorkspaceProcesses(dir, func() ([]byte, error) { return nil, exec.ErrNotFound }, nil)
 	resourceError(t, err, exec.ErrNotFound)
 
