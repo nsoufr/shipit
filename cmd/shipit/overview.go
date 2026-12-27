@@ -296,7 +296,7 @@ func runRefusal(err error, name string) problem {
 	switch {
 	case errors.Is(err, tracking.ErrRunBusy):
 		return problem{"run_busy", "The card has a running agent, or this conversation is already open in another session. " +
-			"Return to it with r, or end it, and try again.", 6}
+			"Return to it with r, or end it with x, and try again.", 6}
 	case errors.Is(err, tracking.ErrRunMissing):
 		return problem{"run_missing", "The daemon has no verified conversation of this run, so there is nothing to resume.", 5}
 	case errors.Is(err, tracking.ErrRunWorkspace):

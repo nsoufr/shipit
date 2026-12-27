@@ -259,8 +259,11 @@ order:
   a second one. Opening the run again returns the same session. A conversation that
   is already open in another recorded session is refused.
 - The hold ends when the record closes: with `x`, or when the daemon
-  [observes the end](daemon.md#when-a-record-is-closed), also after a restart. A tmux
-  that cannot be asked closes nothing.
+  [observes the end](daemon.md#when-a-record-is-closed), also after a restart of the
+  daemon or the computer. A tmux that cannot be asked closes nothing.
+- A session that tmux no longer lists, and that the daemon cannot prove ended, keeps
+  its hold. The overview shows it as lost, and `x` ends its record. The daemon refuses
+  that while any process works in the checkout, or when it cannot look.
 - If the daemon stopped while tmux was starting the session, the record has no
   tmux server yet. The next look at tmux confirms the session when it is listed.
   After three answers without it, the record closes.
@@ -293,11 +296,19 @@ account access or that the harness still has the transcript.
 
 ### What the process check cannot see
 
-The check in step 5 looks for a process whose working directory is in the checkout
-and whose command names the harness. On macOS it sees only the program's name, so a
-harness that a wrapper runs under another name, such as `node`, is missed. A check
-that fails does not stop the open. A process that left the checkout is not found
-either.
+The check in step 5 looks at every process whose working directory is in the checkout
+for one whose command line has a word that is `claude` or `codex`, or a path that ends
+in it. On macOS it finds the processes with `lsof` and reads their command lines with
+`/bin/ps`, so it also sees a Claude installed as a file named by its version, or a
+harness that runs under `node`. It misses:
+
+- a harness that was started by another name and shows no path to it;
+- on macOS, one that only its arguments would tell, when `ps` fails;
+- a process that left the checkout.
+
+A check that fails does not stop the open. The check before a workspace is removed, and
+before a lost session is ended, is stricter: any process in the checkout counts, and so
+does a check that fails.
 
 ### Records of earlier versions
 
@@ -307,7 +318,8 @@ These rows stay there and nothing reads them. One that was left `launch_intended
 `uncertain` no longer holds its card or its workspace. The daemon that owned it has
 stopped, but its harness may still run, so before the daemon removes the workspace
 of an ended run it looks for a process working in it. When it finds one, or cannot
-look, it keeps the workspace and tries again after the card's next run.
+look, it keeps the workspace and tries again after the card's next run. The daemon log
+names the run and the reason, once for each run while the daemon runs.
 
 An earlier binary still opens the database. It sees the record of a reopened run as
 an ordinary session record, which protects neither the workspace nor the card. End

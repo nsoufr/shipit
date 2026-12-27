@@ -202,6 +202,7 @@ func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error
 			var cleanupErr error
 			for _, older := range olderRuns {
 				_, err := m.Release(ctx, run.ProjectID, older)
+				w.logKeptWorkspace(older, err)
 				if !errors.Is(err, tracking.ErrRunBusy) && !errors.Is(err, ErrWorkspaceLive) &&
 					!errors.Is(err, ErrWorkspaceDirty) && !errors.Is(err, ErrWorkspaceFiles) {
 					cleanupErr = errors.Join(cleanupErr, err)
@@ -215,6 +216,20 @@ func (w autopilotWorker) cleanupRun(ctx context.Context, run tracking.Run) error
 		return nil
 	}
 	return err
+}
+
+// logKeptWorkspace says once per run and daemon why the workspace of a
+// superseded run stays when nothing else shows it: a process works in it, or
+// the daemon could not look for one. An open session, edits and additional
+// files are visible to the person.
+func (w autopilotWorker) logKeptWorkspace(run tracking.RunID, err error) {
+	if err == nil {
+		w.runner.keptLogged.Delete(run)
+	} else if errors.Is(err, ErrWorkspaceLive) {
+		if _, logged := w.runner.keptLogged.LoadOrStore(run, true); !logged {
+			log.Printf("shipit: kept the workspace of run %s: %v", run, err)
+		}
+	}
 }
 
 func (w autopilotWorker) launch(ctx context.Context, settings config.Config, view tracking.FlowView, phase flow.Phase, run tracking.Run, task tracking.Task, input string, interactive bool) error {

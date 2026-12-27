@@ -769,6 +769,9 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			plain("Opens "+item.dispatch.Harness.Name()+where+" and returns on exit.", words, sgrFaint)
 			plain("Shipit records nothing and starts no background run.", words, sgrFaint)
 		}
+	} else if item.lost {
+		plain("tmux does not list this session, and the daemon cannot prove that it ended. Ending it frees the card and the run's checkout. "+
+			"The daemon refuses while a process works in that checkout.", words, sgrFaint)
 	} else if item.end.ID != "" {
 		plain("Ends the session and its harness. Work the harness has not saved is lost.", words, sgrFaint)
 	} else if resume {

@@ -405,3 +405,32 @@ func TestTask81OldNativeSessionsHoldNothing(t *testing.T) {
 	}
 	assertEqual(t, after.events[:len(before.events)], before.events)
 }
+
+// Task 81 review, F1. The session that a reply calls lost is an open one
+// that reopened a run of the same task.
+func TestTask81TaskRunsNameOnlyALostSessionOfTheTask(t *testing.T) {
+	f := newRunSessionFixture(t)
+	record := f.open(t)
+	runs, err := f.local.GetTaskRuns(f.task.ProjectID, f.task.ID)
+	require(t, err)
+	if runs.Lost != nil || !runs.Valid() {
+		t.Fatalf("the records alone say that a session is lost: %+v", runs)
+	}
+	runs.Lost = &record
+	if !runs.Valid() {
+		t.Fatalf("a lost session was refused: %+v", record)
+	}
+	for name, change := range map[string]func(*DispatchSession){
+		"invalid":         func(s *DispatchSession) { s.Session = "other" },
+		"ended":           func(s *DispatchSession) { s.End, s.EndedAt = DispatchEndExited, s.StartedAt },
+		"without a run":   func(s *DispatchSession) { s.Run = "" },
+		"another project": func(s *DispatchSession) { s.ProjectID = projectID(66) },
+		"another task":    func(s *DispatchSession) { s.TaskID = TaskID(strings.Repeat("0", 32)) },
+	} {
+		changed := record
+		change(&changed)
+		if runs.Lost = &changed; runs.Valid() {
+			t.Errorf("%s: accepted %+v", name, changed)
+		}
+	}
+}

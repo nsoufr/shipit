@@ -130,6 +130,12 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		g.titles[len(g.running)] = titleLines(m.runningTitle(d, session))
 		g.running = append(g.running, m.agentKey(strconv.Itoa(i+1))+" "+m.tint("●", toneSuccess)+" "+line)
 	}
+	lost := m.lostSessions(d)
+	for _, session := range lost {
+		g := group(session.Labels.Phase)
+		g.sessions++
+		g.running = append(g.running, m.tint("?", toneWarning)+" "+sessionHarness(session)+" · session lost · started "+agentAge(now, session.Started))
+	}
 	for _, c := range d.talkItems() {
 		// A live conversation is its session's row and an autopilot
 		// conversation is its daemon run's row.
@@ -197,7 +203,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		totals = []string{joined}
 	}
 	bottom := append([]string{rule}, totals...)
-	if len(sessions) > 0 {
+	if len(sessions)+len(lost) > 0 {
 		bottom = append(bottom, m.agentKey("x")+"  End a session")
 	}
 	more := ""
@@ -418,6 +424,8 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 		if n <= sessionNumbers && d.panel != talks {
 			hints = append(hints, keyHint{"r", "return"})
 		}
+	} else if len(m.lostSessions(d)) > 0 {
+		hints = append(hints, keyHint{"x", "end"})
 	}
 	switch d.panel {
 	case versions:

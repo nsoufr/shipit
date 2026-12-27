@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -240,6 +241,9 @@ type dispatchSessions struct {
 	uncertain []uncertainStart
 	// absent counts the looks that missed the unconfirmed session of a run.
 	absent map[string]int
+	// lost are the records the last look found to be isLost, by session. It
+	// is read without the turn.
+	lost sync.Map
 }
 
 // ownDispatchSessions owns the dispatch sessions of host.
@@ -520,7 +524,8 @@ func (d *dispatchSessions) observed(session string) string {
 // session of a daemon run has no dispatch record and is ended as before.
 // When tmux says that the session is not running, its record is closed
 // only on the evidence conclude asks for; a tmux that could not be asked
-// leaves the record open.
+// leaves the record open. The end a person asks for a lost session of a run
+// is endLost.
 func (d *dispatchSessions) end(ctx context.Context, session string) (DispatchEnded, error) {
 	if !tracking.ValidDispatchSessionName(session) {
 		return DispatchEnded{}, tracking.ErrInvalid
@@ -538,7 +543,10 @@ func (d *dispatchSessions) end(ctx context.Context, session string) (DispatchEnd
 		open = slices.DeleteFunc(open, func(record tracking.DispatchSession) bool { return record.Session != session })
 		if len(open) != 0 {
 			live, listed := d.look(ctx)
-			if len(d.conclude(ctx, open, live, listed)) != 0 {
+			if kept := d.conclude(ctx, open, live, listed); len(kept) != 0 {
+				if isLost(kept[0], listed) {
+					return d.endLost(ctx, kept[0])
+				}
 				return DispatchEnded{}, errors.Join(ErrDispatchHost, err)
 			}
 		}
@@ -546,7 +554,13 @@ func (d *dispatchSessions) end(ctx context.Context, session string) (DispatchEnd
 	case err != nil:
 		return DispatchEnded{}, errors.Join(ErrDispatchHost, err)
 	}
+	return d.close(ctx, session)
+}
+
+// close closes the record, if any, of a session a person ended.
+func (d *dispatchSessions) close(ctx context.Context, session string) (DispatchEnded, error) {
 	delete(d.watched, session)
+	d.lost.Delete(session)
 	record, err := d.local.EndDispatchSession(ctx, session, tracking.DispatchEndOverview)
 	switch {
 	case errors.Is(err, tracking.ErrNotFound):
@@ -576,11 +590,12 @@ func (d *dispatchSessions) reconcile(ctx context.Context) {
 // others. A record is closed on one of two pieces of evidence: the tmux
 // server the session was started on listed its sessions (listed is nil)
 // and the session is not among them, or that server's process runs no
-// more. A listing by another server process, a tmux that failed or did not
-// answer in time and a missing socket alone conclude nothing. A record
-// without a server process ID trusts any listing. That of a reopened run was
-// written before its session started: tmux showing the session confirms it,
-// and only dispatchAbsentLooks answers without the session close it.
+// more, also when its ID now belongs to another process. A listing by
+// another server process, a tmux that failed or did not answer in time and a
+// missing socket alone conclude nothing. A record without a server process
+// ID trusts any listing. That of a reopened run was written before its
+// session started: tmux showing the session confirms it, and only
+// dispatchAbsentLooks answers without the session close it.
 func (d *dispatchSessions) conclude(ctx context.Context, open []tracking.DispatchSession, live []sessionhost.Session, listed error) []tracking.DispatchSession {
 	server := 0
 	if len(live) != 0 {
@@ -593,6 +608,7 @@ func (d *dispatchSessions) conclude(ctx context.Context, open []tracking.Dispatc
 		if own && slices.ContainsFunc(live, func(s sessionhost.Session) bool { return s.ID == record.Session }) {
 			d.watched[record.Session] = true
 			delete(d.absent, record.Session)
+			d.lost.Delete(record.Session)
 			if starting {
 				record = d.confirm(ctx, record, server)
 			}
@@ -604,12 +620,16 @@ func (d *dispatchSessions) conclude(ctx context.Context, open []tracking.Dispatc
 			ended = d.missed(record.Session, listed) >= dispatchAbsentLooks
 		}
 		if !ended {
+			if isLost(record, listed) {
+				d.lost.Store(record.Session, record)
+			}
 			kept = append(kept, record)
 			continue
 		}
 		_, _ = d.local.EndDispatchSession(ctx, record.Session, d.observed(record.Session))
 		delete(d.watched, record.Session)
 		delete(d.absent, record.Session)
+		d.lost.Delete(record.Session)
 	}
 	return kept
 }

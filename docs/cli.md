@@ -504,7 +504,7 @@ shipit task decision release-claim --task-id ID --revision N --run-id RUN \
   acknowledged with the same actor and note.
 
 The daemon first looks for processes whose working directory is inside the
-run's workspace, with `/proc` on Linux and `lsof` on macOS. For an autopilot run
+run's workspace, with `/proc` on Linux and `lsof` and `ps` on macOS. For an autopilot run
 in main mode it checks the borrowed checkout. It never signals a process,
 because it cannot match a PID to the original launch. If it finds any, it writes
 nothing and returns `claim_process_live` with each PID and command. Stop them

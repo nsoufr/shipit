@@ -107,6 +107,10 @@ type TaskRuns struct {
 	// History lists live attempts and records without a resumable session.
 	History     []RunID `json:"historical_runs,omitempty"`
 	MoreHistory bool    `json:"more_history,omitempty"`
+	// Lost is the open record of a session that reopened a run of the task,
+	// when tmux does not list the session and the daemon cannot prove that
+	// it ended. It holds the card until a person ends it. The daemon adds it.
+	Lost *DispatchSession `json:"lost_session,omitempty"`
 }
 
 // RunsByStart orders all listed runs together for display,
@@ -124,7 +128,8 @@ func (s TaskRuns) compareStart(a, b RunID) int {
 func (s TaskRuns) Valid() bool {
 	if !s.ProjectID.Valid() || !s.TaskID.Valid() || s.Candidates == nil ||
 		!validTaskRuns(s.Candidates, s.MoreCandidates) || !validTaskRuns(s.Released, s.MoreReleased) ||
-		!validTaskRuns(s.History, s.MoreHistory) {
+		!validTaskRuns(s.History, s.MoreHistory) ||
+		s.Lost != nil && (!s.Lost.Valid() || s.Lost.End != "" || s.Lost.Run == "" || s.Lost.ProjectID != s.ProjectID || s.Lost.TaskID != s.TaskID) {
 		return false
 	}
 	for _, id := range s.Released {

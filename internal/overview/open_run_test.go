@@ -1,9 +1,11 @@
 package overview
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -123,5 +125,57 @@ func TestTask78ALongReasonLeavesTheBodyAndTheFooter(t *testing.T) {
 				t.Fatalf("%dx%d review without its keys:\n%s", width, height, strings.Join(rows, "\n"))
 			}
 		}
+	}
+}
+
+// Task 81 review, F1. A session of a reopened run that tmux does not list,
+// and that holds the card, is shown and can be ended, but not returned to.
+func TestTask81ALostRunSessionCanBeEnded(t *testing.T) {
+	f, live := autopilotFixture(t)
+	f.status.Lost = &tracking.DispatchSession{Session: "shipit-resume-run-ready", ProjectID: owner, TaskID: f.value.ID, Run: "run-ready",
+		Harness: "codex", Kind: tracking.DispatchKindResume, Phase: "build", StartedAt: fakeNow.Add(-2 * time.Hour)}
+	m, _ := talking(t, f, autopilotTalks(), nil)
+	host := &fakeSessions{}
+	m.SetSessions(host, "")
+	m.width, m.height = 150, 40
+	screen := visible(m)
+	contains(t, screen, "? Codex · session lost · started 2h ago")
+	contains(t, screen, "[x]  End a session")
+	contains(t, screen, "x end")
+	assertOnlyStyles(t, m.View().Content)
+	// Neither a digit nor r attaches to it.
+	key(m, '1', 0)
+	key(m, 'r', 0)
+	if m.Reattach().ID != "" {
+		t.Fatalf("attached to a lost session: %+v", m.Reattach())
+	}
+	drain(m, m.loadDetail())
+
+	key(m, 'x', 0)
+	contains(t, visible(m), "End lost Codex session started 2h ago")
+	contains(t, visible(m), "Session shipit-resume-run-ready · task task-1")
+	contains(t, strings.Join(strings.Fields(strings.ReplaceAll(visible(m), "│", " ")), " "), "tmux does not list this session")
+	host.killErr = errors.New("refused")
+	drain(m, key(m, 'y', 0))
+	contains(t, strings.Join(strings.Fields(visible(m)), " "), "Could not end the lost Codex session. A process may still work in the run's checkout")
+	contains(t, visible(m), "session lost")
+	host.killErr = nil
+	key(m, 'x', 0)
+	drain(m, key(m, 'y', 0))
+	contains(t, visible(m), "Codex session ended")
+	if screen := visible(m); strings.Contains(screen, "session lost") || strings.Contains(screen, "x end") || len(host.killed) != 2 {
+		t.Fatalf("the ended session is still offered, %q:\n%s", host.killed, screen)
+	}
+
+	// Beside a running session, x asks which one. A listed one is not lost.
+	m, _ = talking(t, f, autopilotTalks(), nil, live)
+	m.width, m.height = 150, 40
+	key(m, 'x', 0)
+	contains(t, visible(m), "End Codex session started 1m ago")
+	contains(t, visible(m), "End lost Codex session started 2h ago")
+	key(m, tea.KeyEscape, 0)
+	m.live = append(m.live, sessionhost.Session{ID: f.status.Lost.Session, Labels: live.Labels})
+	if screen := visible(m); strings.Contains(screen, "session lost") {
+		t.Fatalf("a listed session is lost:\n%s", screen)
 	}
 }

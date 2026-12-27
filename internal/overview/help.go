@@ -62,7 +62,7 @@ var (
 	moveTask = "Move the card: pick its phase and status"
 	// sessionKeys act on the task's running harness sessions; without one,
 	// r reloads.
-	sessionKeys = []string{"1–9", "Return to a numbered running session", "x", "End a running session",
+	sessionKeys = []string{"1–9", "Return to a numbered running session", "x", "End a running or lost session",
 		sessionhost.ReturnKeys, "In a background session: return here and leave it running"}
 )
 

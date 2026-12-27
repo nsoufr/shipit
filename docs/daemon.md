@@ -287,6 +287,12 @@ under [When a record is closed](#when-a-record-is-closed); without it the answer
 is `dispatch_host` and the record stays open. A tmux that could not be asked is
 `dispatch_host` too.
 
+The open record of a [reopened run](harness-execution.md#reopening-an-ended-run)
+holds the card, so a person can end it without that evidence. When tmux said that it
+has no such session, or that no server listens, the daemon looks for processes in the
+run's checkout and closes the record as `overview` if there are none. If any process
+works there, or the look fails, the answer is `run_process` and the record stays open.
+
 **`dispatch.list`** takes `project_id` and `task_id` and replies with `sessions`,
 the task's records newest first, at most 100, and `more`.
 
@@ -380,27 +386,44 @@ asks tmux for its sessions. A record is closed on one of two pieces of evidence:
    in its list. The server is the same when its process ID is the record's
    `server_pid`.
 2. The process `server_pid` no longer runs: `kill(pid, 0)` fails with `ESRCH`, or
-   Linux's `/proc` shows state `Z`. This is the usual end, because a tmux server
-   exits with its last session.
+   the system shows it as exited but not collected. This is the usual end, because a
+   tmux server exits with its last session.
+
+   The process ID can also belong to another process by now, as after a restart of the
+   computer. The daemon tells them apart by the command line, from `/proc` on Linux and
+   `/bin/ps` on macOS. Shipit's server keeps the arguments it was started with, which
+   name its socket, `tmux.sock`. A command line without it, and without the title that
+   tmux gives a server, is another process, and the server is gone. Start times are not
+   used: the clock can change, and the record of a reopened run is older than its
+   server.
 
 The record is `exited` when this daemon process had seen the session running, and
 `unobserved` otherwise.
 
 Nothing else is evidence. That covers tmux missing from the daemon's `PATH`, a
 tmux that fails or does not answer in 5 seconds, a socket that refuses the
-daemon, a list from another server process, and a missing socket, which a live
-server also has after something removed its socket file. A reused process ID can
-only keep a record open. A record without `server_pid`, from an earlier build,
+daemon, a list from another server process, a missing socket, which a live
+server also has after something removed its socket file, and a command line that
+cannot be read. A record without `server_pid`, from an earlier build,
 takes any server's list as its own.
 
 More things close a record:
 
 - `dispatch.end` closes it as `overview` after tmux ended the session. If tmux
   did not answer in time and ends it later, the record is closed as `exited`.
+- `dispatch.end` also closes the record of a reopened run whose session tmux does not
+  find, when no process works in the run's checkout.
 - Recording a session whose name has an open record closes that record as
   `unobserved`, because tmux gave the name to a new session.
 - The record of a reopened run without `server_pid` is closed when tmux refused the
   start, or after three answers from tmux that do not list its session.
+
+A record that stays open without its session blocks something only when it is of a
+reopened run: autopilot admits no run of the card, the run does not open again and its
+workspace is not removed. This lasts as long as a process at `server_pid` can be a
+tmux server of Shipit, or cannot be read. `task.runs` then returns the record in
+`lost_session`, and the overview
+[offers to end it](overview.md#reopen-an-autopilot-run).
 
 `sessionhost.Tmux`'s `List`, which the overview uses, shows no sessions when the
 socket is missing or cannot be connected to. The daemon uses `Sessions` and

@@ -463,3 +463,51 @@ func TestForegroundSize(t *testing.T) {
 		t.Fatalf("terminal without a size: %v, %q", err, stderr.String())
 	}
 }
+
+// Task 81 review, F1. A session that tmux no longer lists while its server
+// still runs holds the card. The overview shows it, and x ends it once
+// nothing works in the checkout.
+func TestOverviewEndsALostRunSession(t *testing.T) {
+	f := newEndedRunFixture(t, "codex")
+	expect, send, _, wait := f.review(t, f.bin)
+	send("\r")
+	expect("RESUMED codex on a terminal")
+	time.Sleep(500 * time.Millisecond)
+	send("\x1b[1;2D")
+	expect("Codex is still running")
+	send("q")
+	wait(0)
+	// Something removed the server's socket file, as macOS does in /tmp.
+	moved := f.socket + ".moved"
+	sessionOK(t, os.Rename(f.socket, moved))
+	t.Cleanup(func() { _ = exec.Command(f.tmux, "-S", moved, "kill-server").Run() })
+	waitSessions(t, func() bool { return taskRuns(t, f.cliFixture, f.task.ProjectID, f.task.ID).Lost != nil })
+
+	expect, send, _, wait = f.conversation(t, f.bin)
+	expect("Autopilot run " + string(f.run))
+	send("\r")
+	expect("with x, and try again.")
+	expect("session lost")
+	end := func() {
+		t.Helper()
+		send("x")
+		expect("End lost Codex session")
+		send("y")
+	}
+	end()
+	expect("Could not end the lost Codex session")
+	if records := f.records(t); len(records) != 1 || records[0].End != "" {
+		t.Fatalf("a surviving harness lost its hold: %+v", records)
+	}
+	sessionOK(t, exec.Command(f.tmux, "-S", moved, "new-session", "-d", "-s", "other", "/bin/sleep 600").Run())
+	sessionOK(t, exec.Command(f.tmux, "-S", moved, "kill-session", "-t", "=shipit-resume-"+string(f.run)).Run())
+	time.Sleep(500 * time.Millisecond)
+	end()
+	// The terminal gets only what differs from "Could not end …".
+	expect("dex session ended")
+	if records := f.records(t); records[0].End != tracking.DispatchEndOverview {
+		t.Fatalf("after x: %+v", records)
+	}
+	send("q")
+	wait(0)
+}

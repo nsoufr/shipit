@@ -121,6 +121,18 @@ func (m *Model) sessionTarget(d *detailState) []sessionhost.Session {
 	return m.taskSessions(d.owner, d.task)
 }
 
+// lostSessions is the session of a reopened run that holds the task while
+// tmux does not list it and the daemon cannot prove its end, if any. It can
+// only be ended.
+func (m *Model) lostSessions(d *detailState) []sessionhost.Session {
+	lost := d.data.runs.Lost
+	if lost == nil || d.panel >= inbox || slices.ContainsFunc(m.live, func(s sessionhost.Session) bool { return s.ID == lost.Session }) {
+		return nil
+	}
+	return []sessionhost.Session{{ID: lost.Session, Dir: lost.Dir, Started: lost.StartedAt, Labels: sessionhost.Labels{Project: string(lost.ProjectID),
+		Task: string(lost.TaskID), Harness: lost.Harness, Kind: lost.Kind, Phase: string(lost.Phase), Conversation: lost.Conversation}}}
+}
+
 // returnKey returns to the only running session at once and otherwise lets
 // the person choose, newest first.
 func (m *Model) returnKey(d *detailState, sessions []sessionhost.Session) tea.Cmd {
@@ -136,12 +148,16 @@ func (m *Model) returnKey(d *detailState, sessions []sessionhost.Session) tea.Cm
 	return nil
 }
 
-// endKey reviews ending a running session; with several, the person first
-// chooses which.
-func (m *Model) endKey(d *detailState, sessions []sessionhost.Session) {
-	c := &confirmation{chosen: len(sessions) == 1}
-	for _, s := range sessions {
-		c.items = append(c.items, intent{label: "End " + sessionHarness(s) + " session started " + age(d.now(), s.Started), end: s,
+// endKey reviews ending a running or a lost session; with several, the
+// person first chooses which.
+func (m *Model) endKey(d *detailState, sessions, lost []sessionhost.Session) {
+	c := &confirmation{chosen: len(sessions)+len(lost) == 1}
+	for i, s := range slices.Concat(sessions, lost) {
+		name := sessionHarness(s) + " session"
+		if i >= len(sessions) {
+			name = "lost " + name
+		}
+		c.items = append(c.items, intent{label: "End " + name + " started " + age(d.now(), s.Started), end: s, lost: i >= len(sessions),
 			subject: fmt.Sprintf("Session %s · task %s · started %s", safe(s.ID), safe(s.Labels.Task), stamp(s.Started))})
 	}
 	d.confirmation = c
@@ -165,17 +181,24 @@ func (m *Model) acceptEnded(msg sessionEnded) tea.Cmd {
 	d := m.detail()
 	d.busy = false
 	name := sessionHarness(msg.session)
+	lost := d.data.runs.Lost != nil && d.data.runs.Lost.Session == msg.session.ID
 	switch {
 	case msg.err == nil:
 		d.output = name + " session ended"
 	case errors.Is(msg.err, sessionhost.ErrNotFound):
 		d.output = name + " session had already ended"
+	case lost:
+		d.output = "Could not end the lost " + name + " session. A process may still work in the run's checkout, or tmux did not answer. " +
+			"End that process or check tmux, then press x again."
 	default:
 		d.output = "Could not end the " + name + " session. Return to it with r and exit the harness."
 	}
 	if msg.err == nil || errors.Is(msg.err, sessionhost.ErrNotFound) {
 		m.live = slices.DeleteFunc(m.live, func(s sessionhost.Session) bool { return s.ID == msg.session.ID })
 		m.refreshLiveRunViews()
+		if lost {
+			d.data.runs.Lost = nil
+		}
 	}
 	return m.listSessions()
 }

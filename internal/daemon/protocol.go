@@ -217,6 +217,10 @@ func handle(ctx context.Context, conn *net.UnixConn, resources *Resources, cfg C
 		return
 	default:
 		reply.Result, reply.Error = dispatchTracking(ctx, resources.local, r, cfg)
+		if runs, ok := reply.Result.(tracking.TaskRuns); ok {
+			runs.Lost = resources.dispatch.lostSession(runs.ProjectID, runs.TaskID)
+			reply.Result = runs
+		}
 		_ = writeTrackingReply(conn, reply, trackingResponseLimit(r.Method))
 		return
 	}

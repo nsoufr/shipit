@@ -44,6 +44,8 @@ type intent struct {
 	// attach returns to a running session; end ends one.
 	attach sessionhost.Session
 	end    sessionhost.Session
+	// lost says that end is a session tmux does not list.
+	lost bool
 	// reopen resumes a conversation.
 	reopen Reopen
 	// profile is the launch settings the harness starts with.

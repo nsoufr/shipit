@@ -287,7 +287,8 @@ that the overview was opened from.
   variable, run `shipit daemon kill` and then `shipit`.
 - **Record.** The daemon stores each session it starts: names and IDs, phase,
   skill, directory, start time, and the end and how it ended. The record is not
-  part of the task and is not a daemon run. The overview does not show it.
+  part of the task and is not a daemon run. The overview shows only the record of a
+  [lost session](#reopen-an-autopilot-run) that holds the card.
 - **End.** The daemon looks at tmux every 2 seconds while recorded sessions are
   open, and closes a record [only on evidence](daemon.md#when-a-record-is-closed).
 
@@ -519,10 +520,16 @@ While the session is open, Shipit keeps the run's workspace and starts no run on
 the card. End the session when you are done. A second open of the same run shows
 the same session.
 
+The daemon releases the card when it sees that the session ended, also after a restart
+of the computer. If tmux no longer lists the session and its end cannot be proved, the
+sidebar shows `? Codex · session lost` and the card stays held. `x` ends it, after a
+review.
+
 | Message | What to do |
 | --- | --- |
 | `Reopening an autopilot run needs tmux 3 or later on PATH.` | Install tmux. There is no foreground session for a run |
-| `The card has a running agent, or this conversation is already open in another session. …` | Return to that session with `r`, or end it |
+| `The card has a running agent, or this conversation is already open in another session. …` | Return to that session with `r`, or end it with `x` |
+| `Could not end the lost Codex session. …` | End the process that works in the run's checkout, or check tmux, then press `x` again |
 | `The card changed since the review. …` | Review the run again |
 | `The daemon has no verified conversation of this run, …` | Nothing: the run recorded no conversation ID |
 | `The run's checkout is released, changed place or is no longer the one Shipit made. …` | Inspect the checkout and its Git worktree registration |

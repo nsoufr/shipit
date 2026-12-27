@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -142,8 +143,13 @@ func (m *Resources) Release(ctx context.Context, owner project.ID, id tracking.R
 		if err != nil {
 			return describeResources(bundle), err
 		}
-		if reopened && inspectWorkspace(bundle).Outcome != tracking.ProcessCheckClear {
-			return describeResources(bundle), ErrWorkspaceLive
+		if reopened {
+			switch _, processes, err := listWorkspaceProcesses(bundle); {
+			case err != nil:
+				return describeResources(bundle), fmt.Errorf("%w: the check for processes failed", ErrWorkspaceLive)
+			case len(processes) != 0:
+				return describeResources(bundle), fmt.Errorf("%w: process %d works in it", ErrWorkspaceLive, processes[0].PID)
+			}
 		}
 		if bundle.Main != "" {
 			return m.releaseMain(ctx, bundle)

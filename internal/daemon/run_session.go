@@ -27,7 +27,8 @@ const (
 
 var (
 	// ErrRunProcess is a harness process that still runs in the checkout of
-	// the run: a second one would share its conversation and its files.
+	// the run: a second one would share its conversation and its files. An
+	// end of a session tmux no longer lists reports it for any process.
 	ErrRunProcess = errors.New("a harness process still runs in the run's workspace")
 	// ErrWorkspaceLive is a workspace that is kept because a process may
 	// still work in it.
@@ -98,7 +99,8 @@ func (d *dispatchSessions) openRun(ctx context.Context, p RunSessionRequest) (tr
 			Kind: tracking.DispatchKindResume, Phase: string(found.Phase), Conversation: found.ID},
 		Title: "task " + string(p.TaskID)[:8] + " · " + dispatchHarnessName(found.Harness)}
 	// Used only when no session explains the process.
-	occupied := harnessRuns(found.Harness, inspectWorkspace(found.Workspace))
+	_, processes, _ := listWorkspaceProcesses(found.Workspace)
+	occupied := harnessRuns(found.Harness, processes)
 
 	if err := d.acquire(ctx); err != nil {
 		return none, err
@@ -177,11 +179,46 @@ func (d *dispatchSessions) confirm(ctx context.Context, record tracking.Dispatch
 	return record
 }
 
-// harnessRuns reports a process of the harness in the inspected checkout.
+// harnessRuns reports a process of the harness among those of a checkout.
 // Other processes, such as a development server a run left, do not stop a
 // person from reading the conversation.
-func harnessRuns(adapter string, check tracking.ProcessCheck) bool {
-	return slices.ContainsFunc(check.Processes, func(process tracking.LiveProcess) bool {
+func harnessRuns(adapter string, processes []tracking.LiveProcess) bool {
+	return slices.ContainsFunc(processes, func(process tracking.LiveProcess) bool {
 		return slices.ContainsFunc(strings.Fields(process.Command), func(word string) bool { return filepath.Base(word) == adapter })
 	})
+}
+
+// isLost reports an open record of a reopened run whose session tmux does
+// not list, or that has no server to ask, while nothing proves that the
+// server it started on ended. Its hold needs a person. A record whose start
+// was not confirmed is settled by the next looks instead.
+func isLost(record tracking.DispatchSession, listed error) bool {
+	return record.Run != "" && record.ServerPID != 0 && (listed == nil || errors.Is(listed, sessionhost.ErrNoServer))
+}
+
+// lostSession is the lost session that holds the card of a task, or nil.
+func (d *dispatchSessions) lostSession(owner project.ID, task tracking.TaskID) *tracking.DispatchSession {
+	var lost *tracking.DispatchSession
+	d.lost.Range(func(_, value any) bool {
+		if record := value.(tracking.DispatchSession); record.ProjectID == owner && record.TaskID == task {
+			lost = &record
+		}
+		return lost == nil
+	})
+	return lost
+}
+
+// endLost closes the record of a lost session because a person asked for it.
+// The session may still run on a server that cannot be reached, so the
+// record stays while any process works in the run's checkout, or when that
+// cannot be checked.
+func (d *dispatchSessions) endLost(ctx context.Context, record tracking.DispatchSession) (DispatchEnded, error) {
+	bundle, err := d.local.GetRunResources(record.ProjectID, record.Run)
+	if err != nil {
+		return DispatchEnded{}, err
+	}
+	if inspectWorkspace(bundle).Outcome != tracking.ProcessCheckClear {
+		return DispatchEnded{}, ErrRunProcess
+	}
+	return d.close(ctx, record.Session)
 }

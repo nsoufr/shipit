@@ -342,8 +342,8 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		if key == "r" && d.panel != talks && len(sessions) > 0 {
 			return m.returnKey(d, sessions)
 		}
-		if key == "x" && len(sessions) > 0 {
-			m.endKey(d, sessions)
+		if lost := m.lostSessions(d); key == "x" && len(sessions)+len(lost) > 0 {
+			m.endKey(d, sessions, lost)
 			return nil
 		}
 	}
