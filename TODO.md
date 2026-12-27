@@ -2167,7 +2167,7 @@ Not in this task: the sessions of dispatches and of the person's own conversatio
 - The session's name comes from the run, so tmux itself refuses a second one. A plain resume of a conversation that is open for its run is refused, and the reverse.
 - The session uses the project's launch settings and the environment of every session the daemon starts. The old way forced Claude's manual permission mode, passed no launch settings and used a shorter list of variables. Shipit's own credential and `SHIPIT_*` variables still never reach it.
 - Rows of the old native sessions and their leases stay in the database, unread. One left held or uncertain holds nothing: the daemon that owned its terminal has stopped, and it could otherwise block a card forever. Its harness may have survived, so removing the workspace of an ended run now looks for a process working in it, and keeps the workspace when it finds one or cannot look. This applies to every ended run with a continuation, so a server that a run left behind also keeps its workspace.
-- Only a process of the run's own harness stops an open. A failed check does not. On macOS the check sees only the program's name, so a harness under a wrapper with another name is missed.
+- Only a process of the run's own harness stops an open. A failed check does not.
 - The schema stays at version 2. The previous version opens the database and reads a reopened run's record as an ordinary one, which holds neither the workspace nor the card there. End these sessions before a rollback.
 - `task.runs` replaces `session.status`, so the overview and the daemon must be the same version, as after every upgrade.
 - `github.com/muesli/cancelreader` is now an indirect requirement, and `github.com/creack/pty` is used only by tests.
@@ -2183,3 +2183,57 @@ Ignored `artifacts/validation/81/`. The work was done by a Claude agent in place
 - Native macOS 27.2.1, arm64, with cross-built binaries, fake harnesses and a private root (`native-macos/`). `drive/drive.txt` is a real terminal: an autopilot run ends, the overview reopens it, Ctrl+C reaches the harness, Shift+Left leaves it, it survives the overview and the daemon, and it ends by itself and with `x`. A Codex 0.173.0 and a missing tmux are refused with their reasons. The previous binary then served the same directories while the session ran. The tests of this path, Claude included, pass natively (`cli-tests.log`, `daemon-tests.log`).
 - Native failures that are not of this task: `TestTask76ReviewServerGoneNeedsEvidence` and the `TestManaged` tests that use `/bin/true`, which macOS does not have. They fail the same way on `304f83a` *Record the Task 80 evidence* (`base-sessionhost-tests.log`, `base-daemon-tests.log`).
 - The full `make validate` was not run, as the task directs.
+
+### Review and correction
+
+One independent review of `71d6157` *Record the Task 81 evidence*, by a Claude agent in place of the reviewer AGENTS.md names. It found nothing that blocks installing over an existing database and it confirmed that a rollback works, with the limit under Decisions. One separate correction, also by a Claude agent, fixed what follows in `e1e890d` *Release a reopened run's hold after a reused process ID*, which the coordinator committed.
+
+- **F1. A reused process ID held a card for good.** The record of a reopened run stays open while its tmux server runs, and any live process with that ID counted as the server, also after a restart of the computer. The daemon now reads the command line of the process: one that names no `tmux.sock` and has no tmux title is another process. A command line that cannot be read keeps the hold. A person can also end the record of a session that tmux no longer lists: the overview shows it as lost, and `x` ends it. The daemon refuses while any process works in the run's checkout, or when it cannot look.
+- **F2. A harness beyond the 32nd process was missed.** The daemon decides on the whole list. Only what a check shows and records is limited.
+- **F3.** The comment about a native handoff is reworded.
+- **S1. A Claude installed as a file named by its version** was not seen on macOS, where `lsof` gives the name of the file. The daemon adds the command line from `/bin/ps`, so it also sees a harness that runs under `node` with its path as an argument.
+- **S2. A kept workspace said nothing.** The daemon logs the run and the reason, a process that works there or a check that failed, once for each run while it runs. An open session is not logged, because the overview shows it.
+- **S3.** The reviewer also noted that retired rows with an invalid QA kind, or with TAD and QA flags together, are no longer rejected. No effect was found and nothing changed.
+
+Why the command line and not the start time of the process: on Linux a start time moves when the clock is set, and the record of a reopened run is written before its server starts, so both need a margin that can release a live server. A process that got the ID and names a `tmux.sock` still holds the card, and `x` clears it.
+
+`TestTask76ReviewServerGoneNeedsEvidence` said that the test's own process and process 1 are not gone. The contract changed: they are not the server. The test now asserts the same of a real server that lost its socket.
+
+What the review did not verify:
+
+- Its probes did not run on Linux. The correction ran F1 and F2 there.
+- No real Claude or Codex was used. The real terminal in `native-macos/drive/drive.txt` covers a fake Codex, and Claude ran natively only in Go tests. This is still so.
+- The base's daemon tests reached their 10-minute limit while the review saved databases for its upgrade comparison, so that set is partial.
+- Todoist paths, a database with 420 tasks and a configuration with the retired `build_scm` and `tad_offsets_seconds` settings were not tested. The configuration code was only read.
+- The full `make validate` was not run. The coordinator runs it on the correction.
+
+Rollback: no stored record changed. The lost session is kept in the daemon's memory and is only a field of the `task.runs` reply, so the previous version decodes what this one writes. This follows from the diff. The rollback script was not run again for the correction.
+
+#### Evidence of the correction
+
+Ignored `artifacts/validation/81/correction/`. The logs in `green/` that passed name tree `69f8675`, which is the tree of `e1e890d` *Release a reopened run's hold after a reused process ID*.
+
+This Mac was slow during the correction. An endpoint security extension is active, and starting `tmux -V` took about 4.4 s and `git` about 1.1 s. Opening a file through the file share of the Docker VM took about 0.27 s. Several failures below come from that.
+
+- **Red, on `71d6157` *Record the Task 81 evidence*.** The review's probes for F1 and F2 print what happens and do not assert it, so they pass while they show the defect.
+  - `red/probes-linux.log`, exit 0: F1 and F2 reproduce. S1 does not exist on Linux.
+  - `red/probes-native.log`, exit 2: F1 reproduces on macOS. The 8-minute limit then ended the F2 probe.
+  - `red/probes-native-f2-s1.log`, exit 1: F2 reproduces on macOS, and the S1 probe fails, as it should.
+- **Red, by mutation.** Ten protections were broken one at a time.
+  - `red/mutations.log`, exit 1: named tests catch nine. The tenth, the look at the checkout before a lost session is ended, did not compile and proved nothing.
+  - `interrupted/mutation-end-check-starved.log`, exit 0: a repaired mutant, but the test that failed was not one that it should break. The VM was overloaded by a security scan. It is not evidence.
+  - `red/mutation-end-check.log`, exit 0: the same mutant alone. The two tests that should catch it do.
+- **Regressions on Linux.** `focused-linux.log`, exit 0. The overview with a real tmux, `TestOverviewEndsALostRunSession`, failed twice because of what the test expected, not because of the product, and then passed:
+  - `cli-focused.log`, exit 2: the expected text wraps over two lines.
+  - `cli-focused2.log`, exit 2: the terminal gets only the characters that change, so the start of the message was not sent again.
+  - `cli-focused3.log`, exit 0.
+- **Regressions on macOS.**
+  - `native/daemon.log`, exit 1: the regressions of F1 with a reused process ID, of the end of a lost session, and of F2, S1 and S2 pass. `TestTask81ReviewASurvivingServerKeepsTheHold` fails with "tmux is missing or unusable", because Shipit gives `tmux -V` 2 s.
+  - `native/sessionhost.log`, exit 1: two tests fail for the same reason, `TestTask76ReviewServerGoneNeedsEvidence` and `TestTask81TmuxStartsOneSessionPerGivenName`.
+  - `native/daemon-longer-limits.log` and `native/sessionhost-longer-limits.log`, exit 0: the first two of these three pass in a build with longer time limits and no other difference (`native/build-slow.log`). The third was not repeated.
+- **Checks, exit 0:** lint, security (gosec, 0 issues, the 7 existing annotations, 210 sources), the packages with `-race`, the foundation and flow smokes, and the CLI suite with all 140 tests. Security, race and the foundation smoke ran on a copy of the tree inside the container (`intree.sh`).
+- **Coverage did not pass here.** `green/coverage.log`, exit 2, so the correction has no exact count of its own. Two things failed:
+  - The packages did not build, because scratch `.go` files of the correction were inside the module. They are renamed now.
+  - The CLI suite failed `TestAutopilotHarnessReportsThroughCLI` and then reached its 10-minute limit. The test gives its synthetic harness 8 s for 25 `shipit` commands. In coverage mode each command also writes counters to the file share. In the CLI suite, on the same tree and without counters, the test passed in 6.76 s, and the 90 tests before the one that was interrupted took about 2 minutes instead of 10. The slow file share is the likely cause of both. By reading, the commands that ran out of time do not use the code that changed. No measurement from that moment proves it.
+- `interrupted/` keeps the runs that were stopped or started in the wrong place.
+- The full gate of `e1e890d` *Release a reopened run's hold after a reused process ID* is recorded by the coordinator in `artifacts/validation/81/gate-e1e890d/`.
