@@ -2248,3 +2248,69 @@ The stages of `make validate` ran in two lanes at the same time, in clean clones
 - `gate-3cd87f7/`: every stage exit 0: lint, build, the CLI runner test, test, test-race, coverage (20,833 covered, 0 uncovered, 20,833 statements), all smokes and security. `make release` of the same commit also exited 0.
 
 Both test races existed before Tasks 79 to 81. No production code changed after `e1e890d`. The race lanes of `0983647` and `29ed12e` were stopped when their commit was replaced.
+
+## Task 82 — Card tools for harness sessions over MCP
+
+Requested by the user on 2026-12-28, after a design sketch of the adapter in the same session. PRODUCT.md "MCP tools for sessions" is the contract; docs/mcp.md (new), docs/cli.md, docs/configuration.md, docs/flows.md and docs/harness-execution.md describe it. State: implementing.
+
+The user decided three things on 2026-12-28: build the MCP adapter and not the REST facade; in a session a person dispatches the server acts with the user's full authority; and the tools sit beside CLI reporting, which stays as it is.
+
+1. Command. `shipit mcp --scope run|session --project-id ID --task-id ID --actor NAME` serves the Model Context Protocol on standard input and output, one JSON-RPC message per line, with diagnostics on standard error only. It honors the directory flags and overrides of every other command. It is a client of the daemon's socket through `daemon.Client`: no database, no new daemon method, one request at a time. It ends when standard input closes and on SIGINT or SIGTERM, so it never outlives its harness.
+2. Protocol. `initialize` with version negotiation, `notifications/initialized`, `ping`, `tools/list` and `tools/call`. A tool result is text content with `isError`. Other notifications are ignored, an unknown method answers `-32601`, malformed JSON `-32700`, an invalid request `-32600` and invalid tool arguments `-32602`. Request IDs are echoed as received. The server answers a request for version 2024-11-05 or 2025-06-18 with that version and any other with 2025-06-18; neither has JSON-RPC batches, and a batch is an invalid request. It does not assume that `initialize` comes first: Codex probes with `server/discover` before it, and that is an unknown method like any other. A tool that only reads carries `readOnlyHint`. The server is written in this repository, without an MCP library.
+3. Tools. Eleven, the same in both scopes. None takes a project, a task, an actor, a run or a file path.
+
+   | Tool | Daemon method | Model inputs |
+   |---|---|---|
+   | `task_get` | `task.get` | none |
+   | `task_report` | `task.report` | `revision`, `status`, `summary`; optional `to_phase`, `to_status` |
+   | `task_move` | `task.move` | `revision`, `phase`, `status`; optional `summary` |
+   | `task_link_pr` | `task.update` | `revision`, `pr_url` |
+   | `task_create` | `task.create` | `title`; optional `original_report`, `phase`, `priority`, `labels`, `pr_url` |
+   | `inbox_create` | `inbox.create` | `kind`, `message`; optional `action_hint`, `artifacts` |
+   | `artifact_list` | `artifact.list` | optional `cursor`, `limit` |
+   | `artifact_versions` | `artifact.list_versions` | `artifact_id`; optional `cursor`, `limit` |
+   | `artifact_read` | `artifact.export` | `artifact_id`, `version` |
+   | `decision_list` | `decision.list` | optional `cursor`, `limit` |
+   | `comment_list` | `comment.list` | optional `cursor`, `limit` |
+
+   `task_link_pr` rereads the card and sends its title, description, priority and labels unchanged with the link. `artifact_read` returns the version's metadata and its body as text, only after the export verified it, and refuses a body over 256 KiB or one that is not valid UTF-8. An inbox entry is created with source `harness` and the actor as author.
+4. Scope `run`. For a process the daemon starts for an autopilot run. The server requires `SHIPIT_FLOW_CREDENTIAL` in its environment and sends it with every request, so the daemon's run-scoped rules decide each call. Without the variable it writes the reason to standard error and exits before it answers `initialize`.
+5. Scope `session`. For a session a person starts from the overview. The server sends no credential, whatever its environment holds. `task_link_pr` then keeps its own link-only rule, because the daemon would accept a full edit.
+6. Opt-in. `shipit_mcp: true` in a launch profile of `config.json`, for Claude Code and Codex, inherited and overridden like the other launch fields and, like `allow_shipit_cli`, only in the file. With it:
+   - a headless autopilot run and a managed interactive Codex run get the server in scope `run`, with the run's project, card and skill as actor;
+   - a dispatch, a resume and a reopened run get it in scope `session`, in tmux and in the foreground fallback, with the session's project and card.
+   Without it no command line changes.
+7. Registration. On the command line of that launch only, under the server name `shipit`, with the absolute path of the running Shipit executable. Nothing is written to a harness's configuration and the user's own servers are not turned off. The credential is never an argument.
+   - Claude Code: one attached argument, `--mcp-config={"mcpServers":{"shipit":{"command":…,"args":[…]}}}`. A headless run also gets `--allowedTools=mcp__shipit__TOOL` for each tool.
+   - Codex: `-c mcp_servers.shipit.command=…` and `-c mcp_servers.shipit.args=[…]`, each value encoded as TOML. A run also gets `env_vars=["SHIPIT_FLOW_CREDENTIAL"]`, because Codex gives a server only a short list of variables, `required=true`, so a server that does not start ends the run, and `default_tools_approval_mode="approve"`, because nobody can answer an approval.
+   - In a session neither harness is told to approve anything: the person's own permission settings decide whether a tool call asks first.
+8. Refused launches. A launch profile with `shipit_mcp` for a harness whose own help does not offer the option used is refused with the reason, on the path each launch already has for a refused profile.
+9. Errors. A daemon error is a tool result with `isError` and a JSON text `{"error", "message", "next"}` that reuses the CLI's codes and wording. On `conflict` the server rereads the card and adds its current revision, phase and status. A write that ends in `uncertain_write` is not repeated: for a report, a move and a link the server rereads the card and returns it; for the two create tools it says that the item may exist and must not be sent again.
+10. Prompt. A headless Claude Code run with the server gets one more line in its prompt, saying that the Shipit MCP tools are available and replace the `shipit` commands a skill names. No other prompt changes.
+
+Not in this task: the REST facade; any tool beyond the eleven; artifact upload and `comment.add`; a daemon-issued credential for dispatched sessions; lifting what a Claude Code run needs in order to launch (`allow_shipit_cli` or `auto`); changing the bundled skills; an idempotency key for `task.create` and `inbox.create`.
+
+### Decisions
+
+- The tool set is the same in both scopes. The user chose full authority for dispatched sessions; this task reads that as "no credential on the socket", not as a wider tool set. A wider set for sessions is a contract change.
+- The actor of a session is its skill when the dispatch names one, otherwise the harness name.
+- A run without a card gets no server, because every tool is about one card.
+- `--strict-mcp-config` is not used, in a run or in a session, so the user's own MCP servers keep loading.
+- Claude Code, from its documentation and help at 2.1.357 (checked on 2026-12-28, no session started): `--mcp-config` takes a JSON string as well as a file; a stdio server inherits the environment of `claude` unless the user sets `CLAUDE_CODE_MCP_ALLOWLIST_ENV` or `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which is why scope `run` must refuse to start without the credential; a tool is named `mcp__shipit__TOOL` in permission rules; and at exit the server gets SIGINT, then SIGTERM after 100 ms and SIGKILL after 400 ms more. The server therefore also ends on SIGINT and SIGTERM.
+- The Claude Code registration is attached with `=`, as `--add-dir=` and `--allowedTools=` already are, so the variadic option cannot take the prompt that follows.
+- Codex, from its documentation and its source at `rust-v0.174.0` (checked on 2026-12-28, no session started): a server's environment is cleared and refilled from a fixed list (`HOME`, `PATH`, `USER` and a few more), then `env_vars`, then `env`; `-c` values show in the process list; a call to an MCP tool needs approval unless the tool is read-only or the server's mode is `approve`, and `codex exec` rejects every approval request; the server runs outside Codex's sandbox; Codex closes the server's standard input at exit, waits 3 s and kills it; and the model sees a tool as `mcp__shipit__TOOL`.
+- A session's server is not `required`, so a session still opens when the server cannot start.
+
+### Left open
+
+- No real Claude Code or Codex session is part of validation, which forbids paid model calls. The registration is tested against synthetic harnesses that act as MCP clients and against each harness's help text. Whether a real session loads the server and lets the model call it needs a manual check by the user.
+- An uncertain `task_create` or `inbox_create` cannot be checked afterwards: there is no idempotency key, and a run-scoped credential may not list.
+- The bundled skills still name the `shipit` commands. An agent in a session learns of the tools from their descriptions only.
+- Claude Code's documentation does not state four things this task relies on: that `--mcp-config` accepts the `mcpServers` wrapper of `.mcp.json` and the attached `=` form; whether a server passed this way is approved without a prompt; which definition wins when the user already has a server named `shipit`; and how a headless run reports a call to a tool that is not preapproved. The manual check above covers them.
+- Codex merges a `-c` server entry key by key with an entry of the same name in the user's `config.toml`. A user's own `mcp_servers.shipit` with a `url` makes the launch fail, and one with other keys changes this server. Its documented and actual startup and tool timeouts differ (10 s and 60 s against 30 s and 300 s); this task sets neither.
+- Whether Codex asks to trust a server that only `-c` defines was not found in its source or documentation.
+- Claude Code keeps a tool result over 25,000 tokens out of the conversation (`MAX_MCP_OUTPUT_TOKENS`) and saves a long text to a file instead, so a large `artifact_read` may reach the model as a file path.
+
+### Evidence
+
+Ignored `artifacts/validation/82/`. Pending.
