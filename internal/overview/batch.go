@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -77,6 +78,7 @@ func (m *Model) checkRange() {
 	}) {
 		if m.batch != nil && !m.batch.running {
 			m.batch.lines = []string{"Selection changed. No sessions started."}
+			m.batch.offset, m.batch.requests = 0, nil
 		}
 		m.clearRange()
 	}
@@ -118,6 +120,7 @@ func (m *Model) reviewBatch() {
 		prompt, err := m.dispatchPrompt(request, tracking.Task{ID: card.TaskID, Phase: card.phase, Revision: card.Revision, Title: card.Title}, "")
 		if err != nil {
 			b.lines = []string{"Cannot send this skill inline. Run shipit skills sync and review again."}
+			b.requests = nil
 			return
 		}
 		request.Prompt = prompt
@@ -144,7 +147,8 @@ func (m *Model) batchKey(key string) tea.Cmd {
 			if b.lines == nil {
 				b.running = true
 				requests := slices.Clone(b.requests)
-				return func() tea.Msg { return batchDone(m.launchBatch(m.ctx, requests)) }
+				launch, ctx := m.launchBatch, m.ctx
+				return func() tea.Msg { return batchDone(launch(ctx, requests)) }
 			}
 		}
 		return nil
@@ -173,7 +177,7 @@ func (m *Model) batchLines(space int) []string {
 		if r.Inline {
 			mode = "sent inline"
 		}
-		header = fmt.Sprintf("Review %d cards · %s · %s · %s (%s)", len(b.requests), r.Phase, r.Harness.Name(), r.Skill, mode)
+		header = fmt.Sprintf("Review %d cards · %s · %s · %s (%s)", len(b.requests), phaseName(r.Phase), r.Harness.Name(), r.Skill, mode)
 		footer = "↑ ↓ scroll · Enter start background sessions · Esc cancel"
 		for _, r := range b.requests {
 			rows = append(rows, fmt.Sprintf("%s · revision %d · %s", r.TaskID, r.Revision, safe(r.Title)))
@@ -191,8 +195,11 @@ func (m *Model) batchLines(space int) []string {
 	if b.requests == nil && b.lines == nil {
 		offset = max(0, b.index-available+1)
 	}
-	for _, row := range rows[offset:min(len(rows), offset+available)] {
-		lines = append(lines, safe(row))
+	for _, row := range rows[offset:] {
+		lines = append(lines, strings.Split(ansi.Wrap(safe(row), max(1, m.width), ""), "\n")...)
+		if len(lines) >= space {
+			break
+		}
 	}
 	return lines
 }

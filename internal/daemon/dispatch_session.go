@@ -449,10 +449,7 @@ func (d *dispatchSessions) start(ctx context.Context, p DispatchRequest) (tracki
 
 	if p.Revision != 0 {
 		current, err := d.local.GetTask(p.ProjectID, p.TaskID)
-		if err != nil {
-			return tracking.DispatchSession{}, err
-		}
-		if current.Revision != p.Revision || current.Phase != p.Phase {
+		if err != nil || current.Revision != p.Revision || current.Phase != p.Phase {
 			return tracking.DispatchSession{}, tracking.ErrConflict
 		}
 	}

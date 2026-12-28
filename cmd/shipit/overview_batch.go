@@ -28,31 +28,37 @@ func (session overviewSession) batchLauncher(host daemonHost) func(context.Conte
 			return err
 		}
 		start := func(request overview.Dispatch) (string, bool) {
-			record, err := session.client.StartDispatchSession(ctx, daemon.DispatchRequest{
-				ProjectID: request.ProjectID, TaskID: request.TaskID, Revision: request.Revision,
-				Harness: string(request.Harness), Kind: tracking.DispatchKindDispatch, Phase: request.Phase,
-				Skill: request.Skill, Dir: root, Prompt: request.Prompt, DispatchToken: request.Token,
-			})
-			if err == nil {
-				return "Started " + record.Session, true
-			}
-			refusal := dispatchRefusal(err, request.Harness.Name(), false)
-			if errors.Is(err, tracking.ErrConflict) {
-				return "Failed · card changed since the review", false
-			}
-			if !errors.Is(err, daemon.ErrUncertainWrite) && !errors.Is(err, daemon.ErrDispatchHost) && refusal.Code != "dispatch_failed" {
-				return "Failed · " + refusal.Message, false
-			}
-			reconcile, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
 			request.Dir = root
-			if id := findBatchSession(reconcile, host, request); id != "" {
-				return "Started " + id + " · confirmed after uncertain reply; batch stopped", false
-			}
-			return "Uncertain · check sessions before retrying · token " + request.Token, false
+			return startBatchCard(ctx, request, session.client.StartDispatchSession, host.findBatchSession)
 		}
 		return dispatchBatch(requests, check, start)
 	}
+}
+
+func startBatchCard(ctx context.Context, request overview.Dispatch,
+	start func(context.Context, daemon.DispatchRequest) (tracking.DispatchSession, error),
+	find func(context.Context, overview.Dispatch) string) (string, bool) {
+	record, err := start(ctx, daemon.DispatchRequest{
+		ProjectID: request.ProjectID, TaskID: request.TaskID, Revision: request.Revision,
+		Harness: string(request.Harness), Kind: tracking.DispatchKindDispatch, Phase: request.Phase,
+		Skill: request.Skill, Dir: request.Dir, Prompt: request.Prompt, DispatchToken: request.Token,
+	})
+	if err == nil {
+		return "Started " + record.Session, true
+	}
+	if errors.Is(err, tracking.ErrConflict) {
+		return "Failed · card changed since the review", false
+	}
+	refusal := dispatchRefusal(err, request.Harness.Name(), false)
+	if !errors.Is(err, daemon.ErrUncertainWrite) && refusal.Code != "dispatch_start" && refusal.Code != "dispatch_failed" {
+		return "Failed · " + refusal.Message, false
+	}
+	reconcile, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if id := find(reconcile, request); id != "" {
+		return "Started " + id + " · confirmed after uncertain reply; batch stopped", false
+	}
+	return "Uncertain · check sessions before retrying · token " + request.Token, false
 }
 
 func dispatchBatch(requests []overview.Dispatch, check func(overview.Dispatch) error, start func(overview.Dispatch) (string, bool)) []string {
@@ -84,7 +90,7 @@ func batchOutcome(request overview.Dispatch, outcome string) string {
 	return fmt.Sprintf("%s · %s · %s", request.TaskID, outcome, request.Title)
 }
 
-func findBatchSession(ctx context.Context, host daemonHost, request overview.Dispatch) string {
+func (host daemonHost) findBatchSession(ctx context.Context, request overview.Dispatch) string {
 	records, _ := host.client.DispatchSessions(ctx, request.ProjectID, request.TaskID)
 	if i := slices.IndexFunc(records.Sessions, func(s tracking.DispatchSession) bool {
 		return s.DispatchToken == request.Token && s.Kind == tracking.DispatchKindDispatch &&

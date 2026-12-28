@@ -333,7 +333,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.acceptRewait(msg)
 	case batchDone:
 		m.batch.running = false
-		m.batch.lines = msg
+		m.batch.lines, m.batch.offset, m.batch.requests = msg, 0, nil
 		m.clearRange()
 	case loaded:
 		m.inFlight = false
