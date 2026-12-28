@@ -17,9 +17,11 @@ import (
 // model, reasoning effort, permission and extra directories. An empty field
 // leaves the harness's own default. Permission is Claude Code's permission
 // mode; Sandbox and Approval are Codex's sandbox and approval policy. Each
-// is valid only for its harness.
+// is valid only for its harness. ShipitMCP offers the session Shipit's card
+// tools over MCP, in either harness.
 type LaunchProfile struct {
 	AllowShipitCLI bool     `json:"allow_shipit_cli,omitempty"`
+	ShipitMCP      bool     `json:"shipit_mcp,omitempty"`
 	Model          string   `json:"model,omitempty"`
 	Effort         string   `json:"effort,omitempty"`
 	Permission     string   `json:"permission,omitempty"`
@@ -98,13 +100,13 @@ func (p LaunchProfile) Problem(h Harness) string {
 }
 
 func (p LaunchProfile) equal(other LaunchProfile) bool {
-	return p.AllowShipitCLI == other.AllowShipitCLI && p.Model == other.Model && p.Effort == other.Effort && p.Permission == other.Permission &&
+	return p.AllowShipitCLI == other.AllowShipitCLI && p.ShipitMCP == other.ShipitMCP && p.Model == other.Model && p.Effort == other.Effort && p.Permission == other.Permission &&
 		p.Sandbox == other.Sandbox && p.Approval == other.Approval && slices.Equal(p.AddDirs, other.AddDirs)
 }
 
 // Empty reports whether the profile sets nothing.
 func (p LaunchProfile) Empty() bool {
-	return !p.AllowShipitCLI && p.Model == "" && p.Effort == "" && p.Permission == "" && p.Sandbox == "" && p.Approval == "" && len(p.AddDirs) == 0
+	return !p.AllowShipitCLI && !p.ShipitMCP && p.Model == "" && p.Effort == "" && p.Permission == "" && p.Sandbox == "" && p.Approval == "" && len(p.AddDirs) == 0
 }
 
 // over fills each field p leaves empty from base.
@@ -119,7 +121,7 @@ func (p LaunchProfile) over(base LaunchProfile) LaunchProfile {
 	if len(dirs) == 0 {
 		dirs = base.AddDirs
 	}
-	return LaunchProfile{AllowShipitCLI: p.AllowShipitCLI || base.AllowShipitCLI, Model: pick(p.Model, base.Model), Effort: pick(p.Effort, base.Effort),
+	return LaunchProfile{AllowShipitCLI: p.AllowShipitCLI || base.AllowShipitCLI, ShipitMCP: p.ShipitMCP || base.ShipitMCP, Model: pick(p.Model, base.Model), Effort: pick(p.Effort, base.Effort),
 		Permission: pick(p.Permission, base.Permission), Sandbox: pick(p.Sandbox, base.Sandbox),
 		Approval: pick(p.Approval, base.Approval), AddDirs: slices.Clone(dirs)}
 }
