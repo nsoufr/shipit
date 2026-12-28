@@ -7,11 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -34,7 +36,7 @@ type ClaimReleaseReceipt struct {
 	Refused *tracking.ProcessCheck `json:"refused,omitempty"`
 }
 
-// workspaceProcesses lists processes whose working directory is inside dir.
+// workspaceProcesses lists every process whose working directory is inside dir.
 // Tests replace it to model platforms and failures.
 var workspaceProcesses = func(dir string) ([]tracking.LiveProcess, error) {
 	return scanWorkspaceProcesses(runtime.GOOS, dir)
@@ -56,21 +58,40 @@ func releaseClaim(local *tracking.Local, p claimReleaseParams) (ClaimReleaseRece
 // inspectWorkspace is the automatic precondition check. The run recorded no
 // process group or start time, so Shipit cannot match a PID to the original
 // launch. It looks for any process whose working directory is inside the
-// run's Shipit-owned directory and never signals a process.
+// run's Shipit-owned directory and never signals a process. The check holds
+// a bounded part of what listWorkspaceProcesses found, for display and for
+// the record.
 func inspectWorkspace(bundle tracking.RunResources) tracking.ProcessCheck {
-	dir := describeResources(bundle).Directory
-	if bundle.Main != "" {
-		dir = bundle.Main
-	}
+	dir, processes, err := listWorkspaceProcesses(bundle)
 	check := tracking.ProcessCheck{Outcome: tracking.ProcessCheckClear, Directory: dir}
-	processes, err := workspaceProcesses(check.Directory)
 	switch {
 	case err != nil:
 		check.Outcome = tracking.ProcessCheckUnavailable
 	case len(processes) != 0:
-		check.Outcome, check.Processes = tracking.ProcessCheckLive, processes
+		check.Outcome, check.Processes = tracking.ProcessCheckLive, boundedProcesses(processes)
 	}
 	return check
+}
+
+// listWorkspaceProcesses lists every process that works in the run's
+// directory. What depends on one of them, such as a harness, is decided on
+// the whole list.
+func listWorkspaceProcesses(bundle tracking.RunResources) (string, []tracking.LiveProcess, error) {
+	dir := describeResources(bundle).Directory
+	if bundle.Main != "" {
+		dir = bundle.Main
+	}
+	processes, err := workspaceProcesses(dir)
+	return dir, processes, err
+}
+
+// boundedProcesses is what a check shows and records of a list.
+func boundedProcesses(processes []tracking.LiveProcess) []tracking.LiveProcess {
+	shown := slices.Clone(processes[:min(len(processes), tracking.MaxLiveProcesses)])
+	for i, process := range shown {
+		shown[i].Command = strings.ToValidUTF8(process.Command[:min(len(process.Command), 512)], "")
+	}
+	return shown
 }
 
 func scanWorkspaceProcesses(goos, dir string) ([]tracking.LiveProcess, error) {
@@ -81,7 +102,7 @@ func scanWorkspaceProcesses(goos, dir string) ([]tracking.LiveProcess, error) {
 	if goos == "linux" {
 		return procWorkspaceProcesses("/proc", dir)
 	}
-	return lsofWorkspaceProcesses(dir, runLsof)
+	return lsofWorkspaceProcesses(dir, runLsof, sessionhost.ProcessCommands)
 }
 
 func procWorkspaceProcesses(root, dir string) ([]tracking.LiveProcess, error) {
@@ -109,8 +130,10 @@ func procWorkspaceProcesses(root, dir string) ([]tracking.LiveProcess, error) {
 }
 
 // lsofWorkspaceProcesses parses `lsof -F pcn` field output for the cwd
-// descriptors of all processes visible to this user.
-func lsofWorkspaceProcesses(dir string, run func() ([]byte, error)) ([]tracking.LiveProcess, error) {
+// descriptors of all processes visible to this user. lsof names the file
+// that runs, which for a Claude installed by version is only its version, so
+// the command lines of the processes found are added to it.
+func lsofWorkspaceProcesses(dir string, run func() ([]byte, error), commands func() map[int]string) ([]tracking.LiveProcess, error) {
 	output, err := run()
 	if err != nil {
 		return nil, err
@@ -134,6 +157,17 @@ func lsofWorkspaceProcesses(dir string, run func() ([]byte, error)) ([]tracking.
 			}
 		}
 	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	lines := commands()
+	for i, process := range found {
+		if line := lines[process.PID]; strings.Contains(line, process.Command) {
+			found[i].Command = line
+		} else {
+			found[i].Command = strings.TrimSpace(process.Command + " " + line)
+		}
+	}
 	return found, nil
 }
 
@@ -148,12 +182,10 @@ func withinDirectory(path, dir string) bool {
 }
 
 func appendLiveProcess(found []tracking.LiveProcess, pid int, command string) []tracking.LiveProcess {
-	if pid == os.Getpid() || len(found) == tracking.MaxLiveProcesses {
+	if pid == os.Getpid() {
 		return found
 	}
-	command = strings.TrimSpace(command)
-	command = strings.ToValidUTF8(command[:min(len(command), 512)], "")
-	return append(found, tracking.LiveProcess{PID: pid, Command: command})
+	return append(found, tracking.LiveProcess{PID: pid, Command: strings.TrimSpace(command)})
 }
 
 // ReleaseInterruptedClaim records an operator's release of the capacity claim

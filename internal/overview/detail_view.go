@@ -201,8 +201,6 @@ func (d *detailState) hints() string {
 		case len(c.values) < len(c.inputs):
 			// Typed characters belong to the input, so ? is not a key here.
 			return detailHints(keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
-		case c.items[c.index].session.RunID != "":
-			return detailHints(keyHint{"?", "keys"}, keyHint{"⏎ / y", "open"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
 		default:
 			return detailHints(keyHint{"?", "keys"}, keyHint{"↑↓", "scroll"}, keyHint{"esc", "cancel"})
 		}
@@ -220,8 +218,6 @@ func (d *detailState) hints() string {
 		rest = []keyHint{{"?", "keys"}, {"↑↓", "scroll"}, workflow, {"esc", "back"}}
 	case artifacts:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"⏎", "preview"}, {"v", "versions"}, workflow, {"esc", "back"}}
-	case monitoring:
-		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"e", "report"}, workflow, {"esc", "back"}}
 	case talks:
 		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"esc", "back"}}
 	case summary:
@@ -352,8 +348,8 @@ func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, s
 		}
 		if d.panel == summary {
 			running := 0
-			for _, run := range d.data.native.History {
-				if d.data.native.CandidateDetails[run].State == tracking.DaemonRunRunning {
+			for _, run := range d.data.runs.History {
+				if d.data.runs.CandidateDetails[run].State == tracking.DaemonRunRunning {
 					running++
 				}
 			}
@@ -507,10 +503,6 @@ func (d *detailState) contents(m *Model) []detailRow {
 		return d.entryRows()
 	case summary:
 		return d.taskRows(m)
-	case monitoring:
-		return d.monitoringRows()
-	case native:
-		return d.nativeRows()
 	case preview:
 		item := d.data.artifact
 		integrity := fmt.Sprintf("Verified preview · %d bytes · SHA-256 %s", item.Size, item.SHA256)
@@ -599,8 +591,7 @@ func taskList(list []tracking.TaskID) string {
 }
 
 // taskRows is the Summary: identity and state rows that always show, then
-// the collapsible sections: the reports, relationships, release and
-// delivery evidence.
+// the collapsible sections: the reports, relationships and release.
 func (d *detailState) taskRows(m *Model) []detailRow {
 	t := d.data.task
 	style := declaredPhase(d.flow, t.Phase).StatusStyles[string(t.Status)]
@@ -685,77 +676,6 @@ func (d *detailState) historyRows() []detailRow {
 	return rows
 }
 
-func (d *detailState) monitoringRows() []detailRow {
-	view := d.data.monitoring
-	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d · monitoring plan %d", view.TaskID, view.TaskRevision, view.PlanVersion))}
-	if view.BlockedReason != "" {
-		rows = append(rows, fieldRow("Blocked", evidenceText(view.BlockedReason)))
-	}
-	if view.Source.QAReport.ID != "" {
-		rows = append(rows, fieldRow("QA source", fmt.Sprintf("%s · run %s · report %s/%d · e preview", view.Source.PRSource, view.Source.QARun, view.Source.QAReport.ID, view.Source.QAReport.Version)))
-	}
-	if view.ExecutionGap != "" {
-		rows = append(rows, fieldRow("Gap", evidenceText(view.ExecutionGap)))
-	}
-	if s := view.Schedule; s != nil {
-		rows = append(rows, headingRow("Schedule"), fieldRow("Schedule", fmt.Sprintf("%s · plan %d · deployment %s", s.ID, s.PlanVersion, safe(s.DeploymentID))),
-			fieldRow("Anchor", fmt.Sprintf("%s · %s", d.when(s.Anchor), s.AnchorSource)))
-		if source := s.Source; source.ReleaseDecision != 0 {
-			rows = append(rows, fieldRow("Source", fmt.Sprintf("release %s/%d · decision %d", source.ReleasePlan.ArtifactID, source.ReleasePlan.Version, source.ReleaseDecision)))
-		} else if source.PRSource != "" {
-			rows = append(rows, fieldRow("Source", fmt.Sprintf("PR %s · QA run %s · report %s/%d", source.PRSource, source.QARun, source.QAReport.ID, source.QAReport.Version)))
-		}
-		for i, job := range s.Jobs {
-			selected := i == d.index
-			intent := nestedRow(fieldRow("Intent", fmt.Sprintf("%s · decision %d · inbox %s", d.when(job.Intent), job.Decision, job.Notice)))
-			intent.selected = selected
-			rows = append(rows, recordRow(selected, fmt.Sprintf("Window %d · %s · revision %d · due %s", i+1, job.State, job.Revision, d.when(job.Due))), intent)
-		}
-		for _, gap := range s.Gaps {
-			rows = append(rows, fieldRow("Setup gap", evidenceText(gap)))
-		}
-		for _, a := range view.Attempts {
-			rows = append(rows, fieldRow("Attempt", fmt.Sprintf("window %d · run %s · outcome %s · observed %s", a.Window, a.RunID, a.Outcome, d.when(a.ObservedAt))),
-				nestedRow(fieldRow("Reason", evidenceText(a.Reason))))
-			if a.Evidence != nil {
-				rows = append(rows, nestedRow(fieldRow("Evidence", fmt.Sprintf("native %s/%d", a.Evidence.ID, a.Evidence.Version))))
-			}
-		}
-	}
-	return rows
-}
-
-func (d *detailState) nativeRows() []detailRow {
-	status := d.data.native
-	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", status.TaskID, d.data.task.Revision))}
-	if last := status.Last; last != nil {
-		rows = append(rows, fieldRow("Attempt", fmt.Sprintf("%s · %s · %s", last.AttemptID, last.Adapter, last.State)))
-		if last.Held() {
-			rows = append(rows, textRow("Native ownership is held. Inspect shipit session status."))
-		}
-	}
-	rows = append(rows, headingRow("Verified runs"))
-	for i, candidate := range status.Candidates {
-		rows = append(rows, recordRow(i == d.index, "Run "+string(candidate)))
-	}
-	if len(status.Candidates) == 0 {
-		rows = append(rows, textRow("No verified continuation with a ready workspace"))
-	}
-	if status.MoreCandidates {
-		rows = append(rows, textRow("More runs are available through shipit session open --run-id."))
-	}
-	if len(status.Released) > 0 {
-		rows = append(rows, headingRow("Released runs"))
-		for _, run := range status.Released {
-			rows = append(rows, textRow("Run "+string(run)+" · workspace released"))
-		}
-	}
-	if status.MoreReleased {
-		rows = append(rows, textRow("More released runs are recorded."))
-	}
-	return append(rows, daemonHistoryRows(status)...)
-}
-
 // confirmationWidth bounds the decision box on wide terminals.
 const confirmationWidth = 66
 
@@ -827,7 +747,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			plain(c.output, words, sgrYellow)
 		}
 	}
-	launch, resume := item.dispatch.TaskID != "", item.reopen.Conversation.ID != ""
+	launch, resume := item.dispatch.TaskID != "", item.reopen.TaskID != ""
 	if item.profile != "" {
 		plain(item.profile, words, sgrFaint)
 	}
@@ -849,6 +769,9 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			plain("Opens "+item.dispatch.Harness.Name()+where+" and returns on exit.", words, sgrFaint)
 			plain("Shipit records nothing and starts no background run.", words, sgrFaint)
 		}
+	} else if item.lost {
+		plain("tmux does not list this session, and the daemon cannot prove that it ended. Ending it frees the card and the run's checkout. "+
+			"The daemon refuses while a process works in that checkout.", words, sgrFaint)
 	} else if item.end.ID != "" {
 		plain("Ends the session and its harness. Work the harness has not saved is lost.", words, sgrFaint)
 	} else if resume {
@@ -871,8 +794,6 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		add(paint("⏎", sgrBold) + " launch   " + paint("h", sgrBold) + " harness   " + paint("esc", sgrBold) + " cancel")
 	case resume:
 		add(paint("⏎", sgrBold) + " resume   " + paint("esc", sgrBold) + " cancel")
-	case item.session.RunID != "":
-		add(paint("⏎ / y", sgrBold) + " open   " + paint("esc", sgrBold) + " cancel")
 	default:
 		add(paint("y", sgrBold) + " confirm   " + paint("esc", sgrBold) + " cancel")
 	}

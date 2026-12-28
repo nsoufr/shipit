@@ -104,7 +104,7 @@ func TestReturnToTheOnlyOrAChosenSession(t *testing.T) {
 	if m.Reattach() != only {
 		t.Fatalf("reattach %+v", m.Reattach())
 	}
-	m.ReturnFromNative(nil, "")
+	m.ReturnFromSession(nil, "")
 	if m.Reattach().ID != "" || m.detail().output != "Claude session ended" {
 		t.Fatalf("after the session ended: %+v %q", m.Reattach(), m.detail().output)
 	}

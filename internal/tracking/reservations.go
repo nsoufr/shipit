@@ -22,21 +22,36 @@ func (id ClaimID) Valid() bool { return validID(string(id)) }
 // Reservation records a task slot and its immutable subject. A reservation
 // grants no workflow authority and carries no information about a process.
 type Reservation struct {
-	Autopilot     autopilotClaim    `json:"autopilot,omitzero"`
-	ID            ClaimID           `json:"id"`
-	ProjectID     project.ID        `json:"project_id"`
-	TaskID        TaskID            `json:"task_id"`
-	TaskRevision  uint64            `json:"task_revision"`
-	Revision      uint64            `json:"revision"`
-	ReservedAt    time.Time         `json:"reserved_at"`
-	ReleasedAt    time.Time         `json:"released_at,omitzero"`
-	TAD           bool              `json:"tad,omitempty"`
-	QACorrectness bool              `json:"qa_correctness,omitempty"`
-	QASpecialized QASpecializedKind `json:"qa_specialized,omitempty"`
-	ReleasedBy    string            `json:"released_by,omitempty"`
+	Autopilot    autopilotClaim `json:"autopilot,omitzero"`
+	ID           ClaimID        `json:"id"`
+	ProjectID    project.ID     `json:"project_id"`
+	TaskID       TaskID         `json:"task_id"`
+	TaskRevision uint64         `json:"task_revision"`
+	Revision     uint64         `json:"revision"`
+	ReservedAt   time.Time      `json:"reserved_at"`
+	ReleasedAt   time.Time      `json:"released_at,omitzero"`
+	// The stage that the retired fixed workflow reserved the task for. No new
+	// claim has one, and the release of an old claim keeps it.
+	TAD           bool   `json:"tad,omitempty"`
+	QACorrectness bool   `json:"qa_correctness,omitempty"`
+	QASpecialized string `json:"qa_specialized,omitempty"`
+
+	ReleasedBy string `json:"released_by,omitempty"`
 }
 
-func (r Reservation) qaRunningStage() bool { return r.QACorrectness || r.QASpecialized != "" }
+func (r Reservation) qaStage() bool { return r.QACorrectness || r.QASpecialized != "" }
+
+// reservable reports whether the claim's stage took a task in this position.
+func (r Reservation) reservable(task Task) bool {
+	switch {
+	case r.TAD:
+		return true
+	case r.qaStage():
+		return task.Phase == PhaseQA && task.Status == StatusRunning
+	default:
+		return task.Status == StatusQueued
+	}
+}
 
 // Reservations binds a local store to the owning runtime's configuration
 // snapshot. Only admission uses the limits from that snapshot.
@@ -315,8 +330,8 @@ func (r *Reservations) publish(head reservationHead, priorHead []byte, claim Res
 	)
 	events := []store.NewEvent{event}
 	if reset.Task.ID != "" {
-		change, _ := deliveryWrite(taskNamespace(claim.ProjectID), string(claim.TaskID), reset.Task)
-		_, audit := deliveryWrite(auditNamespace, string(claim.TaskID), reset.Audit)
+		change, _ := recordWrite(taskNamespace(claim.ProjectID), string(claim.TaskID), reset.Task)
+		_, audit := recordWrite(auditNamespace, string(claim.TaskID), reset.Audit)
 		changes = append(changes, change)
 		events = append(events, audit)
 	}

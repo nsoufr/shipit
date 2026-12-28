@@ -176,9 +176,9 @@ func TestMetricsRejectsInvalidCheckpointAndCorruptFact(t *testing.T) {
 			window := MetricsQuery{ProjectID: owner, From: fixtureTime.Add(-time.Hour), To: fixtureTime}
 			switch fault {
 			case "malformed checkpoint":
-				damageDeliveryFixture(t, db, metricCheckpoint, "source", []byte("invalid"))
+				replaceEligibilityRow(t, db, metricCheckpoint, "source", []byte("invalid"))
 			case "future checkpoint":
-				damageDeliveryFixture(t, db, metricCheckpoint, "source", []byte("999999"))
+				replaceEligibilityRow(t, db, metricCheckpoint, "source", []byte("999999"))
 			case "malformed fact", "empty fact":
 				_, err := local.QueryMetrics(t.Context(), window)
 				require(t, err)
@@ -186,7 +186,7 @@ func TestMetricsRejectsInvalidCheckpointAndCorruptFact(t *testing.T) {
 				if fault == "empty fact" {
 					payload = []byte("{}")
 				}
-				damageDeliveryFixture(t, db, metricNamespace(owner), versionKey(2), payload)
+				replaceEligibilityRow(t, db, metricNamespace(owner), versionKey(2), payload)
 			case "invalid audit":
 				require(t, db.WriteIf(nil, nil, []store.NewEvent{{Namespace: auditNamespace, Data: []byte("invalid")}}))
 			}

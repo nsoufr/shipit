@@ -22,8 +22,7 @@ func TestTodoistProjectsCompletedCardWithoutClosingRemoteItem(t *testing.T) {
 	moved := moveFixtureCard(t, b, task, tracking.PhaseShip, tracking.StatusComplete)
 	task = moved.Task
 	if task.Phase != tracking.PhaseShip || task.Status != tracking.StatusComplete ||
-		moved.Audit.Kind != tracking.CardMoved || moved.Audit.PreviousPhase != tracking.PhaseBacklog ||
-		task.Delivery.State != "" {
+		moved.Audit.Kind != tracking.CardMoved || moved.Audit.PreviousPhase != tracking.PhaseBacklog {
 		t.Fatalf("completion recorded %+v", moved)
 	}
 	var mu sync.Mutex

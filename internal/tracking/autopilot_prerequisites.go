@@ -171,7 +171,7 @@ func (l *Local) reconcilePrerequisiteCard(ctx context.Context, v FlowView, seen 
 		if err != nil || mutation.Task.ID == "" {
 			return nil, nil, err
 		}
-		change, _ := deliveryWrite(taskNamespace(v.ProjectID), string(task.ID), mutation.Task)
+		change, _ := recordWrite(taskNamespace(v.ProjectID), string(task.ID), mutation.Task)
 		return trackingBatch([]store.Change{change}, mutation.Audit)
 	})
 }

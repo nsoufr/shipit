@@ -55,11 +55,7 @@ func (l *Local) ListTasks(owner project.ID, request PageRequest) (Page[Task], er
 			if err != nil {
 				return task, err
 			}
-			if err := validateSplitPublication(view, owner, task.ID, task); err != nil {
-				return task, err
-			}
-			task.Delivery, err = inspectDelivery(view, task)
-			return task, err
+			return task, validateSplitPublication(view, owner, task.ID, task)
 		})
 		return err
 	})

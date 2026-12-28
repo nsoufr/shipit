@@ -25,8 +25,7 @@ type interactions interface {
 	ListArtifactVersions(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error)
 	ExportArtifact(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, uint64, io.Writer) (tracking.ArtifactVersion, error)
 	ListTaskDecisions(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.HumanDecision], error)
-	InspectTAD(context.Context, project.ID, tracking.TaskID, string) (tracking.TADView, error)
-	NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error)
+	TaskRuns(context.Context, project.ID, tracking.TaskID) (tracking.TaskRuns, error)
 	ListInboxEntries(context.Context, project.ID, tracking.InboxFilter, tracking.PageRequest) (tracking.Page[tracking.InboxEntry], error)
 	GetInboxEntry(context.Context, project.ID, tracking.InboxID) (tracking.InboxEntry, error)
 	AcknowledgeInboxEntry(context.Context, project.ID, tracking.InboxID, uint64, string) (tracking.InboxEntry, error)
@@ -40,8 +39,6 @@ const (
 	comments
 	artifacts
 	decisions
-	monitoring
-	native
 	talks
 	versions
 	preview
@@ -49,7 +46,7 @@ const (
 	inboxEntry
 )
 
-var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Monitoring", "Native", "Conversations"}
+var detailTabs = []string{"Summary", "Comments", "Artifacts", "Decisions", "Conversations"}
 
 type detailLocation struct {
 	owner    project.ID
@@ -61,21 +58,20 @@ type detailLocation struct {
 }
 
 type detailPage struct {
-	task       tracking.Task
-	graph      daemon.RelationshipSnapshot
-	graphErr   error
-	comments   []tracking.Comment
-	artifacts  []tracking.ArtifactVersion
-	decisions  []tracking.HumanDecision
-	monitoring tracking.TADView
-	native     tracking.NativeStatus
-	nativeErr  error
-	inbox      []tracking.InboxEntry
-	entry      tracking.InboxEntry
-	body       string
-	artifact   tracking.ArtifactVersion
-	next       string
-	err        error
+	task      tracking.Task
+	graph     daemon.RelationshipSnapshot
+	graphErr  error
+	comments  []tracking.Comment
+	artifacts []tracking.ArtifactVersion
+	decisions []tracking.HumanDecision
+	runs      tracking.TaskRuns
+	runsErr   error
+	inbox     []tracking.InboxEntry
+	entry     tracking.InboxEntry
+	body      string
+	artifact  tracking.ArtifactVersion
+	next      string
+	err       error
 }
 
 type detailLoaded struct {
@@ -124,12 +120,12 @@ func readDetail(ctx context.Context, client interactions, at detailLocation) (da
 		data.task, data.err = client.GetTask(ctx, at.owner, at.task)
 		if data.err == nil {
 			data.readTaskSection(ctx, client, at, page)
-			data.native, data.nativeErr = client.NativeStatus(ctx, at.owner, at.task)
-			if data.nativeErr != nil {
-				data.native = tracking.NativeStatus{}
+			data.runs, data.runsErr = client.TaskRuns(ctx, at.owner, at.task)
+			if data.runsErr != nil {
+				data.runs = tracking.TaskRuns{}
 			}
-			if at.panel == native || at.panel == talks {
-				data.err = data.nativeErr
+			if at.panel == talks {
+				data.err = data.runsErr
 			}
 		}
 	}
@@ -149,11 +145,6 @@ func (data *detailPage) readTaskSection(ctx context.Context, client interactions
 	case decisions:
 		result, err := client.ListTaskDecisions(ctx, at.owner, at.task, page)
 		data.decisions, data.next, data.err = result.Items, result.NextCursor, err
-	case monitoring:
-		data.monitoring, data.err = client.InspectTAD(ctx, at.owner, at.task, "")
-		if data.err == nil && data.task.Revision != data.monitoring.TaskRevision {
-			data.err = tracking.ErrConflict
-		}
 	case versions:
 		result, err := client.ListArtifactVersions(ctx, at.owner, at.task, at.artifact.ID, page)
 		data.artifacts, data.next, data.err = result.Items, result.NextCursor, err
@@ -256,15 +247,6 @@ func (m *Model) acceptDetail(msg detailLoaded) {
 		return
 	}
 	d.index = 0
-	if d.panel == monitoring && d.entry != "" && d.data.monitoring.Schedule != nil {
-		d.index = -1
-		for index, job := range d.data.monitoring.Schedule.Jobs {
-			if job.Notice == d.entry {
-				d.index = index
-				break
-			}
-		}
-	}
 	d.restoreSelection(old)
 }
 
@@ -289,14 +271,8 @@ func (d *detailState) itemCount() int {
 		return len(d.data.entry.Artifacts)
 	case artifacts, versions:
 		return len(d.data.artifacts)
-	case monitoring:
-		if schedule := d.data.monitoring.Schedule; schedule != nil {
-			return len(schedule.Jobs)
-		}
-	case native:
-		return len(d.data.native.Candidates)
 	case talks:
-		return len(d.talkItems()) + len(d.runSessions()) + len(d.unlistedRuns(d.data.native.Candidates))
+		return len(d.talkItems()) + len(d.runSessions()) + len(d.unlistedRuns(d.data.runs.Candidates))
 	case summary:
 		// A reload keeps the previous sections until it lands, so the
 		// selected header is restored by name.
@@ -324,12 +300,9 @@ func (d *detailState) itemID(index int) string {
 	case artifacts, versions:
 		item := d.data.artifacts[index]
 		return fmt.Sprintf("%s/%d", item.ID, item.Version)
-	case monitoring:
-		schedule := d.data.monitoring.Schedule
-		return fmt.Sprintf("%s/%d/%d", schedule.ID, index+1, schedule.Jobs[index].Revision)
 	case summary:
 		return d.sections()[index].name
-	case talks:
+	default: // talks
 		if items := d.talkItems(); index < len(items) {
 			return "conversation/" + items[index].Harness + "/" + items[index].ID
 		}
@@ -338,9 +311,7 @@ func (d *detailState) itemID(index int) string {
 		if index < len(sessions) {
 			return "live/" + sessions[index].ID
 		}
-		return "native/" + string(d.unlistedRuns(d.data.native.Candidates)[index-len(sessions)])
-	default: // native
-		return string(d.data.native.Candidates[index])
+		return "run/" + string(d.unlistedRuns(d.data.runs.Candidates)[index-len(sessions)])
 	}
 }
 
@@ -371,8 +342,8 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		if key == "r" && d.panel != talks && len(sessions) > 0 {
 			return m.returnKey(d, sessions)
 		}
-		if key == "x" && len(sessions) > 0 {
-			m.endKey(d, sessions)
+		if lost := m.lostSessions(d); key == "x" && len(sessions)+len(lost) > 0 {
+			m.endKey(d, sessions, lost)
 			return nil
 		}
 	}
@@ -426,7 +397,7 @@ func (m *Model) detailKey(key string) tea.Cmd {
 		} else {
 			m.scrollDetail(key, 1)
 		}
-	case "a", "enter", "t", "e":
+	case "a", "enter", "t":
 		if key == "enter" && d.panel == summary && d.taskLoaded() {
 			m.foldSection(key)
 		} else if !d.loading && d.data.err == nil {
@@ -472,9 +443,7 @@ func (m *Model) openSelected(key string) tea.Cmd {
 	d := m.detail()
 	at := detailLocation{owner: d.owner, task: d.task}
 	if key == "a" {
-		if !m.releasedTalk(d) {
-			d.confirmation = m.actions(d)
-		}
+		d.confirmation = m.actions(d)
 		return nil
 	}
 	switch {
@@ -482,12 +451,6 @@ func (m *Model) openSelected(key string) tea.Cmd {
 		at.panel, at.entry = inboxEntry, d.data.inbox[d.index].ID
 	case d.panel == inboxEntry && key == "t" && d.data.entry.TaskID != "":
 		at.task = d.data.entry.TaskID
-		if d.data.entry.Kind == tracking.InboxMissedTAD {
-			at.panel, at.entry = monitoring, d.data.entry.ID
-		}
-	case d.panel == monitoring && key == "e" && d.data.monitoring.Source.QAReport.ID != "":
-		ref := d.data.monitoring.Source.QAReport
-		at.panel, at.artifact = preview, tracking.ArtifactVersion{ID: ref.ID, Version: ref.Version}
 	case d.panel == inboxEntry && key == "enter" && d.selectedID() != "":
 		ref := d.data.entry.Artifacts[d.index]
 		at.panel, at.task, at.artifact = preview, d.data.entry.TaskID, tracking.ArtifactVersion{ID: ref.ID, Version: ref.Version}
@@ -502,31 +465,20 @@ func (m *Model) openSelected(key string) tea.Cmd {
 	return m.openDetail(at)
 }
 
-// NativeHandoff is the immutable request emitted after explicit confirmation.
-type NativeHandoff struct {
-	ProjectID project.ID
-	TaskID    tracking.TaskID
-	Revision  uint64
-	RunID     tracking.RunID
-	Last      string
-}
-
-// Handoff is nonzero only after an explicit native-session confirmation.
-func (m *Model) Handoff() NativeHandoff { return m.handoff }
-
-// ReturnFromNative preserves the location and invalidates all previous evidence and inputs.
-// It also ends a dispatch or a return to a running session, which record nothing.
-func (m *Model) ReturnFromNative(err error, message string) {
-	success := "Native session returned"
+// ReturnFromSession reopens the task after a session ended or did not
+// start. It preserves the location and invalidates all previous evidence
+// and inputs.
+func (m *Model) ReturnFromSession(err error, message string) {
+	var success string
 	switch {
 	case m.dispatch.TaskID != "":
 		success = m.dispatch.Harness.Name() + " session ended"
 	case m.attach.ID != "":
 		success = sessionHarness(m.attach) + " session ended"
-	case m.reopen.Conversation.ID != "":
+	case m.reopen.TaskID != "":
 		success = Harness(m.reopen.Conversation.Harness).Name() + " session ended"
 	}
-	m.handoff, m.dispatch, m.attach, m.reopen = NativeHandoff{}, Dispatch{}, sessionhost.Session{}, Reopen{}
+	m.dispatch, m.attach, m.reopen = Dispatch{}, sessionhost.Session{}, Reopen{}
 	m.inFlight = false
 	d := m.detail()
 	d.busy, d.data, d.index, d.scroll, d.free = false, detailPage{}, 0, 0, false

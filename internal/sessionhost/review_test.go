@@ -169,14 +169,26 @@ func TestTask76ReviewTmuxAnswers(t *testing.T) {
 	}
 }
 
-// ServerGone needs evidence: no such process, or one that exited and was
-// not collected, never an unknown process ID.
+// ServerGone needs evidence: no such process, one that exited and was not
+// collected, or one that is no tmux server of Shipit, never an unknown
+// process ID and never the server itself, reachable or not.
 func TestTask76ReviewServerGoneNeedsEvidence(t *testing.T) {
-	for _, pid := range []int{0, -1, os.Getpid(), 1} {
+	host, runtime := newTmux(t)
+	dir := shortDir(t)
+	started, err := host.Start(t.Context(), Spec{Dir: dir, Argv: []string{harness(t, dir, "sleeper", "exec sleep 60\n")}, Labels: labels})
+	ok(t, err)
+	socket := filepath.Join(runtime, "tmux.sock")
+	ok(t, os.Rename(socket, socket+".moved"))
+	for _, pid := range []int{0, -1, started.Server} {
 		if ServerGone(pid) {
 			t.Errorf("process %d reported gone", pid)
 		}
 	}
+	// ps, which macOS needs, says the same as /proc.
+	if otherProcess(t.TempDir(), started.Server) || ProcessCommands()[started.Server] == "" {
+		t.Errorf("ps shows the server as %q", ProcessCommands()[started.Server])
+	}
+	ok(t, os.Rename(socket+".moved", socket))
 	// A process that exited and that nobody collected yet is gone.
 	cmd := exec.Command("/bin/sh", "-c", "exit 0")
 	ok(t, cmd.Start())

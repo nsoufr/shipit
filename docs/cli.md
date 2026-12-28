@@ -19,10 +19,9 @@ shipit task update --help    # show a command's arguments
 | `flow` | [Project flows](#project-flows) |
 | `skills` | [Project skills](skills.md) |
 | `inbox` | [Inbox](#inbox) |
-| `session` | [Native sessions](#native-sessions) |
 | `metrics`, `report` | [Project metrics](metrics.md), [daily reports](daily-reports.md) |
 | `todoist`, `project todoist`, `project settings` | [Todoist tracking](todoist-tracking.md) |
-| `tad`, `project probe-history`, `task decision` | [Historical records](#card-placement-and-historical-decisions) |
+| `task decision` | [Historical records](#card-placement-and-historical-decisions) |
 | `upgrade` | [Releases](releases.md#upgrade) |
 
 ## Project flows
@@ -479,15 +478,15 @@ different request, or a competing graph edit, returns `conflict`.
 outcome. Both take the card's current revision and an audit actor. See
 [reports and moves](flows.md#move-a-card-or-report-a-skill-result).
 
-These commands read evidence recorded by earlier versions:
+These commands read the human decisions that earlier versions recorded:
 
 | Command | Reads |
 | --- | --- |
 | `task decision get --task-id ID --version N` | One decision |
 | `task decision list --task-id ID` | A task's decisions |
-| `tad list --task-id ID [--schedule-id SCHEDULE]` | Monitoring schedules |
-| `tad history --task-id ID --schedule-id SCHEDULE --window N` | A window's decisions |
-| `project probe-history [RUN_ID]` | An archived deployment probe, or the latest |
+
+Shipit has no command for the other
+[records of the earlier workflow](persistence.md#records-of-the-earlier-workflow).
 
 ### Releasing an interrupted run's claim
 
@@ -505,7 +504,7 @@ shipit task decision release-claim --task-id ID --revision N --run-id RUN \
   acknowledged with the same actor and note.
 
 The daemon first looks for processes whose working directory is inside the
-run's workspace, with `/proc` on Linux and `lsof` on macOS. For an autopilot run
+run's workspace, with `/proc` on Linux and `lsof` and `ps` on macOS. For an autopilot run
 in main mode it checks the borrowed checkout. It never signals a process,
 because it cannot match a PID to the original launch. If it finds any, it writes
 nothing and returns `claim_process_live` with each PID and command. Stop them
@@ -533,51 +532,6 @@ The socket is restricted to your user, and any of your processes can call these
 operations. The actor label is stored for audit and proves nothing. Use decision
 commands only for explicit human choices: task reports, artifact provenance and
 agent outcomes do not authorize them.
-
-## Native sessions
-
-```sh
-shipit session status <task>              # runs and the last handoff
-shipit session open <task>                # continue the run's conversation in this terminal
-shipit session open --run-id ID <task>    # when several runs qualify
-```
-
-Options, including `--project-id ID` or `--repo DIR`, go before the task ID.
-
-`open` continues the conversation of a finished run in the worktree it ran in.
-It needs a foreground terminal and Codex 0.174.0 or later, or Claude Code
-2.1.337 or later in 2.x, on the daemon's `PATH`. It works on macOS and Linux.
-
-`status` lists up to 32 runs of each kind:
-
-- **Selectable runs**: verified, with their original isolated workspace. You can
-  open these.
-- **Released runs** (`released_runs` in JSON): finished, workspace gone. Display
-  only.
-- **Other daemon runs** (`historical_runs`): `running`, `process_uncertain` or
-  `continuation_unavailable` in `candidate_details.state`. Display only.
-
-A skill run also shows, when known, its number in the retry series, its outcome
-(reported, failed or timed out), `manual` if it was triggered, and a short
-reason, such as `run 6/6 · failed` and `exited without a task report`. In JSON
-these are the optional `outcome`, `manual`, `attempt`, `limit` and `reason` of
-`candidate_details`.
-
-| Error | Exit | Meaning |
-| --- | --- | --- |
-| `native_cli` | 1 | The daemon found no `codex` or `claude`, or the one it found is too old, has no usable resume options, or took more than 3 seconds to answer `--version` or `--help`. The message says which |
-| `native_terminal` | 4 | Not a foreground terminal, or, on macOS, a process with about 1,020 open files, which cannot read the session's keys |
-| `native_missing` | 5 | No verified continuation |
-| `native_ambiguous` | 6 | Several runs qualify. Pass `--run-id` |
-| `native_workspace` | 6 | The run's workspace is unavailable or ambiguous |
-| `native_busy` | 6 | Another native session is open or uncertain |
-| `native_unsupported` | 4 | The run recorded no usable session identity |
-| `native_start_failed`, `native_exit_failed` | 1 | The harness could not start, or exited with a nonzero status |
-| `native_ownership_uncertain` | 7 | The harness stopped responding and its end is not confirmed. Shipit keeps the worktree |
-| `native_reply_uncertain` | 7 | The outcome is unknown. Check `session status` before opening again |
-
-With `--json`, stdout has a structured status or exit receipt. See
-[native execution and ownership](harness-execution.md#native-continuation).
 
 ## Review an outside pull request
 

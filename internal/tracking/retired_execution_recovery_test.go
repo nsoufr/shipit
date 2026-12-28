@@ -24,12 +24,12 @@ func TestInterruptedClaimRefusesDamagedAuthorityBeforeProcessCheck(t *testing.T)
 				entry, err := f.local.GetInboxEntry(owner, InboxID(f.claim.ID))
 				require(t, err)
 				entry.Provenance.Reference = "different"
-				replaceEligibilityRow(t, f.db, inboxNamespace(owner), string(entry.ID), tadRaw(t, entry))
+				replaceEligibilityRow(t, f.db, inboxNamespace(owner), string(entry.ID), fixtureJSON(t, entry))
 			case "generation exhausted":
 				head, _, err := readReservationHead(f.db)
 				require(t, err)
 				head.Generation = ^uint64(0)
-				replaceEligibilityRow(t, f.db, reservationHeadNamespace, reservationHeadKey, tadRaw(t, head))
+				replaceEligibilityRow(t, f.db, reservationHeadNamespace, reservationHeadKey, fixtureJSON(t, head))
 			}
 			input := releaseInput(f)
 			input.ResolveInbox = true
@@ -51,7 +51,7 @@ func TestInterruptedClaimRefusesDamagedAuthorityBeforeProcessCheck(t *testing.T)
 }
 
 func TestRetiredExecutionRecoveryUsesExistingExactInterruption(t *testing.T) {
-	db := openLegacyFixtureDB(t, legacyIntendedDB)
+	db := openRetiredDatabase(t, "legacy-intended.db.gz")
 	local := NewLocal(db, func() time.Time { return fixtureTime.Add(time.Hour) })
 	rows, err := db.Scan(reservationActiveNamespace, "", 2)
 	require(t, err)
@@ -65,7 +65,7 @@ func TestRetiredExecutionRecoveryUsesExistingExactInterruption(t *testing.T) {
 	assertEqual(t, entry.TaskID, id)
 	assertEqual(t, entry.Provenance.Reference, string(runID))
 	entry.Provenance.Author = "Existing interruption recorder"
-	replaceEligibilityRow(t, db, inboxNamespace(owner), string(entry.ID), tadRaw(t, entry))
+	replaceEligibilityRow(t, db, inboxNamespace(owner), string(entry.ID), fixtureJSON(t, entry))
 	replaceEligibilityRow(t, db, recoveryNamespace, string(claim), nil)
 	before := inboxEvents(t, db)
 	require(t, local.RecoverInterruptedExecutions(t.Context()))
@@ -76,7 +76,7 @@ func TestRetiredExecutionRecoveryUsesExistingExactInterruption(t *testing.T) {
 }
 
 func TestRetiredExecutionCannotBindOrLaunchOldWorkerClaims(t *testing.T) {
-	db := openLegacyFixtureDB(t, legacyPreparedDB)
+	db := openRetiredDatabase(t, "legacy-prepared.db.gz")
 	local := NewLocal(db, func() time.Time { return fixtureTime })
 	rows, err := db.Scan(reservationActiveNamespace, "", 2)
 	require(t, err)
@@ -95,9 +95,6 @@ func TestRetiredExecutionCannotBindOrLaunchOldWorkerClaims(t *testing.T) {
 	expectRunIntentError(t, local, owner, runID, run.Revision, nil, ErrConflict)
 	assertEqual(t, inboxEvents(t, db), before)
 
-	replaceEligibilityRow(t, db, tadAttempts(owner), string(runID), nil)
-	_, err = local.GetRun(owner, runID)
-	assertError(t, err, store.ErrCorrupt)
 	replaceEligibilityRow(t, db, runBindingNamespace(owner), string(claim), nil)
 	replaceEligibilityRow(t, db, runNamespace(owner), string(runID), nil)
 	_, err = local.BindRun(owner, claim, 1)
@@ -110,8 +107,8 @@ func TestRetiredExecutionCannotBindArchivedQAReservation(t *testing.T) {
 	claim.QACorrectness = true
 	task.FlowCard, task.Phase, task.Status = true, PhaseQA, StatusRunning
 	replaceEligibilityRow(t, db, reservationNamespace(task.ProjectID), string(claim.ID),
-		tadRaw(t, reservationRecord{Kind: "reserved", Reservation: claim}))
-	replaceEligibilityRow(t, db, taskNamespace(task.ProjectID), string(task.ID), tadRaw(t, task))
+		fixtureJSON(t, reservationRecord{Kind: "reserved", Reservation: claim}))
+	replaceEligibilityRow(t, db, taskNamespace(task.ProjectID), string(task.ID), fixtureJSON(t, task))
 	active, err := local.Reservations(reservationSettings(t, "")).ActiveForTask(task.ProjectID, task.ID)
 	require(t, err)
 	assertEqual(t, active, claim)
@@ -122,7 +119,7 @@ func TestRetiredExecutionCannotBindArchivedQAReservation(t *testing.T) {
 }
 
 func TestRetiredExecutionReferencesArchivedDecisionTime(t *testing.T) {
-	db := openLegacyFixtureDB(t, legacyBuildDB)
+	db := openRetiredDatabase(t, "legacy-build.db.gz")
 	local := NewLocal(db, func() time.Time { return fixtureTime })
 	projects, err := local.ListProjects(PageRequest{})
 	require(t, err)
@@ -135,53 +132,27 @@ func TestRetiredExecutionReferencesArchivedDecisionTime(t *testing.T) {
 	decision, err := local.GetTaskDecision(owner, task.ID, run.DecisionVersion)
 	require(t, err)
 	decision.RecordedAt = task.CreatedAt.Add(-time.Second)
-	replaceEligibilityRow(t, db, decisionNamespace(owner, task.ID), versionKey(decision.Version), tadRaw(t, decision))
+	replaceEligibilityRow(t, db, decisionNamespace(owner, task.ID), versionKey(decision.Version), fixtureJSON(t, decision))
 	_, err = local.GetRun(owner, run.ID)
 	assertError(t, err, store.ErrCorrupt)
 }
 
-func TestRetiredExecutionRejectsChangedArchivedQAStageBinding(t *testing.T) {
-	db := openLegacyFixtureDB(t, legacyQADB)
-	local := NewLocal(db, func() time.Time { return fixtureTime })
-	projects, err := local.ListProjects(PageRequest{})
-	require(t, err)
-	owner := projects.Items[0].ID
-	page, err := local.ListRuns(owner, PageRequest{})
-	require(t, err)
-	for _, run := range page.Items {
-		if run.QASpecialized != "" {
-			bad := run
-			bad.Phase = "elsewhere"
-			assertError(t, validateRunPurpose(db, bad), store.ErrCorrupt)
-			row, err := readRunQAStage(db, run)
-			require(t, err)
-			row.TaskID = taskID(99)
-			replaceEligibilityRow(t, db, run.QASpecialized.namespace(), string(run.ID), tadRaw(t, row))
-			_, err = local.GetRun(owner, run.ID)
-			assertError(t, err, store.ErrCorrupt)
-			continue
-		}
-		if run.QABaseline {
-			bad := run
-			bad.QABaseline = false
-			assertError(t, validateRunPurpose(db, bad), store.ErrCorrupt)
-			continue
-		}
-		if run.QACorrectness {
-			bad := run
-			bad.QACorrectness = false
-			assertError(t, validateRunPurpose(db, bad), store.ErrCorrupt)
-			row, err := readRunQAStage(db, run)
-			require(t, err)
-			baseline, err := readQABaseline(db, owner, row.BaselineRun)
-			require(t, err)
-			baseline.Report.Version++
-			replaceEligibilityRow(t, db, qaBaselineNamespace, string(baseline.RunID), tadRaw(t, baseline))
-			_, err = local.GetRun(owner, run.ID)
-			assertError(t, err, store.ErrCorrupt)
-			baseline.Report.Version--
-			replaceEligibilityRow(t, db, qaBaselineNamespace, string(baseline.RunID), tadRaw(t, baseline))
-		}
+func TestRetiredExecutionRejectsRunFromAnotherStage(t *testing.T) {
+	for name, mutate := range map[string]func(*Run){
+		"legacy-qa.db.gz":       func(run *Run) { run.QACorrectness = !run.QACorrectness },
+		"legacy-qa-retry.db.gz": func(run *Run) { run.QASpecialized += "x" },
+		"legacy-prepared.db.gz": func(run *Run) { run.TAD = !run.TAD },
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openRetiredDatabase(t, name)
+			local, owner, reading := readRetired(t, db)
+			for _, run := range reading.Runs {
+				mutate(&run)
+				replaceEligibilityRow(t, db, runNamespace(owner), string(run.ID), fixtureJSON(t, runRecord{Kind: run.State, Run: run}))
+				_, err := local.GetRun(owner, run.ID)
+				assertError(t, err, store.ErrCorrupt)
+			}
+		})
 	}
 }
 

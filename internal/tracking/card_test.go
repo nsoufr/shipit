@@ -218,7 +218,7 @@ func TestCardUpdateRejectsMissingIdentityAndCorruptLegacySubjects(t *testing.T) 
 		t.Run(defect.name, func(t *testing.T) {
 			damaged := task
 			defect.edit(&damaged)
-			replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, damaged))
+			replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), fixtureJSON(t, damaged))
 			before := inboxEvents(t, db)
 			_, err := local.GetTask(owner, task.ID)
 			assertError(t, err, store.ErrCorrupt)

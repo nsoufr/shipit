@@ -111,6 +111,12 @@ func (h *dispatchHost) Start(ctx context.Context, spec sessionhost.Spec) (sessio
 	}
 	h.next++
 	id := fmt.Sprintf("shipit-%s-%s-%d", spec.Labels.Task[:8], spec.Labels.Harness, h.next)
+	if spec.Name != "" {
+		id = spec.Name
+		if slices.ContainsFunc(h.live, func(s sessionhost.Session) bool { return s.ID == id }) {
+			return sessionhost.Session{}, errors.New("duplicate session")
+		}
+	}
 	if h.name != "" {
 		id = h.name
 	}
@@ -232,9 +238,10 @@ func newDispatchFixture(t *testing.T, serve bool) *dispatchFixture {
 	f.task, err = f.local.CreateTask(f.owner, tracking.NewTask{Title: "Dispatch fixture"})
 	resourceOK(t, err)
 	f.sessions = ownDispatchSessions(f.local, f.host)
+	f.sessions.verify = f.resources.verifyContinuationWorkspace
 	f.resources.dispatch = f.sessions
 	if serve {
-		f.client = serveNativeFixture(t, f.resourceFixture, Config{})
+		f.client = serveFixture(t, f.resourceFixture, Config{})
 	}
 	return f
 }
@@ -357,10 +364,10 @@ func TestTask76DaemonStartsADispatchSession(t *testing.T) {
 	if fmt.Sprintf("%+v", task) != fmt.Sprintf("%+v", f.task) {
 		t.Fatalf("dispatch changed the task: %+v", task)
 	}
-	status, err := f.local.GetNativeStatus(f.owner, f.task.ID)
+	status, err := f.local.GetTaskRuns(f.owner, f.task.ID)
 	resourceOK(t, err)
-	if status.Last != nil || len(status.Candidates) != 0 {
-		t.Fatalf("dispatch recorded a native session: %+v", status)
+	if len(status.Candidates) != 0 {
+		t.Fatalf("dispatch recorded a daemon run: %+v", status)
 	}
 }
 

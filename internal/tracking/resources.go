@@ -139,11 +139,6 @@ func (l *Local) GetRunResources(owner project.ID, id RunID) (RunResources, error
 			return err
 		}
 		run, binding, err := readRun(view, owner, id)
-		if errors.Is(err, ErrNotFound) {
-			// Historical project probes have their own resource rows.
-			_, _, err = readProbeRun(view, owner, id)
-			return inboxReferenceError(err)
-		}
 		if err == nil && run.State == RunLaunchIntended && bundle.State != ResourcesReady &&
 			requireRunResourceRemoval(view, run, binding.claim) != nil {
 			return store.ErrCorrupt
@@ -213,15 +208,23 @@ func (l *Local) AdvanceRunResources(owner project.ID, id RunID, revision uint64,
 }
 
 // CheckRunResourceRemoval guards workspace inspection/removal. The same check
-// also runs inside the journal transition, with exact read conditions.
-func (l *Local) CheckRunResourceRemoval(owner project.ID, id RunID) error {
-	return l.db.ReadRecords(func(view store.RecordView) error {
+// also runs inside the journal transition, with exact read conditions. It
+// reports whether a person could have reopened the run's conversation in the
+// workspace, which a harness may then still occupy.
+func (l *Local) CheckRunResourceRemoval(owner project.ID, id RunID) (reopened bool, err error) {
+	err = l.db.ReadRecords(func(view store.RecordView) error {
 		run, binding, err := readRun(view, owner, id)
 		if err != nil {
 			return err
 		}
-		return requireRunResourceRemoval(view, run, binding.claim)
+		if err := requireRunResourceRemoval(view, run, binding.claim); err != nil {
+			return err
+		}
+		_, _, err = runContinuation(view, owner, run.TaskID, id)
+		reopened = err == nil && run.TaskID != ""
+		return nil
 	})
+	return reopened, err
 }
 
 func requireRunResourceRemoval(db recordGetter, run Run, claim Reservation) error {
@@ -241,7 +244,7 @@ func requireRunResourceRemoval(db recordGetter, run Run, claim Reservation) erro
 	if !execution.CapacityReleased {
 		return ErrConflict
 	}
-	return requireNativeResourceRemoval(db, run, execution)
+	return requireNoRunSession(db, run)
 }
 
 func canPrepareResources(run Run, binding runClaimObservation) bool {

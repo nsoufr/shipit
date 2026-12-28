@@ -136,7 +136,7 @@ func TestMetricsAutopilotAttemptCohortsAndReports(t *testing.T) {
 		exit := 0
 		completion := HarnessCompletion{Outcome: HarnessSucceeded, ExitCode: &exit,
 			Observations: []harness.EventKind{harness.EventResult},
-			Result:       &harness.Result{Status: harness.ResultSuccess, Continuation: harness.Continuation{SessionID: nativeFixtureID}},
+			Result:       &harness.Result{Status: harness.ResultSuccess, Continuation: harness.Continuation{SessionID: runFixtureConversation}},
 			Stdout:       HarnessOutput{Unavailable: true}, Stderr: HarnessOutput{Unavailable: true}}
 		if outcome == "process failure" {
 			exit = 1
@@ -182,7 +182,7 @@ func TestMetricsAutopilotAttemptCohortsAndReports(t *testing.T) {
 		assertError(t, replay.countRun(view, marked, &budget), ErrMetricsEvidenceLimit)
 		return nil
 	}))
-	damageDeliveryFixture(t, db, cardRunNamespace(owner, marked.TaskID), string(marked.ID), nil)
+	replaceEligibilityRow(t, db, cardRunNamespace(owner, marked.TaskID), string(marked.ID), nil)
 	result, err = local.QueryMetricsWithFlow(t.Context(), window, def)
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, result.MetricsValues, (*MetricsValues)(nil))
@@ -289,11 +289,11 @@ func TestMetricsRunReplayDoesNotReturnValuesOnDamageOrCancellation(t *testing.T)
 	assertError(t, damage(wrong), store.ErrCorrupt)
 	row.Completion = &HarnessCompletion{Outcome: HarnessSucceeded}
 	assertError(t, damage(row), store.ErrCorrupt)
-	damageDeliveryFixture(t, db, harnessNamespace(owner), string(run.ID), nil)
+	replaceEligibilityRow(t, db, harnessNamespace(owner), string(run.ID), nil)
 	report, err := NewLocal(db, func() time.Time { return window.To }).QueryMetricsWithFlow(t.Context(), window, def)
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, report.MetricsValues, (*MetricsValues)(nil))
-	damageDeliveryFixture(t, db, runNamespace(owner), string(run.ID), []byte("{}"))
+	replaceEligibilityRow(t, db, runNamespace(owner), string(run.ID), []byte("{}"))
 	report, err = NewLocal(db, func() time.Time { return window.To }).QueryMetricsWithFlow(t.Context(), window, def)
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, report.MetricsValues, (*MetricsValues)(nil))
@@ -308,7 +308,7 @@ func TestMetricsRejectsCorruptAcceptedFlow(t *testing.T) {
 	local, db := backendFixture(t)
 	owner := projectID(1)
 	createProject(t, local, owner)
-	damageDeliveryFixture(t, db, flowNamespace, string(owner), []byte("{}"))
+	replaceEligibilityRow(t, db, flowNamespace, string(owner), []byte("{}"))
 	got, err := local.QueryMetrics(t.Context(), MetricsQuery{ProjectID: owner, From: fixtureTime.Add(-time.Hour), To: fixtureTime})
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, got.MetricsValues, (*MetricsValues)(nil))

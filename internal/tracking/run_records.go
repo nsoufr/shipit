@@ -122,7 +122,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 	if err != nil || id != run.ID {
 		return runClaimObservation{}, store.ErrCorrupt
 	}
-	if err := validateRunPurpose(db, run); err != nil {
+	if err := validateInvestigation(db, run); err != nil {
 		return runClaimObservation{}, err
 	}
 	binding, err := observeRunClaim(db, run.ProjectID, run.ClaimID)
@@ -138,7 +138,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		return runClaimObservation{}, store.ErrCorrupt
 	}
 	if run.Skill != "" {
-		if run.Phase != claim.Autopilot.Phase || run.TAD || run.Build || run.Investigation || run.qaStage() ||
+		if run.Phase != claim.Autopilot.Phase || run.retiredStage() ||
 			run.State == RunLaunchIntended && (run.HarnessAdapter != claim.Autopilot.adapter() || run.TaskID != "" && !run.Interactive && current.Revision <= run.TaskRevision) {
 			return runClaimObservation{}, store.ErrCorrupt
 		}
@@ -163,7 +163,7 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 		Title:                  current.Split.Title, // The historical title is unknown.
 		CreatedAt:              current.CreatedAt, UpdatedAt: claim.ReservedAt,
 	}
-	if run.qaRunningStage() {
+	if claim.qaStage() {
 		subject.Status = StatusRunning
 	}
 	if current.Revision == run.TaskRevision {
@@ -195,55 +195,14 @@ func validateRunReferences(db recordGetter, run Run) (runClaimObservation, error
 	return binding, nil
 }
 
-func validateRunPurpose(db recordGetter, run Run) error {
-	attempt, err := readTADAttempt(db, run.ProjectID, run.ID)
-	if run.TAD && (err != nil || run.Investigation || run.Build || run.qaStage() ||
-		!run.LaunchIntentAt.Equal(attempt.LaunchAt) || run.HarnessAdapter != "" && run.HarnessAdapter != attempt.adapter()) ||
-		!run.TAD && !errors.Is(err, ErrNotFound) {
-		return store.ErrCorrupt
-	}
+// validateInvestigation checks the outcome row of an investigation run, which
+// decisions and the conversations of runs still read. The outcome rows of the other
+// retired stages have no reader.
+func validateInvestigation(db recordGetter, run Run) error {
 	row, err := readInvestigation(db, run.ProjectID, run.ID)
 	if run.Investigation && (err != nil || !investigationPhase(run.Phase) || run.HarnessAdapter != "" && run.HarnessAdapter != row.adapter()) ||
 		!run.Investigation && !errors.Is(err, ErrNotFound) {
 		return store.ErrCorrupt
-	}
-	build, err := readBuild(db, run.ProjectID, run.ID)
-	if run.Build && (err != nil || run.Phase != PhaseBuild || build.TaskID != run.TaskID ||
-		run.HarnessAdapter != "" && run.HarnessAdapter != build.adapter()) ||
-		!run.Build && !errors.Is(err, ErrNotFound) {
-		return store.ErrCorrupt
-	}
-	qa, err := readQABaseline(db, run.ProjectID, run.ID)
-	if run.QABaseline && (err != nil || run.Phase != PhaseQA || qa.TaskID != run.TaskID ||
-		qa.Subject.revision() != run.PR || qa.Plan != run.Plan || qa.DecisionVersion != run.DecisionVersion ||
-		run.HarnessAdapter != "" && run.HarnessAdapter != qa.adapter()) ||
-		!run.QABaseline && !errors.Is(err, ErrNotFound) {
-		return store.ErrCorrupt
-	}
-	review, err := readQAStage(db, run.ProjectID, run.ID, true)
-	if run.QACorrectness && (run.QABaseline || err != nil || run.Phase != PhaseQA || review.TaskID != run.TaskID ||
-		review.Subject.revision() != run.PR || review.Plan != run.Plan || review.DecisionVersion != run.DecisionVersion ||
-		run.HarnessAdapter != "" && run.HarnessAdapter != review.adapter()) ||
-		!run.QACorrectness && !errors.Is(err, ErrNotFound) {
-		return store.ErrCorrupt
-	}
-	if run.QASpecialized != "" {
-		if !run.QASpecialized.valid() || run.QABaseline || run.QACorrectness || run.Build || run.Investigation || run.Phase != PhaseQA {
-			return store.ErrCorrupt
-		}
-		review, err = readRunQAStage(db, run)
-		if err != nil || review.TaskID != run.TaskID || review.Subject.revision() != run.PR ||
-			review.Plan != run.Plan || review.DecisionVersion != run.DecisionVersion ||
-			run.HarnessAdapter != "" && run.HarnessAdapter != review.adapter() ||
-			checkSpecializedDependencies(db, review) != nil {
-			return store.ErrCorrupt
-		}
-	}
-	if run.qaRunningStage() {
-		baseline, err := readQABaseline(db, run.ProjectID, review.BaselineRun)
-		if err != nil || !review.usesBaseline(baseline) {
-			return store.ErrCorrupt
-		}
 	}
 	return nil
 }

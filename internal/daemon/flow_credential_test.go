@@ -19,7 +19,7 @@ func TestCorrectionFlowCredentialOverSocket(t *testing.T) {
 	resourceOK(t, err)
 	other, err := f.local.CreateTask(f.owner, tracking.NewTask{Title: "Other"})
 	resourceOK(t, err)
-	client := serveNativeFixture(t, f, Config{})
+	client := serveFixture(t, f, Config{})
 	key, revoke := f.resources.flowCredentials.issue(flowGrant{role: flowAgent, owner: f.owner, task: own.ID})
 	defer revoke()
 	t.Setenv(FlowLeaseEnv, key)
@@ -35,6 +35,8 @@ func TestCorrectionFlowCredentialOverSocket(t *testing.T) {
 	_, err = client.Flow(ctx, f.owner, strings.Repeat("a", 64))
 	resourceError(t, err, ErrFlowCredential)
 	_, err = client.RunPhase(ctx, f.owner, "backlog", own.ID, "{}")
+	resourceError(t, err, ErrFlowCredential)
+	_, err = client.OpenRunSession(ctx, RunSessionRequest{f.owner, own.ID, tracking.RunID("run_" + strings.Repeat("c", 32)), own.Revision})
 	resourceError(t, err, ErrFlowCredential)
 	_, err = client.MoveCard(ctx, f.owner, own.ID, own.Revision, tracking.CardUpdate{Phase: "build", Status: tracking.StatusQueued, Actor: "fixture"})
 	resourceOK(t, err)
@@ -110,7 +112,7 @@ func TestFlowCredentialCardEvidenceOverSocket(t *testing.T) {
 		return cardEvidence{task, artifact, decision, comment}
 	}
 	own, other, foreign := seed(f.owner, "Assigned"), seed(f.owner, "Other card"), seed(projectTwo, "Foreign card")
-	client := serveNativeFixture(t, f, Config{DataDir: f.data})
+	client := serveFixture(t, f, Config{DataDir: f.data})
 	ctx := t.Context()
 	_, err = client.AddComment(ctx, f.owner, other.task.ID, tracking.CommentDraft{Body: "Second comment on other card"})
 	resourceOK(t, err)

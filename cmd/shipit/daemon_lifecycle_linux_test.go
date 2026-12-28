@@ -262,8 +262,15 @@ func TestDaemonLifecycleCLISmoke(t *testing.T) {
 	for _, name := range []string{"shipit.sock"} {
 		assertOnboardingAbsent(t, filepath.Join(f.run, name))
 	}
-	if left := detachedDaemons(t, f); len(left) != 0 {
-		t.Fatalf("daemon processes after kill: %v", left)
+	// The daemon frees the runtime directory just before its process ends.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		left := detachedDaemons(t, f)
+		if len(left) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon processes after kill: %v", left)
+		}
 	}
 	jsonError(t, f.call(t, "--json", "daemon", "ps"), 3, "unavailable")
 	log, err := os.ReadFile(logFile)

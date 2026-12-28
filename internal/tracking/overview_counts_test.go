@@ -25,7 +25,7 @@ func TestOverviewPhaseCountsCoverEveryPage(t *testing.T) {
 		if i == overviewPageSize+1 {
 			task.Phase = PhaseShaping
 		}
-		damageDeliveryFixture(t, db, taskNamespace(owner.ID), string(task.ID), tadRaw(t, task))
+		replaceEligibilityRow(t, db, taskNamespace(owner.ID), string(task.ID), fixtureJSON(t, task))
 	}
 	want := allPhaseCounts(overviewPageSize, 1, 0, 0, 0, 0)
 	q := OverviewRequest{ProjectID: owner.ID, Phase: PhaseShaping}
@@ -58,7 +58,7 @@ func TestOverviewPhaseCountsUnavailableLeaveBoardUsable(t *testing.T) {
 	after := min(first.ID, second.ID)
 	// The board range starts after the damaged record, but the whole-project
 	// count must read it. Counts are then omitted rather than guessed.
-	damageDeliveryFixture(t, db, taskNamespace(owner), string(after), []byte("{}"))
+	replaceEligibilityRow(t, db, taskNamespace(owner), string(after), []byte("{}"))
 	q := OverviewRequest{ProjectID: owner, Phase: PhaseBacklog, After: after}
 	s, err := local.Overview(t.Context(), q)
 	require(t, err)
@@ -66,7 +66,7 @@ func TestOverviewPhaseCountsUnavailableLeaveBoardUsable(t *testing.T) {
 	assertEqual(t, s.PhaseCounts, map[Phase]int(nil))
 	assertEqual(t, s.Matches(q), true)
 
-	damageDeliveryFixture(t, db, taskNamespace(owner), string(after), nil)
+	replaceEligibilityRow(t, db, taskNamespace(owner), string(after), nil)
 	require(t, db.ReadRecords(func(view store.RecordView) error {
 		assertEqual(t, overviewCountsForFlow(t.Context(), view, owner, 2, flow.Default().Names()), allPhaseCounts(1, 0, 0, 0, 0, 0))
 		// Projects above the scan bound have no published count.

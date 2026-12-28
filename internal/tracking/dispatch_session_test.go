@@ -95,10 +95,10 @@ func TestDispatchSessionRecordIsKeptWithoutChangingTheTask(t *testing.T) {
 	if !mark.Changed || foreign.Changed {
 		t.Fatalf("changes: own %+v, another project %+v", mark, foreign)
 	}
-	status, err := local.GetNativeStatus(owner, task.ID)
+	status, err := local.GetTaskRuns(owner, task.ID)
 	require(t, err)
-	if status.Last != nil || len(status.Candidates) != 0 || len(status.History) != 0 {
-		t.Fatalf("a dispatch record became a native session: %+v", status)
+	if len(status.Candidates) != 0 || len(status.History) != 0 {
+		t.Fatalf("a dispatch record became a daemon run: %+v", status)
 	}
 
 	// The end is recorded once, with how the daemon observed it.

@@ -106,7 +106,7 @@ func (l *Local) ObserveAutopilots(ctx context.Context, v FlowView, phase string,
 			initialized, _ := db.Get(autopilotDefaultsNamespace, key)
 			if initialized == nil {
 				defaults = record.Manifest.Digest == ""
-				change, _ := deliveryWrite(autopilotDefaultsNamespace, key, true)
+				change, _ := recordWrite(autopilotDefaultsNamespace, key, true)
 				changes = append(changes, change)
 			}
 		}
@@ -130,12 +130,12 @@ func (l *Local) ObserveAutopilots(ctx context.Context, v FlowView, phase string,
 			}
 			v.Autopilots[declared.Name] = state
 			if previous != state {
-				change, event := deliveryWrite(autopilotNamespace, autopilotKey(v.ProjectID, declared.Name), state)
+				change, event := recordWrite(autopilotNamespace, autopilotKey(v.ProjectID, declared.Name), state)
 				changes, events = append(changes, change), append(events, event)
 			}
 		}
 		if len(changes) != 0 && len(events) == 0 {
-			_, event := deliveryWrite(autopilotDefaultsNamespace, string(v.ProjectID), true)
+			_, event := recordWrite(autopilotDefaultsNamespace, string(v.ProjectID), true)
 			events = append(events, event)
 		}
 		return changes, events, nil
@@ -438,8 +438,8 @@ func flowCardReady(db *eligibilityRecords, task Task, graph taskGraph, a autopil
 	if err := errors.Join(activeErr, holdErr); err != nil || string(active) != string(own) || hold != nil {
 		return false, err
 	}
-	native, err := readNativeSession(db, task.ProjectID, task.ID)
-	if err != nil || native != nil && native.Held() {
+	session, err := openRunSession(db, task.ProjectID, task.ID)
+	if err != nil || session != nil {
 		return false, err
 	}
 	for _, id := range graph.Dependencies[task.ID] {

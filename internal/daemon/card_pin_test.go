@@ -11,7 +11,7 @@ func TestCardPinOverSocket(t *testing.T) {
 	f := newResourceFixture(t)
 	task, err := f.local.CreateTask(f.owner, tracking.NewTask{Title: "Pinned"})
 	resourceOK(t, err)
-	client := serveNativeFixture(t, f, Config{})
+	client := serveFixture(t, f, Config{})
 	ctx := t.Context()
 
 	pin, err := client.SetCardPin(ctx, f.owner, task.ID, true)

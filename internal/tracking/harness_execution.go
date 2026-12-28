@@ -50,7 +50,8 @@ type HarnessCompletion struct {
 	Stdout       HarnessOutput       `json:"stdout,omitzero"`
 	Stderr       HarnessOutput       `json:"stderr,omitzero"`
 	// A valid harness result remains evidence even if the daemon could not
-	// reverify its original worktree for a native handoff after the batch.
+	// reverify its original worktree when the run ended, so the run cannot be
+	// reopened.
 	NativeWorkspaceUnavailable bool `json:"native_workspace_unavailable,omitempty"`
 }
 

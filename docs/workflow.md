@@ -4,6 +4,9 @@
 > flows. No published release has this behavior or its setup commands.
 > For current setup and actions, see [project flows](flows.md) and the
 > [six-phase example](../examples/six-phase/README.md).
+> Shipit still reads the decisions, plans, runs and claims described here.
+> Build, QA, deployment, delivery and monitoring records
+> [have no reader](persistence.md#records-of-the-earlier-workflow).
 
 Every task has a phase, a status, and a task revision. A normal creation
 starts at Backlog/queued. External PR intake starts at QA/queued with a PR
@@ -41,7 +44,6 @@ the linked PR if there is one or the newly known PR from the build.
 QA reports preserve their distinct outcomes in the audit stream. Ship waits
 for the user's merge action or an external merge. Delivery depends on
 deployment confirmation. TAD monitors delivered changes independently.
-Deployment confirmation and TAD jobs belong to later tasks.
 
 `UpdatePRRevision` takes a new head for the same linked PR. In Shaping or
 Build it preserves the phase and status and clears any Build authorization.

@@ -70,12 +70,14 @@ type configDocument struct {
 }
 
 type projectOverride struct {
-	Flow        string           `json:"flow,omitempty"`
-	Backend     *Backend         `json:"backend,omitempty"`
-	Concurrency *int             `json:"concurrency,omitempty"`
-	BuildSCM    *BuildSCM        `json:"build_scm,omitempty"`
-	TADOffsets  []int64          `json:"tad_offsets_seconds,omitempty"`
-	Roles       map[string]Route `json:"roles"`
+	Flow        string   `json:"flow,omitempty"`
+	Backend     *Backend `json:"backend,omitempty"`
+	Concurrency *int     `json:"concurrency,omitempty"`
+	// Settings of the retired fixed workflow. They have no effect, but a file
+	// that has them still loads, and an edit writes them back unchanged.
+	BuildSCM   jsontext.Value   `json:"build_scm,omitzero"`
+	TADOffsets jsontext.Value   `json:"tad_offsets_seconds,omitzero"`
+	Roles      map[string]Route `json:"roles"`
 	// Launch is how the overview starts each harness's sessions.
 	Launch map[Harness]HarnessLaunch `json:"launch,omitempty"`
 }
@@ -245,12 +247,8 @@ func (doc configDocument) validate() error {
 			return fmt.Errorf("%w: invalid project identity key", ErrInvalid)
 		case override.Backend != nil && !validBackend(*override.Backend):
 			return fmt.Errorf("%w: project backend must be local or todoist", ErrInvalid)
-		case !ValidTADOffsets(override.TADOffsets):
-			return fmt.Errorf("%w: invalid project TAD offsets", ErrInvalid)
 		case override.Concurrency != nil && *override.Concurrency < 1:
 			return fmt.Errorf("%w: project concurrency must be positive", ErrInvalid)
-		case override.BuildSCM != nil && !override.BuildSCM.Valid():
-			return fmt.Errorf("%w: invalid project Build SCM binding", ErrInvalid)
 		}
 		if problem := routeProblem(override.Roles); problem != "" {
 			return fmt.Errorf("%w: project roles: %s", ErrInvalid, problem)
@@ -282,13 +280,4 @@ func routeProblem(routes map[string]Route) string {
 
 func validRouteText(value string) bool {
 	return value != "" && utf8.ValidString(value) && strings.TrimSpace(value) == value && strings.IndexFunc(value, unicode.IsControl) < 0
-}
-
-// TADOffsets returns the configured windows or the default deployment schedule.
-func (cfg Config) TADOffsets(id project.ID) []int64 {
-	offsets := cfg.document.Projects[id].TADOffsets
-	if len(offsets) == 0 {
-		return []int64{0, 3600, 86400}
-	}
-	return slices.Clone(offsets)
 }

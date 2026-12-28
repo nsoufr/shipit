@@ -140,8 +140,6 @@ func command(ctx context.Context, opts *globalOptions, args []string) (any, erro
 		return reportCommand(ctx, *opts, rest)
 	case "todoist":
 		return todoistAuthCommand(ctx, *opts, runtime.GOOS, rest)
-	case "tad":
-		return tadCommand(ctx, *opts, rest)
 	case "task":
 		if len(rest) != 0 && (rest[0] == "report" || rest[0] == "move") {
 			return cardCommand(ctx, *opts, rest[0], rest[1:])
@@ -160,8 +158,6 @@ func command(ctx context.Context, opts *globalOptions, args []string) (any, erro
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "inbox":
 		return inboxCommand(ctx, *opts, rest)
-	case "session":
-		return sessionCommand(ctx, *opts, rest)
 	case "upgrade":
 		return upgradeCommand(ctx, *opts, rest)
 	default:

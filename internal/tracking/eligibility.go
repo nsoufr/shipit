@@ -55,7 +55,7 @@ type ExecutionEligibility struct {
 }
 
 // Eligibility configures read-only inspection. With no trusted proof reader,
-// prerequisites remain unknown until a delivery receipt adapter is available.
+// prerequisites remain unknown.
 func (l *Local) Eligibility(proofs DependencyProofReader) *ExecutionEligibility {
 	return &ExecutionEligibility{local: l, proofs: proofs}
 }
@@ -80,24 +80,24 @@ func (e *ExecutionEligibility) InspectTask(owner project.ID, id TaskID) (Eligibi
 			return err
 		}
 		conditions = append(conditions, store.Condition{Namespace: relationshipNamespace, Key: string(owner), Expected: rawGraph})
-		snapshot, _, err = e.inspect(view, control, graph, task, rawTask, conditions, false)
+		snapshot, _, err = e.inspect(view, control, graph, task, rawTask, conditions)
 		return err
 	})
 	return snapshot, err
 }
 
 // inspect checks task-specific eligibility within the caller's coherent view.
-func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionControl, graph taskGraph, task Task, rawTask []byte, shared []store.Condition, correctness bool) (EligibilitySnapshot, activeReservationObservation, error) {
+func (e *ExecutionEligibility) inspect(view store.RecordView, control ExecutionControl, graph taskGraph, task Task, rawTask []byte, shared []store.Condition) (EligibilitySnapshot, activeReservationObservation, error) {
 	taskCondition := store.Condition{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Expected: rawTask}
 	// Force append to use an independent slice. A later candidate may use
 	// the same shared observations while the winner's conditions are retained.
 	observed := eligibilityRecords{view: view, conditions: append(shared[:len(shared):len(shared)], taskCondition)}
-	return e.inspectObserved(&observed, control, graph, task, Reservation{}, correctness)
+	return e.inspectObserved(&observed, control, graph, task, Reservation{})
 }
 
 // A nonzero own claim is supplied only by the launch barrier after it reads
 // its persisted binding. Eligibility then requires that exact active claim.
-func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, control ExecutionControl, graph taskGraph, task Task, own Reservation, correctness bool) (EligibilitySnapshot, activeReservationObservation, error) {
+func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, control ExecutionControl, graph taskGraph, task Task, own Reservation) (EligibilitySnapshot, activeReservationObservation, error) {
 	owner, id := task.ProjectID, task.ID
 	active, err := readEligibilityReservation(observed, control, id)
 	if err != nil {
@@ -106,12 +106,12 @@ func (e *ExecutionEligibility) inspectObserved(observed *eligibilityRecords, con
 	claim := active.claim
 
 	hold, holdErr := observed.Get(TodoistPlacementHoldNamespace, string(id))
-	native, nativeErr := readNativeSession(observed, owner, id)
-	if err := errors.Join(holdErr, nativeErr); err != nil {
+	session, sessionErr := openRunSession(observed, owner, id)
+	if err := errors.Join(holdErr, sessionErr); err != nil {
 		return EligibilitySnapshot{}, activeReservationObservation{}, err
 	}
 
-	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, claim != own || native != nil && native.Held())}
+	result := EligibilitySnapshot{Task: task, Reason: eligibilityPosition(control, task, claim != own || session != nil)}
 	if result.Eligible() && hold != nil {
 		result.Reason = EligibilityTodoistPlacement
 	}
@@ -141,13 +141,6 @@ func eligibilityPosition(control ExecutionControl, task Task, reserved bool) Eli
 	default:
 		return EligibilityReady
 	}
-}
-
-func eligibilityStatus(task Task, correctness bool) bool {
-	if correctness {
-		return task.Phase == PhaseQA && task.Status == StatusRunning
-	}
-	return task.Status == StatusQueued
 }
 
 func readEligibilityReservation(db recordGetter, control ExecutionControl, id TaskID) (activeReservationObservation, error) {

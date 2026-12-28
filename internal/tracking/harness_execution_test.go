@@ -246,7 +246,8 @@ func TestHarnessRejectsDamagedAttemptOrResourceRecords(t *testing.T) {
 			assertError(t, err, store.ErrCorrupt)
 			_, err = local.FinishHarnessExecution(launch, HarnessCompletion{Outcome: HarnessStartFailed})
 			assertError(t, err, store.ErrCorrupt)
-			assertError(t, local.CheckRunResourceRemoval(owner, run.ID), store.ErrCorrupt)
+			_, err = local.CheckRunResourceRemoval(owner, run.ID)
+			assertError(t, err, store.ErrCorrupt)
 		})
 	}
 }
@@ -310,14 +311,16 @@ func TestHarnessStrayAttemptBlocksPreparationAndRemoval(t *testing.T) {
 	_, grant, err := local.RecordHarnessLaunch(owner, run.ID, run.Revision, bundle.Revision, "synthetic", nil)
 	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, grant, HarnessLaunch{})
-	assertError(t, local.CheckRunResourceRemoval(owner, run.ID), store.ErrCorrupt)
+	_, err = local.CheckRunResourceRemoval(owner, run.ID)
+	assertError(t, err, store.ErrCorrupt)
 	assertEqual(t, inboxEvents(t, db), before)
 
 	change.Delete = true
 	recoveryFixtureWrite(t, db, change, store.Change{Namespace: runNamespace(owner), Key: string(run.ID), Value: []byte("{}")})
 	_, err = ledger.Release(owner, claim.ID, claim.Revision, "unverified")
 	assertError(t, err, store.ErrCorrupt)
-	assertError(t, local.CheckRunResourceRemoval(owner, run.ID), store.ErrCorrupt)
+	_, err = local.CheckRunResourceRemoval(owner, run.ID)
+	assertError(t, err, store.ErrCorrupt)
 	active, err := ledger.ActiveForTask(owner, task.ID)
 	require(t, err)
 	assertEqual(t, active, claim)

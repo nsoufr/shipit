@@ -123,7 +123,7 @@ func TestPhaseSkillDispatchUsesTheCanonicalTask(t *testing.T) {
 			if len(f.writes) != 0 {
 				t.Fatalf("dispatch recorded workflow writes: %+v", f.writes)
 			}
-			m.ReturnFromNative(nil, "")
+			m.ReturnFromSession(nil, "")
 			contains(t, visible(m), c.name+" session ended")
 			if m.Dispatch().TaskID != "" {
 				t.Fatal("return would replay the dispatch")
@@ -231,7 +231,7 @@ func TestCustomPromptInputCancelAndSubmit(t *testing.T) {
 	if len(f.writes) != 0 {
 		t.Fatalf("custom prompt recorded workflow writes: %+v", f.writes)
 	}
-	m.ReturnFromNative(nil, "Codex exited with status 2.")
+	m.ReturnFromSession(nil, "Codex exited with status 2.")
 	contains(t, visible(m), "Codex exited with status 2.")
 	apply(m, m.Init()().(tea.BatchMsg)[0])
 

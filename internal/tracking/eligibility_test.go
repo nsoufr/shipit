@@ -296,8 +296,8 @@ func TestExecutionEligibilityRejectsInvalidSnapshotRecords(t *testing.T) {
 		{"relationship graph", func(t *testing.T, db *store.Store, task Task) {
 			replaceEligibilityRow(t, db, relationshipNamespace, string(task.ProjectID), []byte("{}"))
 		}, store.ErrCorrupt},
-		{"native ownership", func(t *testing.T, db *store.Store, task Task) {
-			replaceEligibilityRow(t, db, nativeAudit, reservationActiveKey(task.ProjectID, task.ID), []byte("{}"))
+		{"run session", func(t *testing.T, db *store.Store, task Task) {
+			replaceEligibilityRow(t, db, dispatchSessionRun, reservationActiveKey(task.ProjectID, task.ID), []byte("{}"))
 		}, store.ErrCorrupt},
 		{"active claim", func(t *testing.T, db *store.Store, task Task) {
 			replaceEligibilityRow(t, db, reservationActiveNamespace, reservationActiveKey(task.ProjectID, task.ID), []byte("invalid"))
@@ -350,15 +350,15 @@ func TestExecutionEligibilityReadsAnArchivedRunningQAClaim(t *testing.T) {
 	claim := takeReservation(t, ledger, task)
 	claim.QACorrectness = true
 	task.FlowCard, task.Phase, task.Status = true, PhaseQA, StatusRunning
-	replaceEligibilityRow(t, db, reservationNamespace(owner), string(claim.ID), tadRaw(t, reservationRecord{Kind: "reserved", Reservation: claim}))
-	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, task))
+	replaceEligibilityRow(t, db, reservationNamespace(owner), string(claim.ID), fixtureJSON(t, reservationRecord{Kind: "reserved", Reservation: claim}))
+	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), fixtureJSON(t, task))
 	before := inboxEvents(t, db)
 	got, err := ledger.ActiveForTask(owner, task.ID)
 	require(t, err)
 	assertEqual(t, got, claim)
 	assertEqual(t, inboxEvents(t, db), before)
 	task.Status = StatusFailed
-	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), tadRaw(t, task))
+	replaceEligibilityRow(t, db, taskNamespace(owner), string(task.ID), fixtureJSON(t, task))
 	_, err = ledger.ActiveForTask(owner, task.ID)
 	assertError(t, err, store.ErrCorrupt)
 }

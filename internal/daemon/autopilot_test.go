@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -25,7 +26,7 @@ import (
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
-const autopilotCodexProbe = nativeCodexProbe + `
+const autopilotCodexProbe = codexProbe + `
 case "$*" in
 "exec --help")
     /bin/cat <<'HELP'
@@ -72,7 +73,7 @@ func TestAutopilotSyntheticRuns(t *testing.T) {
 	prompt, checkout, release := filepath.Join(root, "prompt"), filepath.Join(root, "checkout"), filepath.Join(root, "release")
 	dirty := filepath.Join(root, "edit-workspace")
 	q := codexShellLiteral
-	synthetic := nativeFixturePath(t, autopilotCodexProbe+`
+	synthetic := harnessFixture(t, autopilotCodexProbe+`
 set -eu
 test "$1" = exec
 test "$4" = --sandbox=danger-full-access
@@ -145,14 +146,14 @@ printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 	resourceOK(t, err)
 	run, err := f.local.RunForClaim(f.owner, claim.ID)
 	resourceOK(t, err)
-	active, err := f.local.GetNativeStatus(f.owner, first.ID)
+	active, err := f.local.GetTaskRuns(f.owner, first.ID)
 	resourceOK(t, err)
 	if !active.Valid() || !slices.Equal(active.RunsByStart(), []tracking.RunID{run.ID}) || len(active.Candidates) != 0 ||
 		active.CandidateDetails[run.ID].State != tracking.DaemonRunRunning {
-		t.Errorf("live daemon run must be visible without a native handoff: %+v", active)
+		t.Errorf("live daemon run must be visible without a conversation to open: %+v", active)
 	}
-	_, _, err = f.local.FindNativeTarget(f.owner, first.ID, run.ID)
-	resourceError(t, err, tracking.ErrNativeBusy)
+	_, err = f.local.FindRunConversation(f.owner, first.ID, run.ID, running.Revision)
+	resourceError(t, err, tracking.ErrRunBusy)
 	_, err = f.local.UpdateCard(view, second.ID, queued.Revision, tracking.CardUpdate{Status: tracking.StatusComplete,
 		RunID: run.ID, Actor: "fixture", Summary: "Wrong card."}, true)
 	resourceError(t, err, tracking.ErrConflict)
@@ -167,16 +168,16 @@ printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 		t.Fatalf("turning off autopilot interrupted the report: %+v", done)
 	}
 	// A verified, stopped isolated run stays attached and can be resumed.
-	attached, err := f.local.GetNativeStatus(f.owner, first.ID)
+	attached, err := f.local.GetTaskRuns(f.owner, first.ID)
 	resourceOK(t, err)
 	if !attached.Valid() || !slices.Equal(attached.Candidates, []tracking.RunID{run.ID}) || len(attached.Released) != 0 ||
 		attached.CandidateDetails[run.ID].Adapter != "codex" || attached.CandidateDetails[run.ID].Phase != "intake" ||
 		attached.CandidateDetails[run.ID].StartedAt.IsZero() {
 		t.Errorf("finished autopilot run is not attached and resumable: %+v", attached)
 	}
-	target, bundle, err := f.local.FindNativeTarget(f.owner, first.ID, run.ID)
-	if err != nil || target.SessionID != codexFixtureThread || describeResources(bundle).Worktree != firstPath {
-		t.Errorf("native handoff did not recover original verified session and checkout: %+v %+v %v", target, bundle, err)
+	found, err := f.local.FindRunConversation(f.owner, first.ID, run.ID, done.Revision)
+	if err != nil || found.ID != codexFixtureThread || describeResources(found.Workspace).Worktree != firstPath {
+		t.Errorf("the run's records do not name its verified conversation and checkout: %+v %v", found, err)
 	}
 	resourceError(t, w.execute(ctx, settings, view, view.Definition.Phases[0], claim, first), tracking.ErrConflict)
 	resourceOK(t, w.scan(ctx, &pending))
@@ -210,7 +211,7 @@ printf '%s' `+q(autopilotCodexOutput("fixture"))+"\n")
 		t.Fatalf("missing-run notice: %+v", entries)
 	}
 	mainID := tracking.RunID(entries.Items[0].Provenance.Reference)
-	mainStatus, err := f.local.GetNativeStatus(f.owner, second.ID)
+	mainStatus, err := f.local.GetTaskRuns(f.owner, second.ID)
 	resourceOK(t, err)
 	mainRun, err := f.local.GetHarnessExecution(f.owner, mainID)
 	resourceOK(t, err)
@@ -318,7 +319,7 @@ func TestAutopilotLaunchTrustAndUnknownRestart(t *testing.T) {
 	for range 2 {
 		resourceOK(t, f.local.RecoverInterruptedExecutions(t.Context()))
 	}
-	history, err := f.local.GetNativeStatus(f.owner, task.ID)
+	history, err := f.local.GetTaskRuns(f.owner, task.ID)
 	resourceOK(t, err)
 	if !slices.Equal(history.History, []tracking.RunID{run.ID}) || len(history.Candidates) != 0 ||
 		history.CandidateDetails[run.ID].State != tracking.DaemonRunUncertain {
@@ -362,7 +363,7 @@ func TestAutopilotLaunchTrustAndUnknownRestart(t *testing.T) {
 }
 
 func TestAutopilotClaudeProfileAndDiscoveryFailures(t *testing.T) {
-	fixture := nativeFixturePath(t, `#!/bin/sh
+	fixture := harnessFixture(t, `#!/bin/sh
 case "$1" in
 --version) printf '2.1.337 (Claude Code)\n'; exit ;;
 --help)
@@ -465,7 +466,7 @@ func TestAutopilotFailedPreparationAndLegacyMainRejection(t *testing.T) {
 		const existing = "fixture disk contents\n"
 		resourceOK(t, os.WriteFile(base, []byte(existing), 0600))
 		started := filepath.Join(t.TempDir(), "started")
-		w.cfg.nativeCodexPath = nativeFixturePath(t, autopilotCodexProbe+
+		w.cfg.nativeCodexPath = harnessFixture(t, autopilotCodexProbe+
 			"printf 'unexpected launch' > "+codexShellLiteral(started)+"\n")
 
 		original := log.Writer()
@@ -543,7 +544,7 @@ func TestAutopilotPreparedSourceChangesBeforeLaunch(t *testing.T) {
 				next = "{broken"
 			}
 			started := filepath.Join(root, "started")
-			synthetic := nativeFixturePath(t, `#!/bin/sh
+			synthetic := harnessFixture(t, `#!/bin/sh
 if [ "$1" = --version ]; then
     printf '%s' `+codexShellLiteral(next)+` > `+codexShellLiteral(changedFile)+`
 fi
@@ -839,7 +840,7 @@ func TestAutopilotFailedClaimPublicationKeepsExactOwnership(t *testing.T) {
 }
 
 func TestCorrectionCodexSandboxUnset(t *testing.T) {
-	w := autopilotWorker{cfg: Config{nativeCodexPath: nativeFixturePath(t, autopilotCodexProbe)}}
+	w := autopilotWorker{cfg: Config{nativeCodexPath: harnessFixture(t, autopilotCodexProbe)}}
 	invocation, err := w.invocation(t.Context(), &flow.Autopilot{Harness: "codex"}, config.LaunchProfile{}, "fixture", "/fixture/shipit")
 	resourceOK(t, err)
 	if strings.Contains(strings.Join(invocation.Args, " "), "--sandbox") {
@@ -848,7 +849,7 @@ func TestCorrectionCodexSandboxUnset(t *testing.T) {
 }
 
 func TestCorrectionClaudeRejectsPlanMode(t *testing.T) {
-	w := autopilotWorker{cfg: Config{nativeClaudePath: nativeFixturePath(t, `#!/bin/sh
+	w := autopilotWorker{cfg: Config{nativeClaudePath: harnessFixture(t, `#!/bin/sh
 exit 9
 `)}}
 	_, err := w.invocation(t.Context(), &flow.Autopilot{Harness: "claude-code"}, config.LaunchProfile{Permission: "plan"}, "fixture", "/fixture/shipit")
@@ -1087,7 +1088,7 @@ func TestAutopilotPrerequisiteFaultLeavesOtherPhaseEligible(t *testing.T) {
 	runner, err := NewRunner(f.resources)
 	resourceOK(t, err)
 	marker := filepath.Join(root, "launched")
-	synthetic := nativeFixturePath(t, autopilotCodexProbe+"\ncat >/dev/null\ntouch "+codexShellLiteral(marker)+
+	synthetic := harnessFixture(t, autopilotCodexProbe+"\ncat >/dev/null\ntouch "+codexShellLiteral(marker)+
 		"\nprintf '%s' "+codexShellLiteral(autopilotCodexOutput("fixture"))+"\n")
 	w := autopilotWorker{Config{ConfigFile: file, nativeCodexPath: synthetic}, runner}
 	view, err := resolveFlow(t.Context(), f.local, file, f.owner, "")
@@ -1199,7 +1200,7 @@ func autopilotRetentionFixture(t *testing.T, step time.Duration) (*resourceFixtu
 			body += "chmod 0777 ..\n"
 		}
 		body += "printf '%s' " + codexShellLiteral(stdout) + "\n"
-		invocation := harness.Invocation{Adapter: "codex", Executable: nativeFixturePath(t, body),
+		invocation := harness.Invocation{Adapter: "codex", Executable: harnessFixture(t, body),
 			Timeout: 5 * time.Second, Decode: harness.DecodeJSONEvent}
 		execution, err := runner.Execute(t.Context(), f.owner, run.ID, run.Revision, invocation, nil)
 		if err != nil {
@@ -1220,11 +1221,11 @@ func TestAutopilotRetentionUsesCardOrderAcrossDisplayWindows(t *testing.T) {
 	runs := make(map[tracking.RunID]tracking.Run)
 	var newest tracking.Run
 	var checkout OwnedResources
-	for range tracking.MaxNativeCandidates + 2 {
+	for range tracking.MaxTaskRuns + 2 {
 		newest, checkout = batch(output, false)
 		runs[newest.ID] = newest
 	}
-	status, err := f.local.GetNativeStatus(f.owner, card.ID)
+	status, err := f.local.GetTaskRuns(f.owner, card.ID)
 	resourceOK(t, err)
 	if !status.MoreCandidates || !status.CandidateDetails[status.Candidates[0]].StartedAt.Equal(status.CandidateDetails[status.Candidates[1]].StartedAt) {
 		t.Fatalf("fixture did not fill the display window with tied launch times: %+v", status)
@@ -1241,7 +1242,7 @@ func TestAutopilotRetentionUsesCardOrderAcrossDisplayWindows(t *testing.T) {
 	_, err = os.Stat(checkout.Worktree)
 	resourceOK(t, err)
 	resourceOK(t, worker.cleanupRun(t.Context(), newest))
-	status, err = f.local.GetNativeStatus(f.owner, card.ID)
+	status, err = f.local.GetTaskRuns(f.owner, card.ID)
 	resourceOK(t, err)
 	if !slices.Equal(status.Candidates, []tracking.RunID{newest.ID}) || status.MoreCandidates {
 		t.Fatalf("expected only the latest card run %s to remain selectable: %+v", newest.ID, status)
@@ -1259,21 +1260,30 @@ func TestAutopilotRetiresOnlySafeSupersededWorkspaces(t *testing.T) {
 	dangling.TaskID = tracking.TaskID(strings.Repeat("f", 32))
 	resourceError(t, worker.cleanupRun(t.Context(), dangling), tracking.ErrNotFound)
 	second, secondPlace := batch(output, false)
-	target, _, err := f.local.FindNativeTarget(f.owner, card.ID, first.ID)
+	card, err := f.local.GetTask(f.owner, card.ID)
 	resourceOK(t, err)
-	grant, err := f.local.RecordNativeLaunch(target, first.ID)
+	held, err := f.local.RecordRunSession(t.Context(), tracking.DispatchSession{Session: runSessionName(first.ID), ProjectID: f.owner,
+		TaskID: card.ID, Run: first.ID, Dir: old.Worktree}, card.Revision)
 	resourceOK(t, err)
 
-	// A held predecessor is preserved even when a newer run is eligible.
+	// A predecessor a person reopened is preserved even when a newer run is
+	// eligible, and so is one a process still works in after that session.
 	resourceOK(t, worker.cleanupRun(t.Context(), second))
 	_, err = os.Stat(old.Worktree)
 	resourceOK(t, err)
-	exit := 0
-	_, err = f.local.FinishNativeSession(grant, tracking.NativeExited, &exit)
+	_, err = f.local.EndDispatchSession(t.Context(), held.Session, tracking.DispatchEndExited)
 	resourceOK(t, err)
+	left := exec.Command("/bin/sleep", "600")
+	left.Dir = old.Worktree
+	resourceOK(t, left.Start())
+	resourceOK(t, worker.cleanupRun(t.Context(), second))
+	_, err = os.Stat(old.Worktree)
+	resourceOK(t, err)
+	resourceOK(t, left.Process.Kill())
+	_ = left.Wait()
 
 	// Preserve tracked edits to the second run while releasing the older
-	// clean one. The dirty original stays usable for an explicit handoff.
+	// clean one. The dirty original stays usable for a person.
 	resourceOK(t, os.WriteFile(filepath.Join(secondPlace.Worktree, "payload"), []byte("keep my edits\n"), 0600))
 	third, _ := batch(output, false)
 	resourceOK(t, worker.cleanupRun(t.Context(), third))
@@ -1293,9 +1303,11 @@ func TestAutopilotRetiresOnlySafeSupersededWorkspaces(t *testing.T) {
 	damaged, unsafe := batch(output, true)
 	resourceError(t, worker.cleanupRun(t.Context(), damaged), ErrWorkspaceOwnership)
 	resourceOK(t, os.Chmod(unsafe.Directory, 0700))
-	_, _, err = f.local.FindNativeTarget(f.owner, card.ID, damaged.ID)
-	resourceError(t, err, tracking.ErrNativeWorkspace)
-	status, err := f.local.GetNativeStatus(f.owner, card.ID)
+	card, err = f.local.GetTask(f.owner, card.ID)
+	resourceOK(t, err)
+	_, err = f.local.FindRunConversation(f.owner, card.ID, damaged.ID, card.Revision)
+	resourceError(t, err, tracking.ErrRunWorkspace)
+	status, err := f.local.GetTaskRuns(f.owner, card.ID)
 	resourceOK(t, err)
 	if !status.Valid() || !slices.Equal(status.RunsByStart(), []tracking.RunID{damaged.ID, bad.ID, third.ID, second.ID, first.ID}) ||
 		!slices.Contains(status.Released, first.ID) || len(status.Candidates) != 2 ||

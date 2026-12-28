@@ -46,7 +46,7 @@ func (l *Local) ObserveFlowReadability(ctx context.Context, owner project.ID, un
 		} else {
 			count++
 		}
-		_, event := deliveryWrite(flowReadabilityNamespace, key, struct {
+		_, event := recordWrite(flowReadabilityNamespace, key, struct {
 			ProjectID project.ID `json:"project_id"`
 			Count     int        `json:"count"`
 		}{owner, count})

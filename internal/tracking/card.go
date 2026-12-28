@@ -290,7 +290,7 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 	failCard := (!reported || crashed && !policy.knownExit) && unchanged &&
 		(policy.phase == "" || task.Phase == policy.phase)
 	marker.Finished = true
-	markerWrite, event := deliveryWrite(namespace, key, marker)
+	markerWrite, event := recordWrite(namespace, key, marker)
 	changes := []store.Change{markerWrite}
 	var audit *store.NewEvent
 	if !failCard && uncertain == "" {
@@ -314,7 +314,7 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 			mutation := cardPosition(task, task.Phase, StatusQueued, "task.retry_scheduled", actor,
 				fmt.Sprintf("%s Run %d of %d failed. Retry at %s.", summary, attempt, policy.retry.Retries+1, next.Format(time.RFC3339)), run, now)
 			mutation.Task.Retry = AutopilotRetry{Attempt: attempt, Limit: policy.retry.Retries, NotBefore: next}
-			change, _ := deliveryWrite(taskNamespace(owner), string(taskID), mutation.Task)
+			change, _ := recordWrite(taskNamespace(owner), string(taskID), mutation.Task)
 			return trackingBatch(append(changes, change), mutation.Audit)
 		}
 		summary += fmt.Sprintf(" Autopilot stopped after %d runs.", attempt)
@@ -341,7 +341,7 @@ func (l *Local) cardRunWrites(db recordGetter, owner project.ID, taskID TaskID, 
 			limit := policy.retry.Retries + 1
 			mutation.Task.FailedRuns = RunCount{Runs: min(task.Retry.Attempt+1, limit), Limit: limit}
 		}
-		change, _ := deliveryWrite(taskNamespace(owner), string(taskID), mutation.Task)
+		change, _ := recordWrite(taskNamespace(owner), string(taskID), mutation.Task)
 		data, _ := json.Marshal(mutation.Audit)
 		changes = append(changes, change)
 		audit = &store.NewEvent{Namespace: auditNamespace, Data: data}

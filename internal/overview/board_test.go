@@ -610,18 +610,17 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 		title string
 		keys  []string
 	}{
-		{detailLocation{panel: summary}, "Keys · Summary", []string{"Card moves, inbox actions and native sessions", "Run the phase skill in the harness", "Next or previous section",
+		{detailLocation{panel: summary}, "Keys · Summary", []string{"Card moves and inbox actions", "Run the phase skill in the harness", "Next or previous section",
 			"Select a section header", "Scroll a line", "Scroll a page", "Collapse or expand the selected section",
 			"Expand or collapse every section"}},
-		{detailLocation{panel: native}, "Keys · Native", []string{"Select a record, or scroll without records", "Scroll a line"}},
+		{detailLocation{panel: decisions}, "Keys · Decisions", []string{"Select a record, or scroll without records", "Scroll a line"}},
 		{detailLocation{panel: artifacts}, "Keys · Artifacts", []string{"Browse versions of the selected artifact", "Preview the selected version"}},
-		{detailLocation{panel: monitoring}, "Keys · Monitoring", []string{"Preview the linked QA report"}},
 		{detailLocation{panel: inbox}, "Keys · Inbox", []string{"Read the selected entry", "Back to the board", "Scroll a line",
 			"Previous or next page of records, or scroll a page"}},
 		{detailLocation{panel: inboxEntry}, "Keys · Inbox entry", []string{"Open the entry's task", "Preview the selected evidence",
 			"Select evidence, or scroll without evidence", "Scroll a line", "Scroll a page"}},
 		{detailLocation{panel: versions}, "Keys · Artifact versions", []string{"Preview the selected version", "Scroll a line"}},
-		{detailLocation{panel: preview}, "Keys · Artifact preview", []string{"Scroll a line", "Scroll a page", "Card moves, inbox actions and native sessions"}},
+		{detailLocation{panel: preview}, "Keys · Artifact preview", []string{"Scroll a line", "Scroll a page", "Card moves and inbox actions"}},
 	} {
 		at := c.at
 		at.owner, at.task = owner, f.value.ID

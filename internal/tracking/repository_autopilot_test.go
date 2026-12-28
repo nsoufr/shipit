@@ -44,9 +44,9 @@ func TestRepositoryAutopilotDefaults(t *testing.T) {
 			require(t, err)
 			existing := AutopilotState{Enabled: true, Revision: 1}
 			if tc.migrated {
-				change, event := deliveryWrite(projectNamespace, string(owner), p)
+				change, event := recordWrite(projectNamespace, string(owner), p)
 				require(t, db.Write([]store.Change{change}, []store.NewEvent{event}))
-				damageDeliveryFixture(t, db, autopilotNamespace, autopilotKey(owner, "existing"), nil)
+				replaceEligibilityRow(t, db, autopilotNamespace, autopilotKey(owner, "existing"), nil)
 				existing.Enabled = false
 			}
 
@@ -57,13 +57,13 @@ func TestRepositoryAutopilotDefaults(t *testing.T) {
 			require(t, err)
 			assertEqual(t, before, AutopilotState{})
 			if !tc.migrated {
-				damageDeliveryFixture(t, db, autopilotNamespace, autopilotKey(owner, "new"), []byte("invalid"))
+				replaceEligibilityRow(t, db, autopilotNamespace, autopilotKey(owner, "new"), []byte("invalid"))
 				_, err = local.ReviewFlow(base, first, first.Digest)
 				assertError(t, err, store.ErrCorrupt)
 				current, err := local.CurrentFlow(base)
 				require(t, err)
 				assertEqual(t, current.AcceptedDigest, "")
-				damageDeliveryFixture(t, db, autopilotNamespace, autopilotKey(owner, "new"), nil)
+				replaceEligibilityRow(t, db, autopilotNamespace, autopilotKey(owner, "new"), nil)
 			}
 			accepted, err := local.ReviewFlow(base, first, first.Digest)
 			require(t, err)

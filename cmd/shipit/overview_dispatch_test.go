@@ -301,10 +301,7 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	if !reflect.DeepEqual(task, after) {
 		t.Fatalf("dispatch changed the task: before %+v after %+v", task, after)
 	}
-	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(owner.ID), string(task.ID))
-	if status.Last != nil || len(status.Candidates) != 0 {
-		t.Fatalf("dispatch recorded a native session: %+v", status)
-	}
+	noTaskRuns(t, f, owner.ID, task.ID)
 }
 
 // A dispatch starts in the worktree of the task's project that shipit was

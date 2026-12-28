@@ -271,10 +271,7 @@ func TestDispatchSessionsBelongToTheDaemon(t *testing.T) {
 	if !reflect.DeepEqual(task, after) {
 		t.Fatalf("sessions changed the task: before %+v after %+v", task, after)
 	}
-	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", string(owner.ID), string(task.ID))
-	if status.Last != nil || len(status.Candidates) != 0 {
-		t.Fatalf("sessions recorded a native session: %+v", status)
-	}
+	noTaskRuns(t, f, owner.ID, task.ID)
 	if execution, err := client.GetProjectExecution(t.Context(), owner.ID); err != nil || execution != before {
 		t.Fatalf("dispatch sessions changed execution: %+v, %v, before %+v", execution, err, before)
 	}

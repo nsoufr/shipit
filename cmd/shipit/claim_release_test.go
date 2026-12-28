@@ -198,7 +198,7 @@ func TestClaimReleaseCLISmoke(t *testing.T) {
 	}
 	dir, err := os.ReadFile(filepath.Join(f.root, "launch-dir-"+string(other.ID)))
 	sessionOK(t, err)
-	writeManagedCodexTranscript(t, f, cliNativeUUID, strings.TrimSpace(string(dir)), string(prompt))
+	writeManagedCodexTranscript(t, f, cliConversation, strings.TrimSpace(string(dir)), string(prompt))
 	writeOnboardingFile(t, filepath.Join(f.root, "proceed-"+string(other.ID)), "")
 	admitted := waitCLITask(t, f, owner, other.ID, tracking.StatusWaitingForUser, 30*time.Second)
 	if admitted.Phase != tracking.PhaseBacklog {
@@ -214,10 +214,8 @@ func TestClaimReleaseCLISmoke(t *testing.T) {
 
 func waitCLIStoppedCandidate(t *testing.T, f cliFixture, owner project.ID, id tracking.TaskID) {
 	t.Helper()
-	client := daemon.Client{RuntimeDir: f.run}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		status, err := client.NativeStatus(t.Context(), owner, id)
-		sessionOK(t, err)
+		status := taskRuns(t, f, owner, id)
 		if len(status.Candidates) == 1 && !status.MoreCandidates {
 			details := status.CandidateDetails[status.Candidates[0]]
 			if details.Outcome == tracking.RunReported && details.State == "" {

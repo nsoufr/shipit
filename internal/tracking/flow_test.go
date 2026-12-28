@@ -22,8 +22,6 @@ func TestFlowDefaultReadsLegacyBoltHistory(t *testing.T) {
 	require(t, err)
 	decisions, err := f.local.ListTaskDecisions(owner, id, PageRequest{})
 	require(t, err)
-	monitoring, err := f.local.InspectTAD(owner, id, "")
-	require(t, err)
 	events, err := f.db.Events(0, 1000)
 	require(t, err)
 	path := filepath.Join(t.TempDir(), "legacy.db")
@@ -50,9 +48,6 @@ func TestFlowDefaultReadsLegacyBoltHistory(t *testing.T) {
 	history, err := local.ListTaskDecisions(owner, id, PageRequest{})
 	require(t, err)
 	assertEqual(t, history, decisions)
-	tad, err := local.InspectTAD(owner, id, "")
-	require(t, err)
-	assertEqual(t, tad, monitoring)
 	unchanged, err := migrated.Events(0, 1000)
 	require(t, err)
 	assertEqual(t, unchanged, events)
@@ -111,7 +106,7 @@ func TestFlowCustomPlacementsAndLegacyEligibility(t *testing.T) {
 	require(t, err)
 	assertEqual(t, base.PhaseCounts[PhaseBacklog], 2)
 
-	damageDeliveryFixture(t, db, flowNamespace, string(owner), []byte("{}"))
+	replaceEligibilityRow(t, db, flowNamespace, string(owner), []byte("{}"))
 	_, err = local.CurrentFlow(view)
 	assertError(t, err, store.ErrCorrupt)
 	_, err = local.CreateFlowTask(view, NewTask{Title: "Should not be placed"})
@@ -124,7 +119,7 @@ func TestAcceptedFlowsWalkCanCancel(t *testing.T) {
 	local, db := backendFixture(t)
 	for i := range 10 {
 		id := projectID(i + 1)
-		damageDeliveryFixture(t, db, flowNamespace, string(id), []byte("{}"))
+		replaceEligibilityRow(t, db, flowNamespace, string(id), []byte("{}"))
 	}
 	var visited []project.ID
 	local.VisitAcceptedFlows(t.Context(), func(owner project.ID) { visited = append(visited, owner) })
@@ -187,12 +182,12 @@ func TestFlowAcceptanceUsesOneAtomicPauseEpisode(t *testing.T) {
 	noticeNamespace := inboxNamespace(owner)
 	noticeRaw, err := db.Get(noticeNamespace, string(notice.ID))
 	require(t, err)
-	damageDeliveryFixture(t, db, noticeNamespace, string(notice.ID), nil)
+	replaceEligibilityRow(t, db, noticeNamespace, string(notice.ID), nil)
 	second := manifest(`{"phases":[{"name":"intake"}],"done":"intake"}`)
 	paused.Repository = second
 	_, err = local.ReviewFlow(paused, second, second.Digest)
 	assertError(t, err, ErrNotFound)
-	damageDeliveryFixture(t, db, noticeNamespace, string(notice.ID), noticeRaw)
+	replaceEligibilityRow(t, db, noticeNamespace, string(notice.ID), noticeRaw)
 	_, err = badClock.ReviewFlow(paused, second, second.Digest)
 	if err == nil {
 		t.Fatal("invalid resolution time applied acceptance")
@@ -304,7 +299,7 @@ func TestCorrectionWatcherNoticeRejectsCorruptIndex(t *testing.T) {
 	directory := "watch/first"
 	write := func(value string) {
 		t.Helper()
-		damageDeliveryFixture(t, db, watcherNoticeNamespace, key, []byte(value))
+		replaceEligibilityRow(t, db, watcherNoticeNamespace, key, []byte(value))
 	}
 	_, err := local.EnsureWatcherFailure(owner, task.ID, strings.Repeat("x", 33000), "fixture", "failure.log")
 	assertError(t, err, store.ErrInvalid)

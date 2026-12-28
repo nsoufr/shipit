@@ -60,7 +60,7 @@ func newLiveRun(t *testing.T, interactive bool) *liveRun {
 		_, l.launch, err = l.local.RecordHarnessLaunch(l.owner, l.run.ID, l.run.Revision, bundle.Revision, "codex", nil)
 	}
 	resourceOK(t, err)
-	l.client = serveNativeFixture(t, l.resourceFixture, Config{ConfigFile: configFile})
+	l.client = serveFixture(t, l.resourceFixture, Config{ConfigFile: configFile})
 	return l
 }
 

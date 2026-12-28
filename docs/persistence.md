@@ -41,6 +41,41 @@ The file can include additional preallocated space.
 The [local inbox](inbox.md) uses namespaced records and atomic audit batches
 in the same database.
 
+## Records of the earlier workflow
+
+Before project flows, Shipit ran a fixed workflow and recorded its Build and QA
+stages, deployment probes, deliveries and monitoring windows. No version since
+writes these records, and this one has no reader for them. It never changes or
+deletes their rows, and `Backup` and `Restore` copy them:
+
+| Namespaces | Records |
+| --- | --- |
+| `execution.builds*`, `execution.qa_*` | Build and QA stages |
+| `deployment.*` | Deployment probes, attempts, facts and deliveries |
+| `tad.*`, `tracking.tad_*` | Monitoring plans, schedules, windows and attempts |
+| `pr.github_observation*`, `scm-publication*` | Pull request observations and publications |
+
+A damaged row in these namespaces hides nothing else. The rest of the earlier
+history keeps its readers: tasks with their pinned plan, pull request and stopped
+state, human decisions, investigations, runs, claims, comments, artifacts, inbox
+entries and events. A run or claim that names one of the retired stages still
+lists, and startup recovery and
+[claim release](cli.md#releasing-an-interrupted-runs-claim) treat it like any other
+interrupted run. It can never launch again.
+
+`execution.native_sessions*` holds the attempts and leases of the terminal bridge
+that Task 81 removed. They are also kept and unread, and
+[hold nothing](harness-execution.md#records-of-earlier-versions).
+
+A task shows no delivery. No version stored one in the task row: earlier versions
+added it when they read the task. A task edit keeps every other recorded field.
+
+In `config.json`, a project's `build_scm` and `tad_offsets_seconds` settings have no
+effect. A file that has them still loads, and Shipit writes them back unchanged when
+it edits the project.
+
+The schema version is the same, so the previous version can open the database again.
+
 ## Snapshots and restore
 
 `Backup` writes one bbolt read transaction to a private staging file. Writes

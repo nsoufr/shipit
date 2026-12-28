@@ -127,8 +127,8 @@ func runOverviewTTYOrdered(t *testing.T, cmd *exec.Cmd) (expect func(...string),
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	sessionOK(t, cmd.Start())
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait(); close(done) }()
+	done, exited := make(chan error, 1), make(chan struct{})
+	go func() { done <- cmd.Wait(); close(done); close(exited) }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-done
@@ -157,6 +157,7 @@ func runOverviewTTYOrdered(t *testing.T, cmd *exec.Cmd) (expect func(...string),
 		// Keep the transcript for independent calls. Within one assertion,
 		// each marker must follow the preceding one in the terminal stream.
 		offset := 0
+		unread, running := (<-chan []byte)(output), (<-chan struct{})(exited)
 		for _, fragment := range fragments {
 			for {
 				if index := strings.Index(received.String()[offset:], fragment); index >= 0 {
@@ -164,11 +165,19 @@ func runOverviewTTYOrdered(t *testing.T, cmd *exec.Cmd) (expect func(...string),
 					break
 				}
 				select {
-				case data := <-output:
+				case data, open := <-unread:
+					if !open {
+						unread = nil
+					}
 					received.Write(data)
-				case <-done:
-					t.Fatalf("overview exited before %q: %q", fragment, received.String())
+				case <-running:
+					// A command can end before its last output was read here.
+					running = nil
+					deadline.Reset(time.Second)
 				case <-deadline.C:
+					if running == nil {
+						t.Fatalf("overview exited before %q: %q", fragment, received.String())
+					}
 					t.Fatalf("overview did not render %q: %q", fragment, received.String())
 				}
 			}

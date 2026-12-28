@@ -13,7 +13,7 @@ import (
 )
 
 // autopilotTalks are a task's conversations with four autopilot runs: one
-// live, one a verified native candidate, one the daemon still runs without
+// live, one ready to resume, one the daemon still runs without
 // a session, and one whose workspace was released; then a dispatched one.
 func autopilotTalks() []conversations.Conversation {
 	return []conversations.Conversation{
@@ -28,12 +28,12 @@ func autopilotTalks() []conversations.Conversation {
 func autopilotFixture(t *testing.T) (*interactionFixture, sessionhost.Session) {
 	f := newInteractionFixture(t)
 	f.value.Phase = tracking.PhaseBuild
-	f.status = tracking.NativeStatus{
+	f.status = tracking.TaskRuns{
 		TaskID:     f.value.ID,
 		Candidates: []tracking.RunID{"run-ready"},
 		Released:   []tracking.RunID{"run-gone"},
 		History:    []tracking.RunID{"run-batch", "run-live"},
-		CandidateDetails: map[tracking.RunID]tracking.NativeCandidateDetails{
+		CandidateDetails: map[tracking.RunID]tracking.RunDetails{
 			"run-live":  {Adapter: "codex", Phase: tracking.PhaseBuild, State: tracking.DaemonRunRunning, StartedAt: fakeNow.Add(-time.Minute)},
 			"run-ready": {Adapter: "codex", Phase: tracking.PhaseBuild, StartedAt: fakeNow.Add(-6 * time.Minute)},
 			"run-batch": {Adapter: "claude", Phase: tracking.PhaseBuild, State: tracking.DaemonRunRunning, StartedAt: fakeNow.Add(-8 * time.Minute)},
@@ -60,7 +60,7 @@ func TestTask74AutopilotConversationsAreRowsOfTheConversationsList(t *testing.T)
 		contains(t, screen, want)
 	}
 	// A run whose conversation is listed is not repeated as a daemon run.
-	for _, gone := range []string{"Daemon-recorded native runs", "Codex · live · run run-live", "Native · run run-ready",
+	for _, gone := range []string{"Daemon runs", "Codex · live · run run-live", "Codex · ready · run run-ready",
 		"Released · run run-gone", "Claude · running · run run-batch"} {
 		if strings.Contains(screen, gone) {
 			t.Fatalf("%q repeats a listed conversation:\n%s", gone, screen)
@@ -130,62 +130,77 @@ func enterTalk(t *testing.T, m *Model, index int, press rune) tea.Cmd {
 	return key(m, press, 0)
 }
 
-func TestTask74EnterOnAnAutopilotCandidateOpensTheNativeReview(t *testing.T) {
+func TestTask81EnterOnAReadyAutopilotConversationResumesItsRun(t *testing.T) {
 	f, live := autopilotFixture(t)
 	for _, press := range []rune{tea.KeyEnter, 'r'} {
-		// The review of the run's own Native row, which is listed while
-		// the conversations are not.
+		// The review of the run's own row, which is listed while the
+		// conversations are not.
 		m, _ := talking(t, f, autopilotTalks(), nil, live)
 		drain(m, m.showTab(m.detail(), talks))
 		m.detail().talks = nil
 		key(m, tea.KeyDown, 0)
-		equal(t, m.detail().selectedID(), "native/run-ready")
+		equal(t, m.detail().selectedID(), "run/run-ready")
 		key(m, tea.KeyEnter, 0)
 		row := *m.detail().confirmation
 
 		m, _ = talking(t, f, autopilotTalks(), nil, live)
+		m.SetLaunchNote(func(h Harness) string { return "note for " + h.Name() })
 		if cmd := enterTalk(t, m, 1, press); cmd != nil {
 			t.Fatal("an autopilot conversation opened without a review")
 		}
 		c := m.detail().confirmation
 		if c == nil || !c.chosen || len(c.items) != 1 || len(row.items) != 1 {
-			t.Fatalf("native review: %+v", c)
+			t.Fatalf("run review: %+v", c)
 		}
 		got, want := c.items[0], row.items[0]
-		if got.label != "Open native session" || got.session != want.session || got.subject != want.subject || got.revision != want.revision ||
-			got.session.RunID != "run-ready" || got.reopen.Conversation.ID != "" {
-			t.Fatalf("review %+v, want the native row's %+v", got, want)
+		request := Reopen{ProjectID: owner, TaskID: f.value.ID, Conversation: autopilotTalks()[1], Phase: tracking.PhaseBuild,
+			Run: "run-ready", Revision: f.value.Revision}
+		if got.label != "Resume Codex conversation" || got.subject != want.subject || got.label != want.label || got.reopen != request {
+			t.Fatalf("review %+v, want that of the run's row %+v", got, want)
 		}
-		contains(t, visible(m), "Open native session")
-		if strings.Contains(visible(m), "Resume Codex conversation") {
-			t.Fatal("an autopilot conversation offered the plain resume")
+		// The row knows no transcript; both name the same run and revision.
+		request.Conversation = conversations.Conversation{Harness: "codex"}
+		equal(t, want.reopen, request)
+		screen := strings.Join(strings.Fields(visible(m)), " ")
+		contains(t, screen, "Autopilot run run-ready · task task-1 · revision")
+		contains(t, screen, "note for Codex")
+		contains(t, screen, "in the run's own checkout")
+		quits(t, key(m, 'y', 0))
+		if got := m.Reopen(); got.Run != "run-ready" || got.Revision != f.value.Revision || got.TaskID != f.value.ID {
+			t.Fatalf("reopen %+v", got)
 		}
-		_ = key(m, 'y', 0)
-		if got := m.Handoff(); got.RunID != "run-ready" || got.TaskID != f.value.ID || m.Reopen().TaskID != "" {
-			t.Fatalf("native handoff %+v, reopen %+v", got, m.Reopen())
+		m.ReturnFromSession(nil, "")
+		if m.Reopen().TaskID != "" || m.detail().output != "Codex session ended" {
+			t.Fatalf("after the session ended: %+v %q", m.Reopen(), m.detail().output)
 		}
 	}
 
-	// Held native ownership offers nothing, and no resume either.
-	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
-	m, _ := talking(t, f, autopilotTalks(), nil, live)
-	if cmd := enterTalk(t, m, 1, tea.KeyEnter); cmd != nil {
-		t.Fatal("held ownership opened a session")
+	// A run whose session is open is attached to, not reopened.
+	opened := running(f.value.ID, Codex, "shipit-resume-run-ready", time.Minute)
+	opened.Labels.Conversation = "ready-talk"
+	m, _ := talking(t, f, autopilotTalks(), nil, live, opened)
+	quits(t, enterTalk(t, m, 1, tea.KeyEnter))
+	if m.Reattach() != opened || m.Reopen().TaskID != "" {
+		t.Fatalf("reattach %+v, reopen %+v", m.Reattach(), m.Reopen())
 	}
-	c := m.detail().confirmation
-	if c == nil || c.chosen || len(c.items) != 0 || c.output != "A verified run and available native ownership are required." {
-		t.Fatalf("held ownership offered %+v", c)
+
+	// Without tmux nothing holds the workspace, so nothing opens.
+	m, _ = talking(t, f, autopilotTalks(), nil)
+	m.SetSessions(nil, "")
+	enterTalk(t, m, 1, tea.KeyEnter)
+	if c := m.detail().confirmation; c == nil || c.chosen || len(c.items) != 0 || c.output != runNeedsTmux {
+		t.Fatalf("without tmux: %+v", c)
 	}
 	for _, press := range []rune{tea.KeyEnter, 'y'} {
-		if key(m, press, 0) != nil || m.Reopen().TaskID != "" || m.Handoff().TaskID != "" {
-			t.Fatal("held ownership resumed")
+		if key(m, press, 0) != nil || m.Reopen().TaskID != "" {
+			t.Fatal("a run reopened without tmux")
 		}
 	}
 }
 
 func TestTask74EnterOnAReleasedAutopilotConversationOffersNothing(t *testing.T) {
 	f, live := autopilotFixture(t)
-	for _, press := range []rune{tea.KeyEnter, 'r', 'a'} {
+	for _, press := range []rune{tea.KeyEnter, 'r'} {
 		m, _ := talking(t, f, autopilotTalks(), nil, live)
 		m.height = 60
 		if cmd := enterTalk(t, m, 3, press); cmd != nil {
@@ -197,7 +212,7 @@ func TestTask74EnterOnAReleasedAutopilotConversationOffersNothing(t *testing.T) 
 		}
 		contains(t, visible(m), "cannot be resumed · workspace released")
 		for _, next := range []rune{tea.KeyEnter, 'y'} {
-			if key(m, next, 0) != nil || m.Reopen().TaskID != "" || m.Handoff().TaskID != "" || m.Reattach().ID != "" {
+			if key(m, next, 0) != nil || m.Reopen().TaskID != "" || m.Reattach().ID != "" {
 				t.Fatal("a released autopilot conversation resumed")
 			}
 		}
@@ -209,7 +224,7 @@ func TestTask74EnterOnAReleasedAutopilotConversationOffersNothing(t *testing.T) 
 		t.Fatal("a running batch run opened a session")
 	}
 	c := m.detail().confirmation
-	if c == nil || c.chosen || len(c.items) != 0 || c.output != "A verified run and available native ownership are required." || m.Reopen().TaskID != "" {
+	if c == nil || c.chosen || len(c.items) != 0 || c.output != "This run cannot be reopened: running." || m.Reopen().TaskID != "" {
 		t.Fatalf("running batch run offered %+v", c)
 	}
 
@@ -262,11 +277,11 @@ func TestTask74AgentSidebarListsEachAutopilotRunOnce(t *testing.T) {
 func notReleasedFixture(t *testing.T) (*interactionFixture, []conversations.Conversation) {
 	f := newInteractionFixture(t)
 	f.value.Phase = tracking.PhaseBuild
-	f.status = tracking.NativeStatus{
+	f.status = tracking.TaskRuns{
 		TaskID:   f.value.ID,
 		Released: []tracking.RunID{"run-gone", "run-main-gone"},
 		History:  []tracking.RunID{"run-unavailable", "run-uncertain", "run-batch"},
-		CandidateDetails: map[tracking.RunID]tracking.NativeCandidateDetails{
+		CandidateDetails: map[tracking.RunID]tracking.RunDetails{
 			"run-uncertain":   {Adapter: "codex", Phase: tracking.PhaseBuild, State: tracking.DaemonRunUncertain, StartedAt: fakeNow.Add(-time.Minute)},
 			"run-unavailable": {Adapter: "codex", Phase: tracking.PhaseBuild, State: tracking.DaemonRunUnavailable, StartedAt: fakeNow.Add(-2 * time.Minute)},
 			"run-batch":       {Adapter: "codex", Phase: tracking.PhaseBuild, State: tracking.DaemonRunRunning, StartedAt: fakeNow.Add(-3 * time.Minute)},
@@ -315,13 +330,19 @@ func TestTask74OnlyARunTheDaemonListsAsReleasedIsCalledReleased(t *testing.T) {
 	equal(t, strings.Count(left, "· released"), 2)
 	equal(t, strings.Count(left, "cannot be resumed · workspace released"), 2)
 	equal(t, strings.Count(left, "workspace released"), 2)
-	if strings.Contains(left, "Daemon-recorded native runs") {
+	if strings.Contains(left, "Daemon runs") {
 		t.Fatalf("the daemon section repeats listed conversations:\n%s", screen)
 	}
 
-	const neutral = "A verified run and available native ownership are required."
+	const unlisted = "This run cannot be reopened: the daemon lists no verified conversation with a ready workspace for it."
+	details := f.status.CandidateDetails["run-unavailable"]
+	details.Outcome, details.Reason = tracking.RunFailed, "harness could not start"
+	f.status.CandidateDetails["run-unavailable"] = details
+	reasons := []string{"This run cannot be reopened: process status uncertain.",
+		"This run cannot be reopened: continuation unavailable · harness could not start.",
+		"This run cannot be reopened: running.", unlisted, unlisted}
 	for i, c := range items {
-		for _, press := range []rune{tea.KeyEnter, 'r', 'a'} {
+		for _, press := range []rune{tea.KeyEnter, 'r'} {
 			m, _ := talking(t, f, items, nil)
 			m.height = 80
 			drain(m, m.showTab(m.detail(), talks))
@@ -335,17 +356,17 @@ func TestTask74OnlyARunTheDaemonListsAsReleasedIsCalledReleased(t *testing.T) {
 			got := m.detail().confirmation
 			if i >= 5 {
 				// A released conversation opens nothing.
-				if got != nil || strings.Contains(visible(m), neutral) {
+				if got != nil || strings.Contains(visible(m), "cannot be reopened") {
 					t.Fatalf("%s opened %+v", c.ID, got)
 				}
 			} else {
-				if got == nil || got.chosen || len(got.items) != 0 || got.output != neutral {
-					t.Fatalf("%s offered %+v, want %q", c.ID, got, neutral)
+				if got == nil || got.chosen || len(got.items) != 0 || got.output != reasons[i] {
+					t.Fatalf("%s offered %+v, want %q", c.ID, got, reasons[i])
 				}
-				contains(t, visible(m), neutral)
+				contains(t, visible(m), "This run cannot be reopened")
 			}
 			for _, next := range []rune{tea.KeyEnter, 'y'} {
-				if key(m, next, 0) != nil || m.Reopen().TaskID != "" || m.Handoff().TaskID != "" || m.Reattach().ID != "" {
+				if key(m, next, 0) != nil || m.Reopen().TaskID != "" || m.Reattach().ID != "" {
 					t.Fatalf("%s resumed", c.ID)
 				}
 			}
@@ -393,15 +414,7 @@ func TestTask74KeysRowSaysWhatEnterDoesOnAnAutopilotConversation(t *testing.T) {
 		equal(t, keysRow(t, m), want)
 		key(m, tea.KeyDown, 0)
 	}
-	// Held ownership offers the candidate nothing, so no key is named.
-	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
-	m, _ = talking(t, f, autopilotTalks(), nil, live)
-	m.height = 60
-	drain(m, m.showTab(m.detail(), talks))
-	key(m, tea.KeyDown, 0)
-	equal(t, keysRow(t, m), "Keys 1 session x end ? keys tab view esc back")
-
 	key(m, '?', 0)
 	contains(t, visible(m), "Attach to the selected conversation while it runs, else review resuming it")
-	contains(t, visible(m), "An autopilot conversation opens its run's review when ready")
+	contains(t, visible(m), "An autopilot conversation resumes when its run is ready")
 }

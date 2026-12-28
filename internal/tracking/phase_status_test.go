@@ -258,7 +258,7 @@ func TestPhaseStatusFencesCorruptPlacementSources(t *testing.T) {
 				ns, key = reservationActiveNamespace, reservationActiveKey(owner, card.ID)
 				data = []byte("not-a-claim")
 			}
-			damageDeliveryFixture(t, db, ns, key, data)
+			replaceEligibilityRow(t, db, ns, key, data)
 			_, err = l.ObserveUserFlow(t.Context(), view, true)
 			assertError(t, err, store.ErrCorrupt)
 			if scenario == "user" {
@@ -377,7 +377,7 @@ func TestPhaseStatusRepositoryAcceptanceFailsClosedOnDamagedUsage(t *testing.T) 
 				task := createTask(t, l, owner)
 				namespace, key = taskNamespace(owner), string(task.ID)
 			}
-			damageDeliveryFixture(t, db, namespace, key, []byte("{}"))
+			replaceEligibilityRow(t, db, namespace, key, []byte("{}"))
 			view := FlowView{ProjectID: owner, Name: "default", Source: "default", Definition: flow.Default(), Repository: candidate}
 			_, err := l.ReviewFlow(view, candidate, candidate.Digest)
 			assertError(t, err, store.ErrCorrupt)

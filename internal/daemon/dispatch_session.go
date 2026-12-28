@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -82,7 +83,7 @@ var (
 )
 
 func isDispatchMethod(method string) bool {
-	return method == dispatchStart || method == dispatchEnd || method == dispatchList
+	return method == dispatchStart || method == dispatchOpenRun || method == dispatchEnd || method == dispatchList
 }
 
 // DispatchRequest asks the daemon to start the session of a dispatch or of
@@ -224,6 +225,9 @@ type dispatchSessions struct {
 	// command inside a session reads.
 	dirs []string
 	host dispatchServer
+	// verify checks that a run's checkout is still the one the daemon owns.
+	// The daemon's resource manager supplies it.
+	verify func(context.Context, tracking.RunResources) error
 	// gone reports evidence that a tmux server process runs no more.
 	gone                      func(pid int) bool
 	hostTimeout, startTimeout time.Duration
@@ -235,13 +239,18 @@ type dispatchSessions struct {
 	// started them or found them live. Only their end is observed.
 	watched   map[string]bool
 	uncertain []uncertainStart
+	// absent counts the looks that missed the unconfirmed session of a run.
+	absent map[string]int
+	// lost are the records the last look found to be isLost, by session. It
+	// is read without the turn.
+	lost sync.Map
 }
 
 // ownDispatchSessions owns the dispatch sessions of host.
 func ownDispatchSessions(local *tracking.Local, host dispatchServer) *dispatchSessions {
 	return &dispatchSessions{local: local, host: host, gone: sessionhost.ServerGone, hostTimeout: dispatchHostTimeout,
 		startTimeout: dispatchStartTimeout, turn: make(chan struct{}, 1), slots: make(chan struct{}, maxDispatchRequests),
-		watched: map[string]bool{}}
+		watched: map[string]bool{}, absent: map[string]int{}}
 }
 
 // newDispatchSessions owns dispatch sessions on the tmux server in the
@@ -271,8 +280,11 @@ func (d *dispatchSessions) serve(ctx context.Context, r request) (any, errorCode
 	}
 	ctx, cancel := context.WithTimeout(ctx, dispatchBudget-ioTimeout)
 	defer cancel()
-	if r.Method == dispatchStart {
+	switch r.Method {
+	case dispatchStart:
 		return track(ctx, r.Params, func(p DispatchRequest) (tracking.DispatchSession, error) { return d.start(ctx, p) })
+	case dispatchOpenRun:
+		return track(ctx, r.Params, func(p RunSessionRequest) (tracking.DispatchSession, error) { return d.openRun(ctx, p) })
 	}
 	return track(ctx, r.Params, func(p dispatchEndParams) (DispatchEnded, error) { return d.end(ctx, p.Session) })
 }
@@ -338,6 +350,23 @@ func (d *dispatchSessions) environment(env []string, dir string) []string {
 	return append(kept, d.dirs...)
 }
 
+// launchOptions are the person's launch settings for a harness in a phase.
+// An unreadable configuration leaves the harness's own defaults, as it does
+// in the overview.
+func (d *dispatchSessions) launchOptions(owner project.ID, name string, phase tracking.Phase) (harness.LaunchOptions, error) {
+	settings, _ := config.Load(d.configFile)
+	adapter := config.ClaudeCode
+	if name == "codex" {
+		adapter = config.Codex
+	}
+	profile := settings.Launch(owner, adapter, string(phase))
+	if profile.MissingDir() != "" {
+		return harness.LaunchOptions{}, ErrDispatchLaunch
+	}
+	return harness.LaunchOptions{Model: profile.Model, Effort: profile.Effort, Permission: profile.Permission,
+		Sandbox: profile.Sandbox, Approval: profile.Approval, AddDirs: profile.AddDirs}, nil
+}
+
 // start checks a request against the daemon's own state, starts the
 // session and records it. Until tmux is asked to create the session the
 // start follows ctx and ends with it, leaving nothing. From then on it
@@ -358,19 +387,10 @@ func (d *dispatchSessions) start(ctx context.Context, p DispatchRequest) (tracki
 	if _, err := project.VerifyWorktree(ctx, p.ProjectID, p.Dir); err != nil {
 		return tracking.DispatchSession{}, ErrDispatchDirectory
 	}
-	// An unreadable configuration leaves the harness's own defaults, as it
-	// does in the overview.
-	settings, _ := config.Load(d.configFile)
-	adapter := config.ClaudeCode
-	if p.Harness == "codex" {
-		adapter = config.Codex
+	launch, err := d.launchOptions(p.ProjectID, p.Harness, p.Phase)
+	if err != nil {
+		return tracking.DispatchSession{}, err
 	}
-	profile := settings.Launch(p.ProjectID, adapter, string(p.Phase))
-	if profile.MissingDir() != "" {
-		return tracking.DispatchSession{}, ErrDispatchLaunch
-	}
-	launch := harness.LaunchOptions{Model: profile.Model, Effort: profile.Effort, Permission: profile.Permission,
-		Sandbox: profile.Sandbox, Approval: profile.Approval, AddDirs: profile.AddDirs}
 	agentsKeyOff := p.Harness == "codex" && harness.CodexAgentsKeyOffSupported(ctx)
 	conversation := p.Conversation
 	var cmd *exec.Cmd
@@ -411,6 +431,11 @@ func (d *dispatchSessions) start(ctx context.Context, p DispatchRequest) (tracki
 		return tracking.DispatchSession{}, errors.Join(ErrDispatchHost, err)
 	}
 	open = d.conclude(ctx, open, live, err)
+	if resume && slices.ContainsFunc(open, func(held tracking.DispatchSession) bool {
+		return held.Run != "" && held.Harness == p.Harness && held.Conversation == p.Conversation
+	}) {
+		return tracking.DispatchSession{}, tracking.ErrRunBusy
+	}
 	record := tracking.DispatchSession{ProjectID: p.ProjectID, TaskID: p.TaskID, Harness: p.Harness, Kind: p.Kind, Phase: p.Phase,
 		Skill: p.Skill, Conversation: conversation, DispatchToken: p.DispatchToken, Dir: p.Dir}
 	if earlier, found, err := d.retried(ctx, record, spec.Labels, open, live); found || err != nil {
@@ -499,7 +524,8 @@ func (d *dispatchSessions) observed(session string) string {
 // session of a daemon run has no dispatch record and is ended as before.
 // When tmux says that the session is not running, its record is closed
 // only on the evidence conclude asks for; a tmux that could not be asked
-// leaves the record open.
+// leaves the record open. The end a person asks for a lost session of a run
+// is endLost.
 func (d *dispatchSessions) end(ctx context.Context, session string) (DispatchEnded, error) {
 	if !tracking.ValidDispatchSessionName(session) {
 		return DispatchEnded{}, tracking.ErrInvalid
@@ -517,7 +543,10 @@ func (d *dispatchSessions) end(ctx context.Context, session string) (DispatchEnd
 		open = slices.DeleteFunc(open, func(record tracking.DispatchSession) bool { return record.Session != session })
 		if len(open) != 0 {
 			live, listed := d.look(ctx)
-			if len(d.conclude(ctx, open, live, listed)) != 0 {
+			if kept := d.conclude(ctx, open, live, listed); len(kept) != 0 {
+				if isLost(kept[0], listed) {
+					return d.endLost(ctx, kept[0])
+				}
 				return DispatchEnded{}, errors.Join(ErrDispatchHost, err)
 			}
 		}
@@ -525,7 +554,13 @@ func (d *dispatchSessions) end(ctx context.Context, session string) (DispatchEnd
 	case err != nil:
 		return DispatchEnded{}, errors.Join(ErrDispatchHost, err)
 	}
+	return d.close(ctx, session)
+}
+
+// close closes the record, if any, of a session a person ended.
+func (d *dispatchSessions) close(ctx context.Context, session string) (DispatchEnded, error) {
 	delete(d.watched, session)
+	d.lost.Delete(session)
 	record, err := d.local.EndDispatchSession(ctx, session, tracking.DispatchEndOverview)
 	switch {
 	case errors.Is(err, tracking.ErrNotFound):
@@ -555,9 +590,12 @@ func (d *dispatchSessions) reconcile(ctx context.Context) {
 // others. A record is closed on one of two pieces of evidence: the tmux
 // server the session was started on listed its sessions (listed is nil)
 // and the session is not among them, or that server's process runs no
-// more. A listing by another server process, a tmux that failed or did not
-// answer in time and a missing socket alone conclude nothing. A record
-// without a server process ID trusts any listing.
+// more, also when its ID now belongs to another process. A listing by
+// another server process, a tmux that failed or did not answer in time and a
+// missing socket alone conclude nothing. A record without a server process
+// ID trusts any listing. That of a reopened run was written before its
+// session started: tmux showing the session confirms it, and only
+// dispatchAbsentLooks answers without the session close it.
 func (d *dispatchSessions) conclude(ctx context.Context, open []tracking.DispatchSession, live []sessionhost.Session, listed error) []tracking.DispatchSession {
 	server := 0
 	if len(live) != 0 {
@@ -566,18 +604,43 @@ func (d *dispatchSessions) conclude(ctx context.Context, open []tracking.Dispatc
 	var kept []tracking.DispatchSession
 	for _, record := range open {
 		own := listed == nil && (record.ServerPID == 0 || record.ServerPID == server)
-		switch {
-		case own && slices.ContainsFunc(live, func(s sessionhost.Session) bool { return s.ID == record.Session }):
+		starting := record.Run != "" && record.ServerPID == 0
+		if own && slices.ContainsFunc(live, func(s sessionhost.Session) bool { return s.ID == record.Session }) {
 			d.watched[record.Session] = true
+			delete(d.absent, record.Session)
+			d.lost.Delete(record.Session)
+			if starting {
+				record = d.confirm(ctx, record, server)
+			}
 			kept = append(kept, record)
-		case own, d.gone(record.ServerPID):
-			_, _ = d.local.EndDispatchSession(ctx, record.Session, d.observed(record.Session))
-			delete(d.watched, record.Session)
-		default:
-			kept = append(kept, record)
+			continue
 		}
+		ended := own || d.gone(record.ServerPID)
+		if starting {
+			ended = d.missed(record.Session, listed) >= dispatchAbsentLooks
+		}
+		if !ended {
+			if isLost(record, listed) {
+				d.lost.Store(record.Session, record)
+			}
+			kept = append(kept, record)
+			continue
+		}
+		_, _ = d.local.EndDispatchSession(ctx, record.Session, d.observed(record.Session))
+		delete(d.watched, record.Session)
+		delete(d.absent, record.Session)
+		d.lost.Delete(record.Session)
 	}
 	return kept
+}
+
+// missed counts a look that did not show the unconfirmed session of a run.
+// Only an answer counts: the sessions of a server, or that there is none.
+func (d *dispatchSessions) missed(session string, listed error) int {
+	if listed == nil || errors.Is(listed, sessionhost.ErrNoServer) {
+		d.absent[session]++
+	}
+	return d.absent[session]
 }
 
 // sweep ends the sessions of starts that failed without tmux saying that

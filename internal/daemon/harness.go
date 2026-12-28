@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,6 +26,8 @@ type Runner struct {
 	artifacts *tracking.Artifacts
 	// Only the autopilot scan loop uses this map.
 	autopilotFaults map[project.ID]bool
+	// keptLogged are the runs whose kept workspace this daemon logged.
+	keptLogged sync.Map
 }
 
 func NewRunner(resources *Resources) (*Runner, error) {

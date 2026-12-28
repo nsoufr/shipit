@@ -176,18 +176,15 @@ expected=$(printf '%s\n' 'build' \
     'checks --no-print-directory smoke-execution-recovery' 'checks --no-print-directory smoke-owned-resources' \
     'checks --no-print-directory smoke-harness-process' 'checks --no-print-directory smoke-codex-adapter' \
     'checks --no-print-directory smoke-claude-adapter' \
-    'checks --no-print-directory smoke-native-session' \
+    'checks --no-print-directory smoke-run-session' \
     'checks --no-print-directory smoke-skills' \
     'checks --no-print-directory smoke-onboarding' \
-    'checks --no-print-directory smoke-scm-observation' \
-    'checks --no-print-directory smoke-scm-publication' \
-    'checks --no-print-directory smoke-tad-history' \
     'checks --no-print-directory smoke-todoist' \
     'checks --no-print-directory smoke-todoist-reconciliation' \
     'checks --no-print-directory smoke-metrics' \
     'checks --no-print-directory smoke-daily-reports' \
     'checks --no-print-directory smoke-overview' \
-    'compile smoke-overview-interactions <>' 'run smoke-overview-interactions <^TestOverview(Interaction|NativeSession)CLISmoke$> <1>' \
+    'compile smoke-overview-interactions <>' 'run smoke-overview-interactions <^TestOverview(Interaction|RunSession)CLISmoke$> <1>' \
     'compile smoke-todoist-auth <>' 'run smoke-todoist-auth <^TestTodoistOAuthCLISmoke$> <1>' \
     'compile smoke-flow <>' 'run smoke-flow <^Test(ExampleFlow.*|AutopilotHarnessReportsThroughCLI|PhaseScriptCLI|PhaseWatcherCLI|ClaimReleaseCLISmoke)$> <1>')
 check 'recursive smoke ignores focused inputs' 0 "$expected" \

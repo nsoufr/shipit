@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/daemon"
@@ -57,9 +56,9 @@ type interactionFixture struct {
 	graph       daemon.RelationshipSnapshot
 	comment     tracking.Comment
 	artifact    tracking.ArtifactVersion
+	artifacts   []tracking.ArtifactVersion // listed instead of artifact
 	history     tracking.HumanDecision
-	monitor     tracking.TADView
-	status      tracking.NativeStatus
+	status      tracking.TaskRuns
 	statusErr   error
 	item        tracking.InboxEntry
 	err         error
@@ -126,6 +125,9 @@ func (f *interactionFixture) ListComments(_ context.Context, _ project.ID, _ tra
 }
 
 func (f *interactionFixture) ListArtifacts(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error) {
+	if f.artifacts != nil {
+		return tracking.Page[tracking.ArtifactVersion]{Items: f.artifacts}, f.err
+	}
 	return tracking.Page[tracking.ArtifactVersion]{Items: []tracking.ArtifactVersion{f.artifact}}, f.err
 }
 
@@ -146,11 +148,7 @@ func (f *interactionFixture) ListTaskDecisions(context.Context, project.ID, trac
 	return tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{f.history}}, f.err
 }
 
-func (f *interactionFixture) InspectTAD(context.Context, project.ID, tracking.TaskID, string) (tracking.TADView, error) {
-	return f.monitor, f.err
-}
-
-func (f *interactionFixture) NativeStatus(context.Context, project.ID, tracking.TaskID) (tracking.NativeStatus, error) {
+func (f *interactionFixture) TaskRuns(context.Context, project.ID, tracking.TaskID) (tracking.TaskRuns, error) {
 	return f.status, errors.Join(f.err, f.statusErr)
 }
 
@@ -330,12 +328,10 @@ func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	m := New(t.Context(), f, owner, false)
 	f.value.PR = tracking.PRRevision{Identity: "owner/repo#7", Revision: strings.Repeat("c", 40)}
 	f.value.Phase, f.value.Status = tracking.PhaseQA, tracking.StatusFailed
-	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "exact production", Evidence: "Proof"}
 	f.value.ExternalReview = true
 	m.height = 60
 	apply(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
 	contains(t, visible(m), "Historical external PR review")
-	contains(t, visible(m), "exact production")
 	key(m, 'a', 0)
 	items := m.detail().confirmation.items
 	// The default 80-column terminal lists the requeue trigger first.
@@ -345,106 +341,57 @@ func TestLegacyCardsOfferGenericMoves(t *testing.T) {
 	}
 }
 
-func TestMissedMonitoringSelectsExactNoticeAndWindow(t *testing.T) {
+// Entries of the retired monitoring windows still read, resolve and open
+// their task like any other entry.
+func TestMissedMonitoringEntryResolvesAndOpensItsTask(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.item.Kind = tracking.InboxMissedTAD
-	due := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
-	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision, PlanVersion: 6, ExecutionGap: "Special condition",
-		Source: tracking.TADSource{PRSource: "source", QARun: "qa-run", QAReport: tracking.InboxArtifactRef{ID: f.artifact.ID, Version: f.artifact.Version}},
-		Schedule: &tracking.TADSchedule{ID: "schedule", Source: tracking.TADSource{PRSource: "schedule-source"}, DeploymentID: "deployment", Gaps: []string{"test gap"}, Jobs: []tracking.TADJob{
-			{Due: due, Intent: due, State: tracking.TADSkipped, Revision: 2},
-			{Due: due, Intent: due, State: tracking.TADMissed, Revision: 4, Notice: f.item.ID},
-		}}, Attempts: []tracking.TADAttempt{{RunID: "proof-run", Window: 1, ObservedAt: due, Reason: "source proof",
-			Evidence: &tracking.InboxArtifactRef{ID: "proof", Version: 1}}},
-	}
 	m := New(t.Context(), f, owner, false)
 	m.height, m.width = 40, 150
 	apply(m, m.openDetail(detailLocation{owner: owner, panel: inboxEntry, entry: f.item.ID}))
+	contains(t, visible(m), "Kind        missed_tad")
+	contains(t, visible(m), "Findings message")
 	key(m, 'a', 0)
-	if got := m.detail().confirmation.items; len(got) != 1 || !got[0].read {
-		t.Fatalf("missed window can be resolved through the inbox: %+v", got)
+	items := m.detail().confirmation.items
+	if len(items) != 3 || !items[0].read || items[1].resolution.Disposition != tracking.InboxAcknowledged ||
+		items[2].resolution.Disposition != tracking.InboxDismissed {
+		t.Fatalf("missed monitoring entry actions = %+v", items)
 	}
 	key(m, tea.KeyEscape, 0)
 	apply(m, key(m, 't', 0))
-	contains(t, visible(m), "› Window 2")
-	contains(t, visible(m), "QA source")
-	contains(t, visible(m), "Source      PR schedule-source")
-	contains(t, visible(m), "Setup gap")
-	contains(t, visible(m), "Evidence    native proof/1")
-	apply(m, key(m, 'e', 0))
-	contains(t, visible(m), "Verified preview")
-	key(m, tea.KeyEscape, 0)
-	f.monitor.Schedule.Gaps = nil
-	apply(m, key(m, 'r', 0))
-	key(m, tea.KeyUp, 0)
-	key(m, 'a', 0)
-	if len(m.detail().confirmation.items) != 0 {
-		t.Fatal("an unrelated or nonmissed window became actionable")
+	if d := m.detail(); d.panel != summary || d.task != f.value.ID || d.data.err != nil {
+		t.Fatalf("t opened %+v", d.detailLocation)
 	}
-	key(m, tea.KeyEscape, 0)
-	key(m, tea.KeyDown, 0)
-	key(m, 'a', 0)
-	contains(t, visible(m), "Historical monitoring windows are read-only.")
-	if len(m.detail().confirmation.items) != 0 || len(f.writes) != 0 {
-		t.Fatal("the exact historical window exposed a mutation")
-	}
-	key(m, tea.KeyEscape, 0)
-	f.monitor.BlockedReason = "Current monitoring is blocked"
-	f.monitor.Schedule.Source = tracking.TADSource{ReleasePlan: tracking.PlanVersion{ArtifactID: "plan", Version: 1}, ReleaseDecision: 2}
-	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), f.monitor.BlockedReason)
-	contains(t, visible(m), "Source      release plan/1")
-	f.monitor.TaskRevision--
-	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), "Evidence changed")
+	contains(t, visible(m), "Original task")
 }
 
-func TestNativeReviewAndReturnRetainExactRun(t *testing.T) {
+func TestReturnFromASessionDropsTheRequestAndTheEvidence(t *testing.T) {
 	f := newInteractionFixture(t)
-	m := New(t.Context(), f, owner, false)
-	m.height, m.width = 40, 150
-	at := detailLocation{owner: owner, task: f.value.ID, panel: native}
-	apply(m, m.openDetail(at))
-	contains(t, visible(m), "No verified continuation")
-	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"first", "second"}, MoreCandidates: true}
-	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
-	apply(m, key(m, 'r', 0))
-	contains(t, visible(m), "Native ownership is held")
-	contains(t, visible(m), "More runs")
-	key(m, 'a', 0)
-	if len(m.detail().confirmation.items) != 0 {
-		t.Fatal("held native ownership offered a launch")
-	}
-	key(m, tea.KeyEscape, 0)
-	f.status.Last.State = tracking.NativeExited
-	apply(m, key(m, 'r', 0))
+	f.status = tracking.TaskRuns{TaskID: f.value.ID, Candidates: []tracking.RunID{"first", "second"}, MoreCandidates: true}
+	m, _ := talking(t, f, nil, nil)
+	drain(m, m.showTab(m.detail(), talks))
+	contains(t, visible(m), "More ready or released runs are recorded.")
 	key(m, tea.KeyDown, 0)
-	apply(m, key(m, 'r', 0))
-	key(m, 'a', 0)
 	key(m, tea.KeyEnter, 0)
 	key(m, 'x', 0)
-	if m.Handoff().RunID != "" {
-		t.Fatal("reviewing native continuation granted launch")
+	if m.Reopen().TaskID != "" {
+		t.Fatal("a review alone resumed the run")
 	}
-	_ = key(m, 'y', 0)
-	want := NativeHandoff{ProjectID: owner, TaskID: f.value.ID, Revision: f.value.Revision, RunID: "second", Last: "attempt"}
-	if got := m.Handoff(); got != want {
-		t.Fatalf("native request lost exact selection: %+v", got)
+	quits(t, key(m, 'y', 0))
+	if got := m.Reopen(); got.Run != "second" || got.Revision != f.value.Revision {
+		t.Fatalf("the request lost the exact selection: %+v", got)
 	}
 	f.status.Candidates = []tracking.RunID{"different"}
-	m.ReturnFromNative(daemon.ErrNativeReply, "")
+	m.ReturnFromSession(daemon.ErrUncertainWrite, "")
 	contains(t, visible(m), "Outcome uncertain")
 	contains(t, visible(m), "Loading current evidence")
-	if m.Handoff().RunID != "" {
-		t.Fatal("return would replay launch")
+	if m.Reopen().TaskID != "" {
+		t.Fatal("return would replay the request")
 	}
-	loaded := m.Init()().(tea.BatchMsg)
-	apply(m, loaded[0])
-	contains(t, visible(m), "Run different")
-	m.ReturnFromNative(tracking.ErrNativeBusy, "")
-	contains(t, visible(m), "Native ownership is held")
-	m.ReturnFromNative(daemon.ErrNativeTerminal, "Foreground terminal unavailable")
-	contains(t, visible(m), "Foreground terminal unavailable")
+	drain(m, m.resume)
+	contains(t, visible(m), "run different")
+	m.ReturnFromSession(tracking.ErrRunBusy, "The card has a running agent")
+	contains(t, visible(m), "The card has a running agent")
 }
 
 func TestHistoricalPlanPreviewPreservesItsEvidence(t *testing.T) {

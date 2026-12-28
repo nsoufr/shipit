@@ -35,12 +35,14 @@ type PublishedDailyReport struct {
 	PublishedAt     time.Time `json:"published_at"`
 }
 
+func validReportTime(at time.Time) bool { return validInboxTime(at) && at.Year() <= 9999 }
+
 // Valid checks the snapshot shape without reinterpreting its recorded UTC
 // interval using the host's present timezone rules.
 func (r DailyReport) Valid() bool {
 	_, dateErr := parseReportDate(r.Date)
 	if !r.ProjectID.Valid() || dateErr != nil || !reportZoneName(r.Timezone) ||
-		!validTADTime(r.DayStart) || !validTADTime(r.DayEnd) || !r.DayStart.Before(r.DayEnd) {
+		!validReportTime(r.DayStart) || !validReportTime(r.DayEnd) || !r.DayStart.Before(r.DayEnd) {
 		return false
 	}
 	if r.Metrics == nil {
@@ -49,14 +51,14 @@ func (r DailyReport) Valid() bool {
 	m := r.Metrics
 	return m.MetricsQuery.Valid() && m.ProjectID == r.ProjectID && m.From == r.DayStart &&
 		m.To.Location() == time.UTC && !m.To.After(r.DayEnd) && r.CompleteDay == m.To.Equal(r.DayEnd) &&
-		validTADTime(m.AsOf) && !m.AsOf.Before(m.To) && m.EvidenceWatermark <= m.SourceWatermark &&
+		validReportTime(m.AsOf) && !m.AsOf.Before(m.To) && m.EvidenceWatermark <= m.SourceWatermark &&
 		m.CaughtUp == (m.EvidenceWatermark == m.SourceWatermark) && m.CaughtUp == (m.MetricsValues != nil)
 }
 
 func (r PublishedDailyReport) Valid() bool {
 	_, clockErr := parseReportTime(r.LocalTime)
 	return r.DailyReport.Valid() && r.CompleteDay && r.Metrics.CaughtUp && r.InboxID.Valid() &&
-		r.ScheduleVersion != 0 && clockErr == nil && validTADTime(r.ScheduledAt) && validTADTime(r.PublishedAt) &&
+		r.ScheduleVersion != 0 && clockErr == nil && validReportTime(r.ScheduledAt) && validReportTime(r.PublishedAt) &&
 		!r.ScheduledAt.Before(r.DayEnd) && !r.Metrics.AsOf.Before(r.ScheduledAt) && !r.PublishedAt.Before(r.Metrics.AsOf)
 }
 
@@ -89,7 +91,7 @@ func (l *Local) QueryDailyReport(ctx context.Context, q DailyReportQuery, config
 		}
 		day = calendarDay(date, 0, loc)
 	}
-	if day.split || !validTADTime(day.from) || !validTADTime(day.to) {
+	if day.split || !validReportTime(day.from) || !validReportTime(day.to) {
 		return DailyReport{}, ErrDailyCalendar
 	}
 	return l.dailyMetrics(ctx, q.ProjectID, q.Timezone, date, day, now, configured)

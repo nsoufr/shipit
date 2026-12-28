@@ -145,7 +145,6 @@ func TestAgentSidebarAndFooterStayPinnedAcrossTabs(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.value.Phase = tracking.PhaseBacklog
 	f.value.Description = strings.Repeat("- line\n", 60)
-	f.monitor = tracking.TADView{TaskID: f.value.ID, TaskRevision: f.value.Revision}
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID})
 	before := detailScreen(m)
 	for _, keys := range [][]rune{{tea.KeyPgDown, tea.KeyPgDown}, {'-'}, {'+'}, {tea.KeyDown, ' '}} {
@@ -279,7 +278,7 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 		"Follow its instructions for the Shipit task named after them.\n\n<shipit-skill name=\"shipit-shape\">\n"+
 		"Description: "+description+"\n\n"+
 		body+"\n</shipit-skill>\n\n"+brief)
-	m.ReturnFromNative(nil, "")
+	m.ReturnFromSession(nil, "")
 	apply(m, m.Init()().(tea.BatchMsg)[0])
 
 	// The narrow row marks the skill inline.
@@ -303,7 +302,7 @@ func TestUninstalledPhaseSkillIsSentInline(t *testing.T) {
 	if got := m.Dispatch(); got.Inline || !strings.HasPrefix(got.Prompt, "$shipit-shape Shipit task task-1") {
 		t.Fatalf("installed dispatch %+v", got)
 	}
-	m.ReturnFromNative(nil, "")
+	m.ReturnFromSession(nil, "")
 	apply(m, m.Init()().(tea.BatchMsg)[0])
 
 	// A blocked terminal reports only its reason; the skill line is faint.

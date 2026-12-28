@@ -56,7 +56,7 @@ func TestAutopilotProcessRetries(t *testing.T) {
 			start := 1
 			if scenario == "inbox exhaustion" {
 				task.Retry = AutopilotRetry{Attempt: 1, Limit: 1, NotBefore: now}
-				change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), task)
+				change, _ := recordWrite(taskNamespace(owner), string(task.ID), task)
 				require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
 				start = 2
 			}
@@ -444,7 +444,7 @@ func TestAutopilotPrerequisiteWriteFences(t *testing.T) {
 	remove(flowNamespace, string(owner))
 	corrupt(executionNamespace, string(owner))
 	assertError(t, local.ReconcileAutopilotPrerequisites(t.Context(), view), store.ErrCorrupt)
-	restore, audit := deliveryWrite(executionNamespace, string(owner), control)
+	restore, audit := recordWrite(executionNamespace, string(owner), control)
 	require(t, db.Write([]store.Change{restore}, []store.NewEvent{audit}))
 	corrupt(dependencyPlacementNamespace, placement)
 	assertError(t, write(view, card), store.ErrCorrupt)
@@ -491,7 +491,7 @@ func TestAutopilotPrerequisiteScanPaginates(t *testing.T) {
 			card.Phase = "ship"
 			prerequisite = card
 		}
-		change, _ := deliveryWrite(taskNamespace(owner), string(card.ID), card)
+		change, _ := recordWrite(taskNamespace(owner), string(card.ID), card)
 		changes = append(changes, change)
 	}
 	require(t, db.Write(changes, []store.NewEvent{{Namespace: "fixture"}}))
@@ -671,7 +671,7 @@ func TestExplicitRunClaimCannotLoseRetryOnConflict(t *testing.T) {
 	require(t, err)
 	task.Retry = AutopilotRetry{Attempt: 1, Limit: 5, NotBefore: fixtureTime.Add(time.Minute)}
 	write := func() {
-		change, _ := deliveryWrite(taskNamespace(owner), string(task.ID), task)
+		change, _ := recordWrite(taskNamespace(owner), string(task.ID), task)
 		require(t, db.Write([]store.Change{change}, []store.NewEvent{{Namespace: "fixture"}}))
 	}
 	write()

@@ -10,7 +10,7 @@ override CLI_TEST_OVERLAY := $(value CLI_TEST_OVERLAY)
 override CLI_TEST_COUNT := $(value CLI_TEST_COUNT)
 export CLI_TEST_RUN CLI_TEST_OVERLAY CLI_TEST_COUNT
 
-smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-daemon-lifecycle smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-native-session smoke-skills smoke-onboarding smoke-scm-observation smoke-scm-publication smoke-tad-history smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions smoke-todoist-auth smoke-flow
+smokes := smoke-foundation smoke-store smoke-tracking smoke-history smoke-relationships smoke-workflow smoke-daemon smoke-tracking-api smoke-cli smoke-evidence smoke-workflow-cli smoke-daemon-lifecycle smoke-inbox smoke-inbox-cli smoke-execution-control smoke-reservations smoke-eligibility smoke-admission smoke-run-intent smoke-execution-recovery smoke-owned-resources smoke-harness-process smoke-codex-adapter smoke-claude-adapter smoke-run-session smoke-skills smoke-onboarding smoke-todoist smoke-todoist-reconciliation smoke-metrics smoke-daily-reports smoke-overview smoke-overview-interactions smoke-todoist-auth smoke-flow
 isolated := test test-race coverage smoke smoke-daemon-lifecycle smoke-overview-interactions smoke-todoist-auth validate test-cli test-cli-race release-journey smoke-flow
 checks := build $(filter-out $(isolated),$(smokes)) security lint clean test-race-packages install-test
 .PHONY: dev shell $(checks) $(isolated)
@@ -155,9 +155,9 @@ smoke-claude-adapter:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestClaudeAdapterSmoke$$" | tee "$$VALIDATION_DIR/smoke-claude-adapter.txt"'
 
-smoke-native-session:
+smoke-run-session:
 	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestNativeSessionSmoke$$" | tee "$$VALIDATION_DIR/smoke-native-session.txt"'
+	bash -o pipefail -c 'go test -count=1 -v ./internal/daemon -run "^TestRunSessionSmoke$$" | tee "$$VALIDATION_DIR/smoke-run-session.txt"'
 
 smoke-skills:
 	mkdir -p "$$VALIDATION_DIR"
@@ -166,18 +166,6 @@ smoke-skills:
 smoke-onboarding:
 	mkdir -p "$$VALIDATION_DIR"
 	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestRepositoryOnboardingCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-onboarding.txt"'
-
-smoke-scm-observation:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/scmsmoke -run "^TestSCMObservationSmoke$$" | tee "$$VALIDATION_DIR/smoke-scm-observation.txt"'
-
-smoke-scm-publication:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./internal/scmsmoke -run "^TestSCMPublicationSmoke$$" | tee "$$VALIDATION_DIR/smoke-scm-publication.txt"'
-
-smoke-tad-history:
-	mkdir -p "$$VALIDATION_DIR"
-	bash -o pipefail -c 'go test -count=1 -v ./cmd/shipit -run "^TestTADHistoricalCLISmoke$$" | tee "$$VALIDATION_DIR/smoke-tad-history.txt"'
 
 smoke-todoist:
 	mkdir -p "$$VALIDATION_DIR"

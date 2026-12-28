@@ -57,7 +57,7 @@ func interruptedDaemonRun(t *testing.T, f *resourceFixture, title string) (track
 func TestClaimReleaseOverSocketChecksTheWorkspace(t *testing.T) {
 	f := newResourceFixture(t)
 	run, task, worktree := interruptedDaemonRun(t, f, "Interrupted run")
-	client := serveNativeFixture(t, f, Config{})
+	client := serveFixture(t, f, Config{})
 	ctx := t.Context()
 
 	input := tracking.ClaimReleaseInput{RunID: run.ID, Actor: "operator", Note: "The Codex MCP servers exited."}
@@ -145,12 +145,19 @@ func TestWorkspaceProcessScanners(t *testing.T) {
 	resourceError(t, err, os.ErrNotExist)
 
 	output := "p201\ncnode\nfcwd\nn" + dir + "\np202\nczsh\nfcwd\nn" + root + "\n\np203\nn" + dir + "-sibling\npbad\nn" + dir + "\n"
-	found, err = lsofWorkspaceProcesses(dir, func() ([]byte, error) { return []byte(output), nil })
+	found, err = lsofWorkspaceProcesses(dir, func() ([]byte, error) { return []byte(output), nil }, func() map[int]string { return nil })
 	resourceOK(t, err)
 	if !slices.Equal(found, []tracking.LiveProcess{{PID: 201, Command: "node"}}) {
 		t.Fatalf("unexpected lsof scan: %+v", found)
 	}
-	_, err = lsofWorkspaceProcesses(dir, func() ([]byte, error) { return nil, exec.ErrNotFound })
+	// Without a process in the directory, no command lines are looked up.
+	found, err = lsofWorkspaceProcesses(dir, func() ([]byte, error) { return []byte("p202\nczsh\nfcwd\nn" + root + "\n"), nil },
+		func() map[int]string { t.Error("command lines were read for an empty directory"); return nil })
+	resourceOK(t, err)
+	if len(found) != 0 {
+		t.Fatalf("a process outside the directory was found: %+v", found)
+	}
+	_, err = lsofWorkspaceProcesses(dir, func() ([]byte, error) { return nil, exec.ErrNotFound }, nil)
 	resourceError(t, err, exec.ErrNotFound)
 
 	// Both platform selections run against this host without a fixture.
@@ -160,13 +167,19 @@ func TestWorkspaceProcessScanners(t *testing.T) {
 	}
 	_, _ = scanWorkspaceProcesses("darwin", root)
 
+	// The list is whole, without this process. What a check shows is bounded.
 	var many []tracking.LiveProcess
 	for pid := 1; pid <= tracking.MaxLiveProcesses+1; pid++ {
 		many = appendLiveProcess(many, pid+os.Getpid(), " "+strings.Repeat("é", 300)+" ")
 	}
-	many = appendLiveProcess(many[:1], os.Getpid(), "self")
-	if len(many) != 1 || len(many[0].Command) > 512 || !strings.HasPrefix(many[0].Command, "é") {
-		t.Fatalf("process list was not bounded: %d %q", len(many), many[0].Command)
+	many = appendLiveProcess(many, os.Getpid(), "self")
+	if len(many) != tracking.MaxLiveProcesses+1 || many[0].Command != strings.Repeat("é", 300) {
+		t.Fatalf("process list is not whole: %d %q", len(many), many[0].Command)
+	}
+	shown := boundedProcesses(many)
+	if len(shown) != tracking.MaxLiveProcesses || len(shown[0].Command) > 512 || !strings.HasPrefix(shown[0].Command, "é") ||
+		!(tracking.ProcessCheck{Outcome: tracking.ProcessCheckLive, Directory: dir, Processes: shown}).Valid() {
+		t.Fatalf("shown processes were not bounded: %d %q", len(shown), shown[0].Command)
 	}
 	if !withinDirectory(dir, dir) || withinDirectory(dir+"-sibling", dir) || !withinDirectory(dir+"/"+strconv.Itoa(1), dir) {
 		t.Fatal("directory containment is wrong")

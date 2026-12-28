@@ -107,14 +107,11 @@ while [ ! -f ` + quoteBuildFixtureArg(exitHarness) + ` ]; do sleep 0.05; done
 		time.Sleep(25 * time.Millisecond)
 	}
 	jsonError(t, f.call(t, trigger...), 6, "conflict")
-	status := successJSON[tracking.NativeStatus](t, f, "session", "status", "--project-id", owner, string(card.ID))
-	details := status.CandidateDetails[receipt.RunID]
-	if !details.Manual || details.Outcome != tracking.RunFailed || details.Attempt != 1 || details.Limit != 1 {
-		t.Fatalf("session status lacks the manual run outcome: %+v", status)
-	}
-	if got := f.call(t, "session", "status", "--project-id", owner, string(card.ID)); got.code != 0 ||
-		!strings.Contains(got.out, string(receipt.RunID)+" · run 1/1 · failed · manual · codex · continuation unavailable\n    exited without a task report\n") {
-		t.Fatalf("session status text: %+v", got)
+	runs := taskRuns(t, f, registered.Owner, card.ID)
+	details := runs.CandidateDetails[receipt.RunID]
+	if !details.Manual || details.Outcome != tracking.RunFailed || details.Attempt != 1 || details.Limit != 1 ||
+		details.Adapter != "codex" || details.Reason != "exited without a task report" {
+		t.Fatalf("the daemon's runs lack the manual run outcome: %+v", runs)
 	}
 
 	waitLines(scripts, 1)
@@ -156,24 +153,6 @@ while [ ! -f ` + quoteBuildFixtureArg(exitHarness) + ` ]; do sleep 0.05; done
 	} {
 		if !strings.Contains(got.errOut, want) {
 			t.Fatalf("daemon log misses %q: %s", want, got.errOut)
-		}
-	}
-}
-
-func TestSessionStatusShowsRunOutcomes(t *testing.T) {
-	text := formatNativeStatus(tracking.NativeStatus{TaskID: "task", Candidates: []tracking.RunID{"run_a"}, Released: []tracking.RunID{"run_b", "run_c"},
-		CandidateDetails: map[tracking.RunID]tracking.NativeCandidateDetails{
-			"run_a": {Outcome: tracking.RunReported, Attempt: 2, Limit: 6},
-			"run_b": {Outcome: tracking.RunTimedOut, Manual: true, Attempt: 6, Limit: 6, Reason: "harness timed out"},
-			"run_c": {Adapter: "codex"},
-		}})
-	for _, want := range []string{
-		"Selectable runs\n  run_a · run 2/6 · reported\n",
-		"  run_b · run 6/6 · timed out · manual\n    harness timed out\n",
-		"  run_c\n",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("status text misses %q: %s", want, text)
 		}
 	}
 }

@@ -35,11 +35,10 @@ func TestSummarySectionsToggleWithSpaceAndEnter(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.graph.ParentID, f.graph.ChildIDs, f.graph.DependentIDs = "parent-1", []tracking.TaskID{"child-1"}, []tracking.TaskID{"dep-2"}
 	f.value.PR = tracking.PRRevision{Identity: "github.com/o/r/pull/7", Revision: "abc"}
-	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, DeploymentID: "prod-7"}
 	f.value.OriginalReport = "first line\nsecond line\nthird line"
 	m := tallSummary(t, f)
 	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▸ Original report (3 lines)", "▾ Current description",
-		"▾ Relationships (3)", "▾ Release", "▾ Delivery"}))
+		"▾ Relationships (3)", "▾ Release"}))
 	// The selected header's marker is cyan; the others are faint.
 	view := m.View().Content
 	contains(t, view, paint("▸", sgrBold, sgrCyan)+" "+paint("Original report", sgrBold)+" "+paint("(3 lines)", sgrFaint))
@@ -78,20 +77,16 @@ func TestSummarySectionsToggleWithSpaceAndEnter(t *testing.T) {
 	contains(t, visible(m), "Children    child-1")
 
 	// Collapsed headers carry a one-line hint.
-	for _, c := range []struct{ header, hidden string }{
-		{"▸ Release · PR linked", "head generation"},
-		{"▸ Delivery · deployed", "prod-7"},
-	} {
-		key(m, tea.KeyDown, 0)
-		key(m, tea.KeyEnter, 0)
-		contains(t, visible(m), c.header)
-		if strings.Contains(visible(m), c.hidden) {
-			t.Fatalf("%s still shows %q", c.header, c.hidden)
-		}
+	contains(t, visible(m), "Plan        none released")
+	key(m, tea.KeyDown, 0)
+	key(m, tea.KeyEnter, 0)
+	contains(t, visible(m), "▸ Release · PR linked")
+	if strings.Contains(visible(m), "Plan        none released") {
+		t.Fatal("collapsed Release still shows its rows")
 	}
 	// Down stops on the last header.
 	key(m, tea.KeyDown, 0)
-	equal(t, m.detail().index, 4)
+	equal(t, m.detail().index, 3)
 	if cmd := key(m, tea.KeyEnter, 0); cmd != nil || len(m.details) != 1 {
 		t.Fatal("Enter on a Summary header opened a view")
 	}
@@ -109,7 +104,7 @@ func TestSummarySectionDefaultsAndHints(t *testing.T) {
 	f.graph.DependencyIDs = []tracking.TaskID{"dep-1"}
 	f.value.Description = f.value.OriginalReport
 	m = tallSummary(t, f)
-	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▾ Original report", "▸ Relationships (9)", "▾ Release", "▾ Delivery"}))
+	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▾ Original report", "▸ Relationships (9)", "▾ Release"}))
 	contains(t, visible(m), "Original report text")
 	if strings.Contains(visible(m), "child-0") {
 		t.Fatal("a long relationship list is expanded by default")
@@ -131,9 +126,7 @@ func TestSummarySectionDefaultsAndHints(t *testing.T) {
 	m.detail().index = 0
 	space(m)
 	contains(t, visible(m), "▸ Original report (1 line)")
-	f.value.Delivery = tracking.DeliveryOutcome{}
 	key(m, '-', 0)
-	contains(t, visible(m), "▸ Delivery · none")
 	contains(t, visible(m), "▸ Release · no linked PR")
 }
 
@@ -166,7 +159,7 @@ func TestSummaryFoldsPersistPerTaskForTheSession(t *testing.T) {
 	key(m, tea.KeyDown, 0)
 	key(m, tea.KeyDown, 0)
 	space(m) // collapse Relationships
-	want := []string{"▾ Original report", "▾ Current description", "▸ Relationships (0)", "▾ Release", "▾ Delivery"}
+	want := []string{"▾ Original report", "▾ Current description", "▸ Relationships (0)", "▾ Release"}
 	equal(t, fmt.Sprint(headers(m)), fmt.Sprint(want))
 
 	// A refresh keeps the folds and the selected header by name.
@@ -185,7 +178,7 @@ func TestSummaryFoldsPersistPerTaskForTheSession(t *testing.T) {
 	f.value.ID = "task-2"
 	key(m, tea.KeyEscape, 0)
 	apply(m, m.openDetail(detailLocation{owner: owner, task: "task-2"}))
-	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▸ Original report (1 line)", "▾ Current description", "▾ Relationships (0)", "▾ Release", "▾ Delivery"}))
+	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▸ Original report (1 line)", "▾ Current description", "▾ Relationships (0)", "▾ Release"}))
 
 	// A refresh that removes the selected section leaves no selection until
 	// the cursor moves.
@@ -197,7 +190,7 @@ func TestSummaryFoldsPersistPerTaskForTheSession(t *testing.T) {
 	apply(m, key(m, 'r', 0))
 	equal(t, m.detail().index, -1)
 	space(m) // nothing selected: no section changes
-	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▾ Original report", "▸ Relationships (0)", "▾ Release", "▾ Delivery"}))
+	equal(t, fmt.Sprint(headers(m)), fmt.Sprint([]string{"▾ Original report", "▸ Relationships (0)", "▾ Release"}))
 	key(m, tea.KeyDown, 0)
 	equal(t, m.detail().index, 0)
 }
@@ -290,14 +283,12 @@ func TestFoldKeysDoNotConflict(t *testing.T) {
 	}
 }
 
-func TestSummaryKeepsAggregateDeliveryAndGenericSplitProvenance(t *testing.T) {
+func TestSummaryKeepsGenericSplitProvenance(t *testing.T) {
 	f := newInteractionFixture(t)
 	f.value.Split = tracking.SplitOrigin{ParentID: "original-parent"}
-	f.value.Delivery = tracking.DeliveryOutcome{State: tracking.DeliveryDeployed, Aggregate: true}
 	m := tallSummary(t, f)
 	text := visible(m)
 	contains(t, text, "Split from  original-parent")
-	contains(t, text, "Aggregate delivery · deployed")
 	if strings.Contains(text, "shared plan") {
 		t.Fatalf("generic split displayed nonexistent plan provenance: %s", text)
 	}

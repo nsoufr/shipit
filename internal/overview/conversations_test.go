@@ -67,7 +67,7 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 	contains(t, screen, "“/shipit-shape Shipit task task-1  [31mred”")
 	contains(t, screen, "/work/repo · "+claudeTalk)
 	contains(t, screen, "  Codex · 2d ago")
-	contains(t, screen, "Daemon-recorded native runs")
+	contains(t, screen, "Daemon runs")
 	contains(t, screen, "No verified continuation with a ready workspace")
 	contains(t, screen, "⏎ / r attach")
 	assertOnlyStyles(t, m.View().Content)
@@ -76,7 +76,7 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 	if m.Reattach() != live {
 		t.Fatalf("reattach %+v", m.Reattach())
 	}
-	m.ReturnFromNative(nil, "")
+	m.ReturnFromSession(nil, "")
 	drain(m, m.resume)
 	fixedClock(m)
 	// Another is reviewed, then resumed in a new session.
@@ -99,34 +99,9 @@ func TestConversationsTabListsTheTaskConversationsNewestFirst(t *testing.T) {
 	if m.Reopen() != want {
 		t.Fatalf("reopen %+v", m.Reopen())
 	}
-	m.ReturnFromNative(nil, "")
+	m.ReturnFromSession(nil, "")
 	if m.Reopen().TaskID != "" || m.detail().output != "Codex session ended" {
 		t.Fatalf("after the session ended: %+v %q", m.Reopen(), m.detail().output)
-	}
-}
-
-func TestConversationsTabKeepsTheNativeRunsVerifiedPath(t *testing.T) {
-	f := newInteractionFixture(t)
-	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"run-1"}}
-	m, _ := talking(t, f, taskTalks()[1:], nil)
-	drain(m, m.showTab(m.detail(), talks))
-	contains(t, visible(m), "Native · run run-1")
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyEnter, 0)
-	contains(t, visible(m), "Open native session")
-	_ = key(m, 'y', 0)
-	if got := m.Handoff(); got.RunID != "run-1" || got.TaskID != f.value.ID {
-		t.Fatalf("native handoff %+v", got)
-	}
-	// Held native ownership offers nothing.
-	m, _ = talking(t, f, taskTalks()[1:], nil)
-	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
-	drain(m, m.showTab(m.detail(), talks))
-	contains(t, visible(m), "Native ownership is held")
-	key(m, tea.KeyDown, 0)
-	key(m, tea.KeyEnter, 0)
-	if c := m.detail().confirmation; c == nil || c.chosen || len(c.items) != 0 {
-		t.Fatalf("held ownership offered %+v", c)
 	}
 }
 
@@ -230,11 +205,11 @@ func TestConversationsAttachDaemonSessionBeforeTranscript(t *testing.T) {
 	f := newInteractionFixture(t)
 	live := running(f.value.ID, Codex, "shipit-daemon", time.Minute)
 	live.Labels.Run = "run-live"
-	f.status = tracking.NativeStatus{
+	f.status = tracking.TaskRuns{
 		TaskID:     f.value.ID,
 		Candidates: []tracking.RunID{"run-ready"},
 		History:    []tracking.RunID{"run-live", "run-ended"},
-		CandidateDetails: map[tracking.RunID]tracking.NativeCandidateDetails{
+		CandidateDetails: map[tracking.RunID]tracking.RunDetails{
 			"run-live":  {Adapter: "codex", State: tracking.DaemonRunRunning},
 			"run-ended": {Adapter: "codex"},
 		},
@@ -265,8 +240,8 @@ func TestConversationsAttachDaemonSessionBeforeTranscript(t *testing.T) {
 	key(m, tea.KeyDown, 0)
 	key(m, tea.KeyDown, 0)
 	key(m, tea.KeyEnter, 0)
-	if items := m.detail().confirmation.items; len(items) != 1 || items[0].session.RunID != "run-ready" {
-		t.Fatalf("native review: %+v", items)
+	if items := m.detail().confirmation.items; len(items) != 1 || items[0].reopen.Run != "run-ready" {
+		t.Fatalf("run review: %+v", items)
 	}
 	key(m, tea.KeyEsc, 0)
 	key(m, tea.KeyUp, 0)

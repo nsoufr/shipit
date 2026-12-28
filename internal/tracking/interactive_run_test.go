@@ -89,7 +89,7 @@ func TestInteractiveLaunchRejectsMissingJournalAndPrematureCompletion(t *testing
 	_, err = local.FinishHarnessExecution(grant, completion)
 	assertError(t, err, ErrInvalid)
 	assertEqual(t, inboxEvents(t, db), before)
-	status, err := local.GetNativeStatus(owner, task.ID)
+	status, err := local.GetTaskRuns(owner, task.ID)
 	require(t, err)
 	assertEqual(t, status.CandidateDetails[run.ID].State, DaemonRunUncertain)
 	run = grant.run

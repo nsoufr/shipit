@@ -120,10 +120,10 @@ func writeLegacyFixtureTask(t *testing.T, l *Local, task Task, event AuditEvent,
 	task.UpdatedAt = l.updatedAt(task.UpdatedAt)
 	event.Revision, event.At = task.Revision, task.UpdatedAt
 	event.Phase, event.Status, event.PR = task.Phase, task.Status, task.PR
-	changes := []store.Change{{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Value: tadRaw(t, task)}}
+	changes := []store.Change{{Namespace: taskNamespace(task.ProjectID), Key: string(task.ID), Value: fixtureJSON(t, task)}}
 	if decision != nil {
 		changes = append(changes, store.Change{
-			Namespace: decisionNamespace(task.ProjectID, task.ID), Key: versionKey(decision.Version), Value: tadRaw(t, *decision),
+			Namespace: decisionNamespace(task.ProjectID, task.ID), Key: versionKey(decision.Version), Value: fixtureJSON(t, *decision),
 		})
 	}
 	require(t, commitTracking(l.db, nil, changes, event))

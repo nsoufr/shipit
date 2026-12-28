@@ -139,37 +139,30 @@ func TestTask74DesignARunWithAListedConversationIsNotRepeatedBelow(t *testing.T)
 	m := openTalks(t, f, autopilotTalks(), nil, live)
 	// Every run of the task has its conversation above, so the daemon
 	// section has nothing to show and is left out with its heading.
-	lacksText(t, m, "Daemon-recorded native runs", "Native · run", "Released · run", "live · run", "running · run",
+	lacksText(t, m, "Daemon runs", " · ready · run", "Released · run", "live · run", "running · run",
 		"No verified continuation with a ready workspace")
 	equal(t, m.detail().itemCount(), 5)
-
-	// Held ownership keeps the section for its line.
-	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
-	m = openTalks(t, f, autopilotTalks(), nil, live)
-	hasRows(t, m, "Daemon-recorded native runs", "Native ownership is held. Inspect shipit session status.")
-	lacksText(t, m, "Native · run", "Released · run", "live · run", "running · run")
-	equal(t, m.detail().itemCount(), 5)
-	f.status.Last = nil
 
 	// Runs without a listed conversation stay, and only those.
 	other := running(f.value.ID, Claude, "shipit-daemon-other", 2*time.Minute)
 	other.Labels.Run = "run-live-other"
 	f.status.Candidates = append(f.status.Candidates, "run-other")
+	f.status.CandidateDetails["run-other"] = tracking.RunDetails{Adapter: "claude"}
 	f.status.Released = append(f.status.Released, "run-gone-other")
 	f.status.History = append(f.status.History, "run-old")
-	f.status.CandidateDetails["run-old"] = tracking.NativeCandidateDetails{Adapter: "claude", State: tracking.DaemonRunUnavailable}
+	f.status.CandidateDetails["run-old"] = tracking.RunDetails{Adapter: "claude", State: tracking.DaemonRunUnavailable}
 	m = openTalks(t, f, autopilotTalks(), nil, live, other)
 	hasRows(t, m,
-		"Daemon-recorded native runs",
+		"Daemon runs",
 		"  Claude · live · run run-live-other",
-		"  Native · run run-other",
+		"  Claude · ready · run run-other",
 		"Released · run run-gone-other · workspace released",
 		"Claude · continuation unavailable · run run-old",
 	)
-	lacksText(t, m, "run run-live\n", "Native · run run-ready", "Released · run run-gone ", "run run-batch\n",
+	lacksText(t, m, "run run-live\n", "Codex · ready · run run-ready", "Released · run run-gone ", "run run-batch\n",
 		"No verified continuation with a ready workspace")
 	equal(t, m.detail().itemCount(), 7)
-	// The rows that remain keep their attach and their native review.
+	// The rows that remain keep their attach and their run review.
 	down(m, 5)
 	equal(t, m.detail().selectedID(), "live/shipit-daemon-other")
 	quits(t, key(m, tea.KeyEnter, 0))
@@ -178,26 +171,26 @@ func TestTask74DesignARunWithAListedConversationIsNotRepeatedBelow(t *testing.T)
 	}
 	m = openTalks(t, f, autopilotTalks(), nil, live, other)
 	down(m, 6)
-	equal(t, m.detail().selectedID(), "native/run-other")
-	for _, press := range []rune{tea.KeyEnter, 'a'} {
+	equal(t, m.detail().selectedID(), "run/run-other")
+	for _, press := range []rune{tea.KeyEnter, 'r'} {
 		key(m, press, 0)
 		c := m.detail().confirmation
-		if c == nil || len(c.items) != 1 || c.items[0].session.RunID != "run-other" {
-			t.Fatalf("%q on the remaining native run offered %+v", press, c)
+		if c == nil || len(c.items) != 1 || c.items[0].reopen.Run != "run-other" {
+			t.Fatalf("%q on the remaining run offered %+v", press, c)
 		}
 		key(m, tea.KeyEsc, 0)
 	}
 	key(m, tea.KeyEnter, 0)
 	_ = key(m, 'y', 0)
-	if got := m.Handoff(); got.RunID != "run-other" || got.TaskID != f.value.ID {
-		t.Fatalf("native handoff %+v", got)
+	if got := m.Reopen(); got.Run != "run-other" || got.TaskID != f.value.ID || got.Conversation.Harness != "claude" {
+		t.Fatalf("reopen %+v", got)
 	}
 
 	// Only released and history runs remain: nothing says there is no
 	// verified continuation while a ready conversation is listed above.
 	f.status.Candidates = f.status.Candidates[:1]
 	m = openTalks(t, f, autopilotTalks(), nil, live)
-	hasRows(t, m, "Daemon-recorded native runs", "Released · run run-gone-other · workspace released")
+	hasRows(t, m, "Daemon runs", "Released · run run-gone-other · workspace released")
 	lacksText(t, m, "No verified continuation with a ready workspace")
 	equal(t, m.detail().itemCount(), 5)
 }
@@ -207,9 +200,9 @@ func TestTask74DesignAnIncompleteListKeepsEveryRunBelow(t *testing.T) {
 		f, live := autopilotFixture(t)
 		m := openTalks(t, f, autopilotTalks(), err, live)
 		hasRows(t, m,
-			"Daemon-recorded native runs",
+			"Daemon runs",
 			"  Codex · live · run run-live",
-			"  Native · run run-ready",
+			"  Codex · ready · run run-ready",
 			"Released · run run-gone · workspace released",
 			"Claude · running · run run-batch",
 		)
@@ -219,13 +212,13 @@ func TestTask74DesignAnIncompleteListKeepsEveryRunBelow(t *testing.T) {
 	f, live := autopilotFixture(t)
 	m := openTalks(t, f, autopilotTalks(), nil, live)
 	m.detail().talks = nil
-	hasRows(t, m, "› Codex · live · run run-live", "  Native · run run-ready", "Released · run run-gone · workspace released")
+	hasRows(t, m, "› Codex · live · run run-live", "  Codex · ready · run run-ready", "Released · run run-gone · workspace released")
 	equal(t, m.detail().itemCount(), 2)
 
 	// A task without runs keeps the section as before.
 	g := newInteractionFixture(t)
 	m = openTalks(t, g, taskTalks(), nil)
-	hasRows(t, m, "Daemon-recorded native runs", "No verified continuation with a ready workspace")
+	hasRows(t, m, "Daemon runs", "No verified continuation with a ready workspace")
 }
 
 func TestTask74DesignTheSelectionFollowsARunToItsConversation(t *testing.T) {
@@ -238,12 +231,12 @@ func TestTask74DesignTheSelectionFollowsARunToItsConversation(t *testing.T) {
 	m := openTalks(t, f, autopilotTalks(), nil, live)
 	m.detail().talks = nil
 	down(m, 1)
-	equal(t, m.detail().selectedID(), "native/run-ready")
+	equal(t, m.detail().selectedID(), "run/run-ready")
 	arrive(m, f, autopilotTalks())
 	equal(t, m.detail().selectedID(), "conversation/codex/ready-talk")
 	key(m, tea.KeyEnter, 0)
-	if c := m.detail().confirmation; c == nil || len(c.items) != 1 || c.items[0].session.RunID != "run-ready" {
-		t.Fatalf("native review after the list arrived: %+v", c)
+	if c := m.detail().confirmation; c == nil || len(c.items) != 1 || c.items[0].reopen.Run != "run-ready" {
+		t.Fatalf("run review after the list arrived: %+v", c)
 	}
 
 	m = openTalks(t, f, autopilotTalks(), nil, live)
@@ -259,38 +252,39 @@ func TestTask74DesignTheSelectionFollowsARunToItsConversation(t *testing.T) {
 	// A run without a conversation keeps the cursor while rows above it
 	// come and go.
 	f.status.Candidates = append(f.status.Candidates, "run-other")
+	f.status.CandidateDetails["run-other"] = tracking.RunDetails{Adapter: "claude"}
 	m = openTalks(t, f, autopilotTalks(), nil, live)
 	m.detail().talks = nil
 	down(m, 2)
-	equal(t, m.detail().selectedID(), "native/run-other")
+	equal(t, m.detail().selectedID(), "run/run-other")
 	arrive(m, f, autopilotTalks())
-	equal(t, m.detail().selectedID(), "native/run-other")
+	equal(t, m.detail().selectedID(), "run/run-other")
 	equal(t, m.detail().index, 5)
-	hasRows(t, m, "› Native · run run-other")
-	lacksText(t, m, "Native · run run-ready")
+	hasRows(t, m, "› Claude · ready · run run-other")
+	lacksText(t, m, "Codex · ready · run run-ready")
 	without := slices.Delete(autopilotTalks(), 1, 2)
 	arrive(m, f, without)
-	equal(t, m.detail().selectedID(), "native/run-other")
-	hasRows(t, m, "  Native · run run-ready", "› Native · run run-other")
+	equal(t, m.detail().selectedID(), "run/run-other")
+	hasRows(t, m, "  Codex · ready · run run-ready", "› Claude · ready · run run-other")
 	equal(t, m.detail().itemCount(), 6)
 	key(m, tea.KeyEnter, 0)
-	if c := m.detail().confirmation; c == nil || len(c.items) != 1 || c.items[0].session.RunID != "run-other" {
-		t.Fatalf("native review after the list changed: %+v", c)
+	if c := m.detail().confirmation; c == nil || len(c.items) != 1 || c.items[0].reopen.Run != "run-other" {
+		t.Fatalf("run review after the list changed: %+v", c)
 	}
 	key(m, tea.KeyEsc, 0)
 	// A list that became partial lists the runs again and keeps the cursor.
 	m.Update(conversationsListed{owner: owner, task: f.value.ID, items: autopilotTalks(), err: conversations.ErrPartial})
-	equal(t, m.detail().selectedID(), "native/run-other")
-	hasRows(t, m, "  Codex · live · run run-live", "  Native · run run-ready", "› Native · run run-other")
+	equal(t, m.detail().selectedID(), "run/run-other")
+	hasRows(t, m, "  Codex · live · run run-live", "  Codex · ready · run run-ready", "› Claude · ready · run run-other")
 
 	// A session listing refresh keeps a remaining run selected too.
 	m.Update(sessionsListed{items: []sessionhost.Session{live}})
-	equal(t, m.detail().selectedID(), "native/run-other")
+	equal(t, m.detail().selectedID(), "run/run-other")
 }
 
 func TestTask74DesignAReleasedConversationOpensNothing(t *testing.T) {
 	f, live := autopilotFixture(t)
-	for _, press := range []rune{tea.KeyEnter, 'r', 'a'} {
+	for _, press := range []rune{tea.KeyEnter, 'r'} {
 		m := openTalks(t, f, autopilotTalks(), nil, live)
 		down(m, 3)
 		equal(t, m.detail().selectedID(), "conversation/claude/gone-talk")
@@ -304,24 +298,24 @@ func TestTask74DesignAReleasedConversationOpensNothing(t *testing.T) {
 		equal(t, visible(m), before)
 		equal(t, m.detail().selectedID(), "conversation/claude/gone-talk")
 		for _, next := range []rune{tea.KeyEnter, 'y'} {
-			if key(m, next, 0) != nil || m.Reopen().TaskID != "" || m.Handoff().TaskID != "" || m.Reattach().ID != "" {
+			if key(m, next, 0) != nil || m.Reopen().TaskID != "" || m.Reattach().ID != "" {
 				t.Fatal("a released autopilot conversation resumed")
 			}
 		}
-		lacksText(t, m, "was released, so", "A verified run and available native ownership are required.")
+		lacksText(t, m, "was released, so", "cannot be reopened")
 	}
-	// a still opens the actions of every other row.
+	// a names no action of the tab: Enter and r are its only ones.
 	m := openTalks(t, f, autopilotTalks(), nil, live)
-	down(m, 2)
 	key(m, 'a', 0)
-	if c := m.detail().confirmation; c == nil || len(c.items) != 0 || c.output != "A verified run and available native ownership are required." {
-		t.Fatalf("a on a conversation without a continuation: %+v", c)
+	if c := m.detail().confirmation; c == nil || len(c.items) != 0 || !strings.HasPrefix(c.output, "Open the task summary") {
+		t.Fatalf("a on the Conversations tab: %+v", c)
 	}
 }
 
 func TestTask74DesignKeysRowNamesAttachOpenRunAndResume(t *testing.T) {
 	f := newInteractionFixture(t)
-	f.status = tracking.NativeStatus{TaskID: f.value.ID, Candidates: []tracking.RunID{"run-ready"}}
+	f.status = tracking.TaskRuns{TaskID: f.value.ID, Candidates: []tracking.RunID{"run-ready"},
+		CandidateDetails: map[tracking.RunID]tracking.RunDetails{"run-ready": {Adapter: "codex"}}}
 	run := running(f.value.ID, Codex, "shipit-daemon", time.Minute)
 	run.Labels.Run = "run-live"
 	dispatched := running(f.value.ID, Claude, "shipit-task-1-claude-1", 12*time.Minute)
@@ -331,19 +325,15 @@ func TestTask74DesignKeysRowNamesAttachOpenRunAndResume(t *testing.T) {
 		{"conversation/claude/" + claudeTalk, "Keys 1 2 session x end ⏎ / r attach ? keys tab view esc back"},
 		{"conversation/codex/" + codexTalk, "Keys 1 2 session x end ⏎ / r resume ? keys tab view esc back"},
 		{"live/shipit-daemon", "Keys 1 2 session x end ⏎ / r attach ? keys tab view esc back"},
-		{"native/run-ready", "Keys 1 2 session x end ⏎ / r open run ? keys tab view esc back"},
+		{"run/run-ready", "Keys 1 2 session x end ⏎ / r open run ? keys tab view esc back"},
 	} {
 		equal(t, m.detail().selectedID(), want.id)
 		equal(t, keysRow(t, m), want.keys)
 		key(m, tea.KeyDown, 0)
 	}
-	// A candidate under held ownership is offered nothing.
-	f.status.Last = &tracking.NativeSession{AttemptID: "attempt", State: tracking.NativeLaunchIntended}
 	m = openTalks(t, f, taskTalks(), nil, run, dispatched)
 	down(m, 3)
-	equal(t, m.detail().selectedID(), "native/run-ready")
-	equal(t, keysRow(t, m), "Keys 1 2 session x end ? keys tab view esc back")
-	// Neither is an empty selection.
+	// An empty selection is offered nothing.
 	key(m, tea.KeyUp, 0)
 	equal(t, m.detail().selectedID(), "live/shipit-daemon")
 	m.Update(sessionsListed{})
@@ -360,8 +350,8 @@ func TestTask74DesignKeysRowNamesAttachOpenRunAndResume(t *testing.T) {
 	key(m, '?', 0)
 	help := visible(m)
 	contains(t, help, "Attach to the selected conversation while it runs, else review resuming it")
-	contains(t, help, "An autopilot conversation opens its run's review when ready")
-	contains(t, help, "A native run row attaches while it runs, else opens its run's review")
+	contains(t, help, "An autopilot conversation resumes when its run is ready")
+	contains(t, help, "A daemon run row attaches while it runs, else reviews resuming its conversation")
 	for _, old := range []string{"Return to the selected conversation", "native session review"} {
 		if strings.Contains(help, old) {
 			t.Fatalf("the Keys overlay still says %q:\n%s", old, help)

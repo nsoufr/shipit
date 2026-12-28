@@ -130,6 +130,12 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		g.titles[len(g.running)] = titleLines(m.runningTitle(d, session))
 		g.running = append(g.running, m.agentKey(strconv.Itoa(i+1))+" "+m.tint("●", toneSuccess)+" "+line)
 	}
+	lost := m.lostSessions(d)
+	for _, session := range lost {
+		g := group(session.Labels.Phase)
+		g.sessions++
+		g.running = append(g.running, m.tint("?", toneWarning)+" "+sessionHarness(session)+" · session lost · started "+agentAge(now, session.Started))
+	}
 	for _, c := range d.talkItems() {
 		// A live conversation is its session's row and an autopilot
 		// conversation is its daemon run's row.
@@ -147,7 +153,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		g.ended = append(g.ended, m.tint(line, toneDim))
 		g.ended = append(g.ended, titleLines(conversationTitle(c))...)
 	}
-	status := d.data.native
+	status := d.data.runs
 	for _, id := range d.talkRunIDs(status.RunsByStart()) {
 		run := status.CandidateDetails[id]
 		g := group(string(run.Phase))
@@ -197,7 +203,7 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		totals = []string{joined}
 	}
 	bottom := append([]string{rule}, totals...)
-	if len(sessions) > 0 {
+	if len(sessions)+len(lost) > 0 {
 		bottom = append(bottom, m.agentKey("x")+"  End a session")
 	}
 	more := ""
@@ -321,10 +327,10 @@ func (m *Model) conversationTotal(d *detailState) (string, bool) {
 }
 
 func (d *detailState) runTotal() (string, bool) {
-	if d.data.nativeErr != nil {
+	if d.data.runsErr != nil {
 		return "Daemon runs unavailable", false
 	}
-	status := d.data.native
+	status := d.data.runs
 	runs := len(status.Candidates) + len(status.Released) + len(status.History)
 	if status.MoreCandidates || status.MoreReleased || status.MoreHistory {
 		return fmt.Sprintf("%d+ daemon runs", runs), false
@@ -418,6 +424,8 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 		if n <= sessionNumbers && d.panel != talks {
 			hints = append(hints, keyHint{"r", "return"})
 		}
+	} else if len(m.lostSessions(d)) > 0 {
+		hints = append(hints, keyHint{"x", "end"})
 	}
 	switch d.panel {
 	case versions:
@@ -426,8 +434,6 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 		hints = append(hints, keyHint{"↑↓", "scroll"})
 	case artifacts:
 		hints = append(hints, keyHint{"⏎", "preview"}, keyHint{"v", "versions"})
-	case monitoring:
-		hints = append(hints, keyHint{"e", "report"})
 	case talks:
 		hints = append(hints, m.talkHint(d)...)
 	case summary:
@@ -587,7 +593,7 @@ func (m *Model) footerRow(label, content, right string) string {
 // phase when past, run number, manual mark, outcome and age; on wide
 // terminals its reason follows on a dim row. A run without outcome
 // members keeps the plain daemon run row.
-func (m *Model) runRows(run tracking.NativeCandidateDetails, phase string, now time.Time, width int) []string {
+func (m *Model) runRows(run tracking.RunDetails, phase string, now time.Time, width int) []string {
 	wide := m.width >= sidebarThreshold
 	text := agentHarness(run.Adapter) + phase
 	if run.Attempt > 0 {

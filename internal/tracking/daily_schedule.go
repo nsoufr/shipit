@@ -37,7 +37,7 @@ func (s DailySchedule) Valid() bool {
 	}
 	_, clockErr := parseReportTime(s.LocalTime)
 	_, dateErr := parseReportDate(s.LastPublishedDate)
-	return reportZoneName(s.Timezone) && clockErr == nil && validTADTime(s.EffectiveAt) &&
+	return reportZoneName(s.Timezone) && clockErr == nil && validReportTime(s.EffectiveAt) &&
 		(s.LastPublishedDate == "" || dateErr == nil)
 }
 
@@ -127,12 +127,12 @@ func (l *Local) ChangeDailySchedule(ctx context.Context, p DailyScheduleChange) 
 			return nil, nil, ErrConflict
 		}
 		now := l.now().UTC()
-		if !validTADTime(now) {
+		if !validReportTime(now) {
 			return nil, nil, ErrInvalid
 		}
 		result.Version++
 		result.EffectiveAt = laterTime(now, current.EffectiveAt)
-		change, event := deliveryWrite(dailySchedules, string(result.ProjectID), result)
+		change, event := recordWrite(dailySchedules, string(result.ProjectID), result)
 		return []store.Change{change}, []store.NewEvent{event}, nil
 	})
 	if err != nil {
@@ -288,7 +288,7 @@ func (l *Local) commitDailyPublication(ctx context.Context, calculated DailySche
 			return nil, nil, err
 		}
 		current.LastPublishedDate = report.Date
-		head, audit := deliveryWrite(dailySchedules, string(owner), current)
+		head, audit := recordWrite(dailySchedules, string(owner), current)
 		snapshot := store.Change{Namespace: dailyPublicationNamespace(owner), Key: string(id), Value: raw}
 		return []store.Change{head, snapshot, inbox}, []store.NewEvent{audit, notice}, nil
 	})

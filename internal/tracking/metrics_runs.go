@@ -54,7 +54,7 @@ func (m *metricReplay) countRun(view store.RecordView, run Run, budget *metricRe
 	if execution.Completion == nil {
 		return nil
 	}
-	if !validTADTime(execution.FinishedAt) || execution.FinishedAt.Before(execution.IntendedAt) {
+	if !validReportTime(execution.FinishedAt) || execution.FinishedAt.Before(execution.IntendedAt) {
 		return store.ErrCorrupt
 	}
 	if !m.contains(execution.FinishedAt) {

@@ -2085,3 +2085,166 @@ One adversarial review of `eb8034e` *Record the Task 78 evidence* (`review/`) ha
 - Output through the bridge, measured with a fast terminal (`fix1/work/throughput-*.log`): about 12 MB/s on macOS, where a blocking terminal gave 1, and 17 to 25 MB/s on Linux, where it gave 92 to 127.
 
 After the correction round, the timeout failure it reported was confirmed by reading `waitInteractive` and fixed by the coordinator. The function read the run's context twice, so a limit that passed between the two reads recorded the run as `canceled` instead of `timed_out`. This is older than Task 77. `TestManagedWaitRequiresConfirmedStop/deadline_between_checks` makes the limit pass exactly there: `fix2/red.log` (exit 1) on the old code, `fix2/green.log` and `fix2/green-race.log` after the fix.
+
+## Task 79 — Remove the unused GitHub SCM adapter
+
+Approved by the user on 2026-12-24. No production package imports `internal/scm/github`; the skills, watchers and scripts of the flow do the pull request work. PRODUCT.md "Architecture and data" and "Commands and onboarding" are the contract.
+
+1. Remove `internal/scm/github`, `internal/scmsmoke`, the publication journal in `internal/scm/publication`, and the observation, intake, publication-intent and merge types of `internal/scm`.
+2. Remove the `smoke-scm-observation` and `smoke-scm-publication` targets and the docs `scm-merge.md`, `scm-observation.md` and `scm-publication.md`.
+3. Keep what decodes old Build, QA and delivery records and the project's SCM binding, with the same validation and JSON form.
+
+Not in this task: those old records themselves, the six-phase example's scripts and the bundled skills.
+
+### Decisions
+
+- `internal/scm` keeps `Repository`, `PullRequest`, `PublicationRevision`, `PublicationReceipt`, `ValidPublicationRepository` and `ValidBranch`. The journal's `Result` moved there as `PublicationResult`, so the `publication` package is gone. Its status and evidence are plain strings, since no code names their values any more.
+- Rows that an old daemon left in the `scm-publication` namespace stay in the database unread, as before this task.
+- PRODUCT.md no longer lists `shipit pr-review` and `shipit merge`: neither command exists.
+- go.mod is unchanged. The adapter used only the standard library and packages of this repository.
+
+### Evidence
+
+Ignored `artifacts/validation/79/`. The work was done by a Claude agent in place of the one AGENTS.md names, as the user approved. The logs in `green/` name the tree they ran on, which is the tree of `350284a` *Remove the unused GitHub SCM adapter*.
+
+- Before, on the code of `31dc533` *Merge pull request #20 from nsoufr/concise-docs*: `base/importers.log` lists every package's imports. `base/characterization.log` (exit 0) runs the new checks of the kept validation and JSON form, and the archived record tests, before anything was removed. `base/fixture-errors/` keeps two runs with a mistake in a new assertion.
+- Red: `red/cli-runner.log` (exit 2), with only the runner's expected smoke list changed.
+- Green, all exit 0: the CLI runner test, the scm, config and tracking packages, lint, security (gosec, 0 issues, the 7 existing annotations, 231 sources), the foundation smoke, the packages with `-race`, and coverage, which also ran the CLI suite: 21,976 covered, 0 uncovered, 21,976 statements.
+- `go mod tidy -diff` exits 1 with the same difference before and after (`base/mod-tidy.log`, `green/mod-tidy.log`): the grouping of three direct requirements and some go.sum lines. No requirement became unused.
+- The full `make validate` was not run, as the task directs. No CLI source file changed.
+
+## Task 80 — Remove the records of the fixed workflow
+
+Approved by the user on 2026-12-24, knowing that the contract promised to keep this history readable. The flow framework replaced the workflow that wrote these records. PRODUCT.md "Flow definition", "Workflow" and "Deployment and TAD" are the contract, and [local persistence](docs/persistence.md#records-of-the-earlier-workflow) lists the stored rows.
+
+1. Remove `shipit tad` and `shipit project probe-history` with their daemon methods, the Monitoring tab, the Delivery section of the task Summary and the delivery text of `shipit task get`.
+2. Remove the code that read monitoring, deployment-probe, delivery, QA and Build records, the rest of `internal/scm`, the `smoke-tad-history` target and the docs `tad-scheduling.md`, `deployment-observation.md`, `qa-baseline.md` and `released-build.md`.
+3. Databases of earlier versions keep opening and working. No stored row is deleted, rewritten or made up.
+4. Restore two rules that Task 79 dropped from PRODUCT.md, now for the flow's skills, watchers and scripts: do not modify a contributor's code when reviewing their pull request, and never request an admin bypass when merging.
+
+Kept as they were: decisions, pinned plans, comments, artifacts, relationships, the inbox with its old kinds, moves and reports, stopped tasks, claims and their release, metrics, daily reports and Todoist. The TAD phase, the bundled skills and the six-phase example do not change. Native sessions are the next task.
+
+### Decisions
+
+- The schema stays at version 2 and rows without a reader stay in the database. Damage in one of them no longer hides the records beside it: a task, run or decision used to fail to read when its delivery, QA or Build row was corrupt.
+- `Run` and `Reservation` keep the flags of the old stages (`qa_correctness`, `qa_specialized`, `qa_baseline`, `build`, `tad`, `investigation`), because these rows are decoded strictly. They say only that the run or claim is old: it lists, recovers and releases, and can never bind or launch.
+- An active monitoring claim without its run records still fails closed, since nothing proves that its process never ran.
+- Investigation records keep their reader. Decisions and native sessions depend on them.
+- A `retry_qa` decision keeps the reviewed base it recorded, with small types of its own. It no longer needs the QA baseline row it names.
+- `delivery` was never stored in a task row; `task get` and `task list` added it. If a row had one, it would be ignored when read and dropped by the next edit. Every other old field survives an edit.
+- The configuration still accepts a project's `build_scm` and `tad_offsets_seconds`, does not interpret them, and writes them back when it edits the project. Rejecting them would stop the daemon from starting.
+- A daily report published by an earlier version keeps its monitoring figures, so the types that show them stay.
+- A `missed_tad` inbox entry has no window to open any more. The overview offers the same resolutions as for any other entry, and `t` opens the task.
+- Session and script environments still leave out `SHIPIT_BUILD_TOKEN_*`: a shell may still export one.
+- PRODUCT.md no longer says that a parent completes when its children are delivered and stays out of throughput. The aggregate delivery record was the only code behind it, and the metrics of Task 55 count every card.
+
+### Evidence
+
+Ignored `artifacts/validation/80/`. The work was done by a Claude agent in place of the one AGENTS.md names, as the user approved. The logs in `green/` name the tree they ran on, which is the tree of `b5297b3` *Describe the flow's rules without the fixed workflow*. This evidence was added after it.
+
+- Before, on the code of `7ea6b2a` *Record the Task 79 evidence*: that code wrote eight databases with every removed record kind and the four decision kinds. `base/characterization.log` (exit 0) records what it reads from them, apart from the delivery text.
+- Red: `red/previous-code.log` (exit 2) runs the new tests on the earlier code, where the removed commands still exist and a damaged retired row hides its task. `red/cli-runner.log` (exit 2) has only the runner's expected smoke list changed. `red/tracking.log` failed because of a mistake in the test and proves nothing.
+- Rollback: `rollback/rollback.log` (exit 0). The new code opens the eight databases, edits, moves, reports and admits work, and backs them up. The previous version then opens the results and reads the same deliveries, monitoring attempts and probes. The live database was not read.
+- Green, exit 0: lint, security (gosec, 0 issues, the 7 existing annotations, 208 sources), the foundation and flow smokes, the CLI runner test, the packages with `-race`, the CLI suite, and coverage: 21,120 covered, 0 uncovered, 21,120 statements.
+- `make test-cli-race` exits 2 (`green/cli-race.log`): all tests in one process pass the 10-minute limit, with 88 passed and none failed when it stopped. `7ea6b2a` *Record the Task 79 evidence* stops the same way after 90 (`base/cli-race.log`). The same target in four parts by `CLI_TEST_RUN` exits 0 each time, with all 154 tests passed (`green/cli-race-part0.log` to `part3.log`). The full gate already splits its race stage in four.
+- The full `make validate` was not run, as the task directs.
+
+## Task 81 — Open an ended autopilot run in an ordinary session
+
+Approved by the user on 2026-12-24. The daemon had a second way to resume a conversation, beside tmux sessions and the Conversations tab: `shipit session open` ran the harness on a terminal that the daemon passed over its socket. The user asked to remove it. On 2026-12-23 they also said that they need to open every session the autopilot started, so that ability stays. PRODUCT.md "Workflow" and "Commands and onboarding" are the contract, and [reopening an ended run](docs/harness-execution.md#reopening-an-ended-run) describes it.
+
+1. Remove `shipit session open` and `shipit session status`, the terminal bridge, passing terminals over the socket, the `session.status` and `session.open` methods, their client slots, leases and records, the **Open native session** action and what was left of the Native tab.
+2. Enter on a `ready` run in Conversations reviews it and resumes its conversation in a session on Shipit's tmux server, for Codex and Claude, on macOS and Linux. Enter on a live one attaches. Released runs and runs without a continuation open nothing and say why.
+3. Keep what the old way guaranteed: the daemon resolves and verifies the conversation and the checkout, a stale review is refused, an open session keeps the workspace and the card, and one conversation has one session.
+4. Keep the run information that the overview shows. It now comes from `task.runs`.
+
+Not in this task: the sessions of dispatches and of the person's own conversations, managed Codex runs, claim release and the bundled skills.
+
+### Decisions
+
+- A reopened run is a dispatch session record with the run's ID, written before tmux starts the session. One more index points from a card to its last such record. The card and the workspace are held while that record is open, so there is no second lease to release. Removal, admission, launch and a second open read the same rows in the transaction that commits them.
+- Without a usable tmux a run is not reopened. A foreground session would leave its workspace unprotected.
+- The session's name comes from the run, so tmux itself refuses a second one. A plain resume of a conversation that is open for its run is refused, and the reverse.
+- The session uses the project's launch settings and the environment of every session the daemon starts. The old way forced Claude's manual permission mode, passed no launch settings and used a shorter list of variables. Shipit's own credential and `SHIPIT_*` variables still never reach it.
+- Rows of the old native sessions and their leases stay in the database, unread. One left held or uncertain holds nothing: the daemon that owned its terminal has stopped, and it could otherwise block a card forever. Its harness may have survived, so removing the workspace of an ended run now looks for a process working in it, and keeps the workspace when it finds one or cannot look. This applies to every ended run with a continuation, so a server that a run left behind also keeps its workspace.
+- Only a process of the run's own harness stops an open. A failed check does not.
+- The schema stays at version 2. The previous version opens the database and reads a reopened run's record as an ordinary one, which holds neither the workspace nor the card there. End these sessions before a rollback.
+- `task.runs` replaces `session.status`, so the overview and the daemon must be the same version, as after every upgrade.
+- `github.com/muesli/cancelreader` is now an indirect requirement, and `github.com/creack/pty` is used only by tests.
+
+### Evidence
+
+Ignored `artifacts/validation/81/`. The work was done by a Claude agent in place of the one AGENTS.md names, as the user approved. The logs in `green/` name the tree they ran on, which is the tree of `b6055b9` *Describe how an ended autopilot run is reopened*. This evidence was added after it.
+
+- Before, the code of `304f83a` *Record the Task 80 evidence* wrote `internal/tracking/testdata/native/sessions.db.gz`, with an old attempt in each state: ended, failed to start, uncertain, held, and with no known end (`pre/generate.log`).
+- Red: `red/mutations.log` (exit 0) breaks 15 protections of the new path one at a time, such as the hold on the workspace, on admission and on launch, the review's revision, the second open, the checkout's ownership, the live-process check, the environment and the release check. Tests fail for each. The first version of the tests missed the second open of a card with two conversations. There is no log of the new tests failing before the code existed.
+- Rollback: `rollback/rollback.log` (exit 0). The previous version opens the database that the new one wrote, reads and ends the records of reopened runs, and still sees the old attempts as held. It lets the workspace of an open run session be removed.
+- Green, exit 0: lint, security (gosec, 0 issues, the 7 existing annotations, 209 sources), the foundation and flow smokes, the CLI runner test, the packages with `-race`, the CLI suite, and coverage: 20,741 covered, 0 uncovered, 20,741 statements. `make test-cli-race` ran in four parts by `CLI_TEST_RUN`, as in Task 80, with all 139 tests passed (`green/cli-race-part0.log` to `part3.log`).
+- Native macOS 27.2.1, arm64, with cross-built binaries, fake harnesses and a private root (`native-macos/`). `drive/drive.txt` is a real terminal: an autopilot run ends, the overview reopens it, Ctrl+C reaches the harness, Shift+Left leaves it, it survives the overview and the daemon, and it ends by itself and with `x`. A Codex 0.173.0 and a missing tmux are refused with their reasons. The previous binary then served the same directories while the session ran. The tests of this path, Claude included, pass natively (`cli-tests.log`, `daemon-tests.log`).
+- Native failures that are not of this task: `TestTask76ReviewServerGoneNeedsEvidence` and the `TestManaged` tests that use `/bin/true`, which macOS does not have. They fail the same way on `304f83a` *Record the Task 80 evidence* (`base-sessionhost-tests.log`, `base-daemon-tests.log`).
+- The full `make validate` was not run, as the task directs.
+
+### Review and correction
+
+One independent review of `71d6157` *Record the Task 81 evidence*, by a Claude agent in place of the reviewer AGENTS.md names. It found nothing that blocks installing over an existing database and it confirmed that a rollback works, with the limit under Decisions. One separate correction, also by a Claude agent, fixed what follows in `e1e890d` *Release a reopened run's hold after a reused process ID*, which the coordinator committed.
+
+- **F1. A reused process ID held a card for good.** The record of a reopened run stays open while its tmux server runs, and any live process with that ID counted as the server, also after a restart of the computer. The daemon now reads the command line of the process: one that names no `tmux.sock` and has no tmux title is another process. A command line that cannot be read keeps the hold. A person can also end the record of a session that tmux no longer lists: the overview shows it as lost, and `x` ends it. The daemon refuses while any process works in the run's checkout, or when it cannot look.
+- **F2. A harness beyond the 32nd process was missed.** The daemon decides on the whole list. Only what a check shows and records is limited.
+- **F3.** The comment about a native handoff is reworded.
+- **S1. A Claude installed as a file named by its version** was not seen on macOS, where `lsof` gives the name of the file. The daemon adds the command line from `/bin/ps`, so it also sees a harness that runs under `node` with its path as an argument.
+- **S2. A kept workspace said nothing.** The daemon logs the run and the reason, a process that works there or a check that failed, once for each run while it runs. An open session is not logged, because the overview shows it.
+- **S3.** The reviewer also noted that retired rows with an invalid QA kind, or with TAD and QA flags together, are no longer rejected. No effect was found and nothing changed.
+
+Why the command line and not the start time of the process: on Linux a start time moves when the clock is set, and the record of a reopened run is written before its server starts, so both need a margin that can release a live server. A process that got the ID and names a `tmux.sock` still holds the card, and `x` clears it.
+
+`TestTask76ReviewServerGoneNeedsEvidence` said that the test's own process and process 1 are not gone. The contract changed: they are not the server. The test now asserts the same of a real server that lost its socket.
+
+What the review did not verify:
+
+- Its probes did not run on Linux. The correction ran F1 and F2 there.
+- No real Claude or Codex was used. The real terminal in `native-macos/drive/drive.txt` covers a fake Codex, and Claude ran natively only in Go tests. This is still so.
+- The base's daemon tests reached their 10-minute limit while the review saved databases for its upgrade comparison, so that set is partial.
+- Todoist paths, a database with 420 tasks and a configuration with the retired `build_scm` and `tad_offsets_seconds` settings were not tested. The configuration code was only read.
+- The full `make validate` was not run. The coordinator runs it on the correction.
+
+Rollback: no stored record changed. The lost session is kept in the daemon's memory and is only a field of the `task.runs` reply, so the previous version decodes what this one writes. This follows from the diff. The rollback script was not run again for the correction.
+
+#### Evidence of the correction
+
+Ignored `artifacts/validation/81/correction/`. The logs in `green/` that passed name tree `69f8675`, which is the tree of `e1e890d` *Release a reopened run's hold after a reused process ID*.
+
+This Mac was slow during the correction. An endpoint security extension is active, and starting `tmux -V` took about 4.4 s and `git` about 1.1 s. Opening a file through the file share of the Docker VM took about 0.27 s. Several failures below come from that.
+
+- **Red, on `71d6157` *Record the Task 81 evidence*.** The review's probes for F1 and F2 print what happens and do not assert it, so they pass while they show the defect.
+  - `red/probes-linux.log`, exit 0: F1 and F2 reproduce. S1 does not exist on Linux.
+  - `red/probes-native.log`, exit 2: F1 reproduces on macOS. The 8-minute limit then ended the F2 probe.
+  - `red/probes-native-f2-s1.log`, exit 1: F2 reproduces on macOS, and the S1 probe fails, as it should.
+- **Red, by mutation.** Ten protections were broken one at a time.
+  - `red/mutations.log`, exit 1: named tests catch nine. The tenth, the look at the checkout before a lost session is ended, did not compile and proved nothing.
+  - `interrupted/mutation-end-check-starved.log`, exit 0: a repaired mutant, but the test that failed was not one that it should break. The VM was overloaded by a security scan. It is not evidence.
+  - `red/mutation-end-check.log`, exit 0: the same mutant alone. The two tests that should catch it do.
+- **Regressions on Linux.** `focused-linux.log`, exit 0. The overview with a real tmux, `TestOverviewEndsALostRunSession`, failed twice because of what the test expected, not because of the product, and then passed:
+  - `cli-focused.log`, exit 2: the expected text wraps over two lines.
+  - `cli-focused2.log`, exit 2: the terminal gets only the characters that change, so the start of the message was not sent again.
+  - `cli-focused3.log`, exit 0.
+- **Regressions on macOS.**
+  - `native/daemon.log`, exit 1: the regressions of F1 with a reused process ID, of the end of a lost session, and of F2, S1 and S2 pass. `TestTask81ReviewASurvivingServerKeepsTheHold` fails with "tmux is missing or unusable", because Shipit gives `tmux -V` 2 s.
+  - `native/sessionhost.log`, exit 1: two tests fail for the same reason, `TestTask76ReviewServerGoneNeedsEvidence` and `TestTask81TmuxStartsOneSessionPerGivenName`.
+  - `native/daemon-longer-limits.log` and `native/sessionhost-longer-limits.log`, exit 0: the first two of these three pass in a build with longer time limits and no other difference (`native/build-slow.log`). The third was not repeated.
+- **Checks, exit 0:** lint, security (gosec, 0 issues, the 7 existing annotations, 210 sources), the packages with `-race`, the foundation and flow smokes, and the CLI suite with all 140 tests. Security, race and the foundation smoke ran on a copy of the tree inside the container (`intree.sh`).
+- **Coverage did not pass here.** `green/coverage.log`, exit 2, so the correction has no exact count of its own. Two things failed:
+  - The packages did not build, because scratch `.go` files of the correction were inside the module. They are renamed now.
+  - The CLI suite failed `TestAutopilotHarnessReportsThroughCLI` and then reached its 10-minute limit. The test gives its synthetic harness 8 s for 25 `shipit` commands. In coverage mode each command also writes counters to the file share. In the CLI suite, on the same tree and without counters, the test passed in 6.76 s, and the 90 tests before the one that was interrupted took about 2 minutes instead of 10. The slow file share is the likely cause of both. By reading, the commands that ran out of time do not use the code that changed. No measurement from that moment proves it.
+- `interrupted/` keeps the runs that were stopped or started in the wrong place.
+- The full gate of `e1e890d` *Release a reopened run's hold after a reused process ID* is recorded by the coordinator in `artifacts/validation/81/gate-e1e890d/`.
+
+#### Full gate
+
+The stages of `make validate` ran in two lanes at the same time, in clean clones, one receipt for each stage (`receipts.txt`). They are the same targets as the single command.
+
+- `gate-e1e890d/`, *Release a reopened run's hold after a reused process ID*: everything passed except coverage, exit 2, with 20,832 of 20,833 statements. The process check that finds nothing on macOS had no test. *Cover a process check that finds nothing on macOS* (`0983647`) adds it.
+- `gate-0983647/`: coverage passed. `make test` exited 2: `TestDaemonAutostartFailureNamesTheLog` reported an empty terminal. The terminal helper chose at random between the output and the end of a command that ends at once. *Read a command's last output before calling its end a test failure* (`29ed12e`) fixes the helper. Repeated 25 times, the test failed three times before and never after (`gate-29ed12e/repeat-before.log`, `repeat-after.log`).
+- `gate-29ed12e/`: coverage exited 2: `TestDaemonLifecycleCLISmoke` still saw the process of a killed daemon. `daemon kill` returns when the runtime directory is free, just before the process ends. *Wait for the killed daemon's process before requiring it gone* (`3cd87f7`) waits up to 5 s for it.
+- `gate-3cd87f7/`: every stage exit 0: lint, build, the CLI runner test, test, test-race, coverage (20,833 covered, 0 uncovered, 20,833 statements), all smokes and security. `make release` of the same commit also exited 0.
+
+Both test races existed before Tasks 79 to 81. No production code changed after `e1e890d`. The race lanes of `0983647` and `29ed12e` were stopped when their commit was replaced.

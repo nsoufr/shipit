@@ -40,7 +40,7 @@ func lineCount(rows []detailRow) string {
 }
 
 // sections are the collapsible Summary blocks in display order: the
-// reports first, then relationships, release and delivery. Long
+// reports first, then relationships and release. Long
 // relationship lists and an original report superseded by a different
 // current description start collapsed; everything else starts expanded.
 func (d *detailState) sections() []summarySection {
@@ -54,7 +54,7 @@ func (d *detailState) sections() []summarySection {
 		list[0].folded = true
 		list = append(list, description)
 	}
-	return append(list, d.relationships(), d.release(), d.delivery())
+	return append(list, d.relationships(), d.release())
 }
 
 // relationships shows the first eight characters of the graph revision and
@@ -110,33 +110,6 @@ func (d *detailState) release() summarySection {
 		plan += fmt.Sprintf(" · Build decision %d", t.BuildDecisionVersion)
 	}
 	return summarySection{name: "Release", hint: hint, rows: []detailRow{fieldRow("PR", pr), fieldRow("Plan", plan)}}
-}
-
-func (d *detailState) delivery() summarySection {
-	delivery := summarySection{name: "Delivery", hint: "· none", rows: d.deliveryRows()}
-	if state := d.data.task.Delivery.State; state != "" {
-		delivery.hint = "· " + string(state)
-	}
-	return delivery
-}
-
-func (d *detailState) deliveryRows() []detailRow {
-	delivery := d.data.task.Delivery
-	var rows []detailRow
-	switch {
-	case delivery.State == "":
-		rows = append(rows, textRow("No recorded delivery evidence"))
-	case delivery.Aggregate:
-		rows = append(rows, fieldRow("State", fmt.Sprintf("Aggregate delivery · %s", delivery.State)), fieldRow("Observed", d.when(delivery.ObservedAt)))
-	default:
-		rows = append(rows, fieldRow("State", string(delivery.State)), fieldRow("Deployment", fmt.Sprintf("%s · revision %s · attempt %s", safe(delivery.DeploymentID), delivery.Revision, delivery.Attempt)),
-			fieldRow("Actual", d.when(delivery.ActualAt)),
-			fieldRow("Observed", d.when(delivery.ObservedAt)), fieldRow("Time source", safe(delivery.TimeSource)))
-	}
-	if delivery.Reason != "" || delivery.Evidence != "" {
-		rows = append(rows, fieldRow("Reason", evidenceText(delivery.Reason)), fieldRow("Evidence", evidenceText(delivery.Evidence)))
-	}
-	return rows
 }
 
 func (d *detailState) folded(s summarySection) bool {

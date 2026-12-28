@@ -67,6 +67,9 @@ type Spec struct {
 	Argv   []string
 	Env    []string
 	Labels Labels
+	// Name is the session's name where the host names sessions. The host
+	// refuses a name one of its sessions has. Empty lets it choose.
+	Name string
 	// Title is shown where the host has a status line.
 	Title     string
 	StatusDir string

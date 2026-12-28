@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 )
@@ -49,6 +48,9 @@ const maxSocketPath = 103
 
 const namePrefix = "shipit-"
 
+// socketName is the name of the server's socket in the runtime directory.
+const socketName = "tmux.sock"
+
 // ReturnKeys are the keys that leave a session running and return to
 // Shipit, as people read them.
 const ReturnKeys = "Shift+←"
@@ -57,7 +59,7 @@ const ReturnKeys = "Shift+←"
 // in runtimeDir/sessions. launcher is the absolute command that runs a
 // launch file, which Start appends as its last argument.
 func NewTmux(runtimeDir string, launcher []string) *Tmux {
-	return &Tmux{socket: filepath.Join(runtimeDir, "tmux.sock"), specs: filepath.Join(runtimeDir, "sessions"), launcher: launcher}
+	return &Tmux{socket: filepath.Join(runtimeDir, socketName), specs: filepath.Join(runtimeDir, "sessions"), launcher: launcher}
 }
 
 // Available checks for tmux 3 or later on PATH, a launcher and a socket path
@@ -95,6 +97,8 @@ func (t *Tmux) Start(ctx context.Context, spec Spec) (Session, error) {
 	name := base + strconv.Itoa(n)
 	if spec.Labels.Run != "" {
 		name = namePrefix + spec.Labels.Run
+	} else if spec.Name != "" {
+		name = spec.Name
 	}
 	launch := filepath.Join(t.specs, name+".json")
 	// The spec holds only strings, so it always encodes.
@@ -324,23 +328,6 @@ func (e *tmuxError) noServer() bool {
 func (e *tmuxError) gone() bool {
 	return strings.Contains(e.stderr, "no server running on") ||
 		strings.Contains(e.stderr, "error connecting to") && strings.Contains(e.stderr, "(No such file or directory)")
-}
-
-// ServerGone reports evidence that the process pid, a tmux server, runs no
-// more: the system has no such process, or keeps only the entry of one
-// that exited and was not collected yet, which Linux shows as state Z.
-// Without that evidence, and for an unknown pid, it reports false.
-func ServerGone(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		return true
-	}
-	// The state follows the command name, which is in parentheses.
-	stat, _ := os.ReadFile(filepath.Clean(filepath.Join("/proc", strconv.Itoa(pid), "stat")))
-	after := bytes.LastIndex(stat, []byte(") "))
-	return after >= 0 && len(stat) > after+2 && stat[after+2] == 'Z'
 }
 
 func (t *Tmux) run(ctx context.Context, args ...string) (string, error) {
