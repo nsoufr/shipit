@@ -141,10 +141,13 @@ func mcpAnswer(value any, err error) mcp.Result {
 // it adds where the card is now. After a write whose outcome is unknown it
 // returns the card as it is now; it never sends the write again.
 func (s mcpSession) cardWrite(ctx context.Context, value any, err error) mcp.Result {
-	if code := diagnose(err).Code; err == nil || code != "conflict" && code != "uncertain_write" {
-		return mcpAnswer(value, err)
+	if err == nil {
+		return mcpAnswer(value, nil)
 	}
 	failure := mcpDescribe(err)
+	if failure.Error != "conflict" && failure.Error != "uncertain_write" {
+		return mcpRefusal(failure)
+	}
 	current, readErr := s.client.GetTask(ctx, s.owner, s.task)
 	switch {
 	case readErr != nil:
