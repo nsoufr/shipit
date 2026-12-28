@@ -16,6 +16,7 @@ type batchReview struct {
 	names         []string
 	index, offset int
 	requests      []Dispatch
+	profile       string
 	lines         []string
 	running       bool
 }
@@ -114,6 +115,7 @@ func (m *Model) reviewBatch() {
 		b.lines = []string{d.output}
 		return
 	}
+	b.profile = m.launchProfile(request.ProjectID, request.Harness, request.Phase)
 	for _, card := range m.cardRange {
 		request.TaskID, request.Revision, request.Title = card.TaskID, card.Revision, card.Title
 		request.Token = harness.NewSessionID()
@@ -137,7 +139,7 @@ func (m *Model) batchKey(key string) tea.Cmd {
 		m.batch = nil
 		return nil
 	}
-	if m.width < minTerminalWidth || m.height < minTerminalHeight {
+	if m.terminalTooSmall() {
 		return nil
 	}
 	if b.lines != nil || b.requests != nil {
@@ -197,6 +199,9 @@ func (m *Model) batchBody() ([]string, string) {
 		rows := []string{
 			fmt.Sprintf("Review %d cards · %s · %s · %s (%s)", len(b.requests), phaseName(r.Phase), r.Harness.Name(), r.Skill, mode),
 			"Directory " + r.Dir,
+		}
+		if b.profile != "" {
+			rows = append(rows, b.profile)
 		}
 		for _, r := range b.requests {
 			rows = append(rows, fmt.Sprintf("%s · revision %d · %s", r.TaskID, r.Revision, r.Title))

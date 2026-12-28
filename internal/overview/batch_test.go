@@ -221,3 +221,50 @@ func TestBatchReviewScrollsEveryFieldInShortTerminal(t *testing.T) {
 		t.Fatal("launched when terminal was too small to display the review")
 	}
 }
+
+func TestBatchReviewShowsLaunchProfileAndAllowsQuitWhenTooSmall(t *testing.T) {
+	r := newPhaseReader()
+	r.cards[tracking.PhaseBacklog] = []tracking.OverviewCard{
+		{TaskID: "first", Title: "First card", Revision: 1, Status: tracking.StatusQueued},
+		{TaskID: "second", Title: "Second card", Revision: 2, Status: tracking.StatusQueued},
+	}
+	m := New(t.Context(), r, owner, false)
+	m.selection.phase = 1
+	m.Update(tea.WindowSizeMsg{Width: 130, Height: 28})
+	apply(m, m.load())
+	m.saved.flow.Definition = flow.Default()
+	m.SetSessions(&fakeSessions{}, "")
+	m.SetBatchLauncher(func(context.Context, []Dispatch) []string {
+		t.Fatal("quit started a batch")
+		return nil
+	})
+	m.SetDispatchCheck(func(project.ID, Harness) (string, string) { return "/fixture", "" })
+	m.SetSkillInstalled(func(Harness, string) bool { return true })
+	m.SetLaunchProfile(func(id project.ID, h Harness, phase tracking.Phase) string {
+		equal(t, id, owner)
+		equal(t, h, m.harnessFor(m.saved.flow, tracking.PhaseBacklog))
+		equal(t, phase, tracking.PhaseBacklog)
+		return "opus · effort high · plan mode · +2 dirs"
+	})
+
+	key(m, tea.KeyDown, tea.ModShift)
+	key(m, 's', 0)
+	review := visible(m)
+	for _, want := range []string{"Review 2 cards", "opus · effort high · plan mode · +2 dirs", "second · revision 2 · Second card"} {
+		if !strings.Contains(review, want) {
+			t.Errorf("batch confirmation is missing %q:\n%s", want, review)
+		}
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 7})
+	contains(t, visible(m), "q Quit")
+	if key(m, tea.KeyEnter, 0) != nil {
+		t.Error("Enter submitted a review hidden by the terminal size warning")
+	}
+	cmd := key(m, 'q', 0)
+	if cmd == nil {
+		t.Fatal("advertised q shortcut did not quit")
+	}
+	if msg := cmd(); msg != (tea.QuitMsg{}) {
+		t.Fatalf("q returned %T, want tea.QuitMsg", msg)
+	}
+}

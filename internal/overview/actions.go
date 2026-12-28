@@ -150,7 +150,7 @@ func (d *detailState) graphReady() bool {
 
 func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
-	if key == "ctrl+c" {
+	if key == "ctrl+c" || (key == "q" && m.terminalTooSmall()) {
 		return tea.Quit
 	}
 	if m.batch != nil {

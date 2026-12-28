@@ -31,10 +31,14 @@ const idWidth = 8
 
 const minTerminalWidth, minTerminalHeight = 20, 8
 
+func (m *Model) terminalTooSmall() bool {
+	return m.width < minTerminalWidth || m.height < minTerminalHeight
+}
+
 func (m *Model) View() tea.View {
 	var lines []string
 	switch {
-	case m.width < minTerminalWidth || m.height < minTerminalHeight:
+	case m.terminalTooSmall():
 		lines = []string{"Terminal too small", "q Quit"}
 	case m.help:
 		lines = m.helpView()

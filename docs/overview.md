@@ -594,10 +594,11 @@ The range skips collapsed statuses and includes each visible pinned card
 once. Esc clears it. Changing the page, filter or phase clears it too.
 
 Press `s` to choose the phase skill and review the selected cards together.
-The review shows each card's revision and the shared harness, skill and
-directory. Use Up and Down to scroll through wrapped review lines. Esc cancels. Enter starts one background session per card in
-display order. The sessions can run concurrently. Batch dispatch requires
-tmux 3 or later on PATH.
+The review shows each card's revision, the shared harness, skill and
+directory, and the resolved launch profile when configured. Use Up and Down
+to scroll through wrapped review lines. Esc cancels. Enter starts one
+background session per card in display order. The sessions can run
+concurrently. Batch dispatch requires tmux 3 or later on PATH.
 
 Shipit checks the reviewed cards before starting the batch and rechecks
 each before launch. It stops at the first failure, changed card or
