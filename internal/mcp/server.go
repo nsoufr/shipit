@@ -14,10 +14,30 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // MaxMessageBytes bounds one incoming line, its newline included.
 const MaxMessageBytes = 1 << 20
+
+// An answer that nobody takes does not hold a server that is ending. It
+// has interruptGrace to be taken once the context ended, which is within
+// the half second Claude Code leaves a server between its interrupt and
+// its kill, and drainGrace once the input ended, which is within the three
+// seconds Codex leaves one.
+const (
+	interruptGrace = 250 * time.Millisecond
+	drainGrace     = 2 * time.Second
+)
+
+// maxReadAhead bounds the requests that wait for the server, in bytes of
+// their lines with lineCost more for each. Past it the server reads no
+// further until it has taken one.
+const (
+	maxReadAhead = 4 * MaxMessageBytes
+	lineCost     = 64
+)
 
 // ServerName is the name Shipit registers its server under in a harness.
 const ServerName = "shipit"
@@ -77,32 +97,121 @@ type line struct {
 }
 
 // Serve answers the requests on in, one at a time, with one line each on
-// out, until in ends or ctx does. It writes nothing else to out. A request
-// is not required to follow initialize: a client may probe first.
+// out, until in ends or ctx does. It writes nothing else to out, and each
+// line with one Write. A request is not required to follow initialize: a
+// client may probe first.
+//
+// A Write that does not return does not hold Serve once in or ctx ended:
+// Serve returns after drainGrace or interruptGrace and writes no more. The
+// Write itself cannot be interrupted, so it is left to the process's end,
+// as is a Read of in that has not returned.
 func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	lines := make(chan line)
-	ended := make(chan error, 1)
-	stop := make(chan struct{})
-	defer close(stop)
+	_, err := s.serve(ctx, in, out, time.After)
+	return err
+}
+
+// serve is Serve with its clock. The channel it returns closes when the
+// reader and the writer it started have ended.
+func (s Server) serve(ctx context.Context, in io.Reader, out io.Writer, after func(time.Duration) <-chan time.Time) (<-chan struct{}, error) {
+	raw, lines := make(chan line), make(chan line)
+	ended, stop := make(chan struct{}), make(chan struct{})
+	writes, written := make(chan []byte), make(chan error, 1)
+	var readErr error
+	var running sync.WaitGroup
+	running.Go(func() {
+		readErr = readLines(in, raw, stop)
+		close(raw)
+	})
+	running.Go(func() { readAhead(raw, lines, ended, stop) })
+	running.Go(func() {
+		for answer := range writes {
+			_, err := out.Write(answer)
+			written <- err
+		}
+	})
+	idle := make(chan struct{})
 	go func() {
-		ended <- readLines(in, lines, stop)
-		close(lines)
+		running.Wait()
+		close(idle)
 	}()
-	for {
+	defer close(stop)
+	defer close(writes)
+	// A server whose context ended takes no further request, although one
+	// may wait: the loop's condition decides, not the select.
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
 		case next, open := <-lines:
 			if !open {
-				return <-ended
+				return idle, readErr
 			}
-			if answer := s.answer(ctx, next); answer != nil {
-				if _, err := out.Write(append(answer, '\n')); err != nil {
-					return err
-				}
+			answer := s.answer(ctx, next)
+			if answer == nil {
+				continue
+			}
+			writes <- append(answer, '\n')
+			if taken, err := awaitWrite(ctx, written, ended, after); err != nil {
+				return idle, err
+			} else if !taken && ctx.Err() == nil {
+				// The input ended and nobody takes the answers.
+				return idle, readErr
 			}
 		}
 	}
+	return idle, ctx.Err()
+}
+
+// awaitWrite waits until the answer in progress is written, and no longer
+// than its grace once ctx or the input ended. It reports whether the
+// answer was written, and the error of the Write.
+func awaitWrite(ctx context.Context, written <-chan error, ended <-chan struct{}, after func(time.Duration) <-chan time.Time) (bool, error) {
+	interrupted := ctx.Done()
+	var late <-chan time.Time
+	for {
+		select {
+		case err := <-written:
+			return true, err
+		case <-interrupted:
+			interrupted, ended, late = nil, nil, after(interruptGrace)
+		case <-ended:
+			ended, late = nil, after(drainGrace)
+		case <-late:
+			return false, nil
+		}
+	}
+}
+
+// readAhead passes the lines of raw on in their order and keeps reading
+// while the server is busy, so that the end of the input is seen while an
+// answer waits to be taken. It closes ended when raw ended, and lines once
+// the server has taken the last line.
+func readAhead(raw <-chan line, lines chan<- line, ended chan<- struct{}, stop <-chan struct{}) {
+	var held []line
+	size := 0
+	for raw != nil || len(held) != 0 {
+		source, next, first := raw, chan<- line(nil), line{}
+		if size >= maxReadAhead {
+			source = nil
+		}
+		if len(held) != 0 {
+			next, first = lines, held[0]
+		}
+		select {
+		case received, open := <-source:
+			if !open {
+				raw = nil
+				close(ended)
+				continue
+			}
+			held, size = append(held, received), size+len(received.data)+lineCost
+		case next <- first:
+			held[0] = line{}
+			held, size = held[1:], size-len(first.data)-lineCost
+		case <-stop:
+			return
+		}
+	}
+	close(lines)
 }
 
 // readLines sends every line of in that is not blank, without its bound
