@@ -266,7 +266,8 @@ project. Project IDs are 64 lowercase hexadecimal characters. Task IDs are 32.
   `--limit`. Pass `next_cursor` from the JSON result as `--cursor`. An empty
   value marks the last page.
 - A project configured for Todoist returns `unsupported_backend` until its
-  [binding](todoist-tracking.md#activate-a-project) is verified.
+  [binding](todoist-tracking.md#activate-a-project) is verified. The
+  [card tools](mcp.md#backend-guard) apply the same guard.
 - A daemon run can use `task update` only to add its own card's pull request
   link, with `--pr-url` alone. See
   [run-scoped credentials](flows.md#flow-control-unattended-execution-and-recovery).

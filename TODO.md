@@ -2273,14 +2273,14 @@ The user decided three things on 2026-12-28: build the MCP adapter and not the R
    | `decision_list` | `decision.list` | optional `cursor`, `limit` |
    | `comment_list` | `comment.list` | optional `cursor`, `limit` |
 
-   `task_link_pr` rereads the card and sends its title, description, priority and labels unchanged with the link. `artifact_read` returns the version's metadata and its body as text, only after the export verified it, and refuses a body over 256 KiB or one that is not valid UTF-8. An inbox entry is created with source `harness` and the actor as author.
+   `task_link_pr` rereads the card and sends its title, description, priority and labels unchanged with the link. It adds a link to a card that has none or repeats the one it has, and never replaces or clears another, in either scope. `artifact_read` returns the version's metadata and its body as text, only after the export verified it, and refuses a body over 256 KiB or one that is not valid UTF-8. An inbox entry is created with source `harness` and the actor as author.
 4. Scope `run`. For a process the daemon starts for an autopilot run. The server requires `SHIPIT_FLOW_CREDENTIAL` in its environment and sends it with every request, so the daemon's run-scoped rules decide each call. Without the variable it writes the reason to standard error and exits before it answers `initialize`.
-5. Scope `session`. For a session a person starts from the overview. The server sends no credential, whatever its environment holds. `task_link_pr` then keeps its own link-only rule, because the daemon would accept a full edit.
+5. Scope `session`. For a session a person starts from the overview. The server sends no credential, whatever its environment holds. `task_link_pr` then keeps its own rules, because the daemon would accept a full edit.
 6. Opt-in. `shipit_mcp: true` in a launch profile of `config.json`, for Claude Code and Codex, inherited and overridden like the other launch fields and, like `allow_shipit_cli`, only in the file. With it:
    - a headless autopilot run and a managed interactive Codex run get the server in scope `run`, with the run's project, card and skill as actor;
    - a dispatch, a resume and a reopened run get it in scope `session`, in tmux and in the foreground fallback, with the session's project and card.
    Without it no command line changes.
-7. Registration. On the command line of that launch only, under the server name `shipit`, with the absolute path of the running Shipit executable. Nothing is written to a harness's configuration and the user's own servers are not turned off. The credential is never an argument.
+7. Registration. On the command line of that launch only, under the server name `shipit`, with the absolute path of the running Shipit executable and, as arguments, the configuration directory of the session's commands and the daemon's runtime directory. Nothing is written to a harness's configuration and the user's own servers are not turned off. The credential is never an argument.
    - Claude Code: one attached argument, `--mcp-config={"mcpServers":{"shipit":{"command":…,"args":[…]}}}`. A headless run also gets `--allowedTools=mcp__shipit__TOOL` for each tool.
    - Codex: `-c mcp_servers.shipit.command=…` and `-c mcp_servers.shipit.args=[…]`, each value encoded as TOML. A run also gets `env_vars=["SHIPIT_FLOW_CREDENTIAL"]`, because Codex gives a server only a short list of variables, `required=true`, so a server that does not start ends the run, and `default_tools_approval_mode="approve"`, because nobody can answer an approval.
    - In a session neither harness is told to approve anything: the person's own permission settings decide whether a tool call asks first.
@@ -2301,8 +2301,21 @@ Not in this task: the REST facade; any tool beyond the eleven; artifact upload a
 - Codex, from its documentation and its source at `rust-v0.174.0` (checked on 2026-12-28, no session started): a server's environment is cleared and refilled from a fixed list (`HOME`, `PATH`, `USER` and a few more), then `env_vars`, then `env`; `-c` values show in the process list; a call to an MCP tool needs approval unless the tool is read-only or the server's mode is `approve`, and `codex exec` rejects every approval request; the server runs outside Codex's sandbox; Codex closes the server's standard input at exit, waits 3 s and kills it; and the model sees a tool as `mcp__shipit__TOOL`.
 - A session's server is not `required`, so a session still opens when the server cannot start.
 
+### Correction after the review
+
+The coordinator decided the first two on 2026-12-28; the others follow from the review's findings.
+
+- One link rule in both scopes. `task_link_pr` adds a missing link or repeats the same one and never replaces or clears a different one. The refusal is a tool error of the server's own, `pull_request_already_linked`, which says that changing the link is the user's action.
+- Backend guard. Before each tool's daemon request, in both scopes, the server applies the guard of the commands (`requireTrackedProject`, which `localProject` calls too) and answers its refusal as a tool error with the CLI's `unsupported_backend`. In scope `run` a project configured for Todoist is always refused, as the run's commands are, because the run's credential may not ask `todoist.status`. The daemon's credential rules and the CLI did not change.
+- The guard reads `config.json`, so the registration now carries `--config-dir`: under Codex the server has none of the session's `SHIPIT_` variables and would read another configuration.
+- Arguments. The server enforces a tool's published schema before the tool runs and refuses a schema with a keyword it does not enforce, so a published constraint cannot go unchecked. Arguments that break it are `-32602` and reach no daemon; a rule only the daemon knows stays a tool result.
+- Ending. A write to standard output that nobody takes no longer holds the server: 250 ms after a signal and 2 seconds after standard input closed it ends, with the documented exit codes. The blocked write itself cannot be interrupted and is left to the process's end.
+- A card server that no command line can register is refused by that name (`dispatch_card_server`, `launch_card_server`), not as a harness missing from PATH. An export that hits its deadline says that it timed out (`artifact_read_timed_out`).
+
 ### Left open
 
+- An autopilot run whose card server cannot be registered fails to start without an inbox entry that says why.
+- When an answer is abandoned, the part of its line that the pipe had room for stays in the pipe without a newline. The server cannot take it back.
 - No real Claude Code or Codex session is part of validation, which forbids paid model calls. The registration is tested against synthetic harnesses that act as MCP clients and against each harness's help text. Whether a real session loads the server and lets the model call it needs a manual check by the user.
 - An uncertain `task_create` or `inbox_create` cannot be checked afterwards: there is no idempotency key, and a run-scoped credential may not list.
 - The bundled skills still name the `shipit` commands. An agent in a session learns of the tools from their descriptions only.

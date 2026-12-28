@@ -86,6 +86,10 @@ Shipit is a framework for user-defined development flows. It orchestrates; skill
 - The server of an autopilot run sends the run-scoped credential, so the daemon limits it exactly as it limits that run's CLI calls. Without the credential this server refuses to start. The credential reaches it through the environment, never through an argument.
 - A session a person starts from the overview (a dispatch, a resume or a reopened run) has no credential, and its server sends none. It acts on the socket with the user's full authority, as a `shipit` command typed in that session does. The user decided this on 2026-12-28. The fixed tools and the fixed card limit what this server offers; they are not a security boundary.
 - A daemon refusal comes back as a tool error that names the code and what to do next. A write whose outcome is unknown is never repeated by the server.
+- The server enforces every constraint that a tool's published input schema states before it asks the daemon anything, and publishes no constraint that it does not enforce. Arguments that break the schema are an invalid-arguments protocol error and reach no daemon. A rule that only the daemon knows, such as the phases and statuses of the flow, stays a tool error with the daemon's code.
+- Before each tool's request the server applies the backend guard of the `shipit` commands, in both kinds of session: a project configured for Todoist without a verified binding is refused with the CLI's code and wording. In an autopilot run such a project is refused as that run's CLI calls are.
+- The link tool adds a pull request to a card that has none, or repeats the link it has. It never replaces or clears another link, in either kind of session: changing a link is the user's action, and the refusal says so.
+- The server ends promptly when its harness closes its input or signals it, even while nobody reads its output. It never writes anything but whole protocol lines; an answer that nobody takes is abandoned.
 - A launch that enables the server for a harness that cannot take it is refused, with the reason.
 
 ### Metrics, reports and Todoist

@@ -73,15 +73,36 @@ All tools exist in both scopes. A harness shows them to the model as
 - `task_report` and `task_move` record the server's actor. In scope `run` the
   daemon also records the run.
 - `task_link_pr` reads the card again and sends its title, description,
-  priority and labels back unchanged, so only the link changes. In scope
-  `session` this is the only rule that keeps it to the link.
+  priority and labels back unchanged, so only the link changes. It links a card
+  that has no pull request, and accepts the link the card already has. It never
+  replaces or clears another link, in either scope: that is refused with
+  `pull_request_already_linked`, and changing a link stays your action, with
+  `task update --pr-url`. In scope `session` the server's own check is the only
+  one, because the daemon would accept the edit.
 - `inbox_create` attaches the entry to the card, with source `harness` and the
   actor as author.
 - `artifact_read` returns a body only after the export verified its size and
   digest. It refuses a body over 256 KiB (`artifact_too_large_to_read`) and one
-  that is not valid UTF-8 (`artifact_not_text`).
+  that is not valid UTF-8 (`artifact_not_text`). An export that does not finish
+  within its two minutes is `artifact_read_timed_out`.
 - The six tools that only read (`task_get`, the three `artifact_` tools,
   `decision_list` and `comment_list`) carry `readOnlyHint`.
+
+## Backend guard
+
+Before each tool's request the server applies the guard of the `shipit`
+commands, in both scopes. It reads `config.json` again each time, as each
+command does.
+
+- A project with the local backend costs no extra request.
+- A project configured for Todoist needs a
+  [verified binding](todoist-tracking.md#activate-a-project). The server asks
+  the daemon for the binding's status, as the commands do. Without one every
+  tool is refused with `unsupported_backend` and the CLI's wording.
+- In scope `run` such a project is always refused, as the run's `shipit`
+  commands are: the run's credential may not ask for that status.
+- A `config.json` that cannot be read is `configuration_error`, and nothing is
+  asked of the daemon.
 
 ## Errors
 
@@ -101,9 +122,28 @@ A refusal is a tool result with `isError` and one JSON text:
   sent again. There is no way to check afterwards.
 - `flow_credential_denied` means that the run's credential does not allow the
   call.
+- Four codes are the server's own: `pull_request_already_linked`,
+  `artifact_too_large_to_read`, `artifact_not_text` and
+  `artifact_read_timed_out`.
 
-Arguments that do not match a tool's schema, unknown ones included, are a
-JSON-RPC error `-32602` and reach no daemon.
+### Invalid arguments
+
+The server checks a call's arguments against the tool's `inputSchema` before it
+asks the daemon anything. Arguments that break it are a JSON-RPC error `-32602`
+whose message names the argument, and they reach no daemon.
+
+- The schema states every constraint that is checked this way, and nothing
+  else: required arguments, types, unknown arguments, the kinds of an inbox
+  entry, the bounds of `revision`, `version`, `priority` (1 to 4) and `limit`
+  (1 to 100), the 16 artifacts of an inbox entry, and required texts that may
+  not be empty.
+- A whole number that is too large for the server is refused the same way.
+- What only the daemon knows stays a tool result with the daemon's code: a
+  phase or a status that the flow does not have (`no_such_phase`,
+  `no_such_status`), or a pull request URL that it does not accept
+  (`invalid_input`).
+- A tool whose schema uses a JSON Schema keyword that the server does not
+  enforce is neither listed nor called (`-32603`).
 
 ## Registration
 
@@ -111,18 +151,20 @@ The server's command is the absolute path of the running Shipit executable with
 these arguments:
 
 ```text
---runtime-dir DIR mcp --scope run|session --project-id ID --task-id ID --actor NAME
+--config-dir DIR --runtime-dir DIR mcp --scope run|session --project-id ID --task-id ID --actor NAME
 ```
 
-`DIR` is the daemon's runtime directory. It is an argument because Codex gives
-a server only a short list of environment variables. The credential is never an
+The directories are the configuration directory that the session's `shipit`
+commands read, which the [backend guard](#backend-guard) needs, and the
+daemon's runtime directory. They are arguments because Codex gives a server
+only a short list of environment variables. The credential is never an
 argument.
 
 **Claude Code** gets one attached argument, and a headless run also gets one
 `--allowedTools=mcp__shipit__TOOL` for each tool:
 
 ```text
---mcp-config={"mcpServers":{"shipit":{"command":"/path/to/shipit","args":["--runtime-dir","DIR","mcp",…]}}}
+--mcp-config={"mcpServers":{"shipit":{"command":"/path/to/shipit","args":["--config-dir","DIR","--runtime-dir","DIR","mcp",…]}}}
 ```
 
 Shipit does not pass `--strict-mcp-config`. A headless run with the server has
@@ -133,7 +175,7 @@ and replace the `shipit` commands that a skill names.
 
 ```text
 -c mcp_servers.shipit.command="/path/to/shipit"
--c mcp_servers.shipit.args=["--runtime-dir","DIR","mcp",…]
+-c mcp_servers.shipit.args=["--config-dir","DIR","--runtime-dir","DIR","mcp",…]
 ```
 
 A run also gets these three:
@@ -159,9 +201,18 @@ offer `--mcp-config`. Remove `shipit_mcp` or upgrade Claude Code.
 | Dispatch, resume or reopened run in tmux | `dispatch.start` and `dispatch.open_run` answer [`dispatch_card_tools`](daemon.md#dispatch-sessions) |
 | Dispatch or resume in the foreground | The overview shows `launch_card_tools` |
 
-Shipit also refuses a registration that it cannot encode: an executable or
-runtime directory path that is not absolute or holds a NUL byte or invalid
-UTF-8. Codex's `-c` option is not probed, as for the other launch settings.
+Shipit also refuses a registration that it cannot write on a command line: an
+executable, configuration directory or runtime directory path that is not
+absolute or holds a NUL byte or invalid UTF-8. The refusal names the server,
+not the harness.
+
+| Launch | How the refusal shows |
+| --- | --- |
+| Autopilot run | The run fails to start. No inbox entry gives the reason |
+| Dispatch, resume or reopened run in tmux | `dispatch.start` and `dispatch.open_run` answer [`dispatch_card_server`](daemon.md#dispatch-sessions) |
+| Dispatch or resume in the foreground | The overview shows `launch_card_server` |
+
+Codex's `-c` option is not probed, as for the other launch settings.
 
 ## Protocol
 
@@ -174,15 +225,28 @@ UTF-8. Codex's `-c` option is not probed, as for the other launch settings.
   `initialize` first: Codex probes with `server/discover`, which is an unknown
   method.
 - Request IDs are echoed as received.
-- The server handles one request at a time. It exits with code 0 when stdin
-  closes and with 130 on SIGINT or SIGTERM, so it does not outlive its harness.
+- The server handles one request at a time and writes each answer as one whole
+  line.
+- It exits with code 0 when stdin closes and with 130 on SIGINT or SIGTERM, so
+  it does not outlive its harness. This holds while nobody reads its stdout:
+  - After a signal, an answer in progress has 250 ms to be taken. No further
+    request is answered.
+  - After stdin closed, the requests already received are answered, and each
+    answer has 2 seconds to be taken. A reader that is only slow gets them all.
+  - An answer that was not taken in time is abandoned, and the server writes
+    nothing after it. If the pipe had room for a part of that line, the part
+    stays there without its newline.
+  - The server reads ahead of the request it is working on, up to about 4 MiB
+    of waiting requests. Beyond that it notices a closed stdin only once an
+    answer is taken; a signal still ends it.
 
 | JSON-RPC error | When |
 | --- | --- |
 | `-32700` | The line is not JSON |
 | `-32600` | Not a request object, or a line longer than 1 MiB. A batch is one of these |
 | `-32601` | Unknown method |
-| `-32602` | Unknown tool, or arguments that do not match its schema |
+| `-32602` | Unknown tool, or [arguments that break its schema](#invalid-arguments) |
+| `-32603` | A result that cannot be written, or a tool whose schema the server does not enforce |
 
 ## What is not verified
 

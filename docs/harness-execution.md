@@ -305,7 +305,8 @@ The settings are the project's [launch settings](configuration.md#launch-setting
 for that harness and the task's phase, permission mode included. With `shipit_mcp`
 they include the [card tools](mcp.md#registration) of the task in scope `session`,
 with the harness name as actor; a Claude Code whose help lacks `--mcp-config` is
-refused with `dispatch_card_tools`. The environment is
+refused with `dispatch_card_tools`, and a server that no command line can name
+with `dispatch_card_server`. The environment is
 that of [every session the daemon starts](daemon.md#environment): no run credential
 and no `SHIPIT_` variable except the directory overrides. The probes do not verify
 account access or that the harness still has the transcript.
