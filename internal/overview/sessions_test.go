@@ -276,3 +276,15 @@ func TestSessionAges(t *testing.T) {
 		equal(t, age(fakeNow, fakeNow.Add(-at)), want)
 	}
 }
+
+func TestTaskSummaryShowsExactDispatchTokens(t *testing.T) {
+	f := newInteractionFixture(t)
+	first := running(f.value.ID, Claude, "shipit-one", time.Minute)
+	second := running(f.value.ID, Claude, "shipit-two", time.Minute)
+	first.Labels.DispatchToken = "22222222-2222-4222-8222-000000000001"
+	second.Labels.DispatchToken = "22222222-2222-4222-8222-000000000002"
+	m, _ := withSessions(t, f, first, second)
+	for _, s := range []sessionhost.Session{first, second} {
+		contains(t, visible(m), s.ID+" · "+s.Labels.DispatchToken)
+	}
+}

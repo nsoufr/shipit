@@ -96,6 +96,9 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		session.settings.QuotaWarningPercent())
 	model.SetPalette(overview.DetectPalette(os.Getenv))
 	host := session.sessionHost(model)
+	if remote, ok := host.(daemonHost); ok {
+		model.SetBatchLauncher(session.batchLauncher(remote))
+	}
 	daemonChecked := false
 	for {
 		size, err := foregroundSize(int(os.Stdin.Fd()))
@@ -635,28 +638,34 @@ func projectDirs(ctx context.Context, client daemon.Client, owner project.ID) ([
 // reviewed directory. With a background host the daemon starts the session
 // and keeps a record of it; in the foreground this process starts it and
 // nothing is recorded. Neither starts a daemon execution.
-func runDispatch(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Dispatch, configFile string) (sessionhost.Session, sessionhost.Ending, error) {
+func checkDispatch(ctx context.Context, client daemon.Client, settings config.Config, request overview.Dispatch, configFile string, owned bool) (string, harness.LaunchOptions, error) {
 	name := request.Harness.Name()
-	remote, owned := host.(daemonHost)
 	root, reason := dispatchWorktree(ctx, client, request.ProjectID)
 	if reason != "" {
-		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", reason, 4}
+		return "", harness.LaunchOptions{}, problem{"dispatch_worktree", reason, 4}
 	}
 	if homeDir(root) != request.Dir {
-		return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
+		return "", harness.LaunchOptions{}, problem{"dispatch_worktree", "The project's directory changed since the review. Review the dispatch again.", 4}
 	}
 	if request.SkillDigest != "" {
 		view, err := client.Flow(ctx, request.ProjectID, "")
 		if owned && errors.Is(err, daemon.ErrUnavailable) {
-			return sessionhost.Session{}, sessionhost.Exited, dispatchDaemon(name)
+			return "", harness.LaunchOptions{}, dispatchDaemon(name)
 		}
 		doc, skillErr := phaseSkillDocument(view, request.Phase, request.Skill, configFile)
 		if err != nil || skillErr != nil || doc.Digest() != request.SkillDigest ||
 			!request.Inline && !doc.Current(root, skills.Target(request.Harness)) {
-			return sessionhost.Session{}, sessionhost.Exited, problem{"dispatch_skill", "The phase skill changed since review. Review the dispatch again.", 4}
+			return "", harness.LaunchOptions{}, problem{"dispatch_skill", "The phase skill changed since review. Review the dispatch again.", 4}
 		}
 	}
 	launch, err := launchOptions(settings, request.ProjectID, request.Harness, request.Phase)
+	return root, launch, err
+}
+
+func runDispatch(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Dispatch, configFile string) (sessionhost.Session, sessionhost.Ending, error) {
+	name := request.Harness.Name()
+	remote, owned := host.(daemonHost)
+	root, launch, err := checkDispatch(ctx, client, settings, request, configFile, owned)
 	if err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, err
 	}

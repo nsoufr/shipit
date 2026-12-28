@@ -978,3 +978,28 @@ func TestTask76StartSettlesTheSessionsThatExited(t *testing.T) {
 		t.Fatalf("after the reuse without a server: open %+v, records %+v", open, records)
 	}
 }
+
+func TestBatchDispatchChecksPhaseAndRevisionBeforeLaunch(t *testing.T) {
+	f := newDispatchFixture(t, true)
+	for _, change := range []func(*DispatchRequest){
+		func(p *DispatchRequest) { p.Revision++ },
+		func(p *DispatchRequest) { p.Phase = tracking.PhaseBuild },
+	} {
+		p := f.dispatch()
+		p.Revision = f.task.Revision
+		change(&p)
+		if _, err := f.client.StartDispatchSession(t.Context(), p); !errors.Is(err, tracking.ErrConflict) {
+			t.Fatalf("changed dispatch: %v", err)
+		}
+	}
+	if len(f.records(t)) != 0 {
+		t.Fatal("stale dispatch started a session")
+	}
+	p := f.dispatch()
+	p.Revision = f.task.Revision
+	record, err := f.client.StartDispatchSession(t.Context(), p)
+	resourceOK(t, err)
+	if record.TaskID != p.TaskID || record.DispatchToken != p.DispatchToken {
+		t.Fatalf("record %+v", record)
+	}
+}

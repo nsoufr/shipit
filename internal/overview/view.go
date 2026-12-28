@@ -29,15 +29,23 @@ const outlinedTabsHeight = 30
 // idWidth is the number of task ID characters shown on rows and the strip.
 const idWidth = 8
 
+const minTerminalWidth, minTerminalHeight = 20, 8
+
+func (m *Model) terminalTooSmall() bool {
+	return m.width < minTerminalWidth || m.height < minTerminalHeight
+}
+
 func (m *Model) View() tea.View {
 	var lines []string
 	switch {
-	case m.width < 20 || m.height < 8:
+	case m.terminalTooSmall():
 		lines = []string{"Terminal too small", "q Quit"}
 	case m.help:
 		lines = m.helpView()
 	case len(m.details) != 0:
 		lines = m.detailView()
+	case m.batch != nil:
+		lines = m.batchLines(m.height)
 	case m.selection.owner == "":
 		lines = m.projectView()
 	default:
@@ -162,6 +170,9 @@ func (m *Model) boardView() []string {
 	lines := append([]string{m.header("Shipit  /  "+safe(m.saved.board.Name), m.saved.board.Next != "")}, m.tabs()...)
 	if m.result != "" {
 		lines = append(lines, m.result)
+	}
+	if len(m.cardRange) > 1 {
+		lines = append(lines, fmt.Sprintf("%d selected · s review skills · Esc clear", len(m.cardRange)))
 	}
 	if m.searching || m.query != "" {
 		lines = append(lines, m.searchLine())
@@ -542,7 +553,11 @@ func (m *Model) cardLine(card boardCard, header statusLabel) string {
 	if phase != "" {
 		phase = m.tint(strings.TrimSuffix(phase, "  "), phaseTone(card.phase)) + "  "
 	}
-	return "  " + gutter + title + pad + m.tint(scheduling, schedulingTone) + mark + phase + m.tint(id, toneDim)
+	marker := "  "
+	if slices.ContainsFunc(m.cardRange, func(selected boardCard) bool { return selected.TaskID == card.TaskID }) {
+		marker = "✓ "
+	}
+	return marker + gutter + title + pad + m.tint(scheduling, schedulingTone) + mark + phase + m.tint(id, toneDim)
 }
 
 // phaseWordCap is the most cells a card row's phase word takes; longer
@@ -661,10 +676,14 @@ func (m *Model) tableRow(name string, cells ...string) string {
 }
 
 func safe(input string) string {
+	return safeLimit(input, 256)
+}
+
+func safeLimit(input string, limit int) string {
 	var out strings.Builder
 	count := 0
 	for _, r := range input {
-		if count == 256 {
+		if count == limit {
 			break
 		}
 		switch {

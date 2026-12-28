@@ -67,6 +67,9 @@ var (
 )
 
 func (m *Model) helpKeys() (string, []string) {
+	if m.batch != nil {
+		return "Batch dispatch", []string{"↑ ↓", "Choose a skill or scroll the review and results", "Enter", "Review or start the displayed batch", "Esc", "Close the picker, review or results"}
+	}
 	if m.move != nil {
 		return "Move", []string{"← →", "Previous or next phase", "↑ ↓", "Previous or next status",
 			"1–9", "Choose that status without moving the card", "⏎ Enter", "Move the card, unless it is already there",
@@ -83,7 +86,11 @@ func (m *Model) helpKeys() (string, []string) {
 			return "Projects", []string{"↑ ↓", "Choose a project", "⏎ Enter", "Open the selected project",
 				"PgUp / PgDn", "Previous or next page", "r", "Refresh now"}
 		}
-		return "Board", slices.Concat(dispatchKeys, []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card and collapsed status",
+		keys := dispatchKeys
+		if m.selection.phase > 0 {
+			keys = slices.Concat(keys, []string{"Shift+↑ / Shift+↓", "Extend or shrink a card range", "s", "Review one phase skill for the selected range", "Esc", "Clear the selected range"})
+		}
+		return "Board", slices.Concat(keys, []string{"Tab / Shift-Tab", "Next or previous tab: Overview, then each phase", "↑ ↓", "Move through every card and collapsed status",
 			"← →", "Jump to the previous or next status", "⏎ Enter", "Open the selected task, or expand a collapsed status",
 			"Space", "Collapse or expand the selected status", "Shift+F", "Search this tab; Overview searches every phase", "i", "Open the project inbox",
 			"g", "Move the selected card: pick its phase and status", "u", "Right after a move: move the card back", "Shift+R", "Run, requeue or run watchers for the selected card", "Shift+P", "Pin or unpin the selected card", "Shift+A", "Autopilot, script restart and watchers for this phase or the selected card’s phase", "m", "Expand or collapse metrics", "PgUp / PgDn", "Previous or next page",

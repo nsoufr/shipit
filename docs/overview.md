@@ -591,3 +591,26 @@ A pull request opens with `/usr/bin/open` on macOS, or `/usr/bin/xdg-open` on Li
 when `DISPLAY` or `WAYLAND_DISPLAY` is set, with only its validated `https` URL as
 argument and bounded to 3 seconds. Otherwise the overview shows `Could not open a
 browser. Open <url>`. Opening a reference changes no record and starts no harness.
+
+### Dispatch a phase skill for a range
+
+On a phase tab, use Shift+Up or Shift+Down from a card to select a
+contiguous range in display order. Reverse direction to shrink it.
+The range skips collapsed statuses and includes each visible pinned card
+once. Esc clears it. Changing the page, filter or phase clears it too.
+
+Press `s` to choose the phase skill and review the selected cards together.
+The review shows each card's revision, the shared harness, skill and
+directory, and the resolved launch profile when configured. Use Up and Down
+to scroll through wrapped review lines. Esc cancels. Enter starts one
+background session per card in display order. The sessions can run
+concurrently. Batch dispatch requires tmux 3 or later on PATH.
+
+Shipit checks the reviewed cards before starting the batch and rechecks
+each before launch. It stops at the first failure, changed card or
+uncertain start. The results name each started session and identify
+failed, uncertain and unattempted cards. Existing sessions keep running.
+Before retrying an uncertain card, open its Summary and compare the reported
+token with the Dispatch rows, which show live session names and their tokens.
+A live session with no confirmed record remains uncertain and may be removed
+by daemon cleanup. Shipit does not automatically retry a batch.
