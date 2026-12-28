@@ -37,7 +37,7 @@ func (session overviewSession) batchLauncher(host daemonHost) func(context.Conte
 
 func startBatchCard(ctx context.Context, request overview.Dispatch,
 	start func(context.Context, daemon.DispatchRequest) (tracking.DispatchSession, error),
-	find func(context.Context, overview.Dispatch) string) (string, bool) {
+	find func(context.Context, overview.Dispatch) (string, bool)) (string, bool) {
 	record, err := start(ctx, daemon.DispatchRequest{
 		ProjectID: request.ProjectID, TaskID: request.TaskID, Revision: request.Revision,
 		Harness: string(request.Harness), Kind: tracking.DispatchKindDispatch, Phase: request.Phase,
@@ -55,10 +55,15 @@ func startBatchCard(ctx context.Context, request overview.Dispatch,
 	}
 	reconcile, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if id := find(reconcile, request); id != "" {
+	id, recorded := find(reconcile, request)
+	if recorded {
 		return "Started " + id + " · confirmed after uncertain reply; batch stopped", false
 	}
-	return "Uncertain · check sessions before retrying · token " + request.Token, false
+	outcome := "Uncertain"
+	if id != "" {
+		outcome += " · live session " + id + " has no confirmed record"
+	}
+	return outcome + " · check Dispatch under the card’s Summary before retrying · token " + request.Token, false
 }
 
 func dispatchBatch(requests []overview.Dispatch, check func(overview.Dispatch) error, start func(overview.Dispatch) (string, bool)) []string {
@@ -90,13 +95,13 @@ func batchOutcome(request overview.Dispatch, outcome string) string {
 	return fmt.Sprintf("%s · %s · %s", request.TaskID, outcome, request.Title)
 }
 
-func (host daemonHost) findBatchSession(ctx context.Context, request overview.Dispatch) string {
+func (host daemonHost) findBatchSession(ctx context.Context, request overview.Dispatch) (string, bool) {
 	records, _ := host.client.DispatchSessions(ctx, request.ProjectID, request.TaskID)
 	if i := slices.IndexFunc(records.Sessions, func(s tracking.DispatchSession) bool {
 		return s.DispatchToken == request.Token && s.Kind == tracking.DispatchKindDispatch &&
 			s.Harness == string(request.Harness) && s.Phase == request.Phase && s.Skill == request.Skill && s.Dir == request.Dir
 	}); i >= 0 {
-		return records.Sessions[i].Session
+		return records.Sessions[i].Session, true
 	}
 	live, _ := host.List(ctx)
 	if i := slices.IndexFunc(live, func(s sessionhost.Session) bool {
@@ -104,7 +109,7 @@ func (host daemonHost) findBatchSession(ctx context.Context, request overview.Di
 			s.Labels.Project == string(request.ProjectID) && s.Labels.Harness == string(request.Harness) &&
 			s.Labels.Phase == string(request.Phase) && s.Labels.Kind == request.Skill && s.Dir == request.Dir
 	}); i >= 0 {
-		return live[i].ID
+		return live[i].ID, false
 	}
-	return ""
+	return "", false
 }

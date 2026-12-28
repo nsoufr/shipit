@@ -137,12 +137,17 @@ func (m *Model) batchKey(key string) tea.Cmd {
 		m.batch = nil
 		return nil
 	}
+	if m.width < minTerminalWidth || m.height < minTerminalHeight {
+		return nil
+	}
 	if b.lines != nil || b.requests != nil {
 		switch key {
 		case "up", "pgup":
-			b.offset = max(0, b.offset-1)
+			rows, _ := m.batchBody()
+			b.offset = max(0, min(b.offset, len(rows)-(m.height-1))-1)
 		case "down", "pgdown":
-			b.offset = min(b.offset+1, max(len(b.lines), len(b.requests))-1)
+			rows, _ := m.batchBody()
+			b.offset = min(b.offset+1, max(0, len(rows)-(m.height-1)))
 		case "enter":
 			if b.lines == nil {
 				b.running = true
@@ -163,43 +168,53 @@ func (m *Model) batchKey(key string) tea.Cmd {
 }
 
 func (m *Model) batchLines(space int) []string {
+	rows, footer := m.batchBody()
+	if m.batch.running {
+		return rows
+	}
+	available := max(0, space-1)
+	offset := min(m.batch.offset, max(0, len(rows)-available))
+	if m.batch.requests == nil && m.batch.lines == nil {
+		offset = max(0, m.batch.index-available+2)
+	}
+	end := min(len(rows), offset+available)
+	return append(rows[offset:end:end], footer)
+}
+
+func (m *Model) batchBody() ([]string, string) {
 	b := m.batch
-	header, footer := "Choose a phase skill", "↑ ↓ choose · Enter review · Esc cancel"
-	var rows []string
 	switch {
 	case b.running:
-		return []string{"Starting reviewed background sessions…"}
+		return []string{"Starting reviewed background sessions…"}, ""
 	case b.lines != nil:
-		header, footer, rows = "Batch dispatch results", "↑ ↓ scroll · Esc close", b.lines
+		return m.wrapBatchRows(append([]string{"Batch dispatch results"}, b.lines...)), "↑↓ scroll · Esc close"
 	case b.requests != nil:
 		r := b.requests[0]
 		mode := "installed"
 		if r.Inline {
 			mode = "sent inline"
 		}
-		header = fmt.Sprintf("Review %d cards · %s · %s · %s (%s)", len(b.requests), phaseName(r.Phase), r.Harness.Name(), r.Skill, mode)
-		footer = "↑ ↓ scroll · Enter start background sessions · Esc cancel"
-		for _, r := range b.requests {
-			rows = append(rows, fmt.Sprintf("%s · revision %d · %s", r.TaskID, r.Revision, safe(r.Title)))
+		rows := []string{
+			fmt.Sprintf("Review %d cards · %s · %s · %s (%s)", len(b.requests), phaseName(r.Phase), r.Harness.Name(), r.Skill, mode),
+			"Directory " + r.Dir,
 		}
-		header += "\nDirectory " + safe(r.Dir)
+		for _, r := range b.requests {
+			rows = append(rows, fmt.Sprintf("%s · revision %d · %s", r.TaskID, r.Revision, r.Title))
+		}
+		return m.wrapBatchRows(rows), "↑↓ Enter start · Esc"
 	default:
+		rows := []string{"Choose a phase skill"}
 		for i, name := range b.names {
 			rows = append(rows, boardMarker(i == b.index)+safe(name))
 		}
+		return rows, "↑↓ Enter review · Esc"
 	}
-	lines := strings.Split(header, "\n")
-	lines = append(lines, footer)
-	available := max(0, space-len(lines))
-	offset := b.offset
-	if b.requests == nil && b.lines == nil {
-		offset = max(0, b.index-available+1)
-	}
-	for _, row := range rows[offset:] {
-		lines = append(lines, strings.Split(ansi.Wrap(safe(row), max(1, m.width), ""), "\n")...)
-		if len(lines) >= space {
-			break
-		}
+}
+
+func (m *Model) wrapBatchRows(rows []string) []string {
+	var lines []string
+	for _, row := range rows {
+		lines = append(lines, strings.Split(ansi.Hardwrap(safeLimit(row, len(row)), m.width, true), "\n")...)
 	}
 	return lines
 }

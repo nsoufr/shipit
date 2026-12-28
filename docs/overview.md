@@ -595,7 +595,7 @@ once. Esc clears it. Changing the page, filter or phase clears it too.
 
 Press `s` to choose the phase skill and review the selected cards together.
 The review shows each card's revision and the shared harness, skill and
-directory. Esc cancels. Enter starts one background session per card in
+directory. Use Up and Down to scroll through wrapped review lines. Esc cancels. Enter starts one background session per card in
 display order. The sessions can run concurrently. Batch dispatch requires
 tmux 3 or later on PATH.
 
@@ -603,5 +603,7 @@ Shipit checks the reviewed cards before starting the batch and rechecks
 each before launch. It stops at the first failure, changed card or
 uncertain start. The results name each started session and identify
 failed, uncertain and unattempted cards. Existing sessions keep running.
-Before retrying an uncertain card, check its session list for the reported
-dispatch token. Shipit does not automatically retry a batch.
+Before retrying an uncertain card, open its Summary and compare the reported
+token with the Dispatch rows, which show live session names and their tokens.
+A live session with no confirmed record remains uncertain and may be removed
+by daemon cleanup. Shipit does not automatically retry a batch.

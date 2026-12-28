@@ -29,15 +29,19 @@ const outlinedTabsHeight = 30
 // idWidth is the number of task ID characters shown on rows and the strip.
 const idWidth = 8
 
+const minTerminalWidth, minTerminalHeight = 20, 8
+
 func (m *Model) View() tea.View {
 	var lines []string
 	switch {
-	case m.width < 20 || m.height < 8:
+	case m.width < minTerminalWidth || m.height < minTerminalHeight:
 		lines = []string{"Terminal too small", "q Quit"}
 	case m.help:
 		lines = m.helpView()
 	case len(m.details) != 0:
 		lines = m.detailView()
+	case m.batch != nil:
+		lines = m.batchLines(m.height)
 	case m.selection.owner == "":
 		lines = m.projectView()
 	default:
@@ -177,9 +181,6 @@ func (m *Model) boardView() []string {
 	}
 	space = max(0, m.height-len(lines)-stripRows)
 	switch {
-	case m.batch != nil:
-		batch := m.batchLines(space)
-		lines = append(lines, batch[:min(len(batch), space)]...)
 	case m.move != nil:
 		picker := m.moveLines(space)
 		lines = append(lines, picker[:min(len(picker), space)]...)
@@ -671,10 +672,14 @@ func (m *Model) tableRow(name string, cells ...string) string {
 }
 
 func safe(input string) string {
+	return safeLimit(input, 256)
+}
+
+func safeLimit(input string, limit int) string {
 	var out strings.Builder
 	count := 0
 	for _, r := range input {
-		if count == 256 {
+		if count == limit {
 			break
 		}
 		switch {

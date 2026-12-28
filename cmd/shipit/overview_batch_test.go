@@ -106,17 +106,20 @@ read line`, 1)
 			t.Fatalf("record %+v, results %v", record, results)
 		}
 		req.Dir = o.root
-		if id := host.findBatchSession(t.Context(), req); id != record.Session {
+		if id, confirmed := host.findBatchSession(t.Context(), req); !confirmed || id != record.Session {
 			t.Fatalf("reconciled %q, expected %q", id, record.Session)
 		}
 		req.Token = "22222222-2222-4222-8222-999999999999"
-		if id := host.findBatchSession(t.Context(), req); id != "" {
+		if id, confirmed := host.findBatchSession(t.Context(), req); confirmed || id != "" {
 			t.Fatalf("false match %q", id)
 		}
 		// Simulate a session whose label was observed before its record.
 		sessionOK(t, exec.Command(o.tmux, "-S", o.socket, "set-option", "-t", record.Session, "@shipit-dispatch-token", req.Token).Run())
-		if id := host.findBatchSession(t.Context(), req); id != record.Session {
-			t.Fatalf("live match %q", id)
+		outcome, next := startBatchCard(t.Context(), req, func(context.Context, daemon.DispatchRequest) (tracking.DispatchSession, error) {
+			return tracking.DispatchSession{}, daemon.ErrUncertainWrite
+		}, host.findBatchSession)
+		if next || !strings.Contains(outcome, "Uncertain") || !strings.Contains(outcome, record.Session) {
+			t.Fatalf("live-only reconciliation: %s", outcome)
 		}
 
 	}
@@ -157,12 +160,12 @@ func TestBatchStartReconcilesWithoutRetry(t *testing.T) {
 				t.Fatalf("changed dispatch token: %s", p.DispatchToken)
 			}
 			return tracking.DispatchSession{}, tc.err
-		}, func(_ context.Context, got overview.Dispatch) string {
+		}, func(_ context.Context, got overview.Dispatch) (string, bool) {
 			checks++
 			if got.Token != request.Token {
 				t.Fatalf("changed reconciliation token: %s", got.Token)
 			}
-			return tc.found
+			return tc.found, tc.found != ""
 		})
 		if starts != 1 || next || (checks == 1) != tc.reconciles || !strings.Contains(outcome, tc.want) {
 			t.Fatalf("%v: %s, %v, start %d, reconcile %d", tc.err, outcome, next, starts, checks)

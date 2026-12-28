@@ -3,13 +3,13 @@ package overview
 import (
 	"context"
 	"errors"
-	"github.com/contribyard/shipit/internal/flow"
-	"github.com/contribyard/shipit/internal/project"
-	"github.com/contribyard/shipit/internal/skills"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
+	"github.com/contribyard/shipit/internal/skills"
 	"github.com/contribyard/shipit/internal/tracking"
 )
 
@@ -199,4 +199,25 @@ func TestPhaseRangeInlineReviewAndRefreshError(t *testing.T) {
 	key(m, tea.KeyUp, tea.ModShift)
 	key(m, 's', 0)
 	contains(t, visible(m), "Cannot send this skill inline")
+}
+
+func TestBatchReviewScrollsEveryFieldInShortTerminal(t *testing.T) {
+	m := New(t.Context(), newPhaseReader(), owner, false)
+	m.width, m.height = 40, 8
+	m.batch = &batchReview{requests: []Dispatch{
+		{Harness: Claude, Skill: "a-very-long-skill-name-with-a-visible-end", Dir: "/workspace/" + strings.Repeat("deep-directory/", 22) + "directory-end", Title: strings.Repeat("first title ", 27) + "first-end"},
+		{Title: strings.Repeat("second title ", 10) + "second-end"},
+	}}
+	var screens strings.Builder
+	for range 40 {
+		screens.WriteString(visible(m))
+		key(m, tea.KeyDown, 0)
+	}
+	for _, want := range []string{"Claude", "visible-end", "directory-end", "first-end", "second-end"} {
+		contains(t, strings.Join(strings.Fields(screens.String()), ""), want)
+	}
+	m.height = 7
+	if key(m, tea.KeyEnter, 0) != nil {
+		t.Fatal("launched when terminal was too small to display the review")
+	}
 }
