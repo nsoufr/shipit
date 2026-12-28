@@ -37,6 +37,9 @@ type CardServer struct {
 	ProjectID, TaskID, Actor string
 }
 
+// Registered reports whether s registers a server.
+func (s CardServer) Registered() bool { return s != (CardServer{}) }
+
 // command is the server's arguments after its executable.
 func (s CardServer) command() []string {
 	var args []string
@@ -55,7 +58,7 @@ func (s CardServer) command() []string {
 // file, and -c overrides of mcp_servers.shipit for Codex, each value
 // encoded as TOML. The credential is never among them.
 func (s CardServer) args(adapter string) ([]string, error) {
-	if s.Executable == "" {
+	if !s.Registered() {
 		return nil, nil
 	}
 	text := func(value string) bool { return utf8.ValidString(value) && !strings.ContainsRune(value, 0) }

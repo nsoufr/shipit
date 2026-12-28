@@ -209,7 +209,7 @@ func (c Claude) Invocation(req ClaudeRequest) (Invocation, error) {
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model, `--settings={"fallbackModel":[],"switchModelsOnFlag":false}`)
 	}
-	if req.Options.MCP.Executable != "" && !c.mcpConfig {
+	if req.Options.MCP.Registered() && !c.mcpConfig {
 		return Invocation{}, ErrClaudeMCPConfig
 	}
 	options, err := req.Options.batchOptions("claude")

@@ -415,7 +415,7 @@ func (w autopilotWorker) invocation(ctx context.Context, autopilot *flow.Autopil
 	if p.AllowShipitCLI {
 		prompt += "\nFor Shipit Bash commands, use this literal executable path with --json, followed by the subcommand: " + binary
 	}
-	if server.Executable != "" {
+	if server.Registered() {
 		prompt += cardToolsLine
 	}
 	attempt, err := adapter.Invocation(harness.ClaudeRequest{Model: p.Model, Permission: harness.ClaudePermission(p.Permission),

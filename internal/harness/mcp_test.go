@@ -222,6 +222,7 @@ func TestTask82RegistrationRefusesWhatItCannotEncode(t *testing.T) {
 	work := t.TempDir()
 	for name, change := range map[string]func(*CardServer){
 		"relative executable": func(s *CardServer) { s.Executable = "shipit" },
+		"no executable":       func(s *CardServer) { s.Executable = "" },
 		"executable with NUL": func(s *CardServer) { s.Executable = "/bin/ship\x00it" },
 		"executable not text": func(s *CardServer) { s.Executable = "/bin/ship\xffit" },
 		"relative runtime":    func(s *CardServer) { s.RuntimeDir = "run" },
