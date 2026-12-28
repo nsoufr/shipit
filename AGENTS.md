@@ -54,7 +54,7 @@ TODO.md records every task: its contract, decisions, evidence paths and accepted
 - The race CLI suite runs as four sequential shards, each in a fresh container with a 12-minute budget (Task 70). The other CLI modes have 10 minutes. Do not lower either budget, and do not change a test's own deadline or assertion to fit one.
 - The foundation smoke uses real bbolt, synthetic harness subprocesses and a synthetic SCM HTTP server. No other smoke has an SCM server.
 - gosec reports zero issues with seven reviewed annotations. A new annotation needs its own justification and an independent review.
-- TODO.md records the last full gate on `2a73d62` (Task 82): every stage exited 0, with 21,268 of 21,268 statements covered.
+- TODO.md records the last full gate on `978e7b4` (Task 82, merged with the batch dispatch of pull request 24): every stage exited 0, with 21,495 of 21,495 statements covered.
 
 ### Rules from earlier tasks that still hold
 
