@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,7 +30,7 @@ exit 9
 
 // sessionServer is the registration a session of the fixture's card gets.
 func sessionServer(f *dispatchFixture, actor string) (claude string, codex []string) {
-	args := []string{"--runtime-dir", "/fixture/run time", "mcp", "--scope", "session", "--project-id", string(f.owner), "--task-id", string(f.task.ID), "--actor", actor}
+	args := []string{"--config-dir", "/fixture/con fig", "--runtime-dir", "/fixture/run time", "mcp", "--scope", "session", "--project-id", string(f.owner), "--task-id", string(f.task.ID), "--actor", actor}
 	list := `["` + strings.Join(args, `","`) + `"]`
 	return `--mcp-config={"mcpServers":{"shipit":{"command":"/fixture/ship it","args":` + list + `}}}`,
 		[]string{"-c", `mcp_servers.shipit.command="/fixture/ship it"`, "-c", "mcp_servers.shipit.args=" + list}
@@ -37,7 +38,7 @@ func sessionServer(f *dispatchFixture, actor string) (claude string, codex []str
 
 func cardToolsSettings(t *testing.T, f *dispatchFixture, launch string) {
 	t.Helper()
-	f.sessions.server = harness.CardServer{Executable: "/fixture/ship it", RuntimeDir: "/fixture/run time"}
+	f.sessions.server = harness.CardServer{Executable: "/fixture/ship it", ConfigDir: "/fixture/con fig", RuntimeDir: "/fixture/run time"}
 	f.sessions.configFile = filepath.Join(filepath.Dir(f.repo), "card-tools.json")
 	resourceOK(t, os.WriteFile(f.sessions.configFile, []byte(`{"version":1,"projects":{"`+string(f.owner)+`":{"roles":{},"launch":`+launch+`}}}`), 0600))
 }
@@ -140,4 +141,44 @@ func TestTask82ReopenedRunsRegisterTheCardServer(t *testing.T) {
 	if record, err := f.client.OpenRunSession(t.Context(), f.request()); err == nil || record != none {
 		t.Fatalf("refused again: %+v, %v", record, err)
 	}
+}
+
+// A card server whose registration cannot be written on a command line is
+// refused with its own reason, not as a harness that is missing from PATH
+// or too old to resume, and nothing starts.
+func TestTask82UnencodableCardServerIsRefusedByName(t *testing.T) {
+	f := newRunSessionFixture(t, "claude", true)
+	resourceOK(t, os.WriteFile(filepath.Join(f.bin, "claude"), []byte(sessionClaude(true)), 0700))
+	cardToolsSettings(t, f.dispatchFixture, `{"claude-code":{"default":{"shipit_mcp":true}},"codex":{"default":{"shipit_mcp":true}}}`)
+	started, _, _ := f.host.count()
+	refused := func(name string, err error) {
+		t.Helper()
+		if err == nil || errors.Is(err, ErrDispatchHarness) || errors.Is(err, harness.ErrNativeIncompatible) ||
+			!strings.Contains(err.Error(), "card server") || !strings.Contains(err.Error(), "cannot be registered") {
+			t.Errorf("%s with a card server that cannot be registered: %v", name, err)
+		}
+	}
+	for name, change := range map[string]func(*harness.CardServer){
+		"an executable that is not text":         func(s *harness.CardServer) { s.Executable = "/fixture/ship\xffit" },
+		"a relative executable":                  func(s *harness.CardServer) { s.Executable = "shipit" },
+		"a configuration directory with NUL":     func(s *harness.CardServer) { s.ConfigDir = "/fixture/con\x00fig" },
+		"a runtime directory that is not a path": func(s *harness.CardServer) { s.RuntimeDir = "run" },
+	} {
+		f.sessions.server = harness.CardServer{Executable: "/fixture/ship it", ConfigDir: "/fixture/con fig", RuntimeDir: "/fixture/run time"}
+		change(&f.sessions.server)
+		_, err := f.client.StartDispatchSession(t.Context(), f.dispatch())
+		refused("dispatch with "+name, err)
+		_, err = f.client.StartDispatchSession(t.Context(), f.resume())
+		refused("resume with "+name, err)
+		_, err = f.client.OpenRunSession(t.Context(), f.request())
+		refused("reopened run with "+name, err)
+	}
+	if after, _, _ := f.host.count(); after != started {
+		t.Fatal("a refused launch started a session")
+	}
+	// Without the setting the same daemon registers nothing and starts.
+	cardToolsSettings(t, f.dispatchFixture, `{"claude-code":{"default":{"model":"opus"}}}`)
+	f.sessions.server.Executable = "shipit"
+	_, err := f.client.StartDispatchSession(t.Context(), f.dispatch())
+	resourceOK(t, err)
 }

@@ -23,12 +23,12 @@ const (
 )
 
 func cardServer(run bool) CardServer {
-	return CardServer{Executable: hostilePath, RuntimeDir: filepath.Dir(hostilePath) + "/run time", Run: run,
+	return CardServer{Executable: hostilePath, ConfigDir: filepath.Dir(hostilePath) + "/con fig", RuntimeDir: filepath.Dir(hostilePath) + "/run time", Run: run,
 		ProjectID: serverProject, TaskID: serverTask, Actor: "shipit-build"}
 }
 
 func serverCommand(scope string) []string {
-	return []string{"--runtime-dir", filepath.Dir(hostilePath) + "/run time", "mcp", "--scope", scope,
+	return []string{"--config-dir", filepath.Dir(hostilePath) + "/con fig", "--runtime-dir", filepath.Dir(hostilePath) + "/run time", "mcp", "--scope", scope,
 		"--project-id", serverProject, "--task-id", serverTask, "--actor", "shipit-build"}
 }
 
@@ -225,6 +225,9 @@ func TestTask82RegistrationRefusesWhatItCannotEncode(t *testing.T) {
 		"no executable":       func(s *CardServer) { s.Executable = "" },
 		"executable with NUL": func(s *CardServer) { s.Executable = "/bin/ship\x00it" },
 		"executable not text": func(s *CardServer) { s.Executable = "/bin/ship\xffit" },
+		"relative config":     func(s *CardServer) { s.ConfigDir = "config" },
+		"config not text":     func(s *CardServer) { s.ConfigDir = "/config\xff" },
+		"config with NUL":     func(s *CardServer) { s.ConfigDir = "/config\x00" },
 		"relative runtime":    func(s *CardServer) { s.RuntimeDir = "run" },
 		"runtime not text":    func(s *CardServer) { s.RuntimeDir = "/run\xff" },
 		"runtime with NUL":    func(s *CardServer) { s.RuntimeDir = "/run\x00" },
@@ -238,20 +241,35 @@ func TestTask82RegistrationRefusesWhatItCannotEncode(t *testing.T) {
 		server := cardServer(false)
 		change(&server)
 		for _, adapter := range []string{"claude", "codex"} {
-			if _, err := DispatchCommand(adapter, work, "prompt", "", false, LaunchOptions{MCP: server}); !errors.Is(err, ErrNativeIncompatible) {
+			// The refusal says that it is the server's, and is still one of
+			// a launch the harness cannot take.
+			if _, err := DispatchCommand(adapter, work, "prompt", "", false, LaunchOptions{MCP: server}); !errors.Is(err, ErrCardServer) || !errors.Is(err, ErrNativeIncompatible) {
 				t.Errorf("%s for %s: %v", name, adapter, err)
 			}
 		}
+		if err := server.Check(); !errors.Is(err, ErrCardServer) {
+			t.Errorf("%s: Check = %v", name, err)
+		}
 	}
-	// A server without a runtime directory leaves the server its own default.
+	if err := errors.Join(cardServer(true).Check(), cardServer(false).Check(), CardServer{}.Check()); err != nil {
+		t.Fatalf("Check of servers that can be registered, and of none: %v", err)
+	}
+	// A server without a directory leaves the server its own default.
 	server := cardServer(false)
 	server.RuntimeDir = ""
 	cmd, err := DispatchCommand("claude", work, "prompt", "", false, LaunchOptions{MCP: server})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, arguments := claudeRegistration(t, cmd.Args); !slices.Equal(arguments, serverCommand("session")[2:]) {
+	if _, arguments := claudeRegistration(t, cmd.Args); !slices.Equal(arguments, slices.Concat(serverCommand("session")[:2], serverCommand("session")[4:])) {
 		t.Fatalf("without a runtime directory: %q", arguments)
+	}
+	server.ConfigDir = ""
+	if cmd, err = DispatchCommand("claude", work, "prompt", "", false, LaunchOptions{MCP: server}); err != nil {
+		t.Fatal(err)
+	}
+	if _, arguments := claudeRegistration(t, cmd.Args); !slices.Equal(arguments, serverCommand("session")[4:]) {
+		t.Fatalf("without a directory: %q", arguments)
 	}
 }
 

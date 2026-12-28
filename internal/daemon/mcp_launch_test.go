@@ -49,9 +49,9 @@ exit 9
 
 func TestTask82AutopilotRunsRegisterTheCardServer(t *testing.T) {
 	const prompt = "fixture prompt"
-	server := harness.CardServer{Executable: "/fixture/ship it", RuntimeDir: "/fixture/run", Run: true,
+	server := harness.CardServer{Executable: "/fixture/ship it", ConfigDir: "/fixture/config", RuntimeDir: "/fixture/run", Run: true,
 		ProjectID: strings.Repeat("a", 64), TaskID: strings.Repeat("b", 32), Actor: "inspect"}
-	command := []string{"--runtime-dir", "/fixture/run", "mcp", "--scope", "run", "--project-id", server.ProjectID, "--task-id", server.TaskID, "--actor", "inspect"}
+	command := []string{"--config-dir", "/fixture/config", "--runtime-dir", "/fixture/run", "mcp", "--scope", "run", "--project-id", server.ProjectID, "--task-id", server.TaskID, "--actor", "inspect"}
 	registered := `{"mcpServers":{"shipit":{"command":"/fixture/ship it","args":["` + strings.Join(command, `","`) + `"]}}}`
 	w := autopilotWorker{cfg: Config{nativeClaudePath: cardToolsClaude(t, true), nativeCodexPath: harnessFixture(t, autopilotCodexProbe)}}
 	claude := &flow.Autopilot{Harness: "claude-code"}
@@ -101,7 +101,7 @@ func TestTask82AutopilotRunsRegisterTheCardServer(t *testing.T) {
 	// prompt changes.
 	wantCodex := []string{
 		"-c", `mcp_servers.shipit.command="/fixture/ship it"`,
-		"-c", `mcp_servers.shipit.args=["--runtime-dir","/fixture/run","mcp","--scope","run","--project-id","` + server.ProjectID + `","--task-id","` + server.TaskID + `","--actor","inspect"]`,
+		"-c", `mcp_servers.shipit.args=["--config-dir","/fixture/config","--runtime-dir","/fixture/run","mcp","--scope","run","--project-id","` + server.ProjectID + `","--task-id","` + server.TaskID + `","--actor","inspect"]`,
 		"-c", `mcp_servers.shipit.env_vars=["SHIPIT_FLOW_CREDENTIAL"]`, "-c", "mcp_servers.shipit.required=true",
 		"-c", `mcp_servers.shipit.default_tools_approval_mode="approve"`,
 	}

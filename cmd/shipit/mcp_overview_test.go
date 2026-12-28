@@ -60,7 +60,7 @@ func TestMCPForegroundSessionsRegisterTheCardServerCLI(t *testing.T) {
 	self, err := os.Executable()
 	sessionOK(t, err)
 	server := func(actor string) (string, []string) {
-		args := []string{"--runtime-dir", f.run, "mcp", "--scope", "session", "--project-id", string(owner.ID), "--task-id", string(card.ID), "--actor", actor}
+		args := []string{"--config-dir", f.root, "--runtime-dir", f.run, "mcp", "--scope", "session", "--project-id", string(owner.ID), "--task-id", string(card.ID), "--actor", actor}
 		list := `["` + strings.Join(args, `","`) + `"]`
 		return `--mcp-config={"mcpServers":{"shipit":{"command":"` + self + `","args":` + list + `}}}`,
 			[]string{"-c", `mcp_servers.shipit.command="` + self + `"`, "-c", "mcp_servers.shipit.args=" + list}
@@ -70,19 +70,19 @@ func TestMCPForegroundSessionsRegisterTheCardServerCLI(t *testing.T) {
 
 	// The actor is the dispatch's skill, and the harness without one.
 	request := overview.Dispatch{ProjectID: owner.ID, TaskID: card.ID, Harness: overview.Claude, Skill: "shipit-qa", Prompt: "brief", Dir: homeDir(root), Phase: tracking.PhaseQA}
-	_, _, err = runDispatch(t.Context(), client, settings, host, keys, request, "")
+	_, _, err = runDispatch(t.Context(), client, settings, host, keys, request, settingsPath)
 	sessionOK(t, err)
 	registration, _ := server("shipit-qa")
 	host.launched(t, root, filepath.Join(bin, "claude"), registration, "--model", "opus", "brief")
 	request.Skill, request.Harness = "", overview.Codex
-	_, _, err = runDispatch(t.Context(), client, settings, host, keys, request, "")
+	_, _, err = runDispatch(t.Context(), client, settings, host, keys, request, settingsPath)
 	sessionOK(t, err)
 	_, overrides := server("codex")
 	host.launched(t, root, slices.Concat([]string{filepath.Join(bin, "codex")}, overrides, []string{"brief"})...)
 	// A resume is a session of the card too.
 	reopen := overview.Reopen{ProjectID: owner.ID, TaskID: card.ID, Phase: tracking.PhaseQA,
 		Conversation: conversations.Conversation{Harness: "claude", ID: "22222222-2222-4222-8222-222222222222", Dir: root}}
-	_, _, err = runReopen(t.Context(), client, settings, host, keys, reopen)
+	_, _, err = runReopen(t.Context(), client, settings, host, keys, reopen, settingsPath)
 	sessionOK(t, err)
 	registration, _ = server("claude")
 	host.launched(t, root, filepath.Join(bin, "claude"), registration, "--model", "opus", "--resume", reopen.Conversation.ID)
@@ -109,7 +109,7 @@ func TestMCPForegroundSessionsRegisterTheCardServerCLI(t *testing.T) {
 	if _, _, err := runDispatch(t.Context(), client, settings, host, keys, request, ""); !errors.As(err, &known) || known != want {
 		t.Fatalf("dispatch to a Claude Code without the option: %v", err)
 	}
-	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen); !errors.As(err, &known) || known != want {
+	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen, ""); !errors.As(err, &known) || known != want {
 		t.Fatalf("resume in a Claude Code without the option: %v", err)
 	}
 	if len(host.specs) != started {
@@ -119,11 +119,30 @@ func TestMCPForegroundSessionsRegisterTheCardServerCLI(t *testing.T) {
 	sessionOK(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(mcpOverviewClaude(true)), 0700))
 	overviewExecutable = func() (string, error) { return "", os.ErrNotExist }
 	_, _, dispatchErr := runDispatch(t.Context(), client, settings, host, keys, request, "")
-	_, _, reopenErr := runReopen(t.Context(), client, settings, host, keys, reopen)
+	_, _, reopenErr := runReopen(t.Context(), client, settings, host, keys, reopen, "")
 	overviewExecutable = os.Executable
 	for _, err := range []error{dispatchErr, reopenErr} {
 		if !errors.As(err, &known) || known.Code != "launch_executable" || known.exit != 1 || !strings.Contains(known.Message, "Claude was not started") {
 			t.Fatalf("without an executable: %v", err)
+		}
+	}
+	if len(host.specs) != started {
+		t.Fatalf("refused launches started %d sessions", len(host.specs)-started)
+	}
+	// Nor does one whose executable or configuration directory no command
+	// line can name: that is said, and not that Claude is missing from PATH.
+	unwritable := problem{"launch_card_server", "Shipit cannot register the Shipit MCP server that shipit_mcp enables in the project's launch settings, so " +
+		"Claude was not started: the path of the Shipit executable or of its configuration or runtime directory is not an absolute path of plain text, " +
+		"or the session's skill name is not plain text. Install Shipit and keep its directories under paths without such bytes, " +
+		"or remove shipit_mcp from launch in config.json.", 4}
+	overviewExecutable = func() (string, error) { return "/fixture/ship\xffit", nil }
+	_, _, dispatchErr = runDispatch(t.Context(), client, settings, host, keys, request, settingsPath)
+	_, _, reopenErr = runReopen(t.Context(), client, settings, host, keys, reopen, settingsPath)
+	overviewExecutable = os.Executable
+	_, _, directoryErr := runReopen(t.Context(), client, settings, host, keys, reopen, filepath.Join(f.root, "con\x00fig", "config.json"))
+	for _, err := range []error{dispatchErr, reopenErr, directoryErr} {
+		if !errors.As(err, &known) || known != unwritable || strings.Contains(known.Message, "not on PATH") {
+			t.Fatalf("with a server that cannot be registered: %v", err)
 		}
 	}
 	if len(host.specs) != started {
@@ -142,6 +161,12 @@ func TestMCPForegroundSessionsRegisterTheCardServerCLI(t *testing.T) {
 	}
 	if got := runRefusal(daemon.ErrDispatchCardTools, "Claude"); got != want {
 		t.Fatalf("daemon refusal of a reopened run = %+v", got)
+	}
+	if got := dispatchRefusal(daemon.ErrDispatchCardServer, "Claude", false); got != unwritable {
+		t.Fatalf("daemon refusal of a dispatch whose server cannot be registered = %+v", got)
+	}
+	if got := runRefusal(daemon.ErrDispatchCardServer, "Claude"); got != unwritable {
+		t.Fatalf("daemon refusal of a reopened run whose server cannot be registered = %+v", got)
 	}
 	var _ sessionhost.Host = host
 }

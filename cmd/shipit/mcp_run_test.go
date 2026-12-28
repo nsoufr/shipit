@@ -284,15 +284,17 @@ printf 'started\n' >"$evidence/started"
 	sessionOK(t, json.Unmarshal(waitFor("evidence", 60*time.Second), &seen))
 
 	// The registration is the run's: required, approved, the credential
-	// by name only, and this daemon's executable and runtime directory.
-	wantArgs := []any{"--runtime-dir", f.run, "mcp", "--scope", "run", "--project-id", owner, "--task-id", string(task.ID), "--actor", "inspect"}
+	// by name only, and this daemon's executable, configuration directory
+	// and runtime directory.
+	wantArgs := []any{"--config-dir", f.config, "--runtime-dir", f.run, "mcp", "--scope", "run", "--project-id", owner, "--task-id", string(task.ID), "--actor", "inspect"}
 	if len(seen.Registration) != 5 || seen.Registration["command"] != f.binary || !slices.Equal(seen.Registration["args"].([]any), wantArgs) ||
 		!slices.Equal(seen.Registration["env_vars"].([]any), []any{daemon.FlowLeaseEnv}) || seen.Registration["required"] != true ||
 		seen.Registration["default_tools_approval_mode"] != "approve" || seen.CredentialInArgs {
 		t.Fatalf("registration %v, credential in arguments %v", seen.Registration, seen.CredentialInArgs)
 	}
 	// The server had Codex's variables and the credential, and none of
-	// Shipit's directory overrides: it reached the daemon by its arguments.
+	// Shipit's directory overrides: it read the daemon's configuration and
+	// reached the daemon by its arguments.
 	if !slices.Contains(seen.ServerEnv, daemon.FlowLeaseEnv) || slices.ContainsFunc(seen.ServerEnv, func(name string) bool {
 		return strings.HasPrefix(name, "SHIPIT_") && name != daemon.FlowLeaseEnv || name == "XDG_RUNTIME_DIR"
 	}) {

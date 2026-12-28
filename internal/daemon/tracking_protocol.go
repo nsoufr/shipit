@@ -97,6 +97,7 @@ var remoteErrors = map[errorCode]error{
 	codeDispatchHarness:      ErrDispatchHarness,
 	codeDispatchLaunch:       ErrDispatchLaunch,
 	codeDispatchCardTools:    ErrDispatchCardTools,
+	codeDispatchCardServer:   ErrDispatchCardServer,
 	codeDispatchHost:         ErrDispatchHost,
 	codeDispatchTmux:         ErrDispatchTmux,
 	codeDispatchPrompt:       ErrDispatchPrompt,
@@ -456,6 +457,8 @@ func resultOrError(result any, err error) (any, errorCode) {
 		return nil, codeDispatchLaunch
 	case errors.Is(err, ErrDispatchCardTools):
 		return nil, codeDispatchCardTools
+	case errors.Is(err, ErrDispatchCardServer):
+		return nil, codeDispatchCardServer
 	case errors.Is(err, ErrDispatchTmux):
 		return nil, codeDispatchTmux
 	case errors.Is(err, ErrDispatchHost):

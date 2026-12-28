@@ -280,7 +280,7 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 	// Every tool is about one card, so a run without a card has no server.
 	var server harness.CardServer
 	if profile.ShipitMCP && run.TaskID != "" {
-		server = harness.CardServer{Executable: binary, RuntimeDir: w.cfg.RuntimeDir, Run: true,
+		server = harness.CardServer{Executable: binary, ConfigDir: filepath.Dir(w.cfg.ConfigFile), RuntimeDir: w.cfg.RuntimeDir, Run: true,
 			ProjectID: string(run.ProjectID), TaskID: string(run.TaskID), Actor: run.Skill}
 	}
 	credential, revoke := m.flowCredentials.issue(flowGrant{role: flowAgent, owner: run.ProjectID, task: run.TaskID, run: run.ID})

@@ -23,10 +23,13 @@ const runLeaseEnv = "SHIPIT_FLOW_CREDENTIAL"
 type CardServer struct {
 	// Executable is the absolute path of the running Shipit executable.
 	Executable string
-	// RuntimeDir is the runtime directory of the daemon the server asks.
-	// It is an argument because Codex gives a server none of the SHIPIT_
-	// variables of its session.
-	RuntimeDir string
+	// ConfigDir is the configuration directory of the session's shipit
+	// commands, which the server reads for their backend guard, and
+	// RuntimeDir the runtime directory of the daemon it asks. They are
+	// arguments because Codex gives a server none of the SHIPIT_
+	// variables of its session. An empty one is left to the server's
+	// environment.
+	ConfigDir, RuntimeDir string
 	// Run marks the server of an autopilot run: it sends the run's
 	// credential, the run ends when it cannot start, and its tools are
 	// approved, because nobody can answer. The server of a session a
@@ -40,11 +43,43 @@ type CardServer struct {
 // Registered reports whether s registers a server.
 func (s CardServer) Registered() bool { return s != (CardServer{}) }
 
+// ErrCardServer is a card server that no harness's command line can
+// register: its executable or one of its directories is not an absolute
+// path of text, or its project, card or actor is missing, is not text or
+// reads as an option. It is an ErrNativeIncompatible.
+var ErrCardServer = fmt.Errorf("%w: the card server cannot be registered on a command line", ErrNativeIncompatible)
+
+// Check reports, with ErrCardServer, a server that cannot be registered.
+// The zero value registers nothing and passes.
+func (s CardServer) Check() error {
+	if !s.Registered() {
+		return nil
+	}
+	text := func(value string) bool { return utf8.ValidString(value) && !strings.ContainsRune(value, 0) }
+	if !filepath.IsAbs(s.Executable) || !text(s.Executable) {
+		return ErrCardServer
+	}
+	for _, dir := range []string{s.ConfigDir, s.RuntimeDir} {
+		if !text(dir) || dir != "" && !filepath.IsAbs(dir) {
+			return ErrCardServer
+		}
+	}
+	for _, value := range []string{s.ProjectID, s.TaskID, s.Actor} {
+		if value == "" || !text(value) || strings.HasPrefix(value, "-") {
+			return ErrCardServer
+		}
+	}
+	return nil
+}
+
 // command is the server's arguments after its executable.
 func (s CardServer) command() []string {
 	var args []string
+	if s.ConfigDir != "" {
+		args = append(args, "--config-dir", s.ConfigDir)
+	}
 	if s.RuntimeDir != "" {
-		args = []string{"--runtime-dir", s.RuntimeDir}
+		args = append(args, "--runtime-dir", s.RuntimeDir)
 	}
 	scope := "session"
 	if s.Run {
@@ -58,17 +93,8 @@ func (s CardServer) command() []string {
 // file, and -c overrides of mcp_servers.shipit for Codex, each value
 // encoded as TOML. The credential is never among them.
 func (s CardServer) args(adapter string) ([]string, error) {
-	if !s.Registered() {
-		return nil, nil
-	}
-	text := func(value string) bool { return utf8.ValidString(value) && !strings.ContainsRune(value, 0) }
-	if !filepath.IsAbs(s.Executable) || !text(s.Executable) || !text(s.RuntimeDir) || s.RuntimeDir != "" && !filepath.IsAbs(s.RuntimeDir) {
-		return nil, ErrNativeIncompatible
-	}
-	for _, value := range []string{s.ProjectID, s.TaskID, s.Actor} {
-		if value == "" || !text(value) || strings.HasPrefix(value, "-") {
-			return nil, ErrNativeIncompatible
-		}
+	if err := s.Check(); err != nil || !s.Registered() {
+		return nil, err
 	}
 	if adapter == "claude" {
 		type server struct {

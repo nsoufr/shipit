@@ -61,6 +61,8 @@ const (
 	codeDispatchPrompt    errorCode = "dispatch_prompt"
 	codeDispatchBusy      errorCode = "dispatch_busy"
 	codeDispatchCardTools errorCode = "dispatch_card_tools"
+	// codeDispatchCardServer names ErrDispatchCardServer.
+	codeDispatchCardServer errorCode = "dispatch_card_server"
 )
 
 var (
@@ -84,6 +86,10 @@ var (
 	// ErrDispatchCardTools is a launch profile that sets shipit_mcp for a
 	// Claude Code whose help does not offer --mcp-config.
 	ErrDispatchCardTools = errors.New("the harness cannot take the card server its launch settings enable")
+	// ErrDispatchCardServer is a launch profile that sets shipit_mcp for a
+	// card server no command line can register: see harness.ErrCardServer.
+	// The harness itself may be in order.
+	ErrDispatchCardServer = errors.New("the card server its launch settings enable cannot be registered on a command line")
 )
 
 func isDispatchMethod(method string) bool {
@@ -266,7 +272,7 @@ func newDispatchSessions(local *tracking.Local, cfg Config) *dispatchSessions {
 	self, _ := os.Executable()
 	d := ownDispatchSessions(local, sessionhost.NewTmux(cfg.RuntimeDir, []string{self, "session-exec"}))
 	d.configFile = cfg.ConfigFile
-	d.server = harness.CardServer{Executable: self, RuntimeDir: cfg.RuntimeDir}
+	d.server = harness.CardServer{Executable: self, ConfigDir: filepath.Dir(cfg.ConfigFile), RuntimeDir: cfg.RuntimeDir}
 	d.dirs = []string{"SHIPIT_CONFIG_DIR=" + filepath.Dir(cfg.ConfigFile), "SHIPIT_DATA_DIR=" + cfg.DataDir, "SHIPIT_RUNTIME_DIR=" + cfg.RuntimeDir}
 	return d
 }
@@ -377,6 +383,11 @@ func (d *dispatchSessions) launchOptions(owner project.ID, task tracking.TaskID,
 	if profile.ShipitMCP {
 		options.MCP = d.server
 		options.MCP.ProjectID, options.MCP.TaskID, options.MCP.Actor = string(owner), string(task), actor
+		// Refused here by its name: from the harness's command it would
+		// read as a harness that is missing or too old.
+		if options.MCP.Check() != nil {
+			return harness.LaunchOptions{}, ErrDispatchCardServer
+		}
 	}
 	return options, nil
 }

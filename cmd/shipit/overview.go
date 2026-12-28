@@ -129,7 +129,7 @@ func (session overviewSession) run(ctx context.Context, stdout io.Writer) error 
 		case reopen.Run != "":
 			attach, ending, err = openRun(ctx, host, reopen)
 		case reopen.TaskID != "":
-			attach, ending, err = runReopen(ctx, session.client, session.settings, host, session.codex, reopen)
+			attach, ending, err = runReopen(ctx, session.client, session.settings, host, session.codex, reopen, session.configFile)
 			session.codex.clear()
 		default:
 			ending, err = host.Attach(ctx, attach.ID, terminal)
@@ -250,6 +250,8 @@ func dispatchRefusal(err error, name string, resume bool) problem {
 			"Restore it, or change it with shipit project launch set or unset.", 4}
 	case errors.Is(err, daemon.ErrDispatchCardTools):
 		return launchCardTools(name)
+	case errors.Is(err, daemon.ErrDispatchCardServer):
+		return launchCardServer(name)
 	case errors.Is(err, tracking.ErrConflict):
 		return reopenPhase
 	case errors.Is(err, tracking.ErrNotFound):
@@ -357,6 +359,15 @@ func launchCardTools(name string) problem {
 		"its help does not offer --mcp-config. Upgrade " + name + ", or remove shipit_mcp from launch in config.json.", 4}
 }
 
+// launchCardServer refuses a launch whose profile sets shipit_mcp for a
+// server that no command line can register. The harness is not at fault.
+func launchCardServer(name string) problem {
+	return problem{"launch_card_server", "Shipit cannot register the Shipit MCP server that shipit_mcp enables in the project's launch settings, so " +
+		name + " was not started: the path of the Shipit executable or of its configuration or runtime directory is not an absolute path of plain text, " +
+		"or the session's skill name is not plain text. Install Shipit and keep its directories under paths without such bytes, " +
+		"or remove shipit_mcp from launch in config.json.", 4}
+}
+
 // launchOptions are the resolved launch settings of a session, once every
 // configured extra directory is an existing directory.
 func launchOptions(settings config.Config, owner project.ID, h overview.Harness, phase tracking.Phase) (harness.LaunchOptions, error) {
@@ -372,9 +383,10 @@ func launchOptions(settings config.Config, owner project.ID, h overview.Harness,
 // foregroundServer registers the card server for a session this process
 // starts itself, when the session's launch profile sets shipit_mcp: the
 // running executable, asking the daemon that client asks, without a
-// credential. The actor is the session's skill, and its harness without
-// one. A session the daemon starts gets its server from the daemon.
-func foregroundServer(settings config.Config, client daemon.Client, owner project.ID, task tracking.TaskID, h overview.Harness,
+// credential, reading the configuration this process read. The actor is
+// the session's skill, and its harness without one. A session the daemon
+// starts gets its server from the daemon.
+func foregroundServer(settings config.Config, client daemon.Client, configFile string, owner project.ID, task tracking.TaskID, h overview.Harness,
 	phase tracking.Phase, skill string) (harness.CardServer, error) {
 	if !settings.Launch(owner, configHarness(h), string(phase)).ShipitMCP {
 		return harness.CardServer{}, nil
@@ -388,7 +400,14 @@ func foregroundServer(settings config.Config, client daemon.Client, owner projec
 	if skill != "" {
 		actor = skill
 	}
-	return harness.CardServer{Executable: self, RuntimeDir: client.RuntimeDir, ProjectID: string(owner), TaskID: string(task), Actor: actor}, nil
+	server := harness.CardServer{Executable: self, RuntimeDir: client.RuntimeDir, ProjectID: string(owner), TaskID: string(task), Actor: actor}
+	if configFile != "" {
+		server.ConfigDir = filepath.Dir(configFile)
+	}
+	if server.Check() != nil {
+		return harness.CardServer{}, launchCardServer(h.Name())
+	}
+	return server, nil
 }
 
 // overviewExecutable is the path of the running Shipit executable.
@@ -646,7 +665,7 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 			Harness: string(request.Harness), Kind: tracking.DispatchKindDispatch, Phase: request.Phase, Skill: request.Skill,
 			Prompt: request.Prompt, Dir: root, DispatchToken: request.Token})
 	}
-	if launch.MCP, err = foregroundServer(settings, client, request.ProjectID, request.TaskID, request.Harness, request.Phase, request.Skill); err != nil {
+	if launch.MCP, err = foregroundServer(settings, client, configFile, request.ProjectID, request.TaskID, request.Harness, request.Phase, request.Skill); err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, err
 	}
 	// A Claude that takes --session-id starts the conversation under an ID
@@ -677,7 +696,7 @@ func runDispatch(ctx context.Context, client daemon.Client, settings config.Conf
 // a worktree of the task's project. With a background host the daemon
 // starts the session and keeps a record of it. It starts no daemon
 // execution.
-func runReopen(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Reopen) (sessionhost.Session, sessionhost.Ending, error) {
+func runReopen(ctx context.Context, client daemon.Client, settings config.Config, host sessionhost.Host, codex *codexKeys, request overview.Reopen, configFile string) (sessionhost.Session, sessionhost.Ending, error) {
 	c := request.Conversation
 	name := overview.Harness(c.Harness).Name()
 	if _, err := project.VerifyWorktree(ctx, request.ProjectID, c.Dir); err != nil {
@@ -691,7 +710,7 @@ func runReopen(ctx context.Context, client daemon.Client, settings config.Config
 		return remote.start(ctx, name, daemon.DispatchRequest{ProjectID: request.ProjectID, TaskID: request.TaskID, Harness: c.Harness,
 			Kind: tracking.DispatchKindResume, Phase: request.Phase, Conversation: c.ID, Dir: c.Dir})
 	}
-	if launch.MCP, err = foregroundServer(settings, client, request.ProjectID, request.TaskID, overview.Harness(c.Harness), request.Phase, ""); err != nil {
+	if launch.MCP, err = foregroundServer(settings, client, configFile, request.ProjectID, request.TaskID, overview.Harness(c.Harness), request.Phase, ""); err != nil {
 		return sessionhost.Session{}, sessionhost.Exited, err
 	}
 	cmd, err := harness.ResumeCommand(c.Harness, c.Dir, c.ID, c.Harness == string(overview.Codex) && codex.agentsKeyOff(), launch)
