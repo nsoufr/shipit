@@ -71,13 +71,15 @@ type Result struct {
 }
 
 // Tool is one tool of a server. Call receives the arguments object as the
-// client sent it, or {} without one. It returns an error only for arguments
-// the tool cannot accept, which the client is told as invalid params; every
-// other failure is a Result with IsError.
+// client sent it, or {} without one, once it satisfies InputSchema. It
+// returns an error only for arguments the tool still cannot accept, which
+// the client is told as invalid params; every other failure is a Result
+// with IsError.
 type Tool struct {
 	Name        string
 	Description string
-	// InputSchema is the JSON Schema of the arguments object.
+	// InputSchema is the JSON Schema of the arguments object, in the part
+	// of JSON Schema the server enforces: see schema.
 	InputSchema jsontext.Value
 	// ReadOnly marks a tool that changes nothing.
 	ReadOnly bool
@@ -354,6 +356,10 @@ func (s Server) dispatch(ctx context.Context, method string, params jsontext.Val
 	case "tools/list":
 		listed := make([]toolDescription, 0, len(s.Tools))
 		for _, tool := range s.Tools {
+			// A schema the server would not enforce is not published.
+			if _, err := compile(tool.InputSchema); err != nil {
+				return nil, &rpcError{codeInternal, "Internal error"}
+			}
 			description := toolDescription{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema}
 			if tool.ReadOnly {
 				description.Annotations = &annotations{ReadOnlyHint: true}
@@ -378,8 +384,12 @@ func (s Server) dispatch(ctx context.Context, method string, params jsontext.Val
 		if call.Arguments == nil {
 			call.Arguments = jsontext.Value("{}")
 		}
-		if call.Arguments.Kind() != '{' {
-			return nil, &rpcError{codeInvalidParams, "Invalid arguments: arguments must be an object"}
+		published, err := compile(s.Tools[index].InputSchema)
+		if err != nil {
+			return nil, &rpcError{codeInternal, "Internal error"}
+		}
+		if err := published.check("arguments", call.Arguments); err != nil {
+			return nil, &rpcError{codeInvalidParams, "Invalid arguments: " + err.Error()}
 		}
 		result, err := s.Tools[index].Call(ctx, call.Arguments)
 		if err != nil {

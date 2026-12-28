@@ -285,6 +285,17 @@ func TestBrokenToolSchemaIsAnInternalError(t *testing.T) {
 	}
 }
 
+// A result that cannot be written as JSON is an internal error on a whole
+// line, never a part of a message.
+func TestResultThatIsNotTextIsAnInternalError(t *testing.T) {
+	s := start(t, t.Context(), Tool{Name: "named", Description: "Not text: \xff.", InputSchema: jsontext.Value(`{"type":"object"}`)})
+	s.send(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
+	err, got := s.end()
+	if err != nil || !slices.Equal(got, []string{`{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Internal error"}}`}) {
+		t.Fatalf("Serve = %v, output %q", err, got)
+	}
+}
+
 func TestServeEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan struct{})

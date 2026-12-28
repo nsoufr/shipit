@@ -195,22 +195,19 @@ func (a *toolArtifact) Write(p []byte) (int, error) {
 	return a.body.Write(p)
 }
 
-var errMCPArguments = errors.New("the arguments do not match the tool's input schema")
+var errMCPArguments = errors.New("a whole number is larger than the server can hold")
 
-func missing(names string) error {
-	return errors.New(names + " required")
-}
-
-// cardTool decodes a call's arguments strictly: a member the schema does
-// not name, such as a project or a task, is refused.
-func cardTool[A any](name, description, schema string, readOnly bool, call func(context.Context, A) (mcp.Result, error)) mcp.Tool {
+// cardTool is one card tool. The server has checked the arguments against
+// schema before call, so all that the decoding still refuses is a whole
+// number too large for its member.
+func cardTool[A any](name, description, schema string, readOnly bool, call func(context.Context, A) mcp.Result) mcp.Tool {
 	return mcp.Tool{Name: name, Description: description, InputSchema: jsontext.Value(schema), ReadOnly: readOnly,
 		Call: func(ctx context.Context, raw jsontext.Value) (mcp.Result, error) {
 			var arguments A
 			if jsonv2.Unmarshal(raw, &arguments, jsonv2.RejectUnknownMembers(true)) != nil {
 				return mcp.Result{}, errMCPArguments
 			}
-			return call(ctx, arguments)
+			return call(ctx, arguments), nil
 		}}
 }
 
@@ -223,6 +220,9 @@ func (p pageArguments) request() tracking.PageRequest {
 	return tracking.PageRequest{Cursor: p.Cursor, Limit: p.Limit}
 }
 
+// The schemas state every constraint the server enforces before a daemon
+// request, and nothing else: see mcp.Tool. What only the daemon knows, such
+// as the phases and statuses of the flow, is not in them.
 const (
 	schemaNone     = `{"type":"object","properties":{},"additionalProperties":false}`
 	schemaRevision = `"revision":{"type":"integer","minimum":1,"description":"The card's current revision, from task_get or the last result."}`
@@ -235,13 +235,13 @@ const (
 func (s mcpSession) tools() []mcp.Tool {
 	return []mcp.Tool{
 		cardTool("task_get", "Read this session's Shipit card: its title, description, phase, status, labels, pull request and revision.",
-			schemaNone, true, func(ctx context.Context, _ struct{}) (mcp.Result, error) {
-				return mcpAnswer(s.client.GetTask(ctx, s.owner, s.task)), nil
+			schemaNone, true, func(ctx context.Context, _ struct{}) mcp.Result {
+				return mcpAnswer(s.client.GetTask(ctx, s.owner, s.task))
 			}),
 		cardTool("task_report", "Report the outcome or the progress of your work on the card: a status the card's phase declares and a summary. "+
 			"Name to_phase when the work should leave the phase, and to_status for a status there other than the reported one.",
-			`{"type":"object","properties":{`+schemaRevision+`,"status":{"type":"string","description":"The status to report, such as running, complete, failed or waiting_for_user."},`+
-				`"summary":{"type":"string","description":"What was done and what is left."},"to_phase":{"type":"string","description":"The phase the card should move to."},`+
+			`{"type":"object","properties":{`+schemaRevision+`,"status":{"type":"string","minLength":1,"description":"The status to report, such as running, complete, failed or waiting_for_user."},`+
+				`"summary":{"type":"string","minLength":1,"description":"What was done and what is left."},"to_phase":{"type":"string","description":"The phase the card should move to."},`+
 				`"to_status":{"type":"string","description":"The card's status in to_phase."}},"required":["revision","status","summary"],"additionalProperties":false}`,
 			false, func(ctx context.Context, a struct {
 				Revision uint64 `json:"revision"`
@@ -249,45 +249,36 @@ func (s mcpSession) tools() []mcp.Tool {
 				Summary  string `json:"summary"`
 				ToPhase  string `json:"to_phase"`
 				ToStatus string `json:"to_status"`
-			}) (mcp.Result, error) {
-				if a.Revision == 0 || a.Status == "" || a.Summary == "" {
-					return mcp.Result{}, missing("revision, status and summary are")
-				}
+			}) mcp.Result {
 				receipt, err := s.client.ReportCard(ctx, s.owner, s.task, a.Revision, tracking.CardUpdate{Phase: tracking.Phase(a.ToPhase),
 					Status: tracking.Status(a.Status), DestinationStatus: tracking.Status(a.ToStatus), Actor: s.actor, Summary: a.Summary})
-				return s.cardWrite(ctx, receipt, err), nil
+				return s.cardWrite(ctx, receipt, err)
 			}),
 		cardTool("task_move", "Move the card to a phase and a status that phase declares, without reporting on your work.",
-			`{"type":"object","properties":{`+schemaRevision+`,"phase":{"type":"string","description":"The destination phase."},`+
-				`"status":{"type":"string","description":"The card's status in that phase."},"summary":{"type":"string","description":"Why the card moves."}},`+
+			`{"type":"object","properties":{`+schemaRevision+`,"phase":{"type":"string","minLength":1,"description":"The destination phase."},`+
+				`"status":{"type":"string","minLength":1,"description":"The card's status in that phase."},"summary":{"type":"string","description":"Why the card moves."}},`+
 				`"required":["revision","phase","status"],"additionalProperties":false}`,
 			false, func(ctx context.Context, a struct {
 				Revision uint64 `json:"revision"`
 				Phase    string `json:"phase"`
 				Status   string `json:"status"`
 				Summary  string `json:"summary"`
-			}) (mcp.Result, error) {
-				if a.Revision == 0 || a.Phase == "" || a.Status == "" {
-					return mcp.Result{}, missing("revision, phase and status are")
-				}
+			}) mcp.Result {
 				receipt, err := s.client.MoveCard(ctx, s.owner, s.task, a.Revision, tracking.CardUpdate{Phase: tracking.Phase(a.Phase),
 					Status: tracking.Status(a.Status), Actor: s.actor, Summary: a.Summary})
-				return s.cardWrite(ctx, receipt, err), nil
+				return s.cardWrite(ctx, receipt, err)
 			}),
 		cardTool("task_link_pr", "Link the pull request you opened for the card. Nothing else of the card changes.",
-			`{"type":"object","properties":{`+schemaRevision+`,"pr_url":{"type":"string","description":"The pull request's HTTPS URL."}},`+
+			`{"type":"object","properties":{`+schemaRevision+`,"pr_url":{"type":"string","minLength":1,"description":"The pull request's HTTPS URL."}},`+
 				`"required":["revision","pr_url"],"additionalProperties":false}`,
 			false, func(ctx context.Context, a struct {
 				Revision uint64 `json:"revision"`
 				PRURL    string `json:"pr_url"`
-			}) (mcp.Result, error) {
-				if a.Revision == 0 || a.PRURL == "" {
-					return mcp.Result{}, missing("revision and pr_url are")
-				}
-				return s.linkPR(ctx, a.Revision, a.PRURL), nil
+			}) mcp.Result {
+				return s.linkPR(ctx, a.Revision, a.PRURL)
 			}),
 		cardTool("task_create", "Create another card in this project, for work that is not this card's.",
-			`{"type":"object","properties":{"title":{"type":"string"},"original_report":{"type":"string","description":"The report as it was received."},`+
+			`{"type":"object","properties":{"title":{"type":"string","minLength":1},"original_report":{"type":"string","description":"The report as it was received."},`+
 				`"phase":{"type":"string","description":"The phase to create it in; the flow's first phase by default."},`+
 				`"priority":{"type":"integer","minimum":1,"maximum":4,"description":"1 is the highest."},"labels":{"type":"array","items":{"type":"string"}},`+
 				`"pr_url":{"type":"string","description":"The HTTPS URL of a pull request the card is about."}},"required":["title"],"additionalProperties":false}`,
@@ -298,64 +289,52 @@ func (s mcpSession) tools() []mcp.Tool {
 				Priority       tracking.Priority `json:"priority"`
 				Labels         []string          `json:"labels"`
 				PRURL          string            `json:"pr_url"`
-			}) (mcp.Result, error) {
-				if a.Title == "" {
-					return mcp.Result{}, missing("title is")
-				}
+			}) mcp.Result {
 				return created(s.client.CreateTask(ctx, s.owner, tracking.NewTask{Phase: tracking.Phase(a.Phase), PRURL: a.PRURL, Title: a.Title,
-					OriginalReport: a.OriginalReport, Priority: a.Priority, Labels: a.Labels})), nil
+					OriginalReport: a.OriginalReport, Priority: a.Priority, Labels: a.Labels}))
 			}),
 		cardTool("inbox_create", "Put an entry about the card in the user's Shipit inbox, for a decision, a finding or a notice that needs a person.",
 			`{"type":"object","properties":{"kind":{"type":"string","enum":["decision","shaping_handoff","findings","interrupted_run","integration_failure","missed_tad","defect","notification"]},`+
-				`"message":{"type":"string"},"action_hint":{"type":"string","description":"What the person can do about it."},`+
-				`"artifacts":{"type":"array","maxItems":16,"description":"Versions of the card's artifacts to show with the entry.","items":{"type":"object","properties":{"id":{"type":"string"},`+
+				`"message":{"type":"string","minLength":1},"action_hint":{"type":"string","description":"What the person can do about it."},`+
+				`"artifacts":{"type":"array","maxItems":16,"description":"Versions of the card's artifacts to show with the entry.","items":{"type":"object","properties":{"id":{"type":"string","minLength":1},`+
 				`"version":{"type":"integer","minimum":1}},"required":["id","version"],"additionalProperties":false}}},"required":["kind","message"],"additionalProperties":false}`,
 			false, func(ctx context.Context, a struct {
 				Kind       string                      `json:"kind"`
 				Message    string                      `json:"message"`
 				ActionHint string                      `json:"action_hint"`
 				Artifacts  []tracking.InboxArtifactRef `json:"artifacts"`
-			}) (mcp.Result, error) {
-				if a.Kind == "" || a.Message == "" {
-					return mcp.Result{}, missing("kind and message are")
-				}
+			}) mcp.Result {
 				return created(s.client.CreateInboxEntry(ctx, s.owner, tracking.InboxDraft{Kind: tracking.InboxKind(a.Kind), Message: a.Message,
 					Provenance: tracking.Provenance{Source: tracking.SourceHarness, Author: s.actor}, TaskID: s.task,
-					ActionHint: a.ActionHint, Artifacts: a.Artifacts})), nil
+					ActionHint: a.ActionHint, Artifacts: a.Artifacts}))
 			}),
 		cardTool("artifact_list", "List the card's artifacts, each at its latest version.", schemaPage, true,
-			func(ctx context.Context, a pageArguments) (mcp.Result, error) {
-				return mcpAnswer(s.client.ListArtifacts(ctx, s.owner, s.task, a.request())), nil
+			func(ctx context.Context, a pageArguments) mcp.Result {
+				return mcpAnswer(s.client.ListArtifacts(ctx, s.owner, s.task, a.request()))
 			}),
 		cardTool("artifact_versions", "List the versions of one of the card's artifacts.",
-			`{"type":"object","properties":{"artifact_id":{"type":"string"},`+schemaPaging+`},"required":["artifact_id"],"additionalProperties":false}`,
+			`{"type":"object","properties":{"artifact_id":{"type":"string","minLength":1},`+schemaPaging+`},"required":["artifact_id"],"additionalProperties":false}`,
 			true, func(ctx context.Context, a struct {
 				ArtifactID string `json:"artifact_id"`
 				pageArguments
-			}) (mcp.Result, error) {
-				if a.ArtifactID == "" {
-					return mcp.Result{}, missing("artifact_id is")
-				}
-				return mcpAnswer(s.client.ListArtifactVersions(ctx, s.owner, s.task, tracking.ArtifactID(a.ArtifactID), a.request())), nil
+			}) mcp.Result {
+				return mcpAnswer(s.client.ListArtifactVersions(ctx, s.owner, s.task, tracking.ArtifactID(a.ArtifactID), a.request()))
 			}),
 		cardTool("artifact_read", "Read one version of one of the card's artifacts: its metadata and its body as text. A body over 256 KiB or one that is not UTF-8 text is refused.",
-			`{"type":"object","properties":{"artifact_id":{"type":"string"},"version":{"type":"integer","minimum":1}},"required":["artifact_id","version"],"additionalProperties":false}`,
+			`{"type":"object","properties":{"artifact_id":{"type":"string","minLength":1},"version":{"type":"integer","minimum":1}},"required":["artifact_id","version"],"additionalProperties":false}`,
 			true, func(ctx context.Context, a struct {
 				ArtifactID string `json:"artifact_id"`
 				Version    uint64 `json:"version"`
-			}) (mcp.Result, error) {
-				if a.ArtifactID == "" || a.Version == 0 {
-					return mcp.Result{}, missing("artifact_id and version are")
-				}
-				return s.readArtifact(ctx, tracking.ArtifactID(a.ArtifactID), a.Version), nil
+			}) mcp.Result {
+				return s.readArtifact(ctx, tracking.ArtifactID(a.ArtifactID), a.Version)
 			}),
 		cardTool("decision_list", "List the decisions people recorded on the card.", schemaPage, true,
-			func(ctx context.Context, a pageArguments) (mcp.Result, error) {
-				return mcpAnswer(s.client.ListTaskDecisions(ctx, s.owner, s.task, a.request())), nil
+			func(ctx context.Context, a pageArguments) mcp.Result {
+				return mcpAnswer(s.client.ListTaskDecisions(ctx, s.owner, s.task, a.request()))
 			}),
 		cardTool("comment_list", "List the card's comments.", schemaPage, true,
-			func(ctx context.Context, a pageArguments) (mcp.Result, error) {
-				return mcpAnswer(s.client.ListComments(ctx, s.owner, s.task, a.request())), nil
+			func(ctx context.Context, a pageArguments) mcp.Result {
+				return mcpAnswer(s.client.ListComments(ctx, s.owner, s.task, a.request()))
 			}),
 	}
 }

@@ -402,7 +402,7 @@ func TestMCPSessionToolsCLI(t *testing.T) {
 	server.refused("not_found", "artifact_read", map[string]any{"artifact_id": strings.Repeat("0", 32), "version": 1})
 	server.refused("not_found", "artifact_read", map[string]any{"artifact_id": plan.ID, "version": 9})
 	server.refused("invalid_input", "artifact_versions", map[string]any{"artifact_id": "no such id"})
-	server.refused("invalid_input", "artifact_list", map[string]any{"limit": 101})
+	server.invalid("artifact_list", map[string]any{"limit": 101})
 	comments := mcpOK[tracking.Page[tracking.Comment]](server, "comment_list", map[string]any{})
 	if len(comments.Items) != 1 || comments.Items[0].ID != comment.ID || comments.Items[0].Body != "A comment" {
 		t.Fatalf("comment_list = %+v", comments)
@@ -478,7 +478,7 @@ func TestMCPSessionToolsCLI(t *testing.T) {
 		t.Fatalf("task_create with a title only = %+v", plain)
 	}
 	server.refused("invalid_input", "task_create", map[string]any{"title": "x", "phase": "no such phase"})
-	server.refused("invalid_input", "task_create", map[string]any{"title": "x", "priority": 9})
+	server.invalid("task_create", map[string]any{"title": "x", "priority": 9})
 
 	entry := mcpOK[tracking.InboxEntry](server, "inbox_create", map[string]any{"kind": "findings", "message": "Two findings.", "action_hint": "Review them.",
 		"artifacts": []map[string]any{{"id": plan.ID, "version": 2}}})
@@ -490,7 +490,7 @@ func TestMCPSessionToolsCLI(t *testing.T) {
 	if bare := mcpOK[tracking.InboxEntry](server, "inbox_create", map[string]any{"kind": "notification", "message": "Done."}); bare.TaskID != card.ID || len(bare.Artifacts) != 0 {
 		t.Fatalf("inbox_create without options = %+v", bare)
 	}
-	server.refused("invalid_input", "inbox_create", map[string]any{"kind": "no such kind", "message": "x"})
+	server.invalid("inbox_create", map[string]any{"kind": "no such kind", "message": "x"})
 	server.refused("not_found", "inbox_create", map[string]any{"kind": "notification", "message": "x", "artifacts": []map[string]any{{"id": strings.Repeat("0", 32), "version": 1}}})
 
 	if got := server.end(); got.code != 0 || got.out != "" || got.errOut != "" {
