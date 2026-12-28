@@ -329,6 +329,36 @@ func TestServeEndsWithItsContext(t *testing.T) {
 	}
 }
 
+// A reader whose server already returned keeps the line it holds and
+// reads no further: nobody is left to take it.
+func TestReaderStopsWithItsServer(t *testing.T) {
+	in := &countingReader{Reader: strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n" + `{"jsonrpc":"2.0","id":2,"method":"ping"}` + "\n")}
+	stop := make(chan struct{})
+	close(stop)
+	lines := make(chan line)
+	if err := readLines(in, lines, stop); err != nil {
+		t.Fatalf("readLines = %v", err)
+	}
+	select {
+	case got := <-lines:
+		t.Fatalf("a stopped reader delivered %q", got.data)
+	default:
+	}
+	if in.reads != 1 {
+		t.Fatalf("a stopped reader read %d times", in.reads)
+	}
+}
+
+type countingReader struct {
+	io.Reader
+	reads int
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	r.reads++
+	return r.Reader.Read(p)
+}
+
 type failingWriter struct{ err error }
 
 func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
