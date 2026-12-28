@@ -18,6 +18,9 @@ var (
 	ErrClaudeUnavailable  = errors.New("Claude Code executable unavailable")
 	ErrClaudeIncompatible = errors.New("Claude Code CLI capability unavailable")
 	ErrClaudeInvocation   = errors.New("invalid Claude Code invocation")
+	// ErrClaudeMCPConfig is a launch that registers Shipit's card tools
+	// with a Claude Code whose help does not offer --mcp-config.
+	ErrClaudeMCPConfig = fmt.Errorf("%w: help lacks --mcp-config", ErrClaudeIncompatible)
 )
 
 // claudeReferenceVersion is the locally inspected CLI reference, not a
@@ -41,7 +44,9 @@ type Claude struct {
 	path     string
 	env      []string
 	readOnly bool
-	Version  string
+	// mcpConfig says that the help offers --mcp-config.
+	mcpConfig bool
+	Version   string
 }
 
 // DiscoverClaude checks only the version and top-level help. Only a trusted
@@ -76,7 +81,8 @@ func DiscoverClaude(ctx context.Context, absoluteOverride string) (Claude, error
 	}
 	options := cliHelpOptions(claudeHelpOption, help)
 	readOnly := options["--restricted"] != "" && options["--strict-mcp-config"] != "" && options["--tools"] != ""
-	return Claude{path: path, env: env, readOnly: readOnly, Version: version}, nil
+	_, mcpConfig := options["--mcp-config"]
+	return Claude{path: path, env: env, readOnly: readOnly, mcpConfig: mcpConfig, Version: version}, nil
 }
 
 // claudeBannerRelease accepts only a strict "X.Y.Z (Claude Code)" banner of
@@ -202,6 +208,9 @@ func (c Claude) Invocation(req ClaudeRequest) (Invocation, error) {
 	}
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model, `--settings={"fallbackModel":[],"switchModelsOnFlag":false}`)
+	}
+	if req.Options.MCP.Registered() && !c.mcpConfig {
+		return Invocation{}, ErrClaudeMCPConfig
 	}
 	options, err := req.Options.batchOptions("claude")
 	if err != nil {

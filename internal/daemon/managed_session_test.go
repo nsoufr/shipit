@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -22,7 +23,7 @@ import (
 func TestManagedCodexUsesInteractiveCommand(t *testing.T) {
 	path := harnessFixture(t, "#!/bin/sh\nexit 0\n")
 	w := autopilotWorker{cfg: Config{nativeCodexPath: path}}
-	cmd, err := w.interactiveCodex(t.TempDir(), "approved skill", config.LaunchProfile{Model: "model", Sandbox: "workspace-write", Approval: "on-request"})
+	cmd, err := w.interactiveCodex(t.TempDir(), "approved skill", config.LaunchProfile{Model: "model", Sandbox: "workspace-write", Approval: "on-request"}, harness.CardServer{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestManagedLaunchRejectsFailuresBeforeStarting(t *testing.T) {
 				fixtureGit(t, owned.Worktree, "commit", "--allow-empty", "-m", "move detached HEAD")
 				expected = ErrWorkspaceDirty
 			}
-			err := w.runInteractiveOn(t.Context(), host, time.Hour, run, owned, profile, "fixture prompt", "fixture", nil, before)
+			err := w.runInteractiveOn(t.Context(), host, time.Hour, run, owned, profile, harness.CardServer{}, "fixture prompt", "fixture", nil, before)
 			resourceError(t, err, expected)
 			current, err := f.local.GetRun(f.owner, run.ID)
 			resourceOK(t, err)
@@ -179,7 +180,7 @@ func TestManagedMainStartFailureDoesNotPublishRunning(t *testing.T) {
 		resourceOK(t, os.WriteFile(filepath.Join(spec.StatusDir, sessionhost.ManagedExit), []byte("-2"), 0600))
 		return sessionhost.Session{}, nil
 	}}
-	resourceOK(t, w.runInteractiveOn(t.Context(), host, time.Hour, run, owned, config.LaunchProfile{}, "fixture prompt", "fixture", nil, func(context.Context) error { return nil }))
+	resourceOK(t, w.runInteractiveOn(t.Context(), host, time.Hour, run, owned, config.LaunchProfile{}, harness.CardServer{}, "fixture prompt", "fixture", nil, func(context.Context) error { return nil }))
 	execution, err := f.local.GetHarnessExecution(f.owner, run.ID)
 	resourceOK(t, err)
 	if execution.InteractiveStarted || execution.Completion.Outcome != tracking.HarnessStartFailed || !execution.CapacityReleased {
@@ -360,7 +361,7 @@ func TestManagedLauncherSettlesReportedCardAndVerifiesTranscript(t *testing.T) {
 					return []sessionhost.Session{pane}, nil
 				},
 			}
-			resourceOK(t, w.runInteractiveOn(t.Context(), host, time.Hour, run, owned, config.LaunchProfile{}, prompt, "fixture", nil, func(context.Context) error { return nil }))
+			resourceOK(t, w.runInteractiveOn(t.Context(), host, time.Hour, run, owned, config.LaunchProfile{}, harness.CardServer{}, prompt, "fixture", nil, func(context.Context) error { return nil }))
 			execution, err := f.local.GetHarnessExecution(f.owner, run.ID)
 			resourceOK(t, err)
 			if !execution.CapacityReleased || execution.Completion.Outcome != tracking.HarnessInteractiveReported ||

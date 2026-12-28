@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/store"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -777,6 +778,10 @@ func TestTask76ReviewRefusalsAndDirectories(t *testing.T) {
 	resourceOK(t, os.Unsetenv("SHIPIT_DATA_DIR"))
 	owner := newDispatchSessions(f.local, Config{ConfigFile: "/flags/config/config.json", DataDir: "/flags/data", RuntimeDir: "/flags/run"})
 	owner.host = f.host
+	// The card server of its sessions reads and asks those directories too.
+	if self, _ := os.Executable(); owner.server != (harness.CardServer{Executable: self, ConfigDir: "/flags/config", RuntimeDir: "/flags/run"}) {
+		t.Fatalf("the card server of the daemon's sessions = %+v", owner.server)
+	}
 	_, err = owner.start(ctx, f.dispatch())
 	resourceOK(t, err)
 	env := map[string]int{}

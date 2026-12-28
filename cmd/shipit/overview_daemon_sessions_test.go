@@ -337,7 +337,7 @@ func TestOverviewAsksTheDaemonForBackgroundSessions(t *testing.T) {
 	conversation := "22222222-2222-4222-8222-222222222222"
 	reopen := overview.Reopen{ProjectID: owner.ID, TaskID: task.ID, Phase: tracking.PhaseBacklog,
 		Conversation: conversations.Conversation{Harness: "codex", ID: conversation, Dir: root}}
-	resumed, _, err := runReopen(t.Context(), client, config.Config{}, host, &codexKeys{}, reopen)
+	resumed, _, err := runReopen(t.Context(), client, config.Config{}, host, &codexKeys{}, reopen, "")
 	if !errors.As(err, &known) || known != sessionAttach || resumed.Labels.Kind != "resume" || resumed.Labels.Conversation != conversation ||
 		resumed.ID != "shipit-"+string(task.ID)[:8]+"-codex-1" {
 		t.Fatalf("resume through the daemon: %+v, %v", resumed, err)
@@ -354,7 +354,7 @@ func TestOverviewAsksTheDaemonForBackgroundSessions(t *testing.T) {
 	}
 	// The daemon refuses a resume whose reviewed phase is not the task's.
 	reopen.Phase = tracking.PhaseBuild
-	if _, _, err := runReopen(t.Context(), client, config.Config{}, host, &codexKeys{}, reopen); !errors.As(err, &known) || known != reopenPhase {
+	if _, _, err := runReopen(t.Context(), client, config.Config{}, host, &codexKeys{}, reopen, ""); !errors.As(err, &known) || known != reopenPhase {
 		t.Fatalf("resume in another phase: %v", err)
 	}
 	// Ending goes through the daemon, which closes the record.
@@ -370,13 +370,13 @@ func TestOverviewAsksTheDaemonForBackgroundSessions(t *testing.T) {
 	// a host that cannot start.
 	foreground := &recordingHost{}
 	reopen.Phase = tracking.PhaseBacklog
-	if _, _, err := runReopen(t.Context(), client, config.Config{}, foreground, &codexKeys{}, reopen); !errors.As(err, &known) ||
+	if _, _, err := runReopen(t.Context(), client, config.Config{}, foreground, &codexKeys{}, reopen, ""); !errors.As(err, &known) ||
 		known.Code != "dispatch_cli" || known.Message != "Codex is not on PATH. Install it or add it to PATH, then try again." {
 		t.Fatalf("foreground resume without the harness: %v", err)
 	}
 	t.Setenv("PATH", dispatchPath(t, f, "foreground-bin", map[string]string{"claude": conversationHarness, "codex": conversationHarness}))
 	reopen.Phase = tracking.PhaseBuild
-	if _, _, err := runReopen(t.Context(), client, config.Config{}, foreground, &codexKeys{}, reopen); !errors.As(err, &known) || known != reopenPhase {
+	if _, _, err := runReopen(t.Context(), client, config.Config{}, foreground, &codexKeys{}, reopen, ""); !errors.As(err, &known) || known != reopenPhase {
 		t.Fatalf("foreground resume in another phase: %v", err)
 	}
 	if _, _, err := runDispatch(t.Context(), client, config.Config{}, foreground, &codexKeys{}, request, ""); err != nil {

@@ -60,6 +60,9 @@ const (
 	codeDispatchTmux      errorCode = "dispatch_tmux"
 	codeDispatchPrompt    errorCode = "dispatch_prompt"
 	codeDispatchBusy      errorCode = "dispatch_busy"
+	codeDispatchCardTools errorCode = "dispatch_card_tools"
+	// codeDispatchCardServer names ErrDispatchCardServer.
+	codeDispatchCardServer errorCode = "dispatch_card_server"
 )
 
 var (
@@ -80,6 +83,13 @@ var (
 	// ErrDispatchBusy is a start or an end refused because the daemon is
 	// already working on maxDispatchRequests of them.
 	ErrDispatchBusy = errors.New("daemon is busy with other dispatch sessions")
+	// ErrDispatchCardTools is a launch profile that sets shipit_mcp for a
+	// Claude Code whose help does not offer --mcp-config.
+	ErrDispatchCardTools = errors.New("the harness cannot take the card server its launch settings enable")
+	// ErrDispatchCardServer is a launch profile that sets shipit_mcp for a
+	// card server no command line can register: see harness.ErrCardServer.
+	// The harness itself may be in order.
+	ErrDispatchCardServer = errors.New("the card server its launch settings enable cannot be registered on a command line")
 )
 
 func isDispatchMethod(method string) bool {
@@ -225,7 +235,10 @@ type dispatchSessions struct {
 	// dirs are the daemon's own directories as the overrides a shipit
 	// command inside a session reads.
 	dirs []string
-	host dispatchServer
+	// server is the card server of this daemon, without a card: its
+	// executable and its runtime directory.
+	server harness.CardServer
+	host   dispatchServer
 	// verify checks that a run's checkout is still the one the daemon owns.
 	// The daemon's resource manager supplies it.
 	verify func(context.Context, tracking.RunResources) error
@@ -260,6 +273,7 @@ func newDispatchSessions(local *tracking.Local, cfg Config) *dispatchSessions {
 	self, _ := os.Executable()
 	d := ownDispatchSessions(local, sessionhost.NewTmux(cfg.RuntimeDir, []string{self, "session-exec"}))
 	d.configFile = cfg.ConfigFile
+	d.server = harness.CardServer{Executable: self, ConfigDir: filepath.Dir(cfg.ConfigFile), RuntimeDir: cfg.RuntimeDir}
 	d.dirs = []string{"SHIPIT_CONFIG_DIR=" + filepath.Dir(cfg.ConfigFile), "SHIPIT_DATA_DIR=" + cfg.DataDir, "SHIPIT_RUNTIME_DIR=" + cfg.RuntimeDir}
 	return d
 }
@@ -353,8 +367,9 @@ func (d *dispatchSessions) environment(env []string, dir string) []string {
 
 // launchOptions are the person's launch settings for a harness in a phase.
 // An unreadable configuration leaves the harness's own defaults, as it does
-// in the overview.
-func (d *dispatchSessions) launchOptions(owner project.ID, name string, phase tracking.Phase) (harness.LaunchOptions, error) {
+// in the overview. A profile that sets shipit_mcp registers the card server
+// of the session's card, without a credential, for actor.
+func (d *dispatchSessions) launchOptions(owner project.ID, task tracking.TaskID, name string, phase tracking.Phase, actor string) (harness.LaunchOptions, error) {
 	settings, _ := config.Load(d.configFile)
 	adapter := config.ClaudeCode
 	if name == "codex" {
@@ -364,8 +379,27 @@ func (d *dispatchSessions) launchOptions(owner project.ID, name string, phase tr
 	if profile.MissingDir() != "" {
 		return harness.LaunchOptions{}, ErrDispatchLaunch
 	}
-	return harness.LaunchOptions{Model: profile.Model, Effort: profile.Effort, Permission: profile.Permission,
-		Sandbox: profile.Sandbox, Approval: profile.Approval, AddDirs: profile.AddDirs}, nil
+	options := harness.LaunchOptions{Model: profile.Model, Effort: profile.Effort, Permission: profile.Permission,
+		Sandbox: profile.Sandbox, Approval: profile.Approval, AddDirs: profile.AddDirs}
+	if profile.ShipitMCP {
+		options.MCP = d.server
+		options.MCP.ProjectID, options.MCP.TaskID, options.MCP.Actor = string(owner), string(task), actor
+		// Refused here by its name: from the harness's command it would
+		// read as a harness that is missing or too old.
+		if options.MCP.Check() != nil {
+			return harness.LaunchOptions{}, ErrDispatchCardServer
+		}
+	}
+	return options, nil
+}
+
+// cardTools refuses, with ErrDispatchCardTools, a launch that registers the
+// card server for a Claude Code whose help does not offer the option.
+func cardTools(ctx context.Context, name string, launch harness.LaunchOptions) error {
+	if launch.MCP.Registered() && name == "claude" && !harness.ClaudeMCPConfigSupported(ctx) {
+		return ErrDispatchCardTools
+	}
+	return nil
 }
 
 // start checks a request against the daemon's own state, starts the
@@ -388,7 +422,12 @@ func (d *dispatchSessions) start(ctx context.Context, p DispatchRequest) (tracki
 	if _, err := project.VerifyWorktree(ctx, p.ProjectID, p.Dir); err != nil {
 		return tracking.DispatchSession{}, ErrDispatchDirectory
 	}
-	launch, err := d.launchOptions(p.ProjectID, p.Harness, p.Phase)
+	// The actor of a session is its skill, and its harness without one.
+	actor := p.Harness
+	if p.Skill != "" {
+		actor = p.Skill
+	}
+	launch, err := d.launchOptions(p.ProjectID, p.TaskID, p.Harness, p.Phase, actor)
 	if err != nil {
 		return tracking.DispatchSession{}, err
 	}
@@ -407,6 +446,9 @@ func (d *dispatchSessions) start(ctx context.Context, p DispatchRequest) (tracki
 	}
 	if err != nil {
 		return tracking.DispatchSession{}, errors.Join(ErrDispatchHarness, err)
+	}
+	if err := cardTools(ctx, p.Harness, launch); err != nil {
+		return tracking.DispatchSession{}, err
 	}
 	spec := sessionhost.Spec{Dir: p.Dir, Argv: cmd.Args, Env: d.environment(cmd.Env, p.Dir),
 		Labels: sessionhost.Labels{Project: string(p.ProjectID), Task: string(p.TaskID), Harness: p.Harness, Kind: p.kind(),

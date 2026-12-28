@@ -458,7 +458,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 	sessionOK(t, err)
 	reopen := overview.Reopen{ProjectID: owner.ID, TaskID: resumable.ID, Phase: tracking.PhaseQA,
 		Conversation: conversations.Conversation{Harness: "codex", ID: "22222222-2222-4222-8222-222222222222", Dir: root}}
-	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen); err != nil {
+	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen, ""); err != nil {
 		t.Fatal(err)
 	}
 	host.launched(t, root, filepath.Join(bin, "codex"), "resume", "-c", "tui.keymap.global.open_agents=[]", "-m", "gpt-x",
@@ -478,7 +478,7 @@ func TestDispatchWorktreeFollowsTheRegisteredRepository(t *testing.T) {
 		t.Fatalf("missing extra directory: %v", err)
 	}
 	reopen.Conversation.Harness = "claude"
-	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen); !errors.As(err, &known) || known.Code != "launch_directory" {
+	if _, _, err := runReopen(t.Context(), client, settings, host, keys, reopen, ""); !errors.As(err, &known) || known.Code != "launch_directory" {
 		t.Fatalf("missing extra directory on resume: %v", err)
 	}
 	if len(host.specs) != 4 {

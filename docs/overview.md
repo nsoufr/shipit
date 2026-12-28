@@ -257,6 +257,12 @@ Without tmux, the harness runs in the foreground in place of the overview, which
 returns when it exits, and nothing is recorded. Ctrl-C reaches the harness. Ctrl-Z
 does not suspend it: Shipit continues it at once.
 
+With `shipit_mcp` in the project's [launch settings](configuration.md#launch-settings),
+a dispatch, a resume and a reopened run also get the [card tools](mcp.md) of their
+card, in tmux and in the foreground. If Claude Code cannot take the server, the
+overview shows `Claude cannot take the Shipit MCP server that shipit_mcp enables
+…` and starts nothing.
+
 Sessions run on a tmux server of Shipit's own, at `tmux.sock` in the runtime
 directory. Shipit never connects to your own tmux server, also when you run it
 inside tmux. The server reads no configuration file, has mouse support on, and

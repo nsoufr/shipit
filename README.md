@@ -136,6 +136,6 @@ Your configuration and data stay where they are.
 | Use | [Command line](docs/cli.md) · [overview](docs/overview.md) · [configuration](docs/configuration.md) · [inbox](docs/inbox.md) |
 | Automate | [Project flows](docs/flows.md) · [execution control](docs/project-execution.md) · [project skills](docs/skills.md) |
 | Measure | [Metrics](docs/metrics.md) · [daily reports](docs/daily-reports.md) · [tokens and quota](docs/harness-usage.md) |
-| Integrate | [Todoist](docs/todoist-tracking.md) · [daemon API](docs/daemon.md) · [harness execution](docs/harness-execution.md) |
+| Integrate | [Todoist](docs/todoist-tracking.md) · [daemon API](docs/daemon.md) · [harness execution](docs/harness-execution.md) · [MCP card tools](docs/mcp.md) |
 | Operate | [Releases](docs/releases.md) · [persistence and backups](docs/persistence.md) |
 | Develop | `make validate` runs every check in Docker. See [AGENTS.md](AGENTS.md), [PRODUCT.md](PRODUCT.md) and [tests](docs/releases.md#tests). |

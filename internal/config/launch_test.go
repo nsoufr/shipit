@@ -252,3 +252,79 @@ func TestCorrectionClaudeReportingAllowanceIsHarnessSpecific(t *testing.T) {
 		t.Fatal("Claude reporting allowance applied to the wrong harness")
 	}
 }
+
+// The card tools are an opt-in of the file for either harness, resolved,
+// copied, compared and kept like the other fields of a profile.
+func TestTask82ShipitMCPIsAnOptInOfEitherHarness(t *testing.T) {
+	path := launchConfig(t, `{
+		"claude-code":{"default":{"effort":"high"},"phases":{"build":{"shipit_mcp":true},"qa":{"model":"opus"}}},
+		"codex":{"default":{"shipit_mcp":true},"phases":{"tad":{"effort":"minimal"}}}}`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		h     Harness
+		phase string
+		want  LaunchProfile
+	}{
+		{ClaudeCode, "build", LaunchProfile{ShipitMCP: true, Model: "global-build", Effort: "high"}},
+		{ClaudeCode, "qa", LaunchProfile{Model: "opus", Effort: "high"}},
+		{ClaudeCode, "ship", LaunchProfile{Effort: "high"}},
+		// A phase inherits the harness default's opt-in.
+		{Codex, "tad", LaunchProfile{ShipitMCP: true, Effort: "minimal"}},
+		{Codex, "build", LaunchProfile{ShipitMCP: true}},
+	} {
+		if got := cfg.Launch(fixtureProject, c.h, c.phase); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s %s = %+v, want %+v", c.h, c.phase, got, c.want)
+		}
+	}
+	for _, h := range []Harness{Codex, ClaudeCode} {
+		if problem := (LaunchProfile{ShipitMCP: true}).Problem(h); problem != "" {
+			t.Errorf("%s refuses the opt-in: %s", h, problem)
+		}
+	}
+	if (LaunchProfile{ShipitMCP: true}).Empty() || (LaunchProfile{ShipitMCP: true}).equal(LaunchProfile{}) ||
+		!(LaunchProfile{ShipitMCP: true}).equal(LaunchProfile{ShipitMCP: true}) || (LaunchProfile{ShipitMCP: true}).Summary() != "" {
+		t.Fatal("the opt-in is not part of a profile's identity, or it is summarized")
+	}
+	stored := cfg.LaunchSettings(fixtureProject)
+	if !stored[ClaudeCode].Phases["build"].ShipitMCP || stored[ClaudeCode].Default.ShipitMCP || !stored[Codex].Default.ShipitMCP {
+		t.Fatalf("stored settings = %+v", stored)
+	}
+	// It must be a boolean, and no change of the command line sets or
+	// clears it by name.
+	for _, launch := range []string{`{"codex":{"default":{"shipit_mcp":"yes"}}}`, `{"codex":{"default":{"shipit_mcp":1}}}`, `{"codex":{"shipit_mcp":true}}`} {
+		if _, err := Load(launchConfig(t, launch)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", launch, err)
+		}
+	}
+	var setting LaunchSettingError
+	for _, field := range []string{"shipit_mcp", "shipit-mcp"} {
+		if _, _, _, err := ConfigureLaunch(path, fixtureProject, LaunchChange{Harness: Codex, Unset: []string{field}}); !errors.As(err, &setting) {
+			t.Errorf("unset %s: %v", field, err)
+		}
+	}
+	// A change of another field keeps it, in the default and in a phase
+	// whose only setting it is; clearing the profile removes it.
+	changed, _, _, err := ConfigureLaunch(path, fixtureProject, LaunchChange{Harness: Codex, Set: LaunchProfile{Model: "gpt-x"}})
+	if err != nil || !reflect.DeepEqual(changed.Launch(fixtureProject, Codex, "build"), LaunchProfile{ShipitMCP: true, Model: "gpt-x"}) {
+		t.Fatalf("change beside the opt-in: %+v, %v", changed.LaunchSettings(fixtureProject), err)
+	}
+	changed, _, _, err = ConfigureLaunch(path, fixtureProject, LaunchChange{Harness: ClaudeCode, Phase: "build", Set: LaunchProfile{Permission: "plan"}})
+	if err != nil || !changed.LaunchSettings(fixtureProject)[ClaudeCode].Phases["build"].ShipitMCP {
+		t.Fatalf("change of the phase: %+v, %v", changed.LaunchSettings(fixtureProject), err)
+	}
+	changed, _, _, err = ConfigureLaunch(path, fixtureProject, LaunchChange{Harness: ClaudeCode, Phase: "build", Unset: []string{"permission"}})
+	if err != nil || !changed.LaunchSettings(fixtureProject)[ClaudeCode].Phases["build"].ShipitMCP {
+		t.Fatalf("a phase with the opt-in alone was removed: %+v, %v", changed.LaunchSettings(fixtureProject), err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(data), `"shipit_mcp":true`) != 2 {
+		t.Fatalf("the file lost the opt-in: %s, %v", data, err)
+	}
+	changed, _, _, err = ConfigureLaunch(path, fixtureProject, LaunchChange{Harness: Codex, Clear: true})
+	if err != nil || changed.Launch(fixtureProject, Codex, "build").ShipitMCP || changed.Launch(fixtureProject, Codex, "tad").ShipitMCP {
+		t.Fatalf("clear kept the opt-in: %+v, %v", changed.LaunchSettings(fixtureProject), err)
+	}
+}

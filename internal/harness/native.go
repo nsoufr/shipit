@@ -166,6 +166,8 @@ func switchOn(env []string, name string) []string {
 type LaunchOptions struct {
 	Model, Effort, Permission, Sandbox, Approval string
 	AddDirs                                      []string
+	// MCP registers Shipit's card tools for this launch, or nothing.
+	MCP CardServer
 }
 
 // args are the harness options for the settings. Claude's --add-dir takes
@@ -182,7 +184,10 @@ func (o LaunchOptions) args(adapter string) ([]string, error) {
 			return nil, ErrNativeIncompatible
 		}
 	}
-	var args []string
+	args, err := o.MCP.args(adapter)
+	if err != nil {
+		return nil, err
+	}
 	option := func(name, value string) {
 		if value != "" {
 			args = append(args, name, value)
@@ -270,18 +275,7 @@ func CodexAgentsKeyOffSupported(ctx context.Context) bool {
 // ClaudeSessionIDSupported reports whether the claude on PATH is a
 // compatible Claude Code release whose help offers --session-id.
 func ClaudeSessionIDSupported(ctx context.Context) bool {
-	path, err := exec.LookPath("claude")
-	if err != nil || !filepath.IsAbs(path) {
-		return false
-	}
-	env := nativeCLIEnvironment(os.Environ(), "CLAUDE_CONFIG_DIR")
-	version, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "--version")
-	if _, incompatible := claudeBannerRelease(version); err != nil || incompatible != nil {
-		return false
-	}
-	help, err := probeCLI(ctx, path, env, ErrNativeUnavailable, ErrNativeIncompatible, "--help")
-	_, offered := cliHelpOptions(claudeHelpOption, help)["--session-id"]
-	return err == nil && offered
+	return claudeOffers(ctx, "--session-id")
 }
 
 // NewSessionID is a random version 4 UUID for a new conversation.

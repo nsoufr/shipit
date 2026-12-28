@@ -454,6 +454,11 @@ system level that you add.
   `SHIPIT_BIN` followed by `--json task artifact export --stdout`; `--output` is refused.
   Claude Code's higher-priority deny rules still apply. See
   [Claude Code permissions](https://code.claude.com/docs/en/permissions).
+- **Card tools.** `shipit_mcp` in the launch profile gives a run with a card the
+  [Shipit MCP server](mcp.md) for that card, with the run's credential. The tools sit
+  beside the `shipit` commands: the same credential rules apply to both, and what a
+  Claude Code run needs in order to launch does not change. If Claude Code cannot take
+  the server, the run does not start and an inbox entry gives the reason.
 
 ### Release the claim of a run without a card
 

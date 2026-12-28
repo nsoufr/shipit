@@ -19,6 +19,7 @@ shipit task update --help    # show a command's arguments
 | `flow` | [Project flows](#project-flows) |
 | `skills` | [Project skills](skills.md) |
 | `inbox` | [Inbox](#inbox) |
+| `mcp` | [Card tools over MCP](mcp.md) |
 | `metrics`, `report` | [Project metrics](metrics.md), [daily reports](daily-reports.md) |
 | `todoist`, `project todoist`, `project settings` | [Todoist tracking](todoist-tracking.md) |
 | `task decision` | [Historical records](#card-placement-and-historical-decisions) |
@@ -265,7 +266,8 @@ project. Project IDs are 64 lowercase hexadecimal characters. Task IDs are 32.
   `--limit`. Pass `next_cursor` from the JSON result as `--cursor`. An empty
   value marks the last page.
 - A project configured for Todoist returns `unsupported_backend` until its
-  [binding](todoist-tracking.md#activate-a-project) is verified.
+  [binding](todoist-tracking.md#activate-a-project) is verified. The
+  [card tools](mcp.md#backend-guard) apply the same guard.
 - A daemon run can use `task update` only to add its own card's pull request
   link, with `--pr-url` alone. See
   [run-scoped credentials](flows.md#flow-control-unattended-execution-and-recovery).
@@ -297,6 +299,8 @@ shipit project launch unset --harness claude --phase build
 `set` changes only the named fields. Repeated `--add-dir` values replace the
 profile's list. `unset --field` clears `model`, `effort`, `permission`,
 `sandbox`, `approval` or `add-dirs`; without `--field` it removes the profile.
+`allow_shipit_cli` and [`shipit_mcp`](mcp.md#turn-it-on) are set only in the
+file, and `set` keeps them.
 
 The result reports the stored `settings`, the `resolved` profile of each harness
 and phase, whether anything `changed`, and the configuration's `revision`. Pass
@@ -369,6 +373,7 @@ Help is text in both modes. An error looks like
 | 4 | `invalid_input`, `request_too_large` | Rejected tracking input |
 | 4 | `phase_capacity`, `invalid_flow`, `flow_credential_denied` | No free slot in the phase, an invalid flow, or an operation a run's credential does not allow |
 | 4 | `interactive_confirmation_required`, `confirmation_declined` | The operation needs a confirmation on a terminal, or you declined it |
+| 4 | `mcp_credential` | `shipit mcp --scope run` was started without the [run's credential](mcp.md#scopes) |
 | 5 | `not_found` | Record absent in the requested scope |
 | 6 | `conflict`, `daemon_busy` | The record already exists or an expected revision, subject or parent differs; or daemon runs are in progress |
 | 7 | `uncertain_write`, `daemon_stop_pending`, `daemon_transition` | A write may have committed without a usable reply; or a daemon is starting or shutting down |

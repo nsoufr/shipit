@@ -53,6 +53,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	}
+	if session, ok := value.(mcpSession); ok {
+		// Standard output carries the protocol alone, so nothing is
+		// written there when the server ends.
+		if err = session.serve(ctx, stdout); err == nil {
+			return 0
+		}
+	}
 	if stream, ok := value.(artifactStdout); ok {
 		err = writeOutput(ctx, 0, func() error { return stream(stdout) })
 		if err == nil {
@@ -158,6 +165,8 @@ func command(ctx context.Context, opts *globalOptions, args []string) (any, erro
 		return trackingCommand(ctx, *opts, commandName, rest)
 	case "inbox":
 		return inboxCommand(ctx, *opts, rest)
+	case "mcp":
+		return mcpCommand(*opts, rest)
 	case "upgrade":
 		return upgradeCommand(ctx, *opts, rest)
 	default:

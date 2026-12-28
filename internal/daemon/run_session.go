@@ -78,13 +78,16 @@ func (d *dispatchSessions) openRun(ctx context.Context, p RunSessionRequest) (tr
 	if err != nil {
 		return none, err
 	}
-	launch, err := d.launchOptions(p.ProjectID, found.Harness, found.Phase)
+	launch, err := d.launchOptions(p.ProjectID, p.TaskID, found.Harness, found.Phase, found.Harness)
 	if err != nil {
 		return none, err
 	}
 	owned := describeResources(found.Workspace)
 	cmd, err := harness.ResumeRunCommand(ctx, found.Harness, owned.Worktree, found.ID, launch)
 	if err != nil {
+		return none, err
+	}
+	if err := cardTools(ctx, found.Harness, launch); err != nil {
 		return none, err
 	}
 	if d.host.Available() != nil {
