@@ -534,6 +534,38 @@ func TestTask81TmuxStartsOneSessionPerGivenName(t *testing.T) {
 	}
 }
 
+// A refused second start of a name must not touch the launch file of the
+// session that is still starting. The launcher here waits a second before it
+// reads its file, so the refused start always comes first.
+func TestDuplicateNameLeavesStartingSessionLaunchable(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	runtime := shortDir(t)
+	self, err := os.Executable()
+	ok(t, err)
+	host := NewTmux(runtime, []string{"/bin/sh", "-c", `sleep 1; exec "$0" "$@"`, self, "session-exec"})
+	if err := host.Available(); err != nil {
+		t.Fatalf("tmux 3 or later must be on PATH for the tmux host tests: %v", err)
+	}
+	t.Cleanup(func() {
+		if argv, err := host.argv("kill-server"); err == nil {
+			_ = exec.Command(argv[0], argv[1:]...).Run()
+		}
+	})
+	dir := shortDir(t)
+	spec := Spec{Name: "shipit-resume-slow", Dir: dir, Argv: []string{harness(t, dir, "sleeper", "exec sleep 60\n")}, Labels: labels}
+	first, err := host.Start(t.Context(), spec)
+	ok(t, err)
+	if _, err := host.Start(t.Context(), spec); err == nil || errors.Is(err, ErrUncertain) {
+		t.Fatalf("second session of the name: %v", err)
+	}
+	time.Sleep(3 * time.Second)
+	listed, err := host.List(t.Context())
+	ok(t, err)
+	if len(listed) != 1 || listed[0].ID != first.ID {
+		t.Fatalf("after the refused start, the starting session is gone: listed %+v", listed)
+	}
+}
+
 // The order is newest first, then by name.
 func TestSessionOrder(t *testing.T) {
 	sessions := []Session{{ID: "shipit-a-claude-1", Started: time.Unix(1, 0)}, {ID: "shipit-a-claude-2", Started: time.Unix(2, 0)},

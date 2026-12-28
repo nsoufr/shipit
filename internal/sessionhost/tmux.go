@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -99,6 +100,11 @@ func (t *Tmux) Start(ctx context.Context, spec Spec) (Session, error) {
 		name = namePrefix + spec.Labels.Run
 	} else if spec.Name != "" {
 		name = spec.Name
+	}
+	// A name that is already running is refused before its launch file is
+	// written: the running session's launcher may not have read its file yet.
+	if slices.ContainsFunc(sessions, func(s Session) bool { return s.ID == name }) {
+		return Session{}, fmt.Errorf("session %s is already running", name)
 	}
 	launch := filepath.Join(t.specs, name+".json")
 	// The spec holds only strings, so it always encodes.
