@@ -51,6 +51,11 @@ type mcpHarnessEvidence struct {
 	Denied map[string]string `json:"denied"`
 	// OtherExit is how the other card's server ended when its input closed.
 	OtherExit int `json:"other_exit"`
+	// Guarded is what the run's credential got, tool by tool, from a server
+	// whose configuration names Todoist for the project, and
+	// GuardedCommand what the run's own shipit command got there.
+	Guarded        map[string]string `json:"guarded"`
+	GuardedCommand string            `json:"guarded_command"`
 	// NoCredential* is how a server of the run ended without the variable.
 	NoCredentialCode   int    `json:"no_credential_code"`
 	NoCredentialStdout string `json:"no_credential_stdout"`
@@ -157,6 +162,32 @@ func TestMCPHarnessProcess(t *testing.T) {
 		seen.Denied[tool] = denied.refused("flow_credential_denied", tool, arguments).Error
 	}
 	seen.OtherExit = denied.end().code
+	// A server of the run whose configuration names Todoist for the project
+	// is refused by the guard of the commands, tool by tool, as the run's
+	// own shipit command is there: the run's credential may not ask for the
+	// binding.
+	todoist := filepath.Join(dir, "todoist configuration")
+	sessionOK(t, os.Mkdir(todoist, 0700))
+	sessionOK(t, os.WriteFile(filepath.Join(todoist, "config.json"), []byte(`{"version":1,"backend":"todoist"}`), 0600))
+	guardedArgs := list("args")
+	guardedArgs[slices.Index(guardedArgs, "--config-dir")+1] = todoist
+	guarded := startMCP(t, start(guardedArgs, list("env_vars")))
+	seen.Guarded = map[string]string{}
+	for tool, arguments := range map[string]map[string]any{
+		"task_get": {}, "artifact_list": {}, "comment_list": {}, "decision_list": {},
+		"task_report":  {"revision": seen.Card.Revision, "status": "running", "summary": "Not with this backend."},
+		"task_link_pr": {"revision": seen.Card.Revision, "pr_url": "https://github.com/example/widgets/pull/1"},
+		"inbox_create": {"kind": "notification", "message": "Not with this backend."},
+	} {
+		seen.Guarded[tool] = guarded.refused("unsupported_backend", tool, arguments).Message
+	}
+	if got := guarded.end(); got.code != 0 || got.errOut != "" {
+		t.Fatalf("the guarded server ended with %+v", got)
+	}
+	own := exec.Command(os.Getenv("SHIPIT_BIN"), "--config-dir", todoist, "--json", "task", "get", "--project-id", string(seen.Card.ProjectID), "--task-id", string(seen.Card.ID))
+	own.Env = os.Environ()
+	guardedCommand := runCommand(t, own)
+	seen.GuardedCommand = fmt.Sprint(guardedCommand.code, " ", guardedCommand.out, guardedCommand.errOut)
 	// Without the variable Codex would start the run's server in vain.
 	bare := start(list("args"), nil)
 	bare.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n")
@@ -325,6 +356,16 @@ printf 'started\n' >"$evidence/started"
 		t.Fatalf("writes of the run: %+v", seen)
 	}
 
+	// With a configuration that names Todoist the run's credential gets the
+	// refusal of the commands from every tool, and from the command.
+	if len(seen.Guarded) != 7 || !strings.HasPrefix(seen.GuardedCommand, `1 {"error":{"code":"unsupported_backend","message":"`+backendError.Message+`"}}`) {
+		t.Fatalf("guarded tools %v, guarded command %q", seen.Guarded, seen.GuardedCommand)
+	}
+	for tool, message := range seen.Guarded {
+		if message != backendError.Message {
+			t.Fatalf("%s under the guard said %q", tool, message)
+		}
+	}
 	// Another pull request than the card's is refused by the server's own
 	// rule, the same as in a session, and says whose action a change is.
 	var relinked observedFailure
