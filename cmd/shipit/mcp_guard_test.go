@@ -122,10 +122,18 @@ func TestMCPAppliesTheBackendGuardOfTheCommandsCLI(t *testing.T) {
 		t.Fatalf("task_move with an effective binding = %+v", moved)
 	}
 
+	if got := server.end(); got.code != 0 || got.errOut != "" {
+		t.Fatalf("end of input = %+v", got)
+	}
+
 	// A configuration that cannot be read is the command's error too, and
-	// nothing is asked of the daemon.
-	writeConfig(t, f.config, `{"version":1,`)
-	jsonError(t, bound.call(t, get...), 1, "configuration_error")
+	// nothing is asked of the daemon. It is the configuration of another
+	// directory: the daemon reads its own every second.
+	unreadable := filepath.Join(f.root, "unreadable configuration")
+	sessionOK(t, os.Mkdir(unreadable, 0700))
+	writeConfig(t, unreadable, `{"version":1,`)
+	jsonError(t, bound.call(t, append([]string{"--config-dir", unreadable}, get...)...), 1, "configuration_error")
+	server = startMCP(t, bound.command(t, append([]string{"--config-dir", unreadable}, mcpArgs("session", owner, card.ID, "fixture")...)...))
 	failure := server.refused("configuration_error", "task_get", map[string]any{})
 	if requests := asked.take(); len(requests) != 0 || !strings.Contains(failure.Message, "config.json") || !strings.Contains(failure.Next, "until the user has corrected") {
 		t.Fatalf("unreadable configuration: %+v after the daemon requests %q", failure, requests)
