@@ -19,24 +19,24 @@ import (
 
 const managedSessionDirectory = "managed-sessions"
 
-func (w autopilotWorker) interactiveCodex(dir, prompt string, profile config.LaunchProfile) (*exec.Cmd, error) {
+func (w autopilotWorker) interactiveCodex(dir, prompt string, profile config.LaunchProfile, server harness.CardServer) (*exec.Cmd, error) {
 	if profile.MissingDir() != "" {
 		return nil, tracking.ErrInvalid
 	}
 	return harness.ManagedCodexCommand(w.cfg.nativeCodexPath, dir, prompt, harness.LaunchOptions{
-		Model: profile.Model, Effort: profile.Effort, Sandbox: profile.Sandbox, Approval: profile.Approval, AddDirs: profile.AddDirs,
+		Model: profile.Model, Effort: profile.Effort, Sandbox: profile.Sandbox, Approval: profile.Approval, AddDirs: profile.AddDirs, MCP: server,
 	})
 }
 
 func (w autopilotWorker) runInteractive(ctx context.Context, limit time.Duration, run tracking.Run, owned OwnedResources, profile config.LaunchProfile,
-	binary, prompt, title string, env []string, before func(context.Context) error) error {
+	server harness.CardServer, binary, prompt, title string, env []string, before func(context.Context) error) error {
 	host := sessionhost.NewTmux(w.cfg.RuntimeDir, []string{binary, "session-exec"})
-	return w.runInteractiveOn(ctx, host, limit, run, owned, profile, prompt, title, env, before)
+	return w.runInteractiveOn(ctx, host, limit, run, owned, profile, server, prompt, title, env, before)
 }
 
 func (w autopilotWorker) runInteractiveOn(ctx context.Context, host sessionhost.Host, limit time.Duration, run tracking.Run, owned OwnedResources, profile config.LaunchProfile,
-	prompt, title string, env []string, before func(context.Context) error) error {
-	cmd, err := w.interactiveCodex(owned.Worktree, prompt, profile)
+	server harness.CardServer, prompt, title string, env []string, before func(context.Context) error) error {
+	cmd, err := w.interactiveCodex(owned.Worktree, prompt, profile, server)
 	if err != nil {
 		return err
 	}

@@ -24,6 +24,14 @@ import (
 
 var errClaudeReport = errors.New("Claude Code cannot report through Bash with this launch profile. Configure launch.claude-code for this phase with a non-plan permission and allow_shipit_cli, and check Claude Code permissions.allow and deny policy.")
 
+// errClaudeCardTools refuses a launch profile whose shipit_mcp the
+// installed Claude Code cannot take.
+var errClaudeCardTools = errors.New("Claude Code cannot take the Shipit MCP server that shipit_mcp enables in this launch profile: its help does not offer --mcp-config. Upgrade Claude Code, or remove shipit_mcp from launch.claude-code for this phase.")
+
+// cardToolsLine ends the prompt of a headless Claude Code run that has the
+// card tools. internal/conversations reads it back as the daemon's own.
+const cardToolsLine = "\nThe Shipit MCP tools of the shipit server are available in this run. Use them in place of the shipit commands this skill names."
+
 type autopilotWorker struct {
 	cfg    Config
 	runner *Runner
@@ -161,9 +169,13 @@ func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config,
 	local := w.runner.resources.local
 	defer w.runner.resources.active.begin(run)()
 	if err := w.launch(ctx, settings, view, phase, run, task, input, interactive); err != nil {
-		if errors.Is(err, errClaudeReport) {
+		refused := errClaudeReport
+		if errors.Is(err, errClaudeCardTools) {
+			refused = errClaudeCardTools
+		}
+		if errors.Is(err, refused) {
 			_, err := local.CreateInboxEntry(run.ProjectID, tracking.InboxDraft{Kind: tracking.InboxIntegrationFailure,
-				TaskID: run.TaskID, Message: errClaudeReport.Error(), Provenance: tracking.Provenance{
+				TaskID: run.TaskID, Message: refused.Error(), Provenance: tracking.Provenance{
 					Source: tracking.SourceUnknown, Author: "shipit-autopilot", Reference: string(run.ID),
 				}})
 			if err != nil {
@@ -265,6 +277,12 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 		return err
 	}
 	prompt := autopilotPrompt(workspace.Worktree, phase, document, run, task, input)
+	// Every tool is about one card, so a run without a card has no server.
+	var server harness.CardServer
+	if profile.ShipitMCP && run.TaskID != "" {
+		server = harness.CardServer{Executable: binary, RuntimeDir: w.cfg.RuntimeDir, Run: true,
+			ProjectID: string(run.ProjectID), TaskID: string(run.TaskID), Actor: run.Skill}
+	}
 	credential, revoke := m.flowCredentials.issue(flowGrant{role: flowAgent, owner: run.ProjectID, task: run.TaskID, run: run.ID})
 	defer revoke()
 	env := []string{FlowLeaseEnv + "=" + credential, "SHIPIT_BIN=" + binary,
@@ -293,9 +311,9 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 	}
 	if interactive && w.cfg.RuntimeDir != "" && phase.Autopilot.Harness == "codex" && run.TaskID != "" {
 		m.active.session(run.ID)
-		return w.runInteractive(ctx, phase.Autopilot.RunLimit(), run, workspace, profile, binary, prompt, task.Title, env, before)
+		return w.runInteractive(ctx, phase.Autopilot.RunLimit(), run, workspace, profile, server, binary, prompt, task.Title, env, before)
 	}
-	invocation, err := w.invocation(ctx, phase.Autopilot, profile, prompt, binary)
+	invocation, err := w.invocation(ctx, phase.Autopilot, profile, prompt, binary, server)
 	if err != nil {
 		return err
 	}
@@ -372,14 +390,16 @@ func promptExcerpt(value string, limit int) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(value[:min(len(value), limit)], ""), "\x00", "")
 }
 
-func (w autopilotWorker) invocation(ctx context.Context, autopilot *flow.Autopilot, p config.LaunchProfile, prompt, binary string) (harness.Invocation, error) {
+// invocation is the headless run of a phase's harness. server registers
+// the card tools for it, or nothing.
+func (w autopilotWorker) invocation(ctx context.Context, autopilot *flow.Autopilot, p config.LaunchProfile, prompt, binary string, server harness.CardServer) (harness.Invocation, error) {
 	if p.MissingDir() != "" {
 		return harness.Invocation{}, tracking.ErrInvalid
 	}
 	if autopilot.Harness == "claude-code" && (p.Permission == "plan" || p.Permission != "auto" && !p.AllowShipitCLI) {
 		return harness.Invocation{}, errClaudeReport
 	}
-	options := harness.LaunchOptions{Effort: p.Effort, Approval: p.Approval, AddDirs: p.AddDirs}
+	options := harness.LaunchOptions{Effort: p.Effort, Approval: p.Approval, AddDirs: p.AddDirs, MCP: server}
 	if autopilot.Harness == "codex" {
 		adapter, err := harness.DiscoverCodex(ctx, w.cfg.nativeCodexPath)
 		if err != nil {
@@ -395,8 +415,14 @@ func (w autopilotWorker) invocation(ctx context.Context, autopilot *flow.Autopil
 	if p.AllowShipitCLI {
 		prompt += "\nFor Shipit Bash commands, use this literal executable path with --json, followed by the subcommand: " + binary
 	}
+	if server.Executable != "" {
+		prompt += cardToolsLine
+	}
 	attempt, err := adapter.Invocation(harness.ClaudeRequest{Model: p.Model, Permission: harness.ClaudePermission(p.Permission),
 		Options: options, SkillPrompt: true, Prompt: prompt, Timeout: autopilot.RunLimit()})
+	if errors.Is(err, harness.ErrClaudeMCPConfig) {
+		return harness.Invocation{}, errClaudeCardTools
+	}
 	if err == nil && p.AllowShipitCLI {
 		for _, command := range []string{
 			"task get", "task report", "task move", "task update", "task create", "inbox create",

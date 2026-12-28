@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/contribyard/shipit/internal/config"
+	"github.com/contribyard/shipit/internal/harness"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
@@ -53,7 +54,7 @@ exit 9
 				if name == "codex" {
 					profile = config.LaunchProfile{}
 				}
-				invocation, err := w.invocation(t.Context(), definition.Phases[0].Autopilot, profile, "fixture", "/fixture/shipit")
+				invocation, err := w.invocation(t.Context(), definition.Phases[0].Autopilot, profile, "fixture", "/fixture/shipit", harness.CardServer{})
 				resourceOK(t, err)
 				if invocation.Timeout != want {
 					t.Fatalf("limit = %s, want %s", invocation.Timeout, want)
