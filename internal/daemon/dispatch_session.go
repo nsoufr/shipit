@@ -90,6 +90,7 @@ func isDispatchMethod(method string) bool {
 // a conversation resume. It names what to start; the daemon derives the
 // command, its environment and the launch settings itself.
 type DispatchRequest struct {
+	Revision  uint64          `json:"revision,omitempty"`
 	ProjectID project.ID      `json:"project_id"`
 	TaskID    tracking.TaskID `json:"task_id"`
 	// Harness is claude or codex.
@@ -118,7 +119,7 @@ func (p DispatchRequest) check() error {
 	}
 	uuid := func(id string) bool { return id != "" && harness.NativeSessionID(id) == id }
 	switch {
-	case p.Kind == tracking.DispatchKindResume && uuid(p.Conversation) && p.Prompt == "" && p.Skill == "" && p.DispatchToken == "":
+	case p.Kind == tracking.DispatchKindResume && p.Revision == 0 && uuid(p.Conversation) && p.Prompt == "" && p.Skill == "" && p.DispatchToken == "":
 		return nil
 	case p.Kind != tracking.DispatchKindDispatch || p.Prompt == "" || !utf8.ValidString(p.Prompt) || strings.ContainsRune(p.Prompt, 0) ||
 		strings.HasPrefix(p.Prompt, "-") || !uuid(p.DispatchToken) || p.Conversation != "" ||
@@ -444,6 +445,16 @@ func (d *dispatchSessions) start(ctx context.Context, p DispatchRequest) (tracki
 	d.sweep(ctx, open, live, err)
 	if ctx.Err() != nil {
 		return tracking.DispatchSession{}, errors.Join(ErrDispatchHost, ctx.Err())
+	}
+
+	if p.Revision != 0 {
+		current, err := d.local.GetTask(p.ProjectID, p.TaskID)
+		if err != nil {
+			return tracking.DispatchSession{}, err
+		}
+		if current.Revision != p.Revision || current.Phase != p.Phase {
+			return tracking.DispatchSession{}, tracking.ErrConflict
+		}
 	}
 
 	// tmux is not interrupted while it creates the session: whether it

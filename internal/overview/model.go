@@ -102,6 +102,10 @@ type loaded struct {
 type refreshTick struct{}
 
 type Model struct {
+	cardRange     []boardCard
+	rangeAnchor   tracking.TaskID
+	batch         *batchReview
+	launchBatch   func(context.Context, []Dispatch) []string
 	ctx           context.Context
 	reader        Reader
 	selection     location
@@ -327,6 +331,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.acceptChange(msg)
 	case rewait:
 		return m.acceptRewait(msg)
+	case batchDone:
+		m.batch.running = false
+		m.batch.lines = msg
+		m.clearRange()
 	case loaded:
 		m.inFlight = false
 		if msg.location != m.selection {
@@ -339,12 +347,17 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 				return m.open(location{})
 			}
 			m.loadErr = msg.err
+			m.clearRange()
 			return nil
 		}
 		m.automatic = false
+		if msg.activePhase != m.selection.phase {
+			m.clearRange()
+		}
 		m.flowPhases = msg.flowPhases
 		m.selection.phase = msg.activePhase
 		m.save(msg)
+		m.checkRange()
 		return m.loadUsage()
 	case triggerDone:
 		return m.acceptTrigger(msg)
@@ -427,6 +440,7 @@ func (m *Model) save(msg loaded) {
 }
 
 func (m *Model) open(next location) tea.Cmd {
+	m.clearRange()
 	if next.owner != m.selection.owner || next.phase == m.selection.phase {
 		m.pendingTabs = tabLabels{}
 	} else if m.hasData {
@@ -444,6 +458,10 @@ func (m *Model) open(next location) tea.Cmd {
 }
 
 func (m *Model) key(key string) tea.Cmd {
+	if key == "esc" && len(m.cardRange) != 0 {
+		m.clearRange()
+		return nil
+	}
 	switch key {
 	case "q", "ctrl+c":
 		return tea.Quit
@@ -499,6 +517,19 @@ func (m *Model) pickerKey(key string) tea.Cmd {
 }
 
 func (m *Model) boardKey(key string) tea.Cmd {
+	switch key {
+	case "shift+up", "shift+down":
+		m.shiftRange(key)
+		return nil
+	case "s":
+		if len(m.cardRange) > 1 {
+			m.openBatch()
+			return nil
+		}
+	case "up", "down", "left", "right", "space", "enter", "F", "shift+f", "i", "c", "g", "R", "shift+r", "shift+R", "P", "shift+p", "shift+P":
+		m.clearRange()
+	}
+
 	switch key {
 	case "enter":
 		if m.heading != "" {

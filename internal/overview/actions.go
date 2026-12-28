@@ -153,6 +153,9 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	if key == "ctrl+c" {
 		return tea.Quit
 	}
+	if m.batch != nil {
+		return m.batchKey(key)
+	}
 	if m.move != nil {
 		return m.moveKey(msg)
 	}

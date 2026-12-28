@@ -163,6 +163,9 @@ func (m *Model) boardView() []string {
 	if m.result != "" {
 		lines = append(lines, m.result)
 	}
+	if len(m.cardRange) > 1 {
+		lines = append(lines, fmt.Sprintf("%d selected · s review skills · Esc clear", len(m.cardRange)))
+	}
 	if m.searching || m.query != "" {
 		lines = append(lines, m.searchLine())
 	}
@@ -174,6 +177,9 @@ func (m *Model) boardView() []string {
 	}
 	space = max(0, m.height-len(lines)-stripRows)
 	switch {
+	case m.batch != nil:
+		batch := m.batchLines(space)
+		lines = append(lines, batch[:min(len(batch), space)]...)
 	case m.move != nil:
 		picker := m.moveLines(space)
 		lines = append(lines, picker[:min(len(picker), space)]...)
@@ -542,7 +548,11 @@ func (m *Model) cardLine(card boardCard, header statusLabel) string {
 	if phase != "" {
 		phase = m.tint(strings.TrimSuffix(phase, "  "), phaseTone(card.phase)) + "  "
 	}
-	return "  " + gutter + title + pad + m.tint(scheduling, schedulingTone) + mark + phase + m.tint(id, toneDim)
+	marker := "  "
+	if slices.ContainsFunc(m.cardRange, func(selected boardCard) bool { return selected.TaskID == card.TaskID }) {
+		marker = "✓ "
+	}
+	return marker + gutter + title + pad + m.tint(scheduling, schedulingTone) + mark + phase + m.tint(id, toneDim)
 }
 
 // phaseWordCap is the most cells a card row's phase word takes; longer
