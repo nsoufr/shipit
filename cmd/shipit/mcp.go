@@ -374,6 +374,11 @@ func (s mcpSession) readArtifact(ctx context.Context, id tracking.ArtifactID, ve
 	case errors.Is(err, errToolArtifact):
 		return mcpRefusal(mcpFailure{Error: "artifact_too_large_to_read", Message: "The artifact's body is larger than 256 KiB, the most this tool returns.",
 			Next: "Do not retry. Read its metadata with artifact_versions, or ask the user for the part you need."})
+	case errors.Is(err, context.DeadlineExceeded):
+		// The export's own time limit: a server that is stopping is
+		// canceled instead.
+		return mcpRefusal(mcpFailure{Error: "artifact_read_timed_out", Message: "Reading the artifact timed out before its whole body arrived, so this tool returns none of it.",
+			Next: "Try once more. If it times out again, stop and say so in your report."})
 	case err != nil:
 		return mcpAnswer(nil, err)
 	case !utf8.Valid(content.body.Bytes()):
