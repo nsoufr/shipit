@@ -258,6 +258,7 @@ The reply is the session's record.
 | `invalid_input` | The request is otherwise not a valid one |
 | `dispatch_directory` | Git does not confirm `dir` as the top level of a working tree of the project |
 | `dispatch_launch` | A configured extra directory is missing |
+| `dispatch_card_tools` | The launch profile sets `shipit_mcp` and the harness cannot take [the server](mcp.md#refused-launches) |
 | `dispatch_harness` | The harness is not on the daemon's `PATH` |
 | `dispatch_prompt` | The prompt is longer than 96 KiB |
 | `dispatch_tmux` | The daemon has no usable tmux 3 or later on its `PATH` |
@@ -349,6 +350,10 @@ A session gets the daemon's environment with these changes:
 - The harness command adds its own variables
   (`CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude, and
   `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` when it reopens a run).
+- With `shipit_mcp` in the launch profile, the command line also registers the
+  [card tools](mcp.md#registration) of the session's card in scope `session`.
+  The server gets the daemon's runtime directory as an argument and no
+  credential.
 
 The probes that the daemon runs before a start follow the same `SHIPIT_` rule,
 and so does every tmux client that Shipit runs, in the daemon and in the overview

@@ -107,6 +107,7 @@ names use the default profile.
 | `approval` | not accepted | `-a`: `on-request`, `never` |
 | `add_dirs` | `--add-dir=DIR` for each | `--add-dir DIR` for each |
 | `allow_shipit_cli` | Preapproves the scoped Shipit commands of [unattended runs](flows.md#flow-control-unattended-execution-and-recovery). Only in the file | not accepted |
+| `shipit_mcp` | Registers the [card tools](mcp.md) with `--mcp-config=…`. Only in the file | Registers them with `-c mcp_servers.shipit.…` |
 
 - Shipit refuses Claude Code's `bypassPermissions`.
 - Codex `danger-full-access` runs without the sandbox, with your full authority.

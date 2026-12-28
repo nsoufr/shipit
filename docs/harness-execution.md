@@ -140,6 +140,12 @@ prevent acceptance. The runner's stdout and observation limits still apply.
 
 Session identity and result are evidence about the invocation. See [Reopening an ended run](#reopening-an-ended-run).
 
+When the launch profile sets `shipit_mcp` and the run has a card, the command
+line carries the `-c mcp_servers.shipit.…` overrides of the
+[card tools](mcp.md#registration) before the other launch settings. The server's environment is the one Codex
+gives it, plus `SHIPIT_FLOW_CREDENTIAL` by name. Codex starts the server outside
+its sandbox. The managed interactive session of a run gets the same overrides.
+
 ## Claude Code adapter
 
 `harness.DiscoverClaude` resolves `claude` on the daemon user's PATH or a
@@ -168,6 +174,13 @@ with repositories trusted to load their native configuration. Ordinary
 native print preserves access to saved login and skills. Shipit supplies no
 trust, approval bypass or extra worktree flags.
 [Headless mode and permission prompts](https://code.claude.com/docs/en/headless).
+
+When the launch profile sets `shipit_mcp` and the run has a card, the adapter
+adds `--mcp-config=…` and one `--allowedTools=mcp__shipit__TOOL` for each of
+the [card tools](mcp.md#registration), and the prompt gets one line that names
+them. Discovery records whether `--help` offers `--mcp-config`; without it such
+a run is refused before it starts. A run without the setting does not need the
+option.
 
 The child environment preserves `HOME`, `CLAUDE_CONFIG_DIR`, and the
 allowlisted path, locale, XDG and desktop session variables. Native
@@ -289,7 +302,10 @@ recorded.
   [Environment variables](https://code.claude.com/docs/en/env-vars)
 
 The settings are the project's [launch settings](configuration.md#launch-settings)
-for that harness and the task's phase, permission mode included. The environment is
+for that harness and the task's phase, permission mode included. With `shipit_mcp`
+they include the [card tools](mcp.md#registration) of the task in scope `session`,
+with the harness name as actor; a Claude Code whose help lacks `--mcp-config` is
+refused with `dispatch_card_tools`. The environment is
 that of [every session the daemon starts](daemon.md#environment): no run credential
 and no `SHIPIT_` variable except the directory overrides. The probes do not verify
 account access or that the harness still has the transcript.
