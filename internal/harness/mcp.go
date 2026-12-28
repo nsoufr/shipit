@@ -13,9 +13,9 @@ import (
 	"github.com/contribyard/shipit/internal/mcp"
 )
 
-// runCredentialEnv is the variable that carries a run's credential. Codex
+// runLeaseEnv is the variable that carries a run's credential. Codex
 // gives a server only the variables its registration names.
-const runCredentialEnv = "SHIPIT_FLOW_CREDENTIAL"
+const runLeaseEnv = "SHIPIT_FLOW_CREDENTIAL"
 
 // CardServer registers shipit mcp, Shipit's card tools for one card, on the
 // command line of one launch. Nothing is written to a harness's
@@ -89,7 +89,7 @@ func (s CardServer) args(adapter string) ([]string, error) {
 	key := "mcp_servers." + mcp.ServerName + "."
 	args := []string{"-c", key + "command=" + tomlString(s.Executable), "-c", key + "args=" + tomlStrings(s.command())}
 	if s.Run {
-		args = append(args, "-c", key+"env_vars="+tomlStrings([]string{runCredentialEnv}),
+		args = append(args, "-c", key+"env_vars="+tomlStrings([]string{runLeaseEnv}),
 			"-c", key+"required=true", "-c", key+"default_tools_approval_mode="+tomlString("approve"))
 	}
 	return args, nil

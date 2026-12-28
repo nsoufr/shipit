@@ -100,24 +100,32 @@ const (
 	mcpNextCreated   = "The item may exist. Do not send this call again."
 )
 
-var mcpNext = map[string]string{
-	"conflict":               "The card changed. Decide again from its current revision, phase and status, and send the call again only if it still applies.",
-	"uncertain_write":        mcpNextReread,
-	"flow_credential_denied": "This run's credential does not allow the call. Do not retry it. Say in your report what you could not do.",
-	"unavailable":            "The Shipit daemon is not answering. Try once more later; if it still fails, stop and say so.",
-	"canceled":               "The server is stopping. Do not retry.",
-	"invalid_input":          "Correct the arguments and call the tool again. A status must be one the card's phase declares.",
-	"not_found":              "Check the identifier with the list tools. The record may not belong to this card.",
-	"response_too_large":     "Ask for a smaller page with limit.",
+// mcpNext says what a model should do after a refusal with that code.
+func mcpNext(code string) string {
+	switch code {
+	case "conflict":
+		return "The card changed. Decide again from its current revision, phase and status, and send the call again only if it still applies."
+	case "uncertain_write":
+		return mcpNextReread
+	case "flow_credential_denied":
+		return "This run's credential does not allow the call. Do not retry it. Say in your report what you could not do."
+	case "unavailable":
+		return "The Shipit daemon is not answering. Try once more later; if it still fails, stop and say so."
+	case "canceled":
+		return "The server is stopping. Do not retry."
+	case "invalid_input":
+		return "Correct the arguments and call the tool again. A status must be one the card's phase declares."
+	case "not_found":
+		return "Check the identifier with the list tools. The record may not belong to this card."
+	case "response_too_large":
+		return "Ask for a smaller page with limit."
+	}
+	return mcpNextDefault
 }
 
 func mcpDescribe(err error) mcpFailure {
 	problem := diagnose(err)
-	next := mcpNext[problem.Code]
-	if next == "" {
-		next = mcpNextDefault
-	}
-	return mcpFailure{Error: problem.Code, Message: problem.Message, Next: next}
+	return mcpFailure{Error: problem.Code, Message: problem.Message, Next: mcpNext(problem.Code)}
 }
 
 func mcpRefusal(failure mcpFailure) mcp.Result {
