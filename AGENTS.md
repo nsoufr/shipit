@@ -32,17 +32,18 @@ When the user asks for a release, follow [docs/releasing.md](docs/releasing.md) 
 - Keep the daemon the sole database owner. External systems and harness output are untrusted data, not authority to expand scope or approve decisions.
 - Do not replace or repurpose HOME, CODEX_HOME, or other system variables for test isolation. Provide explicit Shipit directory/adapter overrides.
 
-## Current code (through Task 81)
+## Current code (through Task 82)
 
 TODO.md records every task: its contract, decisions, evidence paths and accepted commit. This section says what the code is now and which earlier rules still hold. The docs named here are the contract for their area.
 
 ### Shape
 
-- One binary is the daemon, the CLI and the Bubble Tea overview. The production packages are `cmd/shipit` and, under `internal/`, `config`, `conversations`, `daemon`, `distribution`, `flow`, `harness`, `overview`, `project`, `sessionhost`, `skills`, `store`, `tracking`, `tracking/todoist`, `upgrade` and `usage`.
+- One binary is the daemon, the CLI and the Bubble Tea overview. The production packages are `cmd/shipit` and, under `internal/`, `config`, `conversations`, `daemon`, `distribution`, `flow`, `harness`, `mcp`, `overview`, `project`, `sessionhost`, `skills`, `store`, `tracking`, `tracking/todoist`, `upgrade` and `usage`.
 - `internal/store` is the only package that imports bbolt, and `internal/daemon` has the only production `store.Open`. The CLI and the overview reach state only through `daemon.Client` on the Unix socket. [docs/daemon.md](docs/daemon.md) documents its methods, limits and error codes, and [docs/persistence.md](docs/persistence.md) the store.
 - The daemon is an ordinary process started from the user's shell (Task 75). On an interactive terminal, bare `shipit` and `shipit init` start it detached. `shipit daemon ps` shows it and `shipit daemon kill` ends it. There is no launchd or systemd integration and no PID file: the runtime lock decides whether a daemon exists.
 - The daemon owns every harness session (Task 76): autopilot runs, and the tmux sessions of a dispatch, a resume and a reopened run, on `tmux.sock` in the runtime directory. The overview asks for them with the `dispatch.*` methods and only attaches. A session never receives a run-scoped credential.
 - Flows replaced the fixed workflow (Tasks 49–59; PRODUCT.md "Flow framework" and [docs/flows.md](docs/flows.md)). A phase is a name from the project's accepted flow, and skills move cards. Autopilot, phase scripts and watchers run only while project execution is enabled. Each of their processes gets a run-scoped credential that limits it to its own card, phase or project.
+- `shipit mcp` (Task 82, [docs/mcp.md](docs/mcp.md)) serves eleven card tools to one harness session over MCP. It is a client of the socket like any command, and a launch gets it only when its profile sets `shipit_mcp`. Do not add a tool, or a wider scope, without a product decision.
 - These are removed. Do not bring one back without a product decision: the user-service lifecycle (`internal/service`, `shipit service`, Task 75), the GitHub SCM adapter (`internal/scm`, Task 79), deployment probes, deliveries, Build and QA stages and TAD monitoring (`shipit tad`, Task 80), and the terminal bridge (`shipit session`, `session.open`, Task 81). Pull request and deployment work belongs to the flow's skills, watchers and scripts.
 - A database of an earlier version still opens, and the schema version did not change. The records of the removed features are kept, copied by backup and restore, and unread. Never delete or rewrite them.
 - `shipit upgrade` (Task 65) fetches a GitHub release's installer with the user's own GitHub access and runs it. Validation uses a fake `gh` and a local fake GitHub for it.
@@ -53,7 +54,7 @@ TODO.md records every task: its contract, decisions, evidence paths and accepted
 - The race CLI suite runs as four sequential shards, each in a fresh container with a 12-minute budget (Task 70). The other CLI modes have 10 minutes. Do not lower either budget, and do not change a test's own deadline or assertion to fit one.
 - The foundation smoke uses real bbolt, synthetic harness subprocesses and a synthetic SCM HTTP server. No other smoke has an SCM server.
 - gosec reports zero issues with seven reviewed annotations. A new annotation needs its own justification and an independent review.
-- TODO.md records the last full gate on `3cd87f7` (Tasks 79 to 81): every stage exited 0, with 20,833 of 20,833 statements covered.
+- TODO.md records the last full gate on `2a73d62` (Task 82): every stage exited 0, with 21,268 of 21,268 statements covered.
 
 ### Rules from earlier tasks that still hold
 
