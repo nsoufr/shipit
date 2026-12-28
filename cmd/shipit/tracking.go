@@ -258,13 +258,23 @@ func (opts trackingOptions) localProject(ctx context.Context, cfg config.Config,
 	if err != nil {
 		return "", err
 	}
+	if err := requireTrackedProject(ctx, cfg, client, owner); err != nil {
+		return "", err
+	}
+	return owner, nil
+}
+
+// requireTrackedProject is the backend guard of the commands and of the MCP
+// tools that read and write a project's cards: a project whose configured
+// backend is not local needs an effective Todoist binding.
+func requireTrackedProject(ctx context.Context, cfg config.Config, client daemon.Client, owner project.ID) error {
 	if projectSettings, _ := cfg.Project(owner); projectSettings.Backend != config.Local {
 		status, err := client.TodoistStatus(ctx, owner)
 		if err != nil || status.Effective != "todoist" {
-			return "", backendError
+			return backendError
 		}
 	}
-	return owner, nil
+	return nil
 }
 
 func (opts trackingOptions) call(ctx context.Context, client daemon.Client, action trackingAction, owner project.ID,
