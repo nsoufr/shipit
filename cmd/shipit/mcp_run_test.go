@@ -41,9 +41,11 @@ type mcpHarnessEvidence struct {
 	Comments  tracking.Page[tracking.Comment]         `json:"comments"`
 	Decisions tracking.Page[tracking.HumanDecision]   `json:"decisions"`
 	Linked    tracking.Task                           `json:"linked"`
-	Entry     tracking.InboxEntry                     `json:"entry"`
-	Created   tracking.Task                           `json:"created"`
-	Moved     tracking.CardReceipt                    `json:"moved"`
+	// Relinked is what the run got when it named another pull request.
+	Relinked string               `json:"relinked"`
+	Entry    tracking.InboxEntry  `json:"entry"`
+	Created  tracking.Task        `json:"created"`
+	Moved    tracking.CardReceipt `json:"moved"`
 
 	// Denied is what the same credential got for another card, tool by tool.
 	Denied map[string]string `json:"denied"`
@@ -172,6 +174,8 @@ func TestMCPHarnessProcess(t *testing.T) {
 	}
 	revision := mcpOK[tracking.Task](server, "task_get", map[string]any{}).Revision
 	seen.Linked = mcpOK[tracking.Task](server, "task_link_pr", map[string]any{"revision": revision, "pr_url": "https://github.com/example/widgets/pull/82"})
+	relinked, failed := server.call("task_link_pr", map[string]any{"revision": seen.Linked.Revision, "pr_url": "https://github.com/example/widgets/pull/83"})
+	seen.Relinked = fmt.Sprint(failed, " ", relinked)
 	seen.Entry = mcpOK[tracking.InboxEntry](server, "inbox_create", map[string]any{"kind": "findings", "message": "Found by the run.",
 		"artifacts": []map[string]any{{"id": plan, "version": 1}}})
 	seen.Created = mcpOK[tracking.Task](server, "task_create", map[string]any{"title": "Found by the run"})
@@ -317,6 +321,15 @@ printf 'started\n' >"$evidence/started"
 		seen.Created.Title != "Found by the run" || seen.Created.ID == task.ID ||
 		seen.Moved.Audit.Actor != "inspect" || seen.Moved.Audit.Summary != "Still working." || seen.Moved.Task.Status != tracking.StatusRunning {
 		t.Fatalf("writes of the run: %+v", seen)
+	}
+
+	// Another pull request than the card's is refused by the server's own
+	// rule, the same as in a session, and says whose action a change is.
+	var relinked observedFailure
+	if refusal, found := strings.CutPrefix(seen.Relinked, "true "); !found || json.Unmarshal([]byte(refusal), &relinked) != nil ||
+		relinked.Error != "pull_request_already_linked" || !strings.Contains(relinked.Message, "already links another pull request") ||
+		!strings.Contains(relinked.Next, "the user") || !strings.Contains(relinked.Next, "inbox_create") {
+		t.Fatalf("another link in the run = %s", seen.Relinked)
 	}
 
 	// The report through the tool ends the run as a CLI report does.

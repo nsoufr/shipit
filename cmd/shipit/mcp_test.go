@@ -436,12 +436,14 @@ func TestMCPSessionToolsCLI(t *testing.T) {
 	if stale.Revision != 2 || stale.Phase != "backlog" || stale.Status != "queued" || stale.Task != nil {
 		t.Fatalf("stale link = %+v", stale)
 	}
+	server.refused("invalid_input", "task_link_pr", map[string]any{"revision": 2, "pr_url": "not a link"})
 	linked := mcpOK[tracking.Task](server, "task_link_pr", map[string]any{"revision": 2, "pr_url": pr})
 	if linked.PRURL != pr || linked.Revision != 3 || linked.Title != "Session card" || linked.Description != "Described" ||
 		linked.Priority != tracking.P2 || !slices.Equal(linked.Labels, []string{"keep", "also"}) || linked.OriginalReport != "As reported" {
 		t.Fatalf("task_link_pr = %+v", linked)
 	}
-	server.refused("invalid_input", "task_link_pr", map[string]any{"revision": 3, "pr_url": "not a link"})
+	// Any other link is refused once the card has one, whatever it is.
+	server.refused("pull_request_already_linked", "task_link_pr", map[string]any{"revision": 3, "pr_url": "not a link"})
 
 	// A report and a move are recorded under the session's actor.
 	conflict := server.refused("conflict", "task_report", map[string]any{"revision": 2, "status": "running", "summary": "Stale"})
@@ -590,8 +592,8 @@ func TestMCPWriteOutcomesCLI(t *testing.T) {
 			}},
 		{"link whose card cannot be read", []func(*net.UnixConn, requestFrame) error{step("task.get", false)},
 			"task_link_pr", map[string]any{"revision": 5, "pr_url": pr}, "unavailable", func(*testing.T, observedFailure) {}},
-		{"refused link", []func(*net.UnixConn, requestFrame) error{step("task.get", true), step("task.update", true)},
-			"task_link_pr", map[string]any{"revision": 5, "pr_url": "http://example.invalid/pull/1"}, "invalid_input", func(*testing.T, observedFailure) {}},
+		{"another link", []func(*net.UnixConn, requestFrame) error{step("task.get", true)},
+			"task_link_pr", map[string]any{"revision": 5, "pr_url": "https://example.invalid/pull/1"}, "pull_request_already_linked", func(*testing.T, observedFailure) {}},
 		{"lost create", []func(*net.UnixConn, requestFrame) error{step("task.create", false)},
 			"task_create", map[string]any{"title": "Maybe created"}, "uncertain_write",
 			func(t *testing.T, got observedFailure) {

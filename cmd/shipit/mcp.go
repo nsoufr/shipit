@@ -98,6 +98,7 @@ const (
 	mcpNextReread    = "The card could not be read again. Call task_get before anything else, and do not repeat this call unless the card shows that it was not applied."
 	mcpNextUncertain = "The write may have been applied. The card as it is now is in task: compare it with what you sent, and do not send the call again unless the card shows that it was not applied."
 	mcpNextCreated   = "The item may exist. Do not send this call again."
+	mcpNextLinked    = "Do not retry, and do not link another pull request. Changing or removing a card's link is the user's action: if it must change, say so in your report, or tell the user with inbox_create."
 )
 
 // mcpNext says what a model should do after a refusal with that code.
@@ -268,7 +269,8 @@ func (s mcpSession) tools() []mcp.Tool {
 					Status: tracking.Status(a.Status), Actor: s.actor, Summary: a.Summary})
 				return s.cardWrite(ctx, receipt, err)
 			}),
-		cardTool("task_link_pr", "Link the pull request you opened for the card. Nothing else of the card changes.",
+		cardTool("task_link_pr", "Link the pull request you opened for the card, when the card has none. Nothing else of the card changes. "+
+			"A card that already links another pull request keeps it: changing a link is the user's action.",
 			`{"type":"object","properties":{`+schemaRevision+`,"pr_url":{"type":"string","minLength":1,"description":"The pull request's HTTPS URL."}},`+
 				`"required":["revision","pr_url"],"additionalProperties":false}`,
 			false, func(ctx context.Context, a struct {
@@ -341,8 +343,10 @@ func (s mcpSession) tools() []mcp.Tool {
 
 // linkPR reads the card again and sends its title, description, priority
 // and labels back unchanged with the link, so the link is all that changes.
-// The daemon enforces that for a run's credential; without one this is the
-// only rule, because the daemon would accept a full edit.
+// It links a card that has no pull request, or the one it has again, and
+// never another: that is the rule the daemon keeps for a run's credential,
+// kept here for both scopes, because without a credential the daemon would
+// accept a full edit and with one it gives no reason.
 func (s mcpSession) linkPR(ctx context.Context, revision uint64, url string) mcp.Result {
 	current, err := s.client.GetTask(ctx, s.owner, s.task)
 	if err != nil {
@@ -352,6 +356,11 @@ func (s mcpSession) linkPR(ctx context.Context, revision uint64, url string) mcp
 		failure := mcpDescribe(tracking.ErrConflict)
 		failure.Revision, failure.Phase, failure.Status = current.Revision, current.Phase, current.Status
 		return mcpRefusal(failure)
+	}
+	if current.PRURL != "" && current.PRURL != url {
+		return mcpRefusal(mcpFailure{Error: "pull_request_already_linked",
+			Message: "The card already links another pull request, " + current.PRURL + ". This tool adds a link to a card that has none and never replaces one.",
+			Next:    mcpNextLinked})
 	}
 	linked, err := s.client.UpdateTask(ctx, s.owner, s.task, revision, tracking.TaskDraft{PRURL: &url, Title: current.Title,
 		Description: current.Description, Priority: current.Priority, Labels: current.Labels})
