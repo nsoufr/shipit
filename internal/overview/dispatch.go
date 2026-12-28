@@ -36,6 +36,8 @@ const promptLimit = 4000
 // Dispatch is the explicit request, after review, to open a fresh harness
 // session for one task. Prompt is the complete initial prompt.
 type Dispatch struct {
+	Revision    uint64
+	Title       string
 	ProjectID   project.ID
 	TaskID      tracking.TaskID
 	Harness     Harness

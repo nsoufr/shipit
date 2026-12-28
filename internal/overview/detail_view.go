@@ -605,6 +605,11 @@ func (d *detailState) taskRows(m *Model) []detailRow {
 		projectID = boardName + " · " + projectID
 	}
 	rows = append(rows, fieldRow("Project", projectID))
+	for _, session := range m.taskSessions(d.owner, d.task) {
+		if session.Labels.DispatchToken != "" {
+			rows = append(rows, fieldRow("Dispatch", safe(session.ID)+" · "+safe(session.Labels.DispatchToken)))
+		}
+	}
 	if t.ExternalReview {
 		rows = append(rows, textRow("Historical external PR review"))
 	}
