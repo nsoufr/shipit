@@ -44,9 +44,15 @@ func TestOverviewCLISmoke(t *testing.T) {
 	expect("7d Phase exits")
 	expect("Queued ")
 	send("m")
-	expect("Lead time to")
+	// The open metrics draw no lead time without a measured one; the
+	// quota row is one dim run of text.
+	expect("Quota not reported yet")
 	send("?")
 	expect("Keys · Board")
+	// The grouped overlay is taller than 29 rows: Navigate shows first and
+	// Page Down scrolls to the View group.
+	expect("Navigate")
+	send("\x1b[6~")
 	expect("Expand or collapse metrics")
 	send("?")
 	expect("A fixture card")
@@ -57,7 +63,7 @@ func TestOverviewCLISmoke(t *testing.T) {
 	send("\x1b")
 	// The detail breadcrumb also names the task, so wait for the expanded
 	// metrics row that only the board draws before sending the next key.
-	expect("ship · ")
+	expect("Quota not reported yet")
 	// The board opens on the Overview tab. Wait for the Backlog metrics
 	// after switching, since tab counts can already be visible while loading.
 	send("\t")
@@ -79,7 +85,7 @@ func TestOverviewCLISmoke(t *testing.T) {
 	resize(4, 18)
 	expect("Terminal too small")
 	resize(30, 120)
-	expect("ship · ")
+	expect("Quota not reported yet")
 	expect("A fixture card")
 	// From 30 rows the tabs are outlined and the phases joined by ›.
 	expect("│›│")

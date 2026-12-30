@@ -3,6 +3,7 @@ package overview
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,9 +103,10 @@ func (m *Model) quotaWarnings() []string {
 	return rows
 }
 
-// quotaTable is the open Quota table: one row per harness with a 20-cell
-// bar, the percentage used and the time to reset of each window. A window
-// without a current report reads unknown and has no bar.
+// quotaTable is the open Quota table: one row per harness that reported a
+// window, with a 20-cell bar, the percentage used and the time to reset of
+// each window. A window without a current report reads unknown and has no
+// bar; when no harness reported one, a single row says so.
 func (m *Model) quotaTable() []string {
 	switch {
 	case m.usage == nil && m.usageErr != nil:
@@ -117,6 +119,9 @@ func (m *Model) quotaTable() []string {
 	rows := []string{strings.TrimRight(fmt.Sprintf("%-16s", "Quota · account")+m.quotaCell(label("5h window"), label("used"), label("resets"))+
 		m.quotaCell(label("Week"), label("used"), label("resets")), " ")}
 	for _, q := range m.usage.Quota.Harnesses {
+		if !slices.ContainsFunc(q.Windows, func(w usage.QuotaWindow) bool { return w.UsedPercent != nil }) {
+			continue
+		}
 		row := fmt.Sprintf("%-16s", usage.HarnessName(q.Harness))
 		var seen time.Time
 		for _, w := range q.Windows {
@@ -129,6 +134,9 @@ func (m *Model) quotaTable() []string {
 			row += label("seen " + usage.FormatDuration(m.usage.Quota.AsOf.Sub(seen)) + " ago")
 		}
 		rows = append(rows, strings.TrimRight(row, " "))
+	}
+	if len(rows) == 1 {
+		return []string{label("Quota not reported yet · refreshes every minute")}
 	}
 	return rows
 }

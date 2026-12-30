@@ -174,7 +174,11 @@ func TestOverviewPickerAndViewport(t *testing.T) {
 	projects = nil
 	apply(m, key(m, 'r', 0))
 	contains(t, plainView(m), "p1 ›")
-	apply(m, key(m, tea.KeyEsc, 0))
+	// Esc does nothing in the picker; p reloads its first page.
+	if key(m, tea.KeyEsc, 0) != nil {
+		t.Fatal("Esc acted in the picker")
+	}
+	apply(m, key(m, 'p', 0))
 	key(m, tea.KeyDown, 0)
 	key(m, tea.KeyEnter, 0)
 	projects = []tracking.Project{{ID: owner, Name: "Alpha"}}

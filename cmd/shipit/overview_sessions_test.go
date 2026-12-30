@@ -85,8 +85,11 @@ func TestOverviewBackgroundSessionsCLISmoke(t *testing.T) {
 	if got := listed(); got != name+" "+string(task.ID)+" shipit-investigate backlog\n" {
 		t.Fatalf("sessions on Shipit's server: %q", got)
 	}
-	// The single-column sidebar retains the same session number after resize.
+	// The single-column sidebar, one line until A expands it, retains the
+	// same session number after resize.
 	resize(30, 99)
+	expect("A expands")
+	send("A")
 	expect("Claude · running · started")
 	send("1")
 	expect("Shift+← returns to Shipit")

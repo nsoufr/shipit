@@ -74,7 +74,7 @@ func TestBoardFeaturesPhaseActionsForTheSelectedCard(t *testing.T) {
 	_, plain = screen(t, m)
 	equal(t, plain[21], "Task      No card selected")
 	equal(t, plain[22], "")
-	equal(t, plain[23], boardKeys("open task"))
+	equal(t, plain[23], noCardKeys)
 	key(m, 'h', 0)
 	if cmd := key(m, 's', 0); cmd != nil || len(m.harnesses) != 0 || len(m.details) != 0 {
 		t.Fatal("a dispatch key acted without a selected card")
@@ -142,6 +142,8 @@ func TestPhaseSkillNeedsADeclaredSkillAndCanonicalTask(t *testing.T) {
 		return nil, nil
 	})
 	drain(m, m.openDetail(detailLocation{owner: owner, task: f.value.ID}))
+	// At the default 80 columns A expands the agent sidebar.
+	key(m, 'A', 0)
 	contains(t, visible(m), "Ship has no phase skill.   c  custom prompt")
 	contains(t, visible(m), "None yet · c starts one")
 	contains(t, m.View().Content, paint("Ship has no phase skill.", sgrFaint))

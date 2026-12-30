@@ -13,7 +13,7 @@ import (
 )
 
 // movableKeys is the strip's Keys row of a card the client can move.
-const movableKeys = "Keys      ⏎ open task   g move   ^F search   i inbox   ? all keys   q quit"
+const movableKeys = "Keys      ⏎ open task   g move   ⇧F search   i inbox   p project   ? all keys   q quit"
 
 const pickerKeys = "⏎ move   ← → phase   ↑ ↓ 1–6 status   n note   esc cancel"
 
@@ -514,12 +514,13 @@ func TestMoveIsNotOfferedWithoutAMovableCard(t *testing.T) {
 	key(m, 'g', 0)
 	lacks(t, visible(m), "Move Broken build")
 
-	// A stale board.
+	// A stale board offers no move and says why when g is pressed.
 	m, _ = triggerBoard(t, 120, PaletteANSI16)
 	m.loadErr = errors.New("unavailable")
-	hasLine(t, m, boardKeys("open task"))
+	hasLine(t, m, staleKeys)
 	key(m, 'g', 0)
 	lacks(t, visible(m), "Move Broken build")
+	hasLine(t, m, "Task      Snapshot unavailable · g needs a live board · r retries")
 
 	// A board that has not loaded.
 	m, _ = triggerBoard(t, 120, PaletteANSI16)

@@ -30,10 +30,11 @@ provider access, no harness. Only a dispatch that you confirm starts one.
 | `i` | Open the project [inbox](#inbox-and-decisions) |
 | `m` | Expand or collapse the [metrics](#metrics-and-quota) |
 | Page Up / Page Down | Previous or next range of records |
-| Esc | Clear a search, otherwise choose another project |
+| Esc | Clear a search. On the board it does nothing else; overlays and boxes close with it |
 | `p` | Choose another project |
+| `A` | In a task below 100 columns, expand or fold the [agent sidebar](#agent-sidebar-and-footer) |
 | `r` | Refresh now |
-| `?` | Show or hide the keys of the current view |
+| `?` | Show or hide the keys of the current view, grouped as Navigate, Act, Automate and View. When they do not fit, the first and last rows say how many are above and below, and Up / Down and Page Up / Page Down scroll them. Short overlays (Move, Automations, Review, Launch, Projects) stay flat |
 | `q` | Exit |
 
 ## The board
@@ -51,7 +52,9 @@ card appears at its recorded phase and status, including phases of a previous
 layout, which only the Overview tab shows.
 
 Each card shows its title and the first eight characters of its task ID. The
-Overview tab adds the phase. Marks beside a card:
+Overview tab adds the phase. Within a status, cards are ordered by their last
+update, newest first, and by task ID when two share a time; a daemon that reports
+no times leaves them in task ID order. Marks beside a card:
 
 | Mark | Meaning |
 | --- | --- |
@@ -66,10 +69,24 @@ Overview tab adds the phase. Marks beside a card:
   page until you quit. A collapsed header offers no dispatch.
 - **Bottom strip.** `Task` describes the selection, `Run` shows its dispatch
   actions, or the reason why this terminal cannot dispatch, and `Keys` shows the
-  main keys.
+  main keys. A key that would do nothing is not listed; `p project` is, and a row
+  wider than the terminal drops `⇧F search`, then `g move`, then `i inbox`, so the
+  hints that stay are whole. A selected collapsed status reads `Task  Queued · 3
+  collapsed`. A key that still does
+  nothing, such as Shift+A on a phase without automations, Shift+R on a card with
+  nothing to run, or Enter, `s`, `c`, `h` and `g` while the daemon is
+  disconnected, says why on the `Task` row for three seconds.
+- **Cut lists.** When the rows of a page do not fit, the first or last visible row
+  reads `… 12 more above · ↑` or `… 34 more below · ↓`.
 - **Header.** It shows the page (`‹ p2 ›`) and `● live · as of` the snapshot time
-  in UTC. If the daemon disconnects, it shows `✕ daemon disconnected · stale
-  since` and the board keeps the last page, until the daemon returns.
+  in UTC. When the project has unresolved [inbox](#inbox-and-decisions) entries,
+  `⚑ 3 need you` precedes it and the `i inbox` hint carries the count; a daemon
+  that does not report the count shows neither. If the daemon disconnects, the
+  header shows `✕ daemon disconnected · stale since`, the board keeps the last
+  page, the `Run` row reads `unavailable · daemon disconnected · r retries`, and
+  `Keys` shows only `r refresh`, `p project`, `? all keys` and `q quit`, until the
+  daemon returns. When the daemon answered with an error instead, the rows say
+  `snapshot unavailable`.
 - **Pages.** Each page covers a range of task IDs, so a phase can have no cards on
   this page and some on a later one.
 
@@ -146,21 +163,30 @@ name. A phase tab searches only that phase.
 
 While you type, letters and `?` go to the query. Up and Down move through the
 matches, and Tab changes tab. Enter keeps the filter and returns the keys to the
-board. Ctrl-F edits the query again, Ctrl-U empties it, and Esc clears the search.
+board. Shift+F edits the query again (the strip writes it `⇧F`), Ctrl-U empties
+it, and Esc clears the search.
 Collapsed statuses count their matches. The query stays when you change tab, and
-ends when you change project. Searching reads no more records.
+ends when you change project. On a phase tab with no match, the bar adds `· 2 in
+Overview` when the Overview page of the same range is loaded, counted as the
+Overview tab would match, phase names included; otherwise `· Overview searches
+every phase`. Searching reads no more records.
 
 ### Metrics and quota
 
 Metrics cover the last seven days. The collapsed row shows phase exits, the queue,
 evidence gaps and stale data. `m` opens lead time and the figures of the open
-tab's phase; Overview shows the flow's done phase. See
+tab's phase; Overview shows the flow's done phase. Durations read as `1m 32s`,
+`2h 05m` or `<1s`. Lead time reads `Lead time to ship · 2h 05m mean · 2 measured
+· 1 unknown` and is not drawn without a measured duration; the phase row always
+names its phase, and the status row lists only the statuses with time. See
 [project metrics](metrics.md).
 
 When space permits, the open view also has two tables:
 
 - **Quota · account**: use and time until reset of each harness's 5-hour and
-  weekly windows. `unknown` means that the harness reported none, and `seen 3h
+  weekly windows. A harness that reported none has no row, and a window it did
+  not report reads `unknown` beside the one it did; when no harness reported one,
+  one dim row says `Quota not reported yet · refreshes every minute`. `seen 3h
   ago` marks a stale report.
 - **Tokens · 30d**: the project's tokens by vendor and model.
 
@@ -344,8 +370,8 @@ select or scroll, Page Up and Page Down change page, and `r` reloads.
 
 | Tab | Contents |
 | --- | --- |
-| Summary | ID, revision, phase, status, project and pull request, then foldable sections: original report, current description when it differs, relationships and release |
-| Comments | Task comments |
+| Summary | Title with its short ID and revision, then phase, status, project and pull request, then foldable sections: original report, current description when it differs, relationships and release |
+| Comments | Task comments, each headed by its author, age and short ID |
 | Artifacts | Artifacts by version. `v` lists versions and Enter previews one |
 | Decisions | Recorded decisions |
 | Conversations | [Every Claude and Codex conversation of the task](#conversations) |
@@ -357,8 +383,29 @@ tasks, or a report replaced by another description, start collapsed.
 A preview verifies the artifact and shows up to 32 KiB. For a larger one, use
 `shipit task artifact export`. Reports, descriptions, comments and inbox messages
 render common Markdown, wrapped within 100 columns; links show their text and
-target. Terminal control sequences are removed. Previews and IDs are shown
-verbatim.
+target. A preview renders Markdown too when the artifact's name ends in `.md` or
+its first line starts like Markdown (`#`, `-`, `*` or `|`); any other preview is
+verbatim. Terminal control sequences are removed. The preview's integrity row
+shows the first eight and last five characters of the SHA-256.
+
+The record tabs show `Page 2 · more` or `Page 2 of 2` only when there is more
+than one page. An empty tab says what it holds: `No comments yet`, `No artifacts yet · skills
+attach plans and reports here`, `No decisions yet · a harness records one when it
+asks you something`, `No versions yet`.
+
+### Names before IDs
+
+Every screen refers to an entity by its title or recorded description, with the
+short ID (first eight characters, plus `/N` for plan and artifact revisions) only
+beside it in dim, or on a dim row under the name when it does not fit.
+Confirmation boxes open with the name and keep the full ID below it, because the
+daemon re-checks that. Without a
+title, a screen uses the recorded description (author, harness, time, state,
+count), else the kind as a word before the short ID. It never invents a title.
+Titles, messages and harness text get the sanitising and truncation of card titles.
+Text a person typed and prompts inside a harness session are left as written.
+Directories are one row, cut from the left to `…/<tail>`; subjects and titles
+wrap at spaces, and only a word longer than the row is split.
 
 **Rename task** under `a` changes only the title, against the displayed revision,
 after `y`. A blank or unchanged title is refused. A Todoist-bound project exports
@@ -366,8 +413,10 @@ it like any title edit.
 
 ### Agent sidebar and footer
 
-Every task tab has the agent sidebar on the right, or above the content below 100
-columns. It shows:
+Every task tab has the agent sidebar on the right. Below 100 columns it folds to
+one dim row above the content, `Agents · 1 running · …/repo · A expands`, and `A`
+expands or folds it; the Task, Phase, Status and Project rows then stay above the
+scrolling body. Open, it shows:
 
 - the number of running sessions, the directory that a dispatch would use, and the
   launch settings that apply;
@@ -396,11 +445,13 @@ The footer has up to three rows:
   this terminal cannot dispatch, the reason is shown instead.
 - **Actions**: what the daemon offers for this task, as `a`, `a2` and so on (`a`,
   then the digit). Move card opens its picker; every other action has a review.
-- **Keys**: session keys, the tab's keys, then help and back.
+- **Keys**: session keys, the tab's keys (`Tab tabs` moves between them), then help and back. The `?` overlay of a task groups them as Navigate (tabs, selection, scrolling, Esc), Act (dispatch, sessions, return or reload, workflow actions, Move card, Shift+R) and View (folds, `v`, help, quit); it has no Automate group.
 
 A running Codex autopilot session appears once, with a number. Press it, or
 Enter on its live row in Conversations, to join. Several clients can join the same
-session, and each leaves with Shift+←. The daemon keeps supervising the run.
+session, and each leaves with Shift+←. The daemon keeps supervising the run. After
+Shift+← the task shows one banner, `Claude is still running · ⏎ or r to return`,
+and the session's sidebar row; nothing else repeats it.
 
 ## Conversations
 
@@ -508,10 +559,12 @@ evidence, `t` opens its task, and `a` opens the actions menu.
 - **Acknowledge read** and **Resolve** are separate. Opening an entry does neither.
   A resolution, acknowledged or dismissed, records only that.
 - **Move card** and **Rename task** ask for no actor label. The inbox actions do;
-  the label is audit text.
+  the label is audit text. It opens filled with your user name from `USER`, else
+  `overview`, and remembers what you last entered until you quit.
 
-Review the displayed subject and press `y`. The daemon checks that it still
-applies. After a denial or an uncertain result, look at the refreshed records
+The box opens with the name, a title or the message's first line, and keeps the
+full ID under it, because the daemon re-checks that. Review it and press `y`. The
+daemon checks that it still applies. After a denial or an uncertain result, look at the refreshed records
 before you choose again. `Subject changed or was removed` means that the record changed
 since it was displayed. Provider hints are displayed as evidence.
 
@@ -557,20 +610,8 @@ The tabs become Summary, Details, Comments, Artifacts, Decisions and
 Conversations. Details holds the task's identity and Relationships: graph, parent,
 children, depends on, dependents, split from and shared plan.
 
-Each daemon run also gets its recorded time.
-
-### Names before IDs
-
-Every screen refers to an entity by its title or recorded description, with the
-short ID (first eight characters, plus `/N` for plan and artifact revisions) only
-beside it in dim, or on a dim row under the name when it does not fit. A related
-task's ID row also carries its phase and status. Confirmation boxes open with the
-name and keep the full ID below it, because the daemon re-checks that. Without a
-title, a screen uses the recorded description (author, harness, time, state,
-count), else the kind as a word before the short ID. It never invents a title.
-Titles, messages and harness text get the sanitising and truncation of card titles.
-Board cards and the strip already follow the rule. Text a person typed and prompts
-inside a harness session are left as written.
+Each daemon run also gets its recorded time, and a related task's ID row also
+carries its phase and status.
 
 ### References
 

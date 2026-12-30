@@ -171,16 +171,12 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		}
 	}
 
-	count := "none running"
-	if active := len(sessions) + current.activeRuns + past.activeRuns; active > 0 {
-		count = fmt.Sprintf("%d running", active)
-	}
-	top := []string{paint("Agents", sgrBold) + m.tint(" · "+count, toneDim)}
-	var metadata []string
+	top := []string{paint("Agents", sgrBold) + m.tint(" · "+m.runningCount(d), toneDim)}
 	if offer.dir != "" {
-		metadata = append(metadata, "In "+safe(offer.dir))
+		// The directory is one row, truncated from the left at a "/".
+		top = append(top, m.tint("In "+pathTail(safe(offer.dir), max(1, width-3)), toneDim))
 	}
-	metadata = append(metadata, m.launchProfile(d.owner, offer.harness, phase))
+	metadata := []string{m.launchProfile(d.owner, offer.harness, phase)}
 	if offer.blocked == "" {
 		metadata = append(metadata, m.harnessNote(offer.harness), m.sessionNote)
 	}
@@ -309,6 +305,53 @@ func (m *Model) sidebar(d *detailState, offer offer, width, height int) []string
 		}
 	}
 	return rows
+}
+
+// runningCount says how many sessions and daemon runs of the task run now.
+func (m *Model) runningCount(d *detailState) string {
+	active := len(m.sessionTarget(d))
+	status := d.data.runs
+	for _, id := range d.talkRunIDs(status.RunsByStart()) {
+		if status.CandidateDetails[id].State == tracking.DaemonRunRunning {
+			active++
+		}
+	}
+	if active == 0 {
+		return "none running"
+	}
+	return fmt.Sprintf("%d running", active)
+}
+
+// collapsedSidebar is the one-line sidebar of a narrow terminal: the count
+// of running agents, the directory a dispatch would use, truncated from the
+// left to the room that is left, and the key that expands it.
+func (m *Model) collapsedSidebar(d *detailState, offer offer, width int) string {
+	line, hint := "Agents · "+m.runningCount(d), " · A expands"
+	if room := width - ansi.StringWidth(line+hint) - 3; offer.dir != "" && room >= 4 {
+		line += " · " + pathTail(safe(offer.dir), room)
+	}
+	return m.tint(line+hint, toneDim)
+}
+
+// pathTail fits a directory into width by dropping its leading segments at
+// a "/" boundary, as …/tail. A last segment wider than that loses its left.
+func pathTail(dir string, width int) string {
+	switch {
+	case width <= 0:
+		return ""
+	case ansi.StringWidth(dir) <= width:
+		return dir
+	}
+	for rest := dir; ; {
+		slash := strings.Index(rest, "/")
+		if slash < 0 {
+			return "…" + ansi.TruncateLeft(rest, ansi.StringWidth(rest)-width+1, "")
+		}
+		rest = rest[slash+1:]
+		if ansi.StringWidth(rest)+2 <= width {
+			return "…/" + rest
+		}
+	}
 }
 
 func (m *Model) conversationTotal(d *detailState) (string, bool) {
@@ -441,7 +484,7 @@ func (m *Model) detailFooter(d *detailState, o offer) []string {
 	}
 	hints = append(hints, keyHint{"?", "keys"})
 	if d.panel <= talks {
-		hints = append(hints, keyHint{"tab", "view"})
+		hints = append(hints, keyHint{"Tab", "tabs"})
 	}
 	hints = append(hints, keyHint{"esc", "back"})
 	return append(rows, m.footerRow("Keys", detailHints(hints...), ""))

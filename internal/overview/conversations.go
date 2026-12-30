@@ -380,6 +380,7 @@ func (m *Model) talkKey(d *detailState) tea.Cmd {
 	request := Reopen{ProjectID: d.owner, TaskID: d.task, Conversation: c, Phase: d.data.task.Phase}
 	d.confirmation = &confirmation{chosen: true, background: m.sessions != nil, items: []intent{{
 		label:   "Resume " + Harness(c.Harness).Name() + " conversation",
+		name:    conversationTitle(c),
 		subject: fmt.Sprintf("Conversation %s · task %s · updated %s", safe(c.ID), d.task, stamp(c.Updated)),
 		reopen:  request,
 		note:    m.harnessNote(Harness(c.Harness)),
@@ -416,6 +417,7 @@ func (m *Model) reviewRun(d *detailState, run tracking.RunID, c conversations.Co
 	t := d.data.task
 	d.confirmation = &confirmation{chosen: true, background: true, items: []intent{{
 		label:   "Resume " + Harness(c.Harness).Name() + " conversation",
+		name:    safe(t.Title),
 		subject: fmt.Sprintf("Autopilot run %s · task %s · revision %d", run, t.ID, t.Revision),
 		reopen:  Reopen{ProjectID: d.owner, TaskID: d.task, Conversation: c, Phase: t.Phase, Run: run, Revision: t.Revision},
 		note:    m.harnessNote(Harness(c.Harness)),
@@ -433,14 +435,15 @@ func (m *Model) reopenKey(d *detailState, item intent, key string) tea.Cmd {
 	return tea.Quit
 }
 
-// reopenLines explain a resume in its review box.
-func reopenLines(c *confirmation, request Reopen) []string {
+// reopenLines explain a resume in its review box of the given inner width,
+// which the directory fits as one token.
+func reopenLines(c *confirmation, request Reopen, width int) []string {
 	name := Harness(request.Conversation.Harness).Name()
 	if request.Run != "" {
 		return []string{"Resumes " + name + " in the run's own checkout, in a background session. " + sessionhost.ReturnKeys + " returns here and leaves it running.",
 			"The daemon checks the run, its conversation and its checkout again. While the session is open, the card starts no autopilot run and the checkout is kept."}
 	}
-	where := " in " + safe(request.Conversation.Dir)
+	where := " in " + pathTail(safe(request.Conversation.Dir), width)
 	if c.background {
 		return []string{"Resumes " + name + where + " in a background session. " + sessionhost.ReturnKeys + " returns here and leaves it running.",
 			"Shipit checks the directory is still a worktree of this project. The daemon records the session and starts no daemon run."}

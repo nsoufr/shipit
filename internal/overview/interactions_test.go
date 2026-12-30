@@ -71,6 +71,8 @@ type interactionFixture struct {
 	pins        []tracking.CardPin
 	writeErr    error
 	noEntries   bool
+	// noRecords empties every record page.
+	noRecords bool
 }
 
 // write is one decision the fixture received: the intent as the overview
@@ -118,20 +120,23 @@ func (f *interactionFixture) GetTaskRelationships(context.Context, project.ID, t
 
 func (f *interactionFixture) ListComments(_ context.Context, _ project.ID, _ tracking.TaskID, request tracking.PageRequest) (tracking.Page[tracking.Comment], error) {
 	f.requests = append(f.requests, request)
-	if request.Cursor != "" {
+	if request.Cursor != "" || f.noRecords {
 		return tracking.Page[tracking.Comment]{}, f.err
 	}
 	return tracking.Page[tracking.Comment]{Items: []tracking.Comment{f.comment}, NextCursor: "next-comments"}, f.err
 }
 
 func (f *interactionFixture) ListArtifacts(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error) {
-	if f.artifacts != nil {
+	if f.artifacts != nil || f.noRecords {
 		return tracking.Page[tracking.ArtifactVersion]{Items: f.artifacts}, f.err
 	}
 	return tracking.Page[tracking.ArtifactVersion]{Items: []tracking.ArtifactVersion{f.artifact}}, f.err
 }
 
 func (f *interactionFixture) ListArtifactVersions(context.Context, project.ID, tracking.TaskID, tracking.ArtifactID, tracking.PageRequest) (tracking.Page[tracking.ArtifactVersion], error) {
+	if f.noRecords {
+		return tracking.Page[tracking.ArtifactVersion]{}, f.err
+	}
 	return tracking.Page[tracking.ArtifactVersion]{Items: []tracking.ArtifactVersion{f.artifact}}, f.err
 }
 
@@ -145,6 +150,9 @@ func (f *interactionFixture) ExportArtifact(_ context.Context, _ project.ID, _ t
 }
 
 func (f *interactionFixture) ListTaskDecisions(context.Context, project.ID, tracking.TaskID, tracking.PageRequest) (tracking.Page[tracking.HumanDecision], error) {
+	if f.noRecords {
+		return tracking.Page[tracking.HumanDecision]{}, f.err
+	}
 	return tracking.Page[tracking.HumanDecision]{Items: []tracking.HumanDecision{f.history}}, f.err
 }
 
@@ -212,7 +220,10 @@ func TestDetailEvidencePagesAndExplicitPreview(t *testing.T) {
 	contains(t, visible(m), "Artifact versions")
 	apply(m, key(m, tea.KeyEnter, 0))
 	contains(t, visible(m), "Verified preview")
-	contains(t, visible(m), f.artifact.SHA256)
+	contains(t, visible(m), shortDigest(f.artifact.SHA256))
+	if strings.Contains(visible(m), f.artifact.SHA256) {
+		t.Fatalf("preview shows the whole digest: %q", visible(m))
+	}
 	assertOnlyStyles(t, m.View().Content)
 	if len(f.writes) != 0 {
 		t.Fatalf("preview changed workflow or emitted a control: %q %+v", m.View().Content, f.writes)
@@ -253,6 +264,7 @@ func TestDetailEvidencePagesAndExplicitPreview(t *testing.T) {
 func TestInboxDetailsKeepImmutableEvidenceAndIndependentDecisions(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := New(t.Context(), f, owner, false)
+	m.actor = ""
 	f.noEntries = true
 	apply(m, key(m, 'i', 0))
 	contains(t, visible(m), "No inbox entries")
@@ -277,6 +289,7 @@ func TestInboxDetailsKeepImmutableEvidenceAndIndependentDecisions(t *testing.T) 
 	key(m, 'a', 0)
 	contains(t, visible(m), "Acknowledge read")
 	key(m, tea.KeyEnter, 0)
+	key(m, 'u', tea.ModCtrl)
 	enterText(m, "reader")
 	key(m, tea.KeyEnter, 0)
 	apply(m, apply(m, key(m, 'y', 0)))

@@ -226,7 +226,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, len(m.details), 0)
 	equal(t, m.query, "RUNqpim?")
 	styled, plain = screen(t, m)
-	equal(t, plain[2], "/ RUNqpim?   0 of 6 in Ship   ⏎ keep  Esc clear")
+	equal(t, plain[2], "/ RUNqpim?   0 of 6 in Ship · Overview searches every phase   ⏎ keep  Esc clear")
 	equal(t, plain[5], "no cards match “RUNqpim?”")
 	equal(t, styled[5], paint("no cards match “RUNqpim?”", sgrFaint))
 	equal(t, plain[21], "Task      No card selected")
@@ -246,7 +246,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	key(m, tea.KeyEnter, 0)
 	equal(t, m.searching, false)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "/ RUN  2 of 6 in Ship   ^F edit  Esc clear")
+	equal(t, plain[2], "/ RUN  2 of 6 in Ship   ⇧F edit  Esc clear")
 	equal(t, m.card, "task-r2")
 	key(m, tea.KeyUp, 0)
 	equal(t, m.card, "task-r1")
@@ -271,7 +271,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, m.query, "external pr")
 	equal(t, m.card, "task-q1")
 
-	// Esc clears the search and restores the list before it leaves the board.
+	// Esc clears the search and restores the list; it never leaves the board.
 	key(m, tea.KeyEscape, 0)
 	equal(t, m.query, "")
 	equal(t, m.selection.owner, owner)
@@ -288,6 +288,8 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, m.searching, false)
 	equal(t, m.card, "task-w1")
 	key(m, tea.KeyEscape, 0)
+	equal(t, m.selection.owner, owner)
+	key(m, 'p', 0)
 	equal(t, m.selection.owner, project.ID(""))
 }
 
@@ -330,7 +332,7 @@ func TestSearchScopeFollowsTheTab(t *testing.T) {
 	key(m, tea.KeyEnter, 0)
 	apply(m, key(m, tea.KeyTab, 0))
 	_, plain = screen(t, m)
-	equal(t, plain[2], "/ login  0 of 1 in Shaping   ^F edit  Esc clear")
+	equal(t, plain[2], "/ login  0 of 1 in Shaping · 2 in Overview   ⇧F edit  Esc clear")
 	equal(t, plain[5], "no cards match “login”")
 	equal(t, m.card, "")
 
@@ -393,7 +395,7 @@ func TestOverviewTabCollapsesStatusesWhileSearching(t *testing.T) {
 	_, plain := screen(t, m)
 	equal(t, plain[10], heading("○ Queued 2 ▸"))
 	equal(t, plain[11], heading("✓ Complete 1"))
-	equal(t, plain[21], "Queued · 2 collapsed")
+	equal(t, plain[21], "Task      Queued · 2 collapsed")
 	equal(t, plain[22], "")
 	// The phase of the next card is restored with its task ID.
 	key(m, tea.KeyDown, 0)

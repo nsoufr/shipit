@@ -111,3 +111,94 @@ func TestOverviewCountRejectsUnreadableNamespace(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestOverviewOpenInboxCountsUnresolvedEntries(t *testing.T) {
+	local, _ := backendFixture(t)
+	owner := createProject(t, local, projectID(45)).ID
+	task := createTask(t, local, owner)
+	q := OverviewRequest{ProjectID: owner, Phase: PhaseBacklog}
+	read := func() OverviewSnapshot {
+		t.Helper()
+		s, err := local.Overview(t.Context(), q)
+		require(t, err)
+		if !s.Matches(q) {
+			t.Fatalf("snapshot with inbox count rejected: %+v", s)
+		}
+		return s
+	}
+	none := 0
+	s := read()
+	assertEqual(t, s.OpenInbox, &none)
+	assertEqual(t, len(s.Cards), 1)
+	// The card carries the task's own update time, read with the card.
+	if !s.Cards[0].UpdatedAt.Equal(task.UpdatedAt) || s.Cards[0].UpdatedAt.IsZero() {
+		t.Fatalf("card updated_at %v, task %v", s.Cards[0].UpdatedAt, task.UpdatedAt)
+	}
+
+	// Read entries stay open; a resolved entry does not count.
+	draft := newInboxDraft()
+	createInbox(t, local, owner, draft)
+	acknowledged := createInbox(t, local, owner, draft)
+	resolved := createInbox(t, local, owner, draft)
+	_, err := local.AcknowledgeInboxEntry(owner, acknowledged.ID, 1, "reader")
+	require(t, err)
+	_, err = local.ResolveInboxEntry(owner, resolved.ID, 1, InboxResolutionInput{Actor: "reviewer", Disposition: InboxAcknowledged})
+	require(t, err)
+	two := 2
+	assertEqual(t, read().OpenInbox, &two)
+
+	// Both fields are part of the explicit reply contract, and an older
+	// daemon's reply leaves them absent.
+	raw, err := json.Marshal(OverviewSnapshot{OpenInbox: &two, Cards: []OverviewCard{{UpdatedAt: fixtureTime}}})
+	require(t, err)
+	for _, want := range []string{`"open_inbox":2`, `"updated_at":"2026-01-02T03:04:05.000000006Z"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("reply lacks %s: %s", want, raw)
+		}
+	}
+	var legacy OverviewSnapshot
+	require(t, json.Unmarshal([]byte(`{"project_id":"","phase":"","after":"","project_name":"x","as_of":"2026-01-01T00:00:00Z","cards":[{"task_id":"","revision":1,"title":"Card","status":"queued"}]}`), &legacy))
+	assertEqual(t, legacy.OpenInbox, (*int)(nil))
+	assertEqual(t, legacy.Cards[0].UpdatedAt.IsZero(), true)
+
+	// A client rejects a count outside the daemon's own bound.
+	for _, count := range []int{-1, overviewCountLimit + 1} {
+		bad := s
+		bad.OpenInbox = &count
+		if bad.Matches(q) {
+			t.Fatalf("open inbox count %d accepted", count)
+		}
+	}
+}
+
+func TestOverviewOpenInboxUnavailableLeavesBoardUsable(t *testing.T) {
+	local, db := backendFixture(t)
+	owner := createProject(t, local, projectID(46)).ID
+	createTask(t, local, owner)
+	draft := newInboxDraft()
+	damaged := createInbox(t, local, owner, draft)
+	createInbox(t, local, owner, draft)
+	// A damaged entry leaves the count unknown rather than guessed, and the
+	// board keeps its cards.
+	replaceEligibilityRow(t, db, inboxNamespace(owner), string(damaged.ID), []byte("{}"))
+	q := OverviewRequest{ProjectID: owner, Phase: PhaseBacklog}
+	s, err := local.Overview(t.Context(), q)
+	require(t, err)
+	assertEqual(t, len(s.Cards), 1)
+	assertEqual(t, s.OpenInbox, (*int)(nil))
+	assertEqual(t, s.Matches(q), true)
+
+	replaceEligibilityRow(t, db, inboxNamespace(owner), string(damaged.ID), nil)
+	require(t, db.ReadRecords(func(view store.RecordView) error {
+		one := 1
+		assertEqual(t, overviewOpenInbox(t.Context(), view, owner, 1), &one)
+		// Projects above the scan bound have no published count.
+		assertEqual(t, overviewOpenInbox(t.Context(), view, owner, 0), (*int)(nil))
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		assertEqual(t, overviewOpenInbox(canceled, view, owner, 1), (*int)(nil))
+		unreadable := project.ID(strings.Repeat("x", 40000))
+		assertEqual(t, overviewOpenInbox(t.Context(), view, unreadable, 1), (*int)(nil))
+		return nil
+	}))
+}

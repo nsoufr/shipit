@@ -3,8 +3,10 @@ package overview
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -111,8 +113,25 @@ func (m *Model) status() string {
 	case m.selection.owner == "":
 		return m.tint("●", toneSuccess) + m.tint(" live", toneDim)
 	default:
-		return m.tint("●", toneSuccess) + m.tint(" live · as of "+m.saved.board.At.UTC().Format("15:04:05")+"Z", toneDim)
+		return m.inboxBadge() + m.tint("●", toneSuccess) + m.tint(" live · as of "+m.saved.board.At.UTC().Format("15:04:05")+"Z", toneDim)
 	}
+}
+
+// inboxBadge counts the project's open inbox entries before the live
+// status. A daemon that reports no count, or none open, shows nothing.
+func (m *Model) inboxBadge() string {
+	if n := m.saved.board.OpenInbox; n != nil && *n > 0 {
+		return m.tint(fmt.Sprintf("⚑ %d need you", *n), toneWarning) + m.tint(" · ", toneDim)
+	}
+	return ""
+}
+
+// staleReason is why a stale board cannot act, in the header's words.
+func (m *Model) staleReason() string {
+	if errors.Is(m.loadErr, daemon.ErrUnavailable) {
+		return "daemon disconnected"
+	}
+	return "snapshot unavailable"
 }
 
 // hints renders key/label pairs with bold keys and faint labels.
@@ -198,10 +217,11 @@ func (m *Model) boardView() []string {
 }
 
 // searchLine shows the query of the current tab, a cursor while the input
-// has focus, and how many of the tab's cards on this page match.
+// has focus, how many of the tab's cards on this page match and, on a
+// phase tab without a match, where the matches are.
 func (m *Model) searchLine() string {
 	line := paint("/", sgrBold, sgrCyan) + " " + safe(m.query)
-	keys := hints("^F", "edit", "Esc", "clear")
+	keys := hints("⇧F", "edit", "Esc", "clear")
 	if m.searching {
 		line += paint(" ", sgrReverse)
 		keys = hints("⏎", "keep", "Esc", "clear")
@@ -211,46 +231,52 @@ func (m *Model) searchLine() string {
 		if m.selection.phase > 0 {
 			scope = phaseName(m.tabPhases()[m.selection.phase-1])
 		}
-		line += "  " + paint(fmt.Sprintf("%d of %d in %s", len(m.sequence()), len(m.cards()), scope), sgrFaint)
+		line += "  " + paint(fmt.Sprintf("%d of %d in %s", len(m.sequence()), len(m.cards()), scope)+m.searchNote(), sgrFaint)
 	}
 	return line + "   " + keys
+}
+
+// searchNote says where a phase tab's matches are when it has none: how
+// many the loaded Overview page of this range holds, as that tab would
+// count them, or that Overview searches every phase.
+func (m *Model) searchNote() string {
+	if m.selection.phase == 0 || len(m.sequence()) != 0 {
+		return ""
+	}
+	o := m.overview
+	if o == nil || o.cursor != m.selection.cursor {
+		return " · Overview searches every phase"
+	}
+	n := 0
+	for _, card := range o.all {
+		if m.matchesOn(card, 0) {
+			n++
+		}
+	}
+	return fmt.Sprintf(" · %d in Overview", n)
 }
 
 // selectedStrip describes the selected card or collapsed status below the
 // list: a rule, then the Task row with the card's identity and summary, the
 // Run row with its dispatch keys and the Keys row. Rows without content stay
-// blank, so the strip keeps its height.
+// blank, so the strip keeps its height. A flash replaces the Task row.
 func (m *Model) selectedStrip() []string {
-	task, run, enter := "", "", "open task"
+	task, run := "", ""
 	if m.hasData {
 		task = m.stripRow("Task", m.tint("No card selected", toneDim))
 	}
 	if i := slices.IndexFunc(m.sections(), m.holds); i >= 0 && m.heading != "" {
 		s := m.sections()[i]
-		task = m.tint(fmt.Sprintf("%s · %d collapsed", s.name, len(s.cards)), toneDim)
-		enter = "expand"
+		task = m.stripRow("Task", m.tint(fmt.Sprintf("%s · %d collapsed", s.name, len(s.cards)), toneDim))
 	}
 	cards := m.cards()
 	if i := slices.IndexFunc(cards, m.selected); i >= 0 {
-		card := cards[i]
-		status := safe(string(card.Status))
-		if index := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == card.Status }); index >= 0 {
-			status = boardStatuses[index].name
-		}
-		task = m.stripRow("Task", paint(shortID(card.TaskID), sgrBold)+
-			m.tint(fmt.Sprintf(" · %s · %s · rev %d", phaseName(card.phase), status, card.Revision), toneDim))
-		if summary := safe(card.Summary); summary != "" {
-			task += "   " + summary
-		}
+		task, run = m.taskRow(cards[i]), m.runRow()
 	}
-	if o, ok := m.boardOffer(); ok {
-		run = m.stripRow("Run", m.runActions(o))
+	if m.flash != "" {
+		task = m.stripRow("Task", m.tint(m.flash, toneWarning))
 	}
-	pairs := []string{"⏎", enter}
-	if _, ok := m.movable(); ok {
-		pairs = append(pairs, "g", "move")
-	}
-	keys := m.stripRow("Keys", m.keyHints(append(pairs, "^F", "search", "i", "inbox", "?", "all keys", "q", "quit")...))
+	keys := m.stripRow("Keys", m.boardKeys())
 	switch {
 	case m.move != nil:
 		keys = m.stripRow("Keys", m.moveKeys())
@@ -258,6 +284,78 @@ func (m *Model) selectedStrip() []string {
 		keys = m.stripRow("Keys", m.menuKeys())
 	}
 	return []string{m.tint(strings.Repeat("─", m.width), toneRule), task, run, keys}
+}
+
+// taskRow is the strip's Task row of the selected card: its bold short ID,
+// the dim phase, status and revision, then its summary.
+func (m *Model) taskRow(card boardCard) string {
+	status := safe(string(card.Status))
+	if index := slices.IndexFunc(boardStatuses, func(l statusLabel) bool { return l.status == card.Status }); index >= 0 {
+		status = boardStatuses[index].name
+	}
+	task := m.stripRow("Task", paint(shortID(card.TaskID), sgrBold)+
+		m.tint(fmt.Sprintf(" · %s · %s · rev %d", phaseName(card.phase), status, card.Revision), toneDim))
+	if summary := safe(card.Summary); summary != "" {
+		task += "   " + summary
+	}
+	return task
+}
+
+// runRow is the strip's Run row of the selected card: its dispatch keys,
+// or why a stale board offers none.
+func (m *Model) runRow() string {
+	if m.loadErr != nil {
+		return m.stripRow("Run", m.tint("unavailable · "+m.staleReason()+" · r retries", toneDim))
+	}
+	o, _ := m.boardOffer()
+	return m.stripRow("Run", m.runActions(o))
+}
+
+// boardKeys is the strip's Keys row: the keys that act on the board now.
+// A stale board keeps refresh, project, help and quit. A row wider than
+// the terminal drops the search, move and inbox hints, in that order, so
+// the hints that stay are whole.
+func (m *Model) boardKeys() string {
+	if m.loadErr != nil {
+		return m.keyHints("r", "refresh", "p", "project", "?", "all keys", "q", "quit")
+	}
+	var pairs [][2]string
+	switch {
+	case m.heading != "":
+		pairs = append(pairs, [2]string{"⏎", "expand"})
+	case m.card != "":
+		pairs = append(pairs, [2]string{"⏎", "open task"})
+	}
+	if _, ok := m.movable(); ok {
+		pairs = append(pairs, [2]string{"g", "move"})
+	}
+	inbox := "inbox"
+	if n := m.saved.board.OpenInbox; n != nil && *n > 0 {
+		inbox = fmt.Sprintf("inbox %d", *n)
+	}
+	pairs = append(pairs, [2]string{"⇧F", "search"}, [2]string{"i", inbox}, [2]string{"p", "project"}, [2]string{"?", "all keys"}, [2]string{"q", "quit"})
+	return m.fitHints(pairs, "⇧F", "g", "i")
+}
+
+// fitHints renders key hints, dropping the keys named in order while the
+// row with its strip label is wider than the terminal.
+func (m *Model) fitHints(pairs [][2]string, drop ...string) string {
+	render := func() string {
+		flat := make([]string, 0, 2*len(pairs))
+		for _, p := range pairs {
+			flat = append(flat, p[0], p[1])
+		}
+		return m.keyHints(flat...)
+	}
+	row := render()
+	for _, key := range drop {
+		if ansi.StringWidth(row)+stripLabel <= m.width {
+			break
+		}
+		pairs = slices.DeleteFunc(pairs, func(p [2]string) bool { return p[0] == key })
+		row = render()
+	}
+	return row
 }
 
 // stripRow is a strip row: its dim label padded to stripLabel cells, then
@@ -286,7 +384,7 @@ func (m *Model) runActions(o offer) string {
 		parts = append(parts, m.keyHints("c", "custom prompt"))
 	}
 	var menus []string
-	if card, ok := m.selectedCard(); ok && slices.ContainsFunc(m.cardTriggers(m.saved.flow, card), offersRun) {
+	if card, ok := m.selectedCard(); ok && slices.ContainsFunc(m.cardTriggers(m.saved.flow, card), available) {
 		menus = append(menus, m.keyHints("R", "run…"))
 	}
 	if declaredPhase(m.saved.flow, m.autopilotPhase()).Autopilot != nil {
@@ -440,8 +538,9 @@ func (m *Model) outlinedTabs(names, numbers []string) []string {
 
 // boardRows is one full-width list: a header for every status with cards
 // on this page, in display order, followed by its cards unless the status
-// is collapsed. The list scrolls to keep the selected row visible. View draws the board only from 8 rows,
-// which leaves at least one row of space.
+// is collapsed. The list scrolls to keep the selected row visible and
+// counts the cut rows. View draws the board only from 8 rows, which leaves
+// at least one row of space.
 func (m *Model) boardRows(space int) []string {
 	sections := m.sections()
 	if len(sections) == 0 && m.query != "" {
@@ -467,8 +566,35 @@ func (m *Model) boardRows(space int) []string {
 			rows = append(rows, m.cardLine(card, s.statusLabel))
 		}
 	}
-	start := max(0, focus-space+1)
-	return rows[start:min(len(rows), start+space)]
+	return m.cutRows(rows, focus, space)
+}
+
+// cutRows is the window of space rows that keeps the row at focus visible.
+// When the list is cut, its first or last row counts the rows above or
+// below; a space too small for the counts is cut plainly.
+func (m *Model) cutRows(rows []string, focus, space int) []string {
+	if len(rows) <= space || space < 3 {
+		start := max(0, focus-space+1)
+		return rows[start:min(len(rows), start+space)]
+	}
+	if focus < space-1 {
+		return append(slices.Clone(rows[:space-1]), m.more(len(rows)-space+1, "below · ↓"))
+	}
+	end, window := focus+1, space-1
+	if end < len(rows) {
+		window--
+	}
+	start := end - window
+	out := append([]string{m.more(start, "above · ↑")}, rows[start:end]...)
+	if end < len(rows) {
+		out = append(out, m.more(len(rows)-end, "below · ↓"))
+	}
+	return out
+}
+
+// more is the dim row that counts the cut rows on one side of the list.
+func (m *Model) more(n int, side string) string {
+	return m.tint(fmt.Sprintf("… %d more %s", n, side), toneDim)
 }
 
 // sectionHeader is the glyph in its status tone, the bold status name (in
@@ -637,16 +763,22 @@ func (m *Model) metricRows() []string {
 		return append([]string{summary + tail}, m.quotaWarnings()...)
 	}
 	window := label("to "+report.To.UTC().Format("Jan 02 15:04Z")) + stale + "   " + m.keyHints("m", "less")
-	rows := []string{summary, window, "Lead time to " + safe(string(v.DonePhase)) + " · " + tracking.FormatMetricDuration(v.LeadTime)}
+	rows := []string{summary, window}
+	if lead := v.LeadTime; lead.Samples != 0 {
+		row := fmt.Sprintf("Lead time to %s · %s mean · %d measured", safe(string(v.DonePhase)),
+			humanSeconds(lead.TotalSeconds/float64(lead.Samples)), lead.Samples)
+		if lead.Unknown != 0 {
+			row += fmt.Sprintf(" · %d unknown", lead.Unknown)
+		}
+		rows = append(rows, row)
+	}
 	focus := m.saved.board.Phase
 	if m.selection.phase == 0 {
 		focus = v.DonePhase
 	}
 	for _, phase := range v.Phases {
 		if phase.Phase == focus {
-			rows = append(rows, fmt.Sprintf("%s · %.3fs · %d exits · %d queued · autopilot %d runs / %d failures",
-				safe(string(phase.Phase)), phase.Seconds, phase.Throughput, phase.QueuedAtEnd, phase.AutopilotRuns, phase.AutopilotFailures),
-				label(tracking.FormatStatusSeconds(phase.StatusSeconds)))
+			rows = append(rows, m.phaseMetricRows(phase)...)
 			break
 		}
 	}
@@ -657,6 +789,55 @@ func (m *Model) metricRows() []string {
 		rows = append(append(rows, ""), tokens...)
 	}
 	return rows
+}
+
+// phaseMetricRows are a phase's figures and the time its cards spent in
+// each status. The phase row always names the phase the figures belong
+// to; a status without time is not drawn.
+func (m *Model) phaseMetricRows(phase tracking.PhaseMetrics) []string {
+	rows := []string{fmt.Sprintf("%s · %s · %d exits · %d queued · autopilot %d runs / %d failures",
+		safe(string(phase.Phase)), humanSeconds(phase.Seconds), phase.Throughput, phase.QueuedAtEnd, phase.AutopilotRuns, phase.AutopilotFailures)}
+	if statuses := statusSeconds(phase.StatusSeconds); statuses != "" {
+		rows = append(rows, m.tint(statuses, toneDim))
+	}
+	return rows
+}
+
+// statusSeconds names the statuses with time, in board order and then
+// alphabetically, each with its humanised time.
+func statusSeconds(seconds map[tracking.Status]float64) string {
+	var parts []string
+	add := func(status tracking.Status) {
+		if s := seconds[status]; s > 0 {
+			parts = append(parts, safe(string(status))+" "+humanSeconds(s))
+		}
+	}
+	for _, l := range boardStatuses {
+		add(l.status)
+	}
+	for _, status := range slices.Sorted(maps.Keys(seconds)) {
+		if !slices.ContainsFunc(boardStatuses, func(l statusLabel) bool { return l.status == status }) {
+			add(status)
+		}
+	}
+	return strings.Join(parts, "  ")
+}
+
+// humanSeconds reads a duration in seconds as 1d 02h, 2h 05m, 1m 32s, 32s
+// or <1s.
+func humanSeconds(seconds float64) string {
+	d := time.Duration(seconds * float64(time.Second))
+	switch {
+	case d >= 24*time.Hour:
+		return fmt.Sprintf("%dd %02dh", d/(24*time.Hour), d%(24*time.Hour)/time.Hour)
+	case d >= time.Hour:
+		return fmt.Sprintf("%dh %02dm", d/time.Hour, d%time.Hour/time.Minute)
+	case d >= time.Minute:
+		return fmt.Sprintf("%dm %02ds", d/time.Minute, d%time.Minute/time.Second)
+	case d >= time.Second:
+		return fmt.Sprintf("%ds", d/time.Second)
+	}
+	return "<1s"
 }
 
 // The open metrics tables share one grid: a label column, then figures

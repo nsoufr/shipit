@@ -340,7 +340,7 @@ func (m *Model) dispatchIntent(t tracking.Task, request Dispatch) intent {
 	} else if request.Skill != "" {
 		label = "Run " + request.Skill + " in " + request.Harness.Name()
 	}
-	return intent{label: label, subject: fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(string(t.Phase))),
+	return intent{label: label, name: safe(t.Title), subject: fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(string(t.Phase))),
 		dispatch: request, task: t, note: m.harnessNote(request.Harness), profile: m.launchProfile(request.ProjectID, request.Harness, request.Phase)}
 }
 

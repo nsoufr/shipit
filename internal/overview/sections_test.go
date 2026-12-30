@@ -72,7 +72,7 @@ func TestSummarySectionsToggleWithSpaceAndEnter(t *testing.T) {
 			t.Fatalf("collapsed Relationships still shows %q", gone)
 		}
 	}
-	contains(t, text, "Task        task-1 · revision 4")
+	contains(t, text, "Task        Original task · task-1 · rev 4")
 	space(m)
 	contains(t, visible(m), "Children    child-1")
 
@@ -140,7 +140,7 @@ func TestExpandAndCollapseEverySection(t *testing.T) {
 		}
 	}
 	// The identity and status rows stay visible.
-	for _, want := range []string{"Task        task-1", "Phase       Shaping", "Status      ◆ Waiting for user"} {
+	for _, want := range []string{"Task        Original task", "Phase       Shaping", "Status      ◆ Waiting for user"} {
 		contains(t, visible(m), want)
 	}
 	key(m, '+', 0)
@@ -212,9 +212,9 @@ func TestFoldingKeepsTheScrollPositionValid(t *testing.T) {
 	key(m, '-', 0)
 	rows := detailScreen(m)
 	equal(t, len(rows), 24)
-	contains(t, visible(m), "Task        task-1")
+	contains(t, visible(m), "Task        Original task")
 	contains(t, visible(m), "▸ Current description (80 lines)")
-	equal(t, rows[23], "Keys     ↑↓ section  space fold  ? keys  tab view  esc back")
+	equal(t, rows[23], "Keys     ↑↓ section  space fold  ? keys  Tab tabs  esc back")
 	_, start, _ := m.detailFrame(m.detail())
 	equal(t, start, 0)
 

@@ -279,5 +279,5 @@ func TestTallMarkdownDescriptionScrolls(t *testing.T) {
 	for range 100 {
 		key(m, tea.KeyPgUp, 0)
 	}
-	contains(t, visible(m), "Task        task-1")
+	contains(t, visible(m), "Task        Original task")
 }

@@ -104,6 +104,9 @@ type detailState struct {
 	talks    *conversationsListed
 	liveRuns []sessionhost.Session
 	skills   skillPreview
+	// sidebar is the stacked agent sidebar, expanded with A below 100
+	// columns. Views opened from this one inherit it.
+	sidebar bool
 }
 
 const previewLimit = 32 * 1024
@@ -192,7 +195,8 @@ func (m *Model) openDetail(at detailLocation) tea.Cmd {
 	if m.folds == nil {
 		m.folds = map[foldKey]bool{}
 	}
-	m.details = append(m.details, detailState{detailLocation: at, now: now, folds: m.folds, flow: m.saved.flow})
+	sidebar := len(m.details) != 0 && m.detail().sidebar
+	m.details = append(m.details, detailState{detailLocation: at, now: now, folds: m.folds, flow: m.saved.flow, sidebar: sidebar})
 	m.refreshLiveRuns(m.detail())
 	return m.loadDetail()
 }
@@ -375,6 +379,11 @@ func (m *Model) detailKey(key string) tea.Cmd {
 	case "R", "shift+r", "shift+R":
 		if d.task != "" && d.taskLoaded() {
 			m.openDetailMenu(d)
+		}
+	case "A", "shift+a", "shift+A":
+		// Below 100 columns A expands or collapses the agent sidebar.
+		if m.width < sidebarThreshold && d.taskLoaded() {
+			d.sidebar = !d.sidebar
 		}
 	case "s", "c", "h":
 		if d.taskLoaded() {

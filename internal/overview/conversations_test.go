@@ -136,10 +136,10 @@ func TestConversationsTabStates(t *testing.T) {
 	}
 	// Without background sessions, a resume runs in the foreground.
 	request := Reopen{Conversation: conversations.Conversation{Harness: "claude", Dir: "/w"}}
-	contains(t, strings.Join(reopenLines(&confirmation{}, request), "\n"), "Resumes Claude in /w and returns on exit.")
-	contains(t, strings.Join(reopenLines(&confirmation{}, request), "\n"), "records nothing and starts no background run.")
+	contains(t, strings.Join(reopenLines(&confirmation{}, request, 62), "\n"), "Resumes Claude in /w and returns on exit.")
+	contains(t, strings.Join(reopenLines(&confirmation{}, request, 62), "\n"), "records nothing and starts no background run.")
 	// In a background session the daemon records it.
-	contains(t, strings.Join(reopenLines(&confirmation{background: true}, request), "\n"),
+	contains(t, strings.Join(reopenLines(&confirmation{background: true}, request, 62), "\n"),
 		"Shipit checks the directory is still a worktree of this project. The daemon records the session and starts no daemon run.")
 }
 
@@ -149,7 +149,7 @@ func TestConversationsHelp(t *testing.T) {
 	drain(m, m.showTab(m.detail(), talks))
 	key(m, '?', 0)
 	contains(t, visible(m), "Keys · Conversations")
-	contains(t, visible(m), "Attach to the selected conversation while it runs, else review resuming it")
+	contains(t, visible(m), "Attach to the selected conversation, or review resuming it")
 	key(m, '?', 0)
 	key(m, tea.KeyEnter, 0)
 	key(m, '?', 0)

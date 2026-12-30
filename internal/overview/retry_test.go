@@ -47,11 +47,10 @@ func TestBoardManualRetry(t *testing.T) {
 	}
 	board(tracking.StatusQueued)
 	key(m, 'R', tea.ModShift)
-	contains(t, visible(m), "Requeue in Shaping · only failed or complete cards")
-	if key(m, '1', 0); m.menu.chosen {
+	if m.menu != nil {
 		t.Fatal("requeue offered on a queued card")
 	}
-	key(m, tea.KeyEscape, 0)
+	hasLine(t, m, "Task      Nothing to run for this card · Shift+R")
 	board(tracking.StatusFailed)
 	f.value.Status = tracking.StatusFailed
 	key(m, 'R', tea.ModShift)

@@ -20,6 +20,7 @@ func boardSnapshot() tracking.OverviewSnapshot {
 		MetricsValues: &tracking.MetricsValues{}}
 	v := report.MetricsValues
 	v.DonePhase, v.HistoryGaps = tracking.PhaseShip, 1
+	v.LeadTime = tracking.DurationMetrics{Samples: 2, Unknown: 1, TotalSeconds: 15000}
 	v.Phases = []tracking.PhaseMetrics{
 		{Phase: tracking.PhaseBacklog, Throughput: 3, QueuedAtEnd: 2},
 		{Phase: tracking.PhaseShip, Seconds: 60, Throughput: 1, QueuedAtEnd: 2, AutopilotRuns: 3, AutopilotFailures: 1,
@@ -108,7 +109,7 @@ func stripTask(id, rest string) string {
 
 // boardKeys is the strip's Keys row with Enter's label.
 func boardKeys(enter string) string {
-	return "Keys      ⏎ " + enter + "   ^F search   i inbox   ? all keys   q quit"
+	return "Keys      ⏎ " + enter + "   ⇧F search   i inbox   p project   ? all keys   q quit"
 }
 
 func TestBoardDesktopLayout(t *testing.T) {
@@ -285,9 +286,9 @@ func TestBoardCollapseStatuses(t *testing.T) {
 	equal(t, plain[6], heading("■ Blocked 1 ▸"))
 	equal(t, styled[6], paint(heading("■ Blocked 1 ▸"), sgrReverse, sgrBold))
 	equal(t, plain[7], heading("◐ Running 2"))
-	// The collapsed status replaces the Task row and Enter expands it.
-	equal(t, plain[21], "Blocked · 1 collapsed")
-	equal(t, styled[21], paint("Blocked · 1 collapsed", sgrFaint))
+	// The collapsed status is the Task row and Enter expands it.
+	equal(t, plain[21], "Task      Blocked · 1 collapsed")
+	equal(t, styled[21], paint("Task      ", sgrFaint)+paint("Blocked · 1 collapsed", sgrFaint))
 	// A collapsed header offers no dispatch, so there is no Run row.
 	equal(t, plain[22], "")
 	equal(t, plain[23], boardKeys("expand"))
@@ -379,15 +380,16 @@ func TestBoardCollapseStatuses(t *testing.T) {
 	equal(t, plain[5], heading("■ Blocked 1"))
 }
 
-// The list scrolls silently to keep the selected card visible, without
-// counters or more-markers.
+// The list scrolls to keep the selected card visible; the cut rows are
+// counted on the first or last row.
 func TestBoardListScrollsToSelection(t *testing.T) {
 	m := desktopBoard(t, boardSnapshot())
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 12})
 	_, plain := screen(t, m)
 	// Header, tabs and metrics, then five list rows above the 4-row strip.
 	equal(t, plain[3], heading("◆ Waiting for user 1"))
-	equal(t, plain[7], heading("◐ Running 2"))
+	equal(t, plain[6], listed("  ", "Block one", "task-b1"))
+	equal(t, plain[7], "… 7 more below · ↓")
 	equal(t, plain[8], strings.Repeat("─", 120))
 	key(m, tea.KeyRight, 0)
 	key(m, tea.KeyRight, 0)
@@ -396,7 +398,7 @@ func TestBoardListScrollsToSelection(t *testing.T) {
 	equal(t, m.card, "task-c1")
 	_, plain = screen(t, m)
 	for i, line := range []string{
-		listed("  ", "Run two", "task-r2"),
+		"… 7 more above · ↑",
 		heading("○ Queued 1"),
 		listed("  ", "Queue one", "task-q1"),
 		heading("✓ Complete 1"),
@@ -452,14 +454,14 @@ func TestBoardMetricsExpandAndStates(t *testing.T) {
 	equal(t, plain[2], "7d Phase exits 4   Queued 4   ! gaps")
 	equal(t, plain[3], "to Dec 09 15:04Z   m less")
 	contains(t, styled[2], paint("! gaps", sgrYellow))
-	equal(t, plain[4], "Lead time to ship · no measured durations (0 unknown)")
-	equal(t, plain[5], "ship · 60.000s · 1 exits · 2 queued · autopilot 3 runs / 1 failures")
-	contains(t, plain[6], "complete 60.000s")
+	equal(t, plain[4], "Lead time to ship · 2h 05m mean · 2 measured · 1 unknown")
+	equal(t, plain[5], "ship · 1m 00s · 1 exits · 2 queued · autopilot 3 runs / 1 failures")
+	equal(t, plain[6], "complete 1m 00s")
 	equal(t, plain[8], heading("◆ Waiting for user 1"))
 	equal(t, plain[9], selectedRow(listed("  ", "Wait one", "task-w1")))
 
 	m.selection.phase = 0
-	contains(t, strings.Join(m.metricRows(), "\n"), "ship · 60.000s")
+	contains(t, strings.Join(m.metricRows(), "\n"), "ship · 1m 00s")
 	m.selection.phase = 5
 
 	// Stale metrics stay labelled in both forms.
@@ -549,15 +551,18 @@ func TestBoardHeaderPagesAndConnection(t *testing.T) {
 	styled, plain = screen(t, m)
 	equal(t, plain[4], "no cards on this page")
 	equal(t, styled[4], paint("no cards on this page", sgrFaint))
-	// No card selected: the Task row says so and there is no Run row.
+	// No card selected: the Task row says so and there is no Run row, and
+	// the Keys row offers no Enter.
 	equal(t, plain[21], "Task      No card selected")
 	equal(t, styled[21], paint("Task      ", sgrFaint)+paint("No card selected", sgrFaint))
 	equal(t, plain[22], "")
-	equal(t, plain[23], boardKeys("open task"))
+	equal(t, plain[23], noCardKeys)
 }
 
 func TestBoardHelpOverlay(t *testing.T) {
 	m := desktopBoard(t, boardSnapshot())
+	// Tall enough for the grouped overlay; TestHelpOverlayScrollsWhenItDoesNotFit covers 80×24.
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	before := m.View().Content
 	_, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	styled, plain := screen(t, m)
@@ -597,7 +602,7 @@ func TestBoardHelpOverlay(t *testing.T) {
 func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 	f := newInteractionFixture(t)
 	m := New(t.Context(), f, owner, false)
-	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	help := func() string {
 		t.Helper()
 		_, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
@@ -610,7 +615,7 @@ func TestHelpOverlayFollowsDetailViews(t *testing.T) {
 		title string
 		keys  []string
 	}{
-		{detailLocation{panel: summary}, "Keys · Summary", []string{"Card moves and inbox actions", "Run the phase skill in the harness", "Next or previous section",
+		{detailLocation{panel: summary}, "Keys · Summary", []string{"Card moves and inbox actions", "Run the phase skill", "Next or previous tab",
 			"Select a section header", "Scroll a line", "Scroll a page", "Collapse or expand the selected section",
 			"Expand or collapse every section"}},
 		{detailLocation{panel: decisions}, "Keys · Decisions", []string{"Select a record, or scroll without records", "Scroll a line"}},

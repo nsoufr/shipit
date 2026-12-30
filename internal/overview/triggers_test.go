@@ -296,11 +296,12 @@ func TestCardMenuDimsUnavailableEntries(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 	equal(t, len(c.calls), 0)
 
-	// With every entry unavailable no digit or Enter chooses.
+	// With every entry unavailable the menu does not open: the Task row
+	// says there is nothing to run, and y confirms nothing.
 	m.saved.flow.ExecutionPaused = true
 	shiftR(m)
-	hasLine(t, m, "esc cancel")
-	key(m, tea.KeyEnter, 0)
+	hasLine(t, m, "Task      Nothing to run for this card · Shift+R")
+	lacks(t, visible(m), "esc cancel")
 	key(m, 'y', 0)
 	lacks(t, visible(m), "┌─")
 	equal(t, len(c.calls), 0)
@@ -321,11 +322,13 @@ func TestCardMenuOffersOnlyDeclaredTriggers(t *testing.T) {
 		t.Fatal("a phase without automations opened the phase menu")
 	}
 
-	// Without a card mover and without automations there is no menu.
+	// Without a card mover and without automations there is no menu: the
+	// Task row says there is nothing to run.
 	board := desktopBoard(t, boardSnapshot())
-	if shiftR(board) != nil || strings.Contains(visible(board), "Run for") || strings.Contains(visible(board), "R run…") {
+	if shiftR(board) == nil || strings.Contains(visible(board), "Run for") || strings.Contains(visible(board), "R run…") {
 		t.Fatal("a legacy client opened a card menu")
 	}
+	hasLine(t, board, "Task      Nothing to run for this card · Shift+R")
 	// No selected card, no menu.
 	m.focus(stop{status: tracking.StatusQueued})
 	m.card = ""
@@ -469,7 +472,7 @@ func TestTriggerHelpDescribesTheMenus(t *testing.T) {
 	_, keys := m.helpKeys()
 	help := strings.Join(keys, "\n")
 	contains(t, help, "Shift+R\nRun, requeue or run watchers for the selected card")
-	contains(t, help, "Shift+A\nAutopilot, script restart and watchers for this phase or the selected card’s phase")
+	contains(t, help, "Shift+A\nAutopilot, script and watchers of this or the card’s phase")
 	shiftR(m)
 	key(m, '?', 0)
 	contains(t, visible(m), "Keys · Automations")
@@ -615,10 +618,12 @@ func TestSidebarShowsRunOutcomes(t *testing.T) {
 	contains(t, styled, paint("◇ Claude · Build · daemon run · 2h ago", sgrFaint))
 	contains(t, styled, "  "+paint("exit status 1  [31mwithout a report", sgrFaint))
 
-	// Narrow terminals keep the marker, the run count and the age.
+	// Narrow terminals keep the marker, the run count and the age once A
+	// expands the folded sidebar.
 	m.width, m.height = 80, 60
 	f.status.Candidates = []tracking.RunID{"failed", "manual", "legacy"}
 	apply(m, m.loadDetail())
+	key(m, 'A', 0)
 	view = visible(m)
 	contains(t, view, "✕ Claude · 6/6 · 4m\n")
 	contains(t, view, "✓ Codex · 1/6 · manual · 10m\n")
