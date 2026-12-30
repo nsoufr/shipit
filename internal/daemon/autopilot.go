@@ -169,13 +169,9 @@ func (w autopilotWorker) executeRun(ctx context.Context, settings config.Config,
 	local := w.runner.resources.local
 	defer w.runner.resources.active.begin(run)()
 	if err := w.launch(ctx, settings, view, phase, run, task, input, interactive); err != nil {
-		refused := errClaudeReport
-		if errors.Is(err, errClaudeCardTools) {
-			refused = errClaudeCardTools
-		}
-		if errors.Is(err, refused) {
+		if message := launchRefusal(run, err); message != "" {
 			_, err := local.CreateInboxEntry(run.ProjectID, tracking.InboxDraft{Kind: tracking.InboxIntegrationFailure,
-				TaskID: run.TaskID, Message: refused.Error(), Provenance: tracking.Provenance{
+				TaskID: run.TaskID, Message: message, Provenance: tracking.Provenance{
 					Source: tracking.SourceUnknown, Author: "shipit-autopilot", Reference: string(run.ID),
 				}})
 			if err != nil {
@@ -321,6 +317,24 @@ func (w autopilotWorker) launch(ctx context.Context, settings config.Config, vie
 	invocation.Env = append(invocation.Env, env...)
 	_, err = w.runner.execute(ctx, run.ProjectID, run.ID, run.Revision, invocation, nil, before)
 	return err
+}
+
+// launchRefusal names a launch the operator must fix before a retry can
+// succeed: a Claude profile that cannot report, or a harness Shipit could not
+// discover. A discovery failure also reaches the daemon log with its run.
+func launchRefusal(run tracking.Run, err error) string {
+	for _, refused := range []error{errClaudeReport, errClaudeCardTools} {
+		if errors.Is(err, refused) {
+			return refused.Error()
+		}
+	}
+	for _, unavailable := range []error{harness.ErrClaudeUnavailable, harness.ErrClaudeIncompatible, harness.ErrCodexUnavailable, harness.ErrCodexIncompatible} {
+		if errors.Is(err, unavailable) {
+			log.Printf("shipit: run %s could not start its harness: %v", run.ID, err)
+			return err.Error()
+		}
+	}
+	return ""
 }
 
 func (w autopilotWorker) skill(view tracking.FlowView, phase flow.Phase, worktree string) (skills.Document, error) {

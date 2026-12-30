@@ -461,6 +461,10 @@ system level that you add.
   beside the `shipit` commands: the same credential rules apply to both, and what a
   Claude Code run needs in order to launch does not change. If Claude Code cannot take
   the server, the run does not start and an inbox entry gives the reason.
+- **Harness discovery.** When Shipit cannot find or accept the harness executable, for
+  example a Claude Code release older than the one Shipit requires, the run does not
+  start. The card fails, an inbox entry carries the discovery error, and the daemon log
+  names the run and the error.
 
 ### Release the claim of a run without a card
 
