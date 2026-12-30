@@ -207,3 +207,65 @@ func TestWorktreeSkillMismatchPublicationFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnedWorktreeSkillsFollowTrackedLinksInsideTheCheckout(t *testing.T) {
+	const skill = "---\nname: inspect\ndescription: Review the card.\n---\nReview the original report.\n"
+	f := newResourceFixture(t)
+	ctx := t.Context()
+	resourceOK(t, os.WriteFile(filepath.Join(f.repo, flow.RepositoryFile),
+		[]byte(`{"phases":[{"name":"intake","skills":{"inspect":"author/SKILL.md"}}],"done":"intake"}`), 0600))
+	resourceOK(t, os.Mkdir(filepath.Join(f.repo, "author"), 0700))
+	resourceOK(t, os.WriteFile(filepath.Join(f.repo, "author", "SKILL.md"), []byte(skill), 0600))
+	linked := filepath.Join(f.repo, ".agents", "skills", "debug-scheduling")
+	resourceOK(t, os.MkdirAll(linked, 0700))
+	resourceOK(t, os.WriteFile(filepath.Join(linked, "SKILL.md"), []byte("---\nname: debug-scheduling\ndescription: Debug.\n---\nSteps.\n"), 0600))
+	claude := filepath.Join(f.repo, ".claude", "skills")
+	resourceOK(t, os.MkdirAll(claude, 0700))
+	resourceOK(t, os.Symlink("../../.agents/skills/debug-scheduling", filepath.Join(claude, "debug-scheduling")))
+	identity, err := project.Discover(ctx, f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(identity)
+	resourceOK(t, err)
+	view, err := resolveFlow(ctx, f.local, "", f.owner, "")
+	resourceOK(t, err)
+	_, err = resolveFlow(ctx, f.local, "", f.owner, view.Repository.Digest)
+	resourceOK(t, err)
+	fixtureGit(t, f.repo, "add", "author", ".agents", ".claude", flow.RepositoryFile)
+	fixtureGit(t, f.repo, "commit", "-m", "tracked skill links")
+	f.commit = fixtureGit(t, f.repo, "rev-parse", "HEAD")
+
+	var logged strings.Builder
+	original := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(original)
+	run := f.run(t, "tracked links")
+	owned, err := f.resources.Acquire(ctx, f.owner, run.ID, f.repo, f.commit, nil)
+	resourceOK(t, err)
+	for _, harness := range []string{".agents", ".claude"} {
+		if _, err := os.Stat(filepath.Join(owned.Worktree, harness, "skills", "inspect", "SKILL.md")); err != nil {
+			t.Fatalf("%s skill missing behind a tracked link: %v", harness, err)
+		}
+	}
+	if logged.Len() != 0 {
+		t.Fatalf("tracked links inside the checkout were reported: %q", logged.String())
+	}
+	_, err = f.resources.Release(ctx, f.owner, run.ID)
+	resourceOK(t, err)
+
+	// A link that leaves the checkout still blocks that harness, and the
+	// operator log says why.
+	resourceOK(t, os.Symlink(t.TempDir(), filepath.Join(claude, "outside")))
+	fixtureGit(t, f.repo, "add", ".claude")
+	fixtureGit(t, f.repo, "commit", "-m", "escaping link")
+	f.commit = fixtureGit(t, f.repo, "rev-parse", "HEAD")
+	run = f.run(t, "escaping link")
+	owned, err = f.resources.Acquire(ctx, f.owner, run.ID, f.repo, f.commit, nil)
+	resourceOK(t, err)
+	if _, err := os.Stat(filepath.Join(owned.Worktree, ".claude", "skills", "inspect", "SKILL.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an opaque link did not block the Claude installation: %v", err)
+	}
+	if line := logged.String(); !strings.Contains(line, "could not prepare all claude worktree skills for run "+string(run.ID)) ||
+		!strings.Contains(line, "outside") || !strings.Contains(line, "unsafe skill path") {
+		t.Fatalf("operator log does not say why skills were not prepared: %q", line)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/contribyard/shipit/internal/flow"
 	"github.com/contribyard/shipit/internal/project"
@@ -65,9 +66,24 @@ func (m *Resources) installWorkspaceSkills(ctx context.Context, w workspace) {
 	}
 	for _, target := range targets {
 		if target.Status != skills.Complete {
-			log.Printf("Shipit could not prepare all %s worktree skills for run %s", target.Target, w.bundle.RunID)
+			log.Printf("Shipit could not prepare all %s worktree skills for run %s: %s", target.Target, w.bundle.RunID, targetProblem(target))
 		}
 	}
+}
+
+// A discovery failure is the target's own error; otherwise the skills that
+// did not install carry theirs.
+func targetProblem(target skills.TargetResult) string {
+	if target.Error != "" {
+		return target.Error
+	}
+	var problems []string
+	for _, skill := range target.Skills {
+		if skill.Status == skills.Conflict || skill.Status == skills.Failed || skill.Status == skills.Uncertain {
+			problems = append(problems, fmt.Sprintf("%s %s %s", skill.Name, skill.Status, skill.Error))
+		}
+	}
+	return strings.Join(problems, "; ")
 }
 
 // Publish the log before recording the inbox reference. Reconciliation of the

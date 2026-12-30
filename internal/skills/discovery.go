@@ -17,24 +17,26 @@ const maxDiscoveryEntries = 20000
 // Duplicate discovery is limited to the target's supported personal roots.
 // Unlike installation, inspection also checks nested Codex skill names and
 // filename-based Claude commands. A linked namespace with unknown names makes
-// absence unprovable, so return the path for the user to inspect.
+// absence unprovable, so return the path for the user to inspect. A project
+// may track links from a harness root to skills elsewhere in its checkout;
+// those are inspected like a conventionally named link.
 func personalConflicts(target Target, roots Override, b bundle) (map[string]string, error) {
 	conflicts := make(map[string]string)
 	known := b.versions[b.manifest.Version]
 	if roots.LegacyDir != roots.SkillsDir {
-		if err := scanConflicts(roots.LegacyDir, false, target, known, conflicts); err != nil {
+		if err := scanConflicts(roots.LegacyDir, false, target, known, conflicts, roots.checkout); err != nil {
 			return nil, err
 		}
 	}
-	err := scanConflicts(roots.SkillsDir, true, target, known, conflicts)
+	err := scanConflicts(roots.SkillsDir, true, target, known, conflicts, roots.checkout)
 	return conflicts, err
 }
 
-func scanConflicts(root string, destination bool, target Target, known, conflicts map[string]string) error {
-	return scanNamespace(root, destination, target, known, conflicts, true)
+func scanConflicts(root string, destination bool, target Target, known, conflicts map[string]string, checkout string) error {
+	return scanNamespace(root, destination, target, known, conflicts, true, checkout)
 }
 
-func scanNamespace(root string, destination bool, target Target, known, conflicts map[string]string, followLink bool) error {
+func scanNamespace(root string, destination bool, target Target, known, conflicts map[string]string, followLink bool, checkout string) error {
 	commands := target == Claude && !destination && followLink
 	count := 0
 	record := func(name, path string) bool {
@@ -103,6 +105,15 @@ func scanNamespace(root string, destination bool, target Target, known, conflict
 				return err
 			}
 			info, err := os.Stat(path)
+			if err == nil && info.IsDir() && direct && followLink && !skillEntry {
+				aliases, inside, err := inspectCheckoutLink(path, checkout, target, known)
+				if inside {
+					for name := range aliases {
+						record(name, path)
+					}
+					return err
+				}
+			}
 			if err != nil || info.IsDir() || skillEntry {
 				return fmt.Errorf("cannot establish skill names in %q: %w", path, errUnsafe)
 			}
@@ -139,7 +150,7 @@ func inspectConventionalLink(path string, target Target, known map[string]string
 		if !followLink {
 			return nil, fmt.Errorf("cannot establish skill names in nested link %q: %w", path, errUnsafe)
 		}
-		return aliases, scanNamespace(resolved, false, target, known, aliases, false)
+		return aliases, scanNamespace(resolved, false, target, known, aliases, false, "")
 	}
 	if filepath.Base(path) == skillFile {
 		name, err := personalSkillName(resolved, target)
@@ -149,6 +160,22 @@ func inspectConventionalLink(path string, target Target, known map[string]string
 		aliases[name] = path
 	}
 	return aliases, nil
+}
+
+// A direct directory link that resolves inside the project checkout is
+// inspected read-only, like a conventional link. One that leaves the checkout
+// or resolves nowhere stays opaque, and a personal root has no checkout.
+func inspectCheckoutLink(path, checkout string, target Target, known map[string]string) (map[string]string, bool, error) {
+	if checkout == "" {
+		return nil, false, nil
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	root, rootErr := filepath.EvalSymlinks(checkout)
+	if err != nil || rootErr != nil || !atOrBelow(resolved, root) {
+		return nil, false, nil
+	}
+	aliases := make(map[string]string)
+	return aliases, true, scanNamespace(resolved, false, target, known, aliases, false, "")
 }
 
 func personalSkillName(path string, target Target) (string, error) {
