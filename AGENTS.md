@@ -46,6 +46,7 @@ TODO.md records every task: its contract, decisions, evidence paths and accepted
 - `shipit mcp` (Task 82, [docs/mcp.md](docs/mcp.md)) serves eleven card tools to one harness session over MCP. It is a client of the socket like any command, and a launch gets it only when its profile sets `shipit_mcp`. Do not add a tool, or a wider scope, without a product decision.
 - These are removed. Do not bring one back without a product decision: the user-service lifecycle (`internal/service`, `shipit service`, Task 75), the GitHub SCM adapter (`internal/scm`, Task 79), deployment probes, deliveries, Build and QA stages and TAD monitoring (`shipit tad`, Task 80), and the terminal bridge (`shipit session`, `session.open`, Task 81). Pull request and deployment work belongs to the flow's skills, watchers and scripts.
 - A database of an earlier version still opens, and the schema version did not change. The records of the removed features are kept, copied by backup and restore, and unread. Never delete or rewrite them.
+- Task 83 applied the sixteen changes of the overview usability review ([docs/overview.md](docs/overview.md) is their contract): Esc only dismisses, names come before short IDs, guarded keys flash a reason, the help overlay is grouped and scrolls, cards order by recency, and the snapshot carries each card's `updated_at` and the open inbox count.
 - `shipit upgrade` (Task 65) fetches a GitHub release's installer with the user's own GitHub access and runs it. Validation uses a fake `gh` and a local fake GitHub for it.
 
 ### Validation as it runs now
@@ -54,7 +55,7 @@ TODO.md records every task: its contract, decisions, evidence paths and accepted
 - The race CLI suite runs as four sequential shards, each in a fresh container with a 12-minute budget (Task 70). The other CLI modes have 10 minutes. Do not lower either budget, and do not change a test's own deadline or assertion to fit one.
 - The foundation smoke uses real bbolt, synthetic harness subprocesses and a synthetic SCM HTTP server. No other smoke has an SCM server.
 - gosec reports zero issues with seven reviewed annotations. A new annotation needs its own justification and an independent review.
-- TODO.md records the last full gate on `978e7b4` (Task 82, merged with the batch dispatch of pull request 24): every stage exited 0, with 21,495 of 21,495 statements covered.
+- TODO.md records the last full gate on `508aa2c` (Task 83): every stage exited 0, with 21,791 of 21,791 statements covered.
 
 ### Rules from earlier tasks that still hold
 
