@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
@@ -32,8 +33,11 @@ type intent struct {
 	move bool
 	// rename holds the task's current editable fields; only its title
 	// changes.
-	rename     *tracking.TaskDraft
-	label      string
+	rename *tracking.TaskDraft
+	label  string
+	// name is what the subject is called: the task's title or the entry's
+	// message. The box opens with it and keeps the subject under it.
+	name       string
 	subject    string
 	at         detailLocation
 	revision   uint64
@@ -91,6 +95,7 @@ func (m *Model) actions(d *detailState) *confirmation {
 	case inboxEntry:
 		e := d.data.entry
 		base.revision = e.Revision
+		base.name = nameOf(e.Message)
 		base.subject = fmt.Sprintf("Inbox %s · revision %d · %s", e.ID, e.Revision, safe(string(e.Kind)))
 		if e.Read == nil {
 			read := base
@@ -130,18 +135,37 @@ func (m *Model) actions(d *detailState) *confirmation {
 // displayed task's, and its revision fences the write.
 func renameAction(d *detailState) intent {
 	t := d.data.task
-	return intent{label: "Rename task", at: d.detailLocation, revision: t.Revision,
+	return intent{label: "Rename task", at: d.detailLocation, revision: t.Revision, name: safe(t.Title),
 		rename:  &tracking.TaskDraft{Title: t.Title, Description: t.Description, Priority: t.Priority, Labels: slices.Clone(t.Labels)},
 		subject: fmt.Sprintf("Task %s · revision %d · %s", t.ID, t.Revision, safe(t.Title))}
 }
 
-// prefill starts the input with the current title, keeping only the
-// printable characters typing could enter.
-func (i intent) prefill() string {
-	if i.rename == nil {
-		return ""
+// nameOf is the first line of recorded text as a name, sanitised and cut
+// like a card title.
+func nameOf(text string) string {
+	line, _, _ := strings.Cut(safe(text), "\n")
+	return ansi.Truncate(strings.TrimSpace(line), 60, "…")
+}
+
+// prefill starts the input with the current title, or with the actor of
+// the session, keeping only the printable characters typing could enter.
+func (m *Model) prefill(i intent) string {
+	switch fields := i.fields(); {
+	case i.rename != nil:
+		return appendLimited("", i.rename.Title, 256)
+	case len(fields) != 0 && fields[0].label == "Actor":
+		return appendLimited("", m.actorLabel(), 256)
 	}
-	return appendLimited("", i.rename.Title, 256)
+	return ""
+}
+
+// actorLabel is the audit label inbox actions start with: the last one
+// entered in this session, before that $USER, else overview.
+func (m *Model) actorLabel() string {
+	if strings.TrimSpace(m.actor) == "" {
+		return "overview"
+	}
+	return m.actor
 }
 
 func (d *detailState) graphReady() bool {
@@ -232,7 +256,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 			}
 			c.chosen = true
 			if !c.skillPicker {
-				c.inputs, c.text = c.items[c.index].fields(), c.items[c.index].prefill()
+				c.inputs, c.text = c.items[c.index].fields(), m.prefill(c.items[c.index])
 			}
 		}
 		return nil
@@ -263,7 +287,11 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 				c.output = "Enter a prompt to send"
 				return nil
 			}
-			c.values, c.text = append(c.values, strings.TrimSpace(c.text)), ""
+			value := strings.TrimSpace(c.text)
+			if c.inputs[len(c.values)].label == "Actor" && tracking.ValidInboxActor(value) {
+				m.actor = value
+			}
+			c.values, c.text = append(c.values, value), ""
 		}
 		return nil
 	}
@@ -279,7 +307,7 @@ func (m *Model) confirmKey(key string) tea.Cmd {
 	}
 	req, err := c.items[c.index].withInput(c.values)
 	if err != nil {
-		c.output, c.values, c.text = err.Error(), nil, c.items[c.index].prefill()
+		c.output, c.values, c.text = err.Error(), nil, m.prefill(c.items[c.index])
 		return nil
 	}
 	d.confirmation = nil

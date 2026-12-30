@@ -24,6 +24,8 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	}
 	// Outside a registered worktree, bare shipit opens the project picker.
 	cmd := f.command(t)
+	// Inbox actions pre-fill the actor from $USER.
+	cmd.Env = append(cmd.Env, "USER=fixture user")
 	expect, send, _, wait := runOverviewTTY(t, cmd)
 	expect("Interaction Fixture")
 	send("\x1b[B\r")
@@ -32,7 +34,8 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	expect("Original report")
 	expect("Immutable original")
 	send("\x1b")
-	expect("open task")
+	// The board is back with the card selected: its Keys row offers open.
+	expect("open")
 	send("i")
 	expect("Inspect this decision")
 	send("\r")
@@ -44,19 +47,23 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	expect("Acknowledge read")
 	send("\r")
 	expect("Actor (audit label)")
-	send("overview tester\r")
+	// Enter on the pre-filled actor continues with it.
+	expect("> fixture user_")
+	send("\r")
 	expect("confirm")
 	send("y")
 	expect("Decision recorded")
 	read := get()
-	if read.Read == nil || read.Read.Actor != "overview tester" || read.Resolution != nil || read.Revision != 2 {
+	if read.Read == nil || read.Read.Actor != "fixture user" || read.Resolution != nil || read.Revision != 2 {
 		t.Fatalf("acknowledgement was not independent: %+v", read)
 	}
 	send("a")
 	expect("Resolve · acknowledged")
 	send("\r")
 	expect("Actor (audit label)")
-	send("new resolver\r")
+	// The field stays editable.
+	expect("> fixture user_")
+	send("\x15new resolver\r")
 	expect("Resolution note")
 	send("reviewed here\r")
 	expect("confirm")

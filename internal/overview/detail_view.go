@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/contribyard/shipit/internal/daemon"
 	"github.com/contribyard/shipit/internal/flow"
+	"github.com/contribyard/shipit/internal/project"
 	"github.com/contribyard/shipit/internal/sessionhost"
 	"github.com/contribyard/shipit/internal/tracking"
 )
@@ -34,12 +35,27 @@ type detailRow struct {
 	// ruled draws the body as a section heading followed by a faint rule to
 	// the edge, like the board's status headers.
 	ruled bool
+	// tail is the identity that follows the body, such as a short ID and a
+	// revision: dim after the body when both fit the row, else on a dim row
+	// under the body.
+	tail string
 }
 
 // proseWidth bounds the line length of evidence prose on wide terminals.
 const proseWidth = 100
 
 func textRow(s string) detailRow { return detailRow{body: s} }
+
+// namedRow is an aligned row whose value is a name, wrapped at words, with
+// its identity dim after it. Without a name the identity is the value.
+func namedRow(label, name, tail string) detailRow {
+	if name == "" {
+		return fieldRow(label, tail)
+	}
+	r := fieldRow(label, name)
+	r.words, r.tail = true, tail
+	return r
+}
 
 // proseRow is recorded text that reads as sentences: reports, comments,
 // previews and inbox messages. IDs and subjects stay in exact rows.
@@ -73,14 +89,29 @@ func layoutRows(rows []detailRow, width int) (lines []string, first, last int) {
 	for _, r := range rows {
 		indent := ansi.StringWidth(r.prefix)
 		limit := max(1, width-max(indent, r.continuation))
-		wrapped := ansi.Hardwrap(r.body, limit, true)
+		body, below := r.body, ""
+		if r.tail != "" {
+			fit := limit
+			if r.words {
+				fit = min(limit, proseWidth)
+			}
+			if ansi.StringWidth(body)+3+ansi.StringWidth(r.tail) <= fit {
+				body += paint(" · "+r.tail, sgrFaint)
+			} else {
+				below = paint(r.tail, sgrFaint)
+			}
+		}
+		wrapped := ansi.Hardwrap(body, limit, true)
 		switch {
 		case r.rule:
 			wrapped = paint(strings.Repeat("─", limit), sgrFaint)
 		case r.ruled:
-			wrapped = r.body + paint(" "+strings.Repeat("─", max(0, limit-ansi.StringWidth(r.body)-1)), sgrFaint)
+			wrapped = body + paint(" "+strings.Repeat("─", max(0, limit-ansi.StringWidth(body)-1)), sgrFaint)
 		case r.words:
-			wrapped = ansi.Wrap(r.body, min(limit, proseWidth), "")
+			wrapped = ansi.Wrap(body, min(limit, proseWidth), "")
+		}
+		if below != "" {
+			wrapped += "\n" + below
 		}
 		parts := balance(strings.Split(wrapped, "\n"))
 		if r.selected && first < 0 {
@@ -149,7 +180,7 @@ func (m *Model) breadcrumb(d *detailState) string {
 	case inboxEntry:
 		crumbs = append(crumbs, "Inbox", safe(string(d.data.entry.Kind)))
 	default:
-		crumbs = append(crumbs, m.boardName(d), safe(d.data.task.Title))
+		crumbs = append(crumbs, m.boardName(d.owner), safe(d.data.task.Title))
 		switch d.panel {
 		case versions:
 			crumbs = append(crumbs, "Artifact versions")
@@ -171,10 +202,28 @@ func (m *Model) breadcrumb(d *detailState) string {
 }
 
 // boardName is the displayed project name when the board snapshot belongs to
-// the detail's project, and empty otherwise.
-func (m *Model) boardName(d *detailState) string {
-	if board := m.saved.board; m.hasData && board.ProjectID == d.owner {
+// the project, and empty otherwise.
+func (m *Model) boardName(owner project.ID) string {
+	if board := m.saved.board; m.hasData && board.ProjectID == owner {
 		return safe(board.Name)
+	}
+	return ""
+}
+
+// boardTitle is a task's title from the board snapshot when it belongs to
+// the project and holds the card, and empty otherwise. No read is made.
+func (m *Model) boardTitle(owner project.ID, task tracking.TaskID) string {
+	if m.boardName(owner) == "" {
+		return ""
+	}
+	cards := make([]tracking.OverviewCard, 0, len(m.saved.all)+len(m.saved.board.Cards))
+	for _, card := range m.saved.all {
+		cards = append(cards, card.OverviewCard)
+	}
+	for _, card := range append(cards, m.saved.board.Cards...) {
+		if card.TaskID == task {
+			return safe(card.Title)
+		}
 	}
 	return ""
 }
@@ -217,13 +266,13 @@ func (d *detailState) hints() string {
 	case preview:
 		rest = []keyHint{{"?", "keys"}, {"↑↓", "scroll"}, workflow, {"esc", "back"}}
 	case artifacts:
-		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"⏎", "preview"}, {"v", "versions"}, workflow, {"esc", "back"}}
+		rest = []keyHint{{"?", "keys"}, {"Tab", "tabs"}, {"⏎", "preview"}, {"v", "versions"}, workflow, {"esc", "back"}}
 	case talks:
-		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"esc", "back"}}
+		rest = []keyHint{{"?", "keys"}, {"Tab", "tabs"}, {"esc", "back"}}
 	case summary:
-		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, {"↑↓", "section"}, {"space", "fold"}, workflow, {"esc", "back"}}
+		rest = []keyHint{{"?", "keys"}, {"Tab", "tabs"}, {"↑↓", "section"}, {"space", "fold"}, workflow, {"esc", "back"}}
 	default:
-		rest = []keyHint{{"?", "keys"}, {"tab", "view"}, workflow, {"esc", "back"}}
+		rest = []keyHint{{"?", "keys"}, {"Tab", "tabs"}, workflow, {"esc", "back"}}
 	}
 	return detailHints(rest...)
 }
@@ -232,6 +281,9 @@ type detailLayout struct {
 	width  int
 	height int
 	side   []string
+	// pinned is the Summary's identity rows, kept above the scrolling body
+	// on narrow terminals.
+	pinned []string
 	footer []string
 }
 
@@ -254,14 +306,23 @@ func (m *Model) detailLayout(d *detailState, header int) detailLayout {
 	offer := offer{harness: h, dir: dir, blocked: blocked}
 	frame.footer = m.detailFooter(d, offer)
 	frame.height = max(1, m.height-header-len(frame.footer))
-	sideWidth, sideHeight := m.width, max(1, min(12, frame.height/2))
 	if m.width >= sidebarThreshold {
 		frame.width -= sidebarWidth
-		sideWidth, sideHeight = sidebarWidth-2, frame.height
+		frame.side = m.sidebar(d, offer, sidebarWidth-2, frame.height)
+		return frame
 	}
-	frame.side = m.sidebar(d, offer, sideWidth, sideHeight)
-	if m.width < sidebarThreshold {
-		frame.height -= min(len(frame.side), frame.height-1)
+	// Below the threshold the sidebar is one line until A expands it, and
+	// the identity rows stay above the body when they all fit.
+	frame.side = []string{m.collapsedSidebar(d, offer, m.width)}
+	if d.sidebar {
+		frame.side = m.sidebar(d, offer, m.width, max(1, min(12, frame.height/2)))
+	}
+	frame.height -= min(len(frame.side), frame.height-1)
+	if d.panel == summary {
+		if pinned, _, _ := layoutRows(d.identityRows(m), frame.width); len(pinned) < frame.height {
+			frame.pinned = pinned
+			frame.height -= len(pinned)
+		}
 	}
 	return frame
 }
@@ -276,7 +337,9 @@ func (m *Model) detailView() []string {
 		body = append(body, "")
 	}
 	if frame.side != nil && m.width < sidebarThreshold {
-		lines = append(lines, frame.side[:min(len(frame.side), max(0, m.height-len(lines)-len(frame.footer)-space))]...)
+		room := max(0, m.height-len(lines)-len(frame.footer)-len(frame.pinned)-space)
+		lines = append(lines, frame.side[:min(len(frame.side), room)]...)
+		lines = append(lines, frame.pinned...)
 	}
 	for i, row := range body {
 		if frame.side != nil && m.width >= sidebarThreshold {
@@ -340,8 +403,11 @@ func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, s
 		start, follow = d.confirmation.scroll, true
 	default:
 		rows := d.contents(m)
-		if d.panel == talks {
+		switch {
+		case d.panel == talks:
 			rows = m.talkRows(d)
+		case frame.pinned != nil:
+			rows = d.summaryRows(m)
 		}
 		if d.data.next != "" {
 			rows = append(rows, textRow(paint("More records on PgDn", sgrFaint)))
@@ -358,21 +424,6 @@ func (m *Model) detailBody(d *detailState, frame detailLayout) (body []string, s
 			}
 		}
 		if frame.side != nil {
-			if d.panel == summary {
-				sessions := m.sessionTarget(d)
-				if n := len(sessions); n > 0 {
-					status := countLabel(n, "session") + " running · "
-					if d.returnTo != "" {
-						status += "⏎ or "
-					}
-					if n == 1 {
-						status += "r returns to " + sessionHarness(sessions[0])
-					} else {
-						status += "r lists sessions"
-					}
-					rows = append([]detailRow{textRow(m.tint(status, toneDim))}, rows...)
-				}
-			}
 			for i := range rows {
 				if rows[i].prefix == "" && rows[i].body != "" && !rows[i].ruled {
 					rows[i].continuation = 2
@@ -495,23 +546,57 @@ func (d *detailState) recorded(p tracking.Provenance, at time.Time) detailRow {
 	return fieldRow("Recorded", d.when(at)+" · "+provenanceText(p))
 }
 
+// author names who recorded something: the author, else the source.
+func author(p tracking.Provenance) string {
+	switch {
+	case p.Author != "":
+		return safe(p.Author)
+	case p.Source != "":
+		return string(p.Source)
+	}
+	return "unknown source"
+}
+
+// artifactName is an artifact version's title and version, with its short
+// ID as the tail. Without a title the short ID is the name.
+func artifactName(item tracking.ArtifactVersion) (name, tail string) {
+	version := fmt.Sprintf(" /%d", item.Version)
+	if item.Title == "" {
+		return shortText(string(item.ID)) + version, ""
+	}
+	return safe(item.Title) + version, shortText(string(item.ID))
+}
+
+// shortDigest is the first eight and last five characters of a digest.
+func shortDigest(digest string) string {
+	if len(digest) <= 13 {
+		return digest
+	}
+	return digest[:8] + "…" + digest[len(digest)-5:]
+}
+
 func (d *detailState) contents(m *Model) []detailRow {
 	switch d.panel {
 	case inbox:
 		return d.inboxRows()
 	case inboxEntry:
-		return d.entryRows()
+		return d.entryRows(m)
 	case summary:
 		return d.taskRows(m)
 	case preview:
 		item := d.data.artifact
-		integrity := fmt.Sprintf("Verified preview · %d bytes · SHA-256 %s", item.Size, item.SHA256)
+		integrity := fmt.Sprintf("Verified preview · %d bytes · SHA-256 %s", item.Size, shortDigest(item.SHA256))
 		if item.Size > previewLimit {
-			integrity = fmt.Sprintf("Metadata only · %d bytes · recorded SHA-256 %s", item.Size, item.SHA256)
+			integrity = fmt.Sprintf("Metadata only · %d bytes · recorded SHA-256 %s", item.Size, shortDigest(item.SHA256))
 		}
-		return []detailRow{fieldRow("Artifact", fmt.Sprintf("%s · %s/%d", safe(item.Title), item.ID, item.Version)),
+		name, tail := artifactName(item)
+		body := []detailRow{proseRow(evidenceText(d.data.body))}
+		if markdownPreview(item.Title, d.data.body) {
+			body = markdownRows(d.data.body)
+		}
+		return append([]detailRow{namedRow("Artifact", name, tail),
 			fieldRow("Provenance", provenanceText(item.Provenance)+" · "+stamp(item.RecordedAt)), fieldRow("Integrity", integrity),
-			textRow(""), proseRow(evidenceText(d.data.body))}
+			textRow("")}, body...)
 	default:
 		return d.historyRows()
 	}
@@ -538,7 +623,9 @@ func (d *detailState) inboxRows() []detailRow {
 	return rows
 }
 
-func (d *detailState) entryRows() []detailRow {
+// entryRows name the entry's project from the board and its task from the
+// board's card when the board holds them; otherwise the short IDs stand.
+func (d *detailState) entryRows(m *Model) []detailRow {
 	entry := d.data.entry
 	read, resolution := "unread", "open"
 	if entry.Read != nil {
@@ -548,13 +635,14 @@ func (d *detailState) entryRows() []detailRow {
 		resolution = fmt.Sprintf("%s by %s · %s", safe(string(r.Disposition)), safe(r.Actor), d.when(r.At))
 	}
 	rows := []detailRow{fieldRow("Entry", fmt.Sprintf("%s · revision %d", entry.ID, entry.Revision)), fieldRow("Kind", safe(string(entry.Kind))),
-		fieldRow("Project", string(entry.ProjectID)), fieldRow("Task", string(entry.TaskID)),
+		namedRow("Project", m.boardName(entry.ProjectID), shortText(string(entry.ProjectID))),
+		namedRow("Task", m.boardTitle(entry.ProjectID, entry.TaskID), shortID(entry.TaskID)),
 		fieldRow("Created", d.when(entry.CreatedAt)), fieldRow("Source", provenanceText(entry.Provenance))}
 	if len(entry.Artifacts) != 0 {
 		rows = append(rows, headingRow("Evidence"))
 	}
 	for i, item := range entry.Artifacts {
-		rows = append(rows, recordRow(i == d.index, fmt.Sprintf("%s/%d", item.ID, item.Version)))
+		rows = append(rows, recordRow(i == d.index, fmt.Sprintf("%s/%d", shortText(string(item.ID)), item.Version)))
 	}
 	rows = append(append(rows, headingRow("Message")), markdownRows(entry.Message)...)
 	if entry.ActionHint != "" {
@@ -593,18 +681,31 @@ func taskList(list []tracking.TaskID) string {
 // taskRows is the Summary: identity and state rows that always show, then
 // the collapsible sections: the reports, relationships and release.
 func (d *detailState) taskRows(m *Model) []detailRow {
+	return append(d.identityRows(m), d.summaryRows(m)...)
+}
+
+// identityRows say which task this is: its title with the short ID and
+// revision dim, then phase, status, pull request and project.
+func (d *detailState) identityRows(m *Model) []detailRow {
 	t := d.data.task
 	style := declaredPhase(d.flow, t.Phase).StatusStyles[string(t.Status)]
-	rows := []detailRow{fieldRow("Task", fmt.Sprintf("%s · revision %d", t.ID, t.Revision)),
+	rows := []detailRow{namedRow("Task", safe(t.Title), fmt.Sprintf("%s · rev %d", shortID(t.ID), t.Revision)),
 		fieldRow("Phase", phaseName(t.Phase)), fieldRow("Status", m.statusName(t.Status, style))}
 	if t.PRURL != "" {
 		rows = append(rows, fieldRow("Pull request", t.PRURL))
 	}
 	projectID := shortText(string(t.ProjectID))
-	if boardName := m.boardName(d); boardName != "" {
+	if boardName := m.boardName(d.owner); boardName != "" {
 		projectID = boardName + " · " + projectID
 	}
-	rows = append(rows, fieldRow("Project", projectID))
+	return append(rows, fieldRow("Project", projectID))
+}
+
+// summaryRows are the Summary rows after the identity: dispatch tokens and
+// marks, then the collapsible sections.
+func (d *detailState) summaryRows(m *Model) []detailRow {
+	t := d.data.task
+	var rows []detailRow
 	for _, session := range m.taskSessions(d.owner, d.task) {
 		if session.Labels.DispatchToken != "" {
 			rows = append(rows, fieldRow("Dispatch", safe(session.ID)+" · "+safe(session.Labels.DispatchToken)))
@@ -653,14 +754,34 @@ func (m *Model) statusName(status tracking.Status, style flow.StatusStyle) strin
 	return label.glyph + " " + label.name
 }
 
+// emptyRecords says what an empty record tab holds.
+var emptyRecords = map[panel]string{
+	comments:  "No comments yet",
+	artifacts: "No artifacts yet · skills attach plans and reports here",
+	decisions: "No decisions yet · a harness records one when it asks you something",
+	versions:  "No versions yet",
+}
+
+// historyRows list a record tab's page. The page header appears only when
+// there is more than one page: with the total once the last page is read.
 func (d *detailState) historyRows() []detailRow {
-	rows := []detailRow{textRow(paint(fmt.Sprintf("Page %d", len(d.pages)+1), sgrFaint))}
+	var rows []detailRow
+	page := len(d.pages) + 1
+	switch {
+	case d.data.next != "":
+		rows = append(rows, textRow(paint(fmt.Sprintf("Page %d · more", page), sgrFaint)))
+	case page > 1:
+		rows = append(rows, textRow(paint(fmt.Sprintf("Page %d of %d", page, page), sgrFaint)))
+	}
 	for i, item := range d.data.artifacts {
-		rows = append(rows, recordRow(i == d.index, fmt.Sprintf("%s · %s/%d · %d bytes", safe(item.Title), item.ID, item.Version, item.Size)),
-			nestedRow(d.recorded(item.Provenance, item.RecordedAt)))
+		name, tail := artifactName(item)
+		r := recordRow(i == d.index, fmt.Sprintf("%s · %d bytes", name, item.Size))
+		r.tail = tail
+		rows = append(rows, r, nestedRow(d.recorded(item.Provenance, item.RecordedAt)))
 	}
 	for _, item := range d.data.comments {
-		rows = append(rows, fieldRow("Comment", string(item.ID)), d.recorded(item.Provenance, item.RecordedAt))
+		rows = append(rows, namedRow("Comment", author(item.Provenance)+" · "+agentAge(d.now(), item.RecordedAt), shortText(string(item.ID))),
+			d.recorded(item.Provenance, item.RecordedAt))
 		rows = append(rows, markdownRows(item.Body)...)
 	}
 	for _, item := range d.data.decisions {
@@ -675,14 +796,43 @@ func (d *detailState) historyRows() []detailRow {
 			rows = append(rows, fieldRow("PR source", item.PRSource))
 		}
 	}
-	if len(rows) == 1 {
-		rows = append(rows, textRow("No records on this page"))
+	if len(d.data.artifacts)+len(d.data.comments)+len(d.data.decisions) == 0 {
+		empty := "No records on this page"
+		if page == 1 {
+			empty = emptyRecords[d.panel]
+		}
+		rows = append(rows, textRow(empty))
 	}
 	return rows
 }
 
 // confirmationWidth bounds the decision box on wide terminals.
 const confirmationWidth = 66
+
+// wrapWords wraps text at its spaces within limit columns. Only a token
+// wider than the limit is broken; a hyphen is not a break, so IDs, paths
+// and timestamps stay whole.
+func wrapWords(s string, limit int) string {
+	var lines []string
+	line := ""
+	for _, word := range strings.Split(s, " ") {
+		switch {
+		case ansi.StringWidth(word) > limit:
+			if line != "" {
+				lines = append(lines, line)
+			}
+			parts := strings.Split(ansi.Hardwrap(word, limit, true), "\n")
+			lines, line = append(lines, parts[:len(parts)-1]...), parts[len(parts)-1]
+		case line == "":
+			line = word
+		case ansi.StringWidth(line)+1+ansi.StringWidth(word) <= limit:
+			line += " " + word
+		default:
+			lines, line = append(lines, line), word
+		}
+	}
+	return strings.Join(append(lines, line), "\n")
+}
 
 // lines renders the action chooser or, once chosen, a box with the exact
 // subject the daemon re-checks. The subject is wrapped, never truncated.
@@ -720,9 +870,11 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 	add := func(content string) {
 		lines = append(lines, "│ "+content+strings.Repeat(" ", max(0, inner-ansi.StringWidth(content)))+" │")
 	}
+	// Labelled values wrap at spaces; only a token longer than the row is
+	// broken. An empty label continues the row above.
 	labelled := func(label, value string) {
-		for i, part := range strings.Split(ansi.Hardwrap(value, inner-9, true), "\n") {
-			if i == 0 {
+		for i, part := range balance(strings.Split(wrapWords(value, max(1, inner-9)), "\n")) {
+			if i == 0 && label != "" {
 				add(paint(fmt.Sprintf("%-8s", label), sgrFaint) + " " + part)
 			} else {
 				add(strings.Repeat(" ", 9) + part)
@@ -735,9 +887,16 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 			add(part)
 		}
 	}
-	words := func(s string, limit int) string { return ansi.Wrap(s, limit, "") }
+	words := wrapWords
 	exact := func(s string, limit int) string { return ansi.Hardwrap(s, limit, true) }
-	labelled("Subject", item.subject)
+	// The box opens with the name; the exact subject the daemon re-checks
+	// follows, dim, when there is a name.
+	if item.name != "" {
+		labelled("Subject", item.name)
+		labelled("", paint(item.subject, sgrFaint))
+	} else {
+		labelled("Subject", item.subject)
+	}
 	for i, value := range c.values {
 		if value == "" {
 			value = paint("(blank)", sgrFaint)
@@ -762,7 +921,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		}
 		where := " here"
 		if item.dispatch.Dir != "" {
-			where = " in " + safe(item.dispatch.Dir)
+			where = " in " + pathTail(safe(item.dispatch.Dir), inner)
 		}
 		if item.note != "" {
 			plain(item.note, words, sgrFaint)
@@ -783,7 +942,7 @@ func (c *confirmation) lines(width int) ([]string, int, int) {
 		if item.note != "" {
 			plain(item.note, words, sgrFaint)
 		}
-		for _, line := range reopenLines(c, item.reopen) {
+		for _, line := range reopenLines(c, item.reopen, inner) {
 			plain(line, words, sgrFaint)
 		}
 	} else {

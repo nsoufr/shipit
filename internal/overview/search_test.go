@@ -137,7 +137,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	equal(t, styled[11], "    Draft login page"+strings.Repeat(" ", 120-20-16)+paint("Backlog", sgrFaint)+"  "+paint("task-b1", sgrFaint))
 	equal(t, plain[21], "Task      task-s1 · Shaping · Waiting for user · rev 2")
 	equal(t, plain[22], "Run        s  shipit-shape in Claude   c custom prompt   h switch to Codex")
-	equal(t, plain[23], boardKeys("open task"))
+	equal(t, plain[23], boardKeys("open"))
 
 	// The Ship and TAD cards of one task are selected separately.
 	for _, want := range []string{"task-a1/qa", "task-u1/build", "task-b1/backlog", "task-d1/tad", "task-d1/ship"} {
@@ -226,7 +226,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, len(m.details), 0)
 	equal(t, m.query, "RUNqpim?")
 	styled, plain = screen(t, m)
-	equal(t, plain[2], "/ RUNqpim?   0 of 6 in Ship   ⏎ keep  Esc clear")
+	equal(t, plain[2], "/ RUNqpim?   0 of 6 in Ship · Overview searches every phase   ⏎ keep  Esc clear")
 	equal(t, plain[5], "no cards match “RUNqpim?”")
 	equal(t, styled[5], paint("no cards match “RUNqpim?”", sgrFaint))
 	equal(t, plain[21], "Task      No card selected")
@@ -246,7 +246,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	key(m, tea.KeyEnter, 0)
 	equal(t, m.searching, false)
 	_, plain = screen(t, m)
-	equal(t, plain[2], "/ RUN  2 of 6 in Ship   ^F edit  Esc clear")
+	equal(t, plain[2], "/ RUN  2 of 6 in Ship   ⇧F edit  Esc clear")
 	equal(t, m.card, "task-r2")
 	key(m, tea.KeyUp, 0)
 	equal(t, m.card, "task-r1")
@@ -271,7 +271,7 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, m.query, "external pr")
 	equal(t, m.card, "task-q1")
 
-	// Esc clears the search and restores the list before it leaves the board.
+	// Esc clears the search and restores the list; it never leaves the board.
 	key(m, tea.KeyEscape, 0)
 	equal(t, m.query, "")
 	equal(t, m.selection.owner, owner)
@@ -288,6 +288,8 @@ func TestBoardSearchFiltersThePhaseTab(t *testing.T) {
 	equal(t, m.searching, false)
 	equal(t, m.card, "task-w1")
 	key(m, tea.KeyEscape, 0)
+	equal(t, m.selection.owner, owner)
+	key(m, 'p', 0)
 	equal(t, m.selection.owner, project.ID(""))
 }
 
@@ -330,7 +332,7 @@ func TestSearchScopeFollowsTheTab(t *testing.T) {
 	key(m, tea.KeyEnter, 0)
 	apply(m, key(m, tea.KeyTab, 0))
 	_, plain = screen(t, m)
-	equal(t, plain[2], "/ login  0 of 1 in Shaping   ^F edit  Esc clear")
+	equal(t, plain[2], "/ login  0 of 1 in Shaping · 2 in Overview   ⇧F edit  Esc clear")
 	equal(t, plain[5], "no cards match “login”")
 	equal(t, m.card, "")
 
@@ -393,7 +395,7 @@ func TestOverviewTabCollapsesStatusesWhileSearching(t *testing.T) {
 	_, plain := screen(t, m)
 	equal(t, plain[10], heading("○ Queued 2 ▸"))
 	equal(t, plain[11], heading("✓ Complete 1"))
-	equal(t, plain[21], "Queued · 2 collapsed")
+	equal(t, plain[21], "Task      Queued · 2 collapsed")
 	equal(t, plain[22], "")
 	// The phase of the next card is restored with its task ID.
 	key(m, tea.KeyDown, 0)
@@ -429,4 +431,68 @@ func TestOverviewTabCollapsesStatusesWhileSearching(t *testing.T) {
 	equal(t, m.heading, tracking.StatusQueued)
 	key(m, tea.KeySpace, 0)
 	equal(t, selection(m), "task-b1/backlog")
+}
+
+// pushPhaseReader is a phase reader whose daemon has the change wait.
+type pushPhaseReader struct {
+	*phaseReader
+	*waiter
+}
+
+// Task 83 correction: the Overview count of a phase tab's search follows
+// the page the user last loaded. A reload that follows a change, by the
+// daemon's wait or by r, drops the cached Overview page on a phase tab,
+// and the bar says that Overview searches every phase until the Overview
+// tab loads again. The 5-second tick keeps the page: it refreshes figures.
+func TestSearchNoteDropsTheOverviewPageOnAChangeReload(t *testing.T) {
+	m := New(t.Context(), pushPhaseReader{newPhaseReader(), &waiter{}}, owner, false)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	// A tab change opens a wait beside its load; settle leaves the wait held.
+	run := func(cmd tea.Cmd) { feed(m, settle(cmd)) }
+	run(m.load())
+	shiftF(m)
+	typeText(t, m, "login")
+	key(m, tea.KeyEnter, 0)
+	run(key(m, tea.KeyTab, 0))
+	run(key(m, tea.KeyTab, 0))
+	bar := func() string {
+		t.Helper()
+		_, plain := screen(t, m)
+		return plain[2]
+	}
+	counted := "/ login  0 of 1 in Shaping · 2 in Overview   ⇧F edit  Esc clear"
+	dropped := "/ login  0 of 1 in Shaping · Overview searches every phase   ⇧F edit  Esc clear"
+	equal(t, bar(), counted)
+
+	// The periodic refresh of the phase tab keeps the count.
+	_, cmd := m.Update(refreshTick{})
+	run(cmd)
+	equal(t, bar(), counted)
+
+	// r on the phase tab drops it.
+	run(key(m, 'r', 0))
+	equal(t, bar(), dropped)
+
+	// Opening Overview again restores the count.
+	run(key(m, tea.KeyTab, tea.ModShift))
+	run(key(m, tea.KeyTab, tea.ModShift))
+	equal(t, m.selection.phase, 0)
+	run(key(m, tea.KeyTab, 0))
+	run(key(m, tea.KeyTab, 0))
+	equal(t, bar(), counted)
+
+	// A reload queued by the daemon's change wait drops it too.
+	deliver(m, tracking.ChangeMark{Watermark: 1}, nil)
+	equal(t, bar(), counted)
+	run(deliver(m, tracking.ChangeMark{Watermark: 2, Changed: true}, nil))
+	equal(t, m.push.dirty, false)
+	equal(t, bar(), dropped)
+
+	// A change reload on the Overview tab itself loads the page.
+	run(key(m, tea.KeyTab, tea.ModShift))
+	run(key(m, tea.KeyTab, tea.ModShift))
+	run(deliver(m, tracking.ChangeMark{Watermark: 3, Changed: true}, nil))
+	run(key(m, tea.KeyTab, 0))
+	run(key(m, tea.KeyTab, 0))
+	equal(t, bar(), counted)
 }

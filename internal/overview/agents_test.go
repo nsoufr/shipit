@@ -26,6 +26,10 @@ func TestAgentFrameAndSessionNumber(t *testing.T) {
 	}}}
 	for _, width := range []int{99, 100} {
 		_, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		if width < sidebarThreshold {
+			// The narrow sidebar is one line until A expands it.
+			key(m, 'A', 0)
+		}
 		rows := detailScreen(m)
 		contains(t, rows[2], "Agents · 1 running")
 		equal(t, ansi.StringWidth(strings.Split(rows[2], "Agents")[0]), map[int]int{99: 0, 100: 58}[width])
@@ -132,6 +136,7 @@ func TestAgentSidebarFoldsNonRunningRowsAndKeepsNineKeys(t *testing.T) {
 	contains(t, visible(m), "+2 more · r lists all")
 	contains(t, visible(m), "Keys")
 	m.width = 99
+	key(m, 'A', 0)
 	for i := 1; i <= 9; i++ {
 		contains(t, visible(m), fmt.Sprintf("[%d] ●", i))
 	}
@@ -291,6 +296,9 @@ func TestAgentSidebarKeepsShortTerminalSessionIdentities(t *testing.T) {
 	for _, width := range []int{120, 99} {
 		m, _ := talking(t, f, nil, nil, sessions...)
 		_, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: 8})
+		if width < sidebarThreshold {
+			key(m, 'A', 0)
+		}
 		contains(t, visible(m), "[1–9]")
 		contains(t, visible(m), "r lists all")
 		_, _ = m.Update(tea.WindowSizeMsg{Width: width, Height: 12})
@@ -425,11 +433,15 @@ func TestTask60StackedSidebarReservesMainRows(t *testing.T) {
 	session.Labels.Phase = string(f.value.Phase)
 	m, _ := talking(t, f, items, nil, session)
 	m.width = 99
+	// Collapsed, the sidebar is one line; A stacks it above the content.
+	equal(t, len(m.detailLayout(m.detail(), len(m.detailHeader(m.detail()))).side), 1)
+	key(m, 'A', 0)
 	for _, size := range []struct{ height, main int }{{30, 12}, {24, 9}} {
 		m.height = size.height
 		frame := m.detailLayout(m.detail(), len(m.detailHeader(m.detail())))
-		if frame.height < size.main {
-			t.Errorf("99×%d left %d main rows, want at least %d", size.height, frame.height, size.main)
+		// The pinned identity rows are main-column rows too.
+		if main := frame.height + len(frame.pinned); main < size.main {
+			t.Errorf("99×%d left %d main rows, want at least %d", size.height, main, size.main)
 		}
 		contains(t, ansi.Strip(strings.Join(frame.side, "\n")), "[1] ●")
 	}

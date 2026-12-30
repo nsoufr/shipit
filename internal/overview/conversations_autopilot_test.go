@@ -404,17 +404,17 @@ func TestTask74KeysRowSaysWhatEnterDoesOnAnAutopilotConversation(t *testing.T) {
 	for i, want := range []string{
 		// The live run, the verified candidate, the batch run, the
 		// released run and the dispatched conversation.
-		"Keys 1 session x end ⏎ / r attach ? keys tab view esc back",
-		"Keys 1 session x end ⏎ / r open run ? keys tab view esc back",
-		"Keys 1 session x end ? keys tab view esc back",
-		"Keys 1 session x end ? keys tab view esc back",
-		"Keys 1 session x end ⏎ / r resume ? keys tab view esc back",
+		"Keys 1 session x end ⏎ / r attach ? keys Tab tabs esc back",
+		"Keys 1 session x end ⏎ / r open run ? keys Tab tabs esc back",
+		"Keys 1 session x end ? keys Tab tabs esc back",
+		"Keys 1 session x end ? keys Tab tabs esc back",
+		"Keys 1 session x end ⏎ / r resume ? keys Tab tabs esc back",
 	} {
 		equal(t, m.detail().selectedID(), "conversation/"+autopilotTalks()[i].Harness+"/"+autopilotTalks()[i].ID)
 		equal(t, keysRow(t, m), want)
 		key(m, tea.KeyDown, 0)
 	}
 	key(m, '?', 0)
-	contains(t, visible(m), "Attach to the selected conversation while it runs, else review resuming it")
-	contains(t, visible(m), "An autopilot conversation resumes when its run is ready")
+	contains(t, visible(m), "Attach to the selected conversation, or review resuming it")
+	contains(t, visible(m), "Autopilot: resumes once its run is ready; none when released")
 }

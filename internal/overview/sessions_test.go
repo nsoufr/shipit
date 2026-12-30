@@ -155,7 +155,9 @@ func TestEndingASessionAsksFirst(t *testing.T) {
 	m, host := withSessions(t, f, s)
 	key(m, 'x', 0)
 	contains(t, visible(m), "End Claude session started 12m ago")
-	contains(t, visible(m), "Session shipit-task-1-claude-1 · task task-1 · starte")
+	// The subject wraps at spaces: the timestamp is one token.
+	contains(t, visible(m), "Session shipit-task-1-claude-1 · task task-1 ·")
+	contains(t, visible(m), "│          started 2026-12-09T08:48:00Z")
 	contains(t, visible(m), "Ends the session and its harness.")
 	cmd := key(m, 'y', 0)
 	contains(t, visible(m), "Ending the Claude session…")

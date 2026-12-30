@@ -11,6 +11,9 @@ func TestCardPinOverSocket(t *testing.T) {
 	f := newResourceFixture(t)
 	task, err := f.local.CreateTask(f.owner, tracking.NewTask{Title: "Pinned"})
 	resourceOK(t, err)
+	_, err = f.local.CreateInboxEntry(f.owner, tracking.InboxDraft{Kind: tracking.InboxNotification, Message: "Needs you",
+		Provenance: tracking.Provenance{Source: tracking.SourceHarness, Author: "synthetic", Reference: "run-1"}})
+	resourceOK(t, err)
 	client := serveFixture(t, f, Config{})
 	ctx := t.Context()
 
@@ -23,6 +26,13 @@ func TestCardPinOverSocket(t *testing.T) {
 	resourceOK(t, err)
 	if len(snapshot.Cards) != 1 || !snapshot.Cards[0].Pinned {
 		t.Fatalf("pinned card missing from the board: %+v", snapshot.Cards)
+	}
+	// The daemon's reply carries the card's update time and the open inbox count.
+	if !snapshot.Cards[0].UpdatedAt.Equal(task.UpdatedAt) || task.UpdatedAt.IsZero() {
+		t.Fatalf("card updated_at %v over the socket, task %v", snapshot.Cards[0].UpdatedAt, task.UpdatedAt)
+	}
+	if snapshot.OpenInbox == nil || *snapshot.OpenInbox != 1 {
+		t.Fatalf("open inbox count over the socket: %v", snapshot.OpenInbox)
 	}
 	pin, err = client.SetCardPin(ctx, f.owner, task.ID, false)
 	resourceOK(t, err)

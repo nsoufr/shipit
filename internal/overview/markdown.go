@@ -23,6 +23,22 @@ var (
 	tableRule   = regexp.MustCompile(`^ *\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$`)
 )
 
+// markdownPreview reports whether an artifact preview is rendered as
+// Markdown: its name ends in .md, or its first non-blank line starts like a
+// heading (`# `), a list item (`- `, `* `) or a table row (`|`). A diff, a
+// PEM block, a shell script or a starred separator does not.
+func markdownPreview(title, body string) bool {
+	if strings.HasSuffix(strings.ToLower(title), ".md") {
+		return true
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "|")
+		}
+	}
+	return false
+}
+
 // markdownRows renders untrusted task text as detail rows.
 func markdownRows(source string) []detailRow {
 	source = strings.ReplaceAll(strings.ReplaceAll(source, "\r\n", "\n"), "\t", "    ")

@@ -475,6 +475,13 @@ with the feature:
 | `metrics.query`, `usage.runs` | [Metrics](metrics.md), [harness usage](harness-usage.md) |
 | `todoist.*` | [Todoist tracking](todoist-tracking.md) |
 
+Each card of `overview.snapshot` carries `updated_at`, the task's last update,
+read with the card; a daemon from before Task 83 omits it, and the overview keeps
+task ID order. The snapshot carries `open_inbox`, the project's number of
+unresolved inbox entries, counted in the same transaction and under the same
+2,000-record bound as `phase_counts`; it is omitted when the bound is hit or the
+read fails, and by older daemons, and the overview then treats it as unknown.
+
 ## Task evidence
 
 Evidence methods use the tracking JSON envelope and frame limits. List items and

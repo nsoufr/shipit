@@ -220,6 +220,10 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("\r")
 	expect("none running")
 	resize(30, 99)
+	// The narrow sidebar is one line until A expands it; wait for the
+	// resize to land before pressing it.
+	expect("A expands")
+	send("A")
 	expect("In " + linkedRoot)
 	send("s")
 	expect("Opens Codex in ")
@@ -243,6 +247,10 @@ func TestOverviewDispatchCLISmoke(t *testing.T) {
 	send("\r")
 	expect("none running")
 	resize(30, 99)
+	// The narrow sidebar is one line until A expands it; wait for the
+	// resize to land before pressing it.
+	expect("A expands")
+	send("A")
 	expect("In " + root)
 	send("s")
 	expect("Opens Codex in ")

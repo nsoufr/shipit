@@ -77,6 +77,8 @@ func openFixture(t *testing.T, f *interactionFixture, at detailLocation) *Model 
 	m.width, m.height = 120, 24
 	m.saved = loaded{board: tracking.OverviewSnapshot{OverviewRequest: tracking.OverviewRequest{ProjectID: owner}, Name: "Fixture project"}, flow: tracking.FlowView{ProjectID: owner, Definition: flow.Default()}}
 	m.hasData = true
+	// Inbox actions pre-fill the actor; without $USER it is overview.
+	m.actor = ""
 	apply(m, m.openDetail(at))
 	fixedClock(m)
 	return m
@@ -127,7 +129,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	contains(t, rows[2], "│ Agents · none running")
 	contains(t, rows[21], "Skills    s  shipit-shape   c  custom prompt")
 	contains(t, rows[22], "Actions  [a] Move card")
-	equal(t, rows[23], "Keys     ↑↓ section  space fold  ? keys  tab view  esc back")
+	equal(t, rows[23], "Keys     ↑↓ section  space fold  ? keys  Tab tabs  esc back")
 	view := m.View().Content
 	raw := strings.Split(view, "\n")
 	equal(t, raw[0], paint("Shipit / Fixture project / Original task", sgrBold))
@@ -140,7 +142,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	// The original report superseded by a different description starts
 	// collapsed, and the reports come first.
 	for i, want := range []string{
-		"Task        task-1 · revision 4",
+		"Task        Original task · task-1 · rev 4",
 		"Phase       Shaping",
 		"Status      ◆ Waiting for user",
 		"Project     Fixture project · aaaaaaaa",
@@ -162,7 +164,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		paint("Task        ", sgrFaint) + "task-1",
+		paint("Task        ", sgrFaint) + "Original task" + paint(" · task-1 · rev 4", sgrFaint),
 		paint("Status      ", sgrFaint) + paint("◆", sgrYellow) + " Waiting for user",
 		paint("▸", sgrBold, sgrCyan) + " " + paint("Original report", sgrBold) + " " + paint("(1 line)", sgrFaint) +
 			paint(" "+strings.Repeat("─", 76-ansi.StringWidth("▸ Original report (1 line)")-1), sgrFaint),
@@ -191,7 +193,7 @@ func TestTaskSummaryLayoutAt120x24(t *testing.T) {
 	// Page Up returns to the top of the Summary.
 	key(m, tea.KeyPgUp, 0)
 	for _, want := range []string{
-		paint("Task        ", sgrFaint) + "task-1",
+		paint("Task        ", sgrFaint) + "Original task",
 		paint("Relationships", sgrBold),
 	} {
 		contains(t, m.View().Content, want)
@@ -396,7 +398,7 @@ func TestDetailBreadcrumbsAndHintsPerPanel(t *testing.T) {
 	}
 
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: artifacts})
-	if rows := detailScreen(m); rows[23] != "Keys     ⏎ preview  v versions  ? keys  tab view  esc back" {
+	if rows := detailScreen(m); rows[23] != "Keys     ⏎ preview  v versions  ? keys  Tab tabs  esc back" {
 		t.Fatalf("artifact hints = %q", rows[23])
 	}
 	apply(m, key(m, 'v', 0))
@@ -513,7 +515,7 @@ func TestSelectedRecordStaysVisibleFarDownThePage(t *testing.T) {
 		t.Fatalf("selected record %d", m.detail().index)
 	}
 	text := visible(m)
-	contains(t, text, "› Record 28 · evidence/28")
+	contains(t, text, "› Record 28 /28 · 0 bytes")
 	contains(t, text, "Recorded    2026-12-09 09:00:00Z (0s ago)")
 	if strings.Contains(text, "fake") {
 		t.Fatalf("viewport anchored on recorded text instead of the selection: %q", text)
@@ -521,11 +523,11 @@ func TestSelectedRecordStaysVisibleFarDownThePage(t *testing.T) {
 	for range 2 {
 		key(m, tea.KeyDown, 0)
 	}
-	contains(t, visible(m), "› Record 30 · evidence/30")
+	contains(t, visible(m), "› Record 30 /30 · 0 bytes")
 	for range 29 {
 		key(m, tea.KeyUp, 0)
 	}
-	contains(t, visible(m), "› › Record 01 fake · evidence/1")
+	contains(t, visible(m), "› › Record 01 fake /1 · 0 bytes")
 }
 
 func TestHistoryRowsUseLabelsAndSelectionGlyph(t *testing.T) {
@@ -535,7 +537,7 @@ func TestHistoryRowsUseLabelsAndSelectionGlyph(t *testing.T) {
 	m := openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: artifacts})
 	m.width = 144
 	text := visible(m)
-	contains(t, text, "› QA evidence  ] · evidence/2 · 8 bytes")
+	contains(t, text, "› QA evidence  ] /2 · 8 bytes · evidence")
 	contains(t, text, "  Recorded    2026-12-09 06:00:00Z (3h ago) · human · author Reviewer · reference ref-9")
 	contains(t, m.View().Content, paint("›", sgrBold, sgrCyan)+" QA evidence  ]")
 	apply(m, key(m, tea.KeyTab, 0))
@@ -544,13 +546,14 @@ func TestHistoryRowsUseLabelsAndSelectionGlyph(t *testing.T) {
 	contains(t, visible(m), "PR source   intake-ref")
 	contains(t, visible(m), "Source      commit "+strings.Repeat("a", 40))
 	m = openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: comments})
-	contains(t, visible(m), "Comment     comment")
+	contains(t, visible(m), "Comment     unknown source · time unknown · comment")
 	contains(t, visible(m), "Recorded    unknown · unknown source")
 	assertOnlyStyles(t, m.View().Content)
 }
 
-// boxSubject reassembles the Subject value column of a confirmation box
-// without trimming, so the exact displayed characters can be compared.
+// boxSubject reassembles the Subject value column of a confirmation box:
+// the name, then the exact subject, each wrapped at spaces, so the exact
+// displayed characters can be compared.
 func boxSubject(t *testing.T, rows []string, width int) string {
 	t.Helper()
 	column := width - 4 - 9
@@ -564,16 +567,13 @@ func boxSubject(t *testing.T, rows []string, width int) string {
 			inside = false
 		}
 		if inside {
-			value := ansi.Cut(row, 11, 11+column)
-			subject = append(subject, value)
+			subject = append(subject, strings.TrimRight(ansi.Cut(row, 11, 11+column), " "))
 		}
 	}
 	if len(subject) == 0 {
 		t.Fatalf("no subject in confirmation: %q", rows)
 	}
-	last := len(subject) - 1
-	subject[last] = strings.TrimRight(subject[last], " ")
-	return strings.Join(subject, "")
+	return strings.Join(subject, " ")
 }
 
 func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
@@ -607,12 +607,12 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 			t.Fatalf("box row is not 66 columns: %q", row)
 		}
 	}
-	if got := boxSubject(t, rows, 66); got != item.subject {
-		t.Fatalf("subject changed in the box:\n got %q\nwant %q", got, item.subject)
+	if got := boxSubject(t, rows, 66); got != item.name+" "+item.subject {
+		t.Fatalf("subject changed in the box:\n got %q\nwant %q", got, item.name+" "+item.subject)
 	}
 	contains(t, visible(m), "│ Check    the daemon re-checks this subject before it applies")
 	contains(t, visible(m), "│ Actor (audit label)")
-	contains(t, visible(m), "│ > _")
+	contains(t, visible(m), "│ > overview_")
 	contains(t, visible(m), "│ ⏎ continue   esc cancel")
 	if rows[23] != "? keys  ↑↓ scroll  esc cancel" && rows[23] != "↑↓ scroll  esc cancel" {
 		t.Fatalf("collecting hints = %q", rows[23])
@@ -622,6 +622,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 	contains(t, raw, "│ "+paint("Subject ", sgrFaint)+" ")
 	contains(t, raw, paint("⏎", sgrBold)+" continue   "+paint("esc", sgrBold)+" cancel")
 	assertOnlyStyles(t, raw)
+	key(m, 'u', tea.ModCtrl)
 	enterText(m, "operator")
 	contains(t, visible(m), "│ > operator_")
 	key(m, tea.KeyEnter, 0)
@@ -643,7 +644,7 @@ func TestConfirmationBoxShowsTheExactSubject(t *testing.T) {
 			t.Fatalf("narrow box row is not 40 columns: %q", row)
 		}
 	}
-	if got := boxSubject(t, rows, 40); got != item.subject {
+	if got := boxSubject(t, rows, 40); got != item.name+" "+item.subject {
 		t.Fatalf("narrow box changed the subject: %q", got)
 	}
 	key(m, tea.KeyEscape, 0)
@@ -671,12 +672,15 @@ func TestConfirmationInputsAndDenialsStayInTheBox(t *testing.T) {
 	key(m, 'a', 0)
 	key(m, tea.KeyDown, 0)
 	key(m, tea.KeyEnter, 0)
+	// The actor is pre-filled; clearing it leaves nothing to record.
+	key(m, 'u', tea.ModCtrl)
 	key(m, tea.KeyEnter, 0)
 	key(m, tea.KeyEnter, 0)
 	key(m, 'y', 0)
 	text := visible(m)
 	contains(t, text, "│ Enter a nonempty actor audit label")
 	contains(t, m.View().Content, paint("Enter a nonempty actor audit label", sgrYellow))
+	key(m, 'u', tea.ModCtrl)
 	enterText(m, "actor")
 	key(m, tea.KeyEnter, 0)
 	contains(t, visible(m), "│ Resolution note (optional)")
@@ -864,12 +868,12 @@ func TestSelectionMoveAfterManualScrollShowsTheSelection(t *testing.T) {
 	key(m, tea.KeyDown, 0)
 	rows := detailScreen(m)
 	// The main column starts below the breadcrumb and tabs.
-	if !strings.HasPrefix(rows[2], "› Record 02 · evidence/2") {
+	if !strings.HasPrefix(rows[2], "› Record 02 /2 · 0 bytes") {
 		t.Fatalf("selection is not the first visible row: %q", rows)
 	}
 	// Moving within the visible range does not scroll.
 	key(m, tea.KeyDown, 0)
-	if rows := detailScreen(m); !strings.HasPrefix(rows[2], "  Record 02 · evidence/2") {
+	if rows := detailScreen(m); !strings.HasPrefix(rows[2], "  Record 02 /2 · 0 bytes") {
 		t.Fatalf("view scrolled while the selection stayed visible: %q", rows)
 	}
 }
@@ -901,6 +905,8 @@ func TestDetailViewsNeverEmitInjectedEscapes(t *testing.T) {
 	m := openFixture(t, f, detailLocation{owner: owner, panel: inboxEntry, entry: f.item.ID})
 	key(m, 'a', 0)
 	key(m, tea.KeyEnter, 0)
-	contains(t, visible(m), "Subject  Inbox inbox-1 · revision 3 ·  [31mevil")
+	// The box opens with the entry's message as its name, then the subject.
+	contains(t, visible(m), "│ Subject  [31mevil [38;5;196mred ]8;;https://example.invalid")
+	contains(t, visible(m), "│          Inbox inbox-1 · revision 3 ·  [31mevil")
 	assertNoInjectedEscapes(t, m.View().Content)
 }

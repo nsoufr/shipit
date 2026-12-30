@@ -1,8 +1,10 @@
 package overview
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -101,6 +103,12 @@ type loaded struct {
 
 type refreshTick struct{}
 
+// flashFor is how long a flash stays on the Task row.
+const flashFor = 3 * time.Second
+
+// flashExpired ends the flash with this sequence number.
+type flashExpired struct{ seq int }
+
 type Model struct {
 	cardRange     []boardCard
 	rangeAnchor   tracking.TaskID
@@ -142,6 +150,7 @@ type Model struct {
 	projectSkill ProjectSkillReader
 	resume       tea.Cmd
 	help         bool
+	helpScroll   int // rows the key overlay is scrolled; help.go owns it
 	metricsOpen  bool
 	// menu is the open card or phase automation menu; triggerPending fences
 	// a confirmed trigger until its reply; result is the result line of the
@@ -201,12 +210,24 @@ type Model struct {
 	clock func() time.Time
 	// push is the daemon change wait of the open project.
 	push push
+	// flash answers a key that could not act, on the Task row, until
+	// flashFor passes or the next key. flashSeq tells a late expiry from
+	// the current flash; flashDelay replaces flashFor in tests.
+	flash      string
+	flashSeq   int
+	flashDelay time.Duration
+	// overview is the Overview page last loaded for the open project, so
+	// a phase tab's search can say how many cards match there.
+	overview *loaded
+	// actor pre-fills the audit label of inbox actions: $USER when the
+	// overview starts, then the last label entered in this session.
+	actor string
 }
 
 func New(ctx context.Context, reader Reader, owner project.ID, automatic bool) *Model {
 	client, _ := reader.(interactions)
 	return &Model{ctx: ctx, reader: reader, interactions: client, selection: location{owner: owner}, automatic: automatic, width: 80, height: 24,
-		bundled: skills.Instructions}
+		bundled: skills.Instructions, actor: os.Getenv("USER")}
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -377,6 +398,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.acceptSessions(msg)
 	case sessionEnded:
 		return m.acceptEnded(msg)
+	case flashExpired:
+		if msg.seq == m.flashSeq {
+			m.flash = ""
+		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = clamp(msg.Width, 0, 190), clamp(msg.Height, 0, 70)
 		m.fitMoved()
@@ -392,14 +417,47 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			m.detail().inputText(msg.Content)
 		}
 	case tea.KeyPressMsg:
+		m.flash = ""
 		return m.press(msg)
 	}
 	return nil
 }
 
+// showFlash answers a key that could not act: its text replaces the Task
+// row until the flash expires or the next key.
+func (m *Model) showFlash(text string) tea.Cmd {
+	m.flashSeq++
+	m.flash = text
+	seq, delay := m.flashSeq, flashFor
+	if m.flashDelay != 0 {
+		delay = m.flashDelay
+	}
+	return tea.Tick(delay, func(time.Time) tea.Msg { return flashExpired{seq} })
+}
+
+// guarded is the flash of a key that needs a live board while the board
+// is stale and a card is selected, or nil when the key can act.
+func (m *Model) guarded(key string) tea.Cmd {
+	label := key
+	switch key {
+	case "enter":
+		label = "⏎"
+	case "g", "s", "c", "h":
+	default:
+		return nil
+	}
+	if m.card == "" || m.loadErr == nil {
+		return nil
+	}
+	return m.showFlash(label + " needs a live board · " + m.staleReason() + " · r retries")
+}
+
 func (m *Model) save(msg loaded) {
 	first := !m.hasData
 	m.saved, m.hasData, m.loadErr = msg, true, nil
+	if msg.owner != "" && m.selection.phase == 0 {
+		m.overview = &msg
+	}
 	if m.selection.owner == "" {
 		items := msg.projects.Items
 		if first && len(items) > 0 {
@@ -439,6 +497,17 @@ func (m *Model) save(msg loaded) {
 	}
 }
 
+// reload is a refresh that follows a change: r, or the daemon's change
+// wait. On a phase tab it drops the Overview page kept for the search
+// note, which the change may have outdated; the periodic tick keeps it,
+// and the Overview tab loads it again.
+func (m *Model) reload() tea.Cmd {
+	if m.selection.phase != 0 {
+		m.overview = nil
+	}
+	return m.load()
+}
+
 func (m *Model) open(next location) tea.Cmd {
 	m.clearRange()
 	if next.owner != m.selection.owner || next.phase == m.selection.phase {
@@ -447,7 +516,7 @@ func (m *Model) open(next location) tea.Cmd {
 		m.pendingTabs = m.tabLabels()
 	}
 	if next.owner != m.selection.owner {
-		m.flowPhases = nil
+		m.flowPhases, m.overview = nil, nil
 		m.usage, m.usageErr, m.usageOwner = nil, nil, ""
 		m.query, m.searching = "", false
 	}
@@ -466,12 +535,11 @@ func (m *Model) key(key string) tea.Cmd {
 	case "q", "ctrl+c":
 		return tea.Quit
 	case "r":
-		return m.load()
-	case "p", "esc":
-		if key == "esc" && m.query != "" {
-			m.query = ""
-			return nil
-		}
+		return m.reload()
+	case "esc":
+		// Esc only dismisses: it clears a search and nothing else.
+		m.query = ""
+	case "p":
 		m.automatic, m.pages = false, nil
 		return m.open(location{})
 	case "pgup":
@@ -529,6 +597,9 @@ func (m *Model) boardKey(key string) tea.Cmd {
 	case "up", "down", "left", "right", "space", "enter", "F", "shift+f", "i", "c", "g", "R", "shift+r", "shift+R", "P", "shift+p", "shift+P":
 		m.clearRange()
 	}
+	if cmd := m.guarded(key); cmd != nil {
+		return cmd
+	}
 
 	switch key {
 	case "enter":
@@ -546,9 +617,9 @@ func (m *Model) boardKey(key string) tea.Cmd {
 	case "F", "shift+f":
 		m.searching = true
 	case "A", "shift+a", "shift+A":
-		m.openPhaseMenu()
+		return m.openPhaseMenu()
 	case "R", "shift+r", "shift+R":
-		m.openCardMenu()
+		return m.openCardMenu()
 	case "P", "shift+p", "shift+P":
 		return m.pinCard()
 	case "g":
@@ -663,16 +734,30 @@ func (m *Model) cards() []boardCard {
 // its title, task ID and summary, and its phase on the Overview tab, where
 // rows show it.
 func (m *Model) matches(card boardCard) bool {
+	return m.matchesOn(card, m.selection.phase)
+}
+
+// matchesOn is matches as the given tab, 0 for Overview, would judge it.
+func (m *Model) matchesOn(card boardCard, phase int) bool {
 	text := card.Title + "\n" + string(card.TaskID) + "\n" + card.Summary + "\n" + string(card.Status)
-	if m.selection.phase == 0 {
+	if phase == 0 {
 		text += "\n" + phaseName(card.phase)
 	}
 	return strings.Contains(strings.ToLower(text), strings.ToLower(m.query))
 }
 
+// byRecency orders cards by their last update, newest first, then by task
+// ID. Cards without times, as an older daemon sends them, keep ID order.
+func byRecency(a, b boardCard) int {
+	if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.TaskID, b.TaskID)
+}
+
 // sections lists the Pinned section and then the statuses that have
-// matching cards on this page, in display order, each with its cards in
-// page order. A pinned card is listed only under Pinned.
+// matching cards on this page, in display order, each with its cards by
+// recency. A pinned card is listed only under Pinned.
 func (m *Model) sections() []section {
 	var sections []section
 	all := m.cards()
@@ -684,6 +769,7 @@ func (m *Model) sections() []section {
 			}
 		}
 		if len(cards) > 0 {
+			slices.SortStableFunc(cards, byRecency)
 			// On Overview the same status can have different styles. Keep
 			// the default header then and show overrides on individual cards.
 			if label.status != pinnedSection {

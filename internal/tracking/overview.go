@@ -55,6 +55,9 @@ type OverviewCard struct {
 	// Pinned reports the operator's board pin of the task. Older daemons
 	// omit it, which shows every card unpinned.
 	Pinned bool `json:"pinned,omitempty"`
+	// UpdatedAt is the task's last update, read with the card. Older daemons
+	// omit it, which keeps the board in ID order.
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
 
 type OverviewSnapshot struct {
@@ -70,6 +73,10 @@ type OverviewSnapshot struct {
 	PhaseCounts   map[Phase]int       `json:"phase_counts,omitempty"`
 	PhaseStatuses map[string][]string `json:"phase_statuses,omitempty"`
 	FlowPhases    []string            `json:"flow_phases,omitempty"`
+	// OpenInbox counts the project's unresolved inbox entries, read in the
+	// same transaction as Cards. It is nil from older daemons, which the
+	// board shows as unknown.
+	OpenInbox *int `json:"open_inbox,omitempty"`
 }
 
 func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
@@ -92,7 +99,7 @@ func (s OverviewSnapshot) Matches(q OverviewRequest) bool {
 		}
 		previous = card.TaskID
 	}
-	if !s.validCounts() {
+	if !s.validCounts() || s.OpenInbox != nil && (*s.OpenInbox < 0 || *s.OpenInbox > overviewCountLimit) {
 		return false
 	}
 	if r := s.Metrics; r != nil {
@@ -155,6 +162,7 @@ func (l *Local) OverviewWithFlow(ctx context.Context, q OverviewRequest, definit
 			return err
 		}
 		result.PhaseCounts = overviewCountsForFlow(boardCtx, view, q.ProjectID, overviewCountLimit, names)
+		result.OpenInbox = overviewOpenInbox(boardCtx, view, q.ProjectID, overviewCountLimit)
 		return nil
 	})
 	if err != nil {
@@ -267,7 +275,7 @@ func (s OverviewSnapshot) card(task Task) OverviewCard {
 	if s.Phase != "overview" && s.Phase != task.Phase {
 		return OverviewCard{}
 	}
-	card := OverviewCard{Retry: task.Retry, TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard}
+	card := OverviewCard{Retry: task.Retry, TaskID: task.ID, Revision: task.Revision, Title: overviewTitle(task.Title), Status: task.Status, FlowCard: task.FlowCard, UpdatedAt: task.UpdatedAt}
 	if s.Phase == "overview" {
 		card.Phase = task.Phase
 	}
@@ -307,6 +315,38 @@ func overviewCountsForFlow(ctx context.Context, view store.RecordView, owner pro
 		}
 		if len(records) < 8 {
 			return counts
+		}
+	}
+}
+
+// overviewOpenInbox counts the project's unresolved inbox entries in the same
+// read snapshot. Read entries stay open. The count is nil when the bounded
+// scan cannot complete, so the board shows it as unknown rather than wrong.
+func overviewOpenInbox(ctx context.Context, view store.RecordView, owner project.ID, limit int) *int {
+	db := &overviewReader{Context: ctx, RecordView: view, remaining: 16 << 20}
+	namespace := inboxNamespace(owner)
+	filter := InboxFilter{Unresolved: true}
+	open := 0
+	for after, scanned := "", 0; ; {
+		records, err := view.Scan(namespace, after, 8)
+		if err != nil {
+			return nil
+		}
+		for _, row := range records {
+			after, scanned = row.Key, scanned+1
+			if scanned > limit || db.consume(row.Value) != nil {
+				return nil
+			}
+			entry, err := decodeInboxEntry(namespace, row.Key, row.Value)
+			if err != nil {
+				return nil
+			}
+			if filter.Matches(entry) {
+				open++
+			}
+		}
+		if len(records) < 8 {
+			return &open
 		}
 	}
 }

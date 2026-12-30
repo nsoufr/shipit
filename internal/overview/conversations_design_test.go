@@ -322,10 +322,10 @@ func TestTask74DesignKeysRowNamesAttachOpenRunAndResume(t *testing.T) {
 	dispatched.Labels.Conversation = claudeTalk
 	m := openTalks(t, f, taskTalks(), nil, run, dispatched)
 	for _, want := range []struct{ id, keys string }{
-		{"conversation/claude/" + claudeTalk, "Keys 1 2 session x end ⏎ / r attach ? keys tab view esc back"},
-		{"conversation/codex/" + codexTalk, "Keys 1 2 session x end ⏎ / r resume ? keys tab view esc back"},
-		{"live/shipit-daemon", "Keys 1 2 session x end ⏎ / r attach ? keys tab view esc back"},
-		{"run/run-ready", "Keys 1 2 session x end ⏎ / r open run ? keys tab view esc back"},
+		{"conversation/claude/" + claudeTalk, "Keys 1 2 session x end ⏎ / r attach ? keys Tab tabs esc back"},
+		{"conversation/codex/" + codexTalk, "Keys 1 2 session x end ⏎ / r resume ? keys Tab tabs esc back"},
+		{"live/shipit-daemon", "Keys 1 2 session x end ⏎ / r attach ? keys Tab tabs esc back"},
+		{"run/run-ready", "Keys 1 2 session x end ⏎ / r open run ? keys Tab tabs esc back"},
 	} {
 		equal(t, m.detail().selectedID(), want.id)
 		equal(t, keysRow(t, m), want.keys)
@@ -338,20 +338,20 @@ func TestTask74DesignKeysRowNamesAttachOpenRunAndResume(t *testing.T) {
 	equal(t, m.detail().selectedID(), "live/shipit-daemon")
 	m.Update(sessionsListed{})
 	equal(t, m.detail().selectedID(), "")
-	equal(t, keysRow(t, m), "Keys ? keys tab view esc back")
+	equal(t, keysRow(t, m), "Keys ? keys Tab tabs esc back")
 
 	// A tab that is still loading offers nothing either.
 	m.detail().loading = true
-	if screen := visible(m); !strings.Contains(screen, "tab view") || strings.Contains(screen, "resume") {
+	if screen := visible(m); !strings.Contains(screen, "Tab tabs") || strings.Contains(screen, "resume") {
 		t.Fatalf("the loading tab names a resume:\n%s", screen)
 	}
 	m.detail().loading = false
 
 	key(m, '?', 0)
 	help := visible(m)
-	contains(t, help, "Attach to the selected conversation while it runs, else review resuming it")
-	contains(t, help, "An autopilot conversation resumes when its run is ready")
-	contains(t, help, "A daemon run row attaches while it runs, else reviews resuming its conversation")
+	contains(t, help, "Attach to the selected conversation, or review resuming it")
+	contains(t, help, "Autopilot: resumes once its run is ready; none when released")
+	contains(t, help, "A daemon run attaches while it runs, else reviews resuming")
 	for _, old := range []string{"Return to the selected conversation", "native session review"} {
 		if strings.Contains(help, old) {
 			t.Fatalf("the Keys overlay still says %q:\n%s", old, help)

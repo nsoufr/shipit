@@ -211,10 +211,9 @@ func (m *Model) phaseTriggers(view tracking.FlowView, owner project.ID, phase tr
 	return items
 }
 
-// offersRun reports whether a card menu entry is worth the strip's R key:
-// a declared automation, or a requeue the card can take.
-func offersRun(t trigger) bool {
-	return t.kind != requeue || t.unavailable == ""
+// available reports whether a menu entry can be chosen.
+func available(t trigger) bool {
+	return t.unavailable == ""
 }
 
 // selectedCard is the selected board card as a card menu subject.
@@ -242,11 +241,19 @@ func (m *Model) cardHeading(card cardSubject) string {
 	return paint("Run for "+ansi.Truncate(card.title, 60, "…"), sgrBold) + m.tint(" "+shortID(card.task), toneDim)
 }
 
-// openCardMenu opens the Shift+R menu of the selected board card.
-func (m *Model) openCardMenu() {
-	if card, ok := m.selectedCard(); ok && m.loadErr == nil {
-		m.openMenu(m.cardHeading(card), m.cardTriggers(m.saved.flow, card))
+// openCardMenu opens the Shift+R menu of the selected board card. A card
+// with no entry to choose gets a flash instead of an empty menu.
+func (m *Model) openCardMenu() tea.Cmd {
+	card, ok := m.selectedCard()
+	if !ok || m.loadErr != nil {
+		return nil
 	}
+	items := m.cardTriggers(m.saved.flow, card)
+	if !slices.ContainsFunc(items, available) {
+		return m.showFlash("Shift+R · nothing to run for this card")
+	}
+	m.openMenu(m.cardHeading(card), items)
+	return nil
 }
 
 // openDetailMenu opens the Shift+R menu of the open task.
@@ -272,17 +279,23 @@ func (m *Model) phaseCards(phase tracking.Phase) int {
 }
 
 // openPhaseMenu opens the Shift+A menu of the open phase, or the selected
-// card's phase on the Overview tab.
-func (m *Model) openPhaseMenu() {
+// card's phase on the Overview tab. A phase without automations gets a
+// flash instead.
+func (m *Model) openPhaseMenu() tea.Cmd {
 	if !m.hasData {
-		return
+		return nil
 	}
 	phase, view := m.autopilotPhase(), m.saved.flow
+	items := m.phaseTriggers(view, m.selection.owner, phase, m.phaseCards(phase))
+	if len(items) == 0 {
+		return m.showFlash("Shift+A · " + ansi.Truncate(phaseName(phase), phaseWordCap, "…") + " has no autopilot, scripts or watchers")
+	}
 	heading := paint(phaseName(phase)+" automations", sgrBold)
 	if label := view.AutopilotLabel(phase); label != "" {
 		heading += m.tint(" · autopilot "+label, toneDim)
 	}
-	m.openMenu(heading, m.phaseTriggers(view, m.selection.owner, phase, m.phaseCards(phase)))
+	m.openMenu(heading, items)
+	return nil
 }
 
 func (m *Model) autopilotPhase() tracking.Phase {
@@ -499,7 +512,7 @@ func (m *Model) triggerBox(t trigger) []string {
 		lines = append(lines, "│ "+content+strings.Repeat(" ", max(0, inner-ansi.StringWidth(content)))+" │")
 	}
 	for _, row := range t.rows() {
-		for i, part := range strings.Split(ansi.Hardwrap(row[1], max(1, inner-10), true), "\n") {
+		for i, part := range strings.Split(wrapWords(row[1], max(1, inner-10)), "\n") {
 			label := strings.Repeat(" ", 10)
 			if i == 0 && row[0] != "" {
 				label = paint(fmt.Sprintf("%-10s", row[0]), sgrFaint)
@@ -515,9 +528,9 @@ func (m *Model) triggerBox(t trigger) []string {
 // menuKeys is the strip's Keys row while a menu is open.
 func (m *Model) menuKeys() string {
 	if m.menu.chosen {
-		return m.keyHints("y", "confirm", "esc", "cancel", "?", "all keys")
+		return m.keyHints("y", "confirm", "esc", "cancel", "?", "keys")
 	}
-	return m.keyHints("⏎", "choose", "esc", "cancel", "?", "all keys")
+	return m.keyHints("⏎", "choose", "esc", "cancel", "?", "keys")
 }
 
 // detailTriggers are the open task's available card triggers, offered in
