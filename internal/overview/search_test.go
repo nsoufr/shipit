@@ -137,7 +137,7 @@ func TestOverviewTabListsEveryPhase(t *testing.T) {
 	equal(t, styled[11], "    Draft login page"+strings.Repeat(" ", 120-20-16)+paint("Backlog", sgrFaint)+"  "+paint("task-b1", sgrFaint))
 	equal(t, plain[21], "Task      task-s1 · Shaping · Waiting for user · rev 2")
 	equal(t, plain[22], "Run        s  shipit-shape in Claude   c custom prompt   h switch to Codex")
-	equal(t, plain[23], boardKeys("open task"))
+	equal(t, plain[23], boardKeys("open"))
 
 	// The Ship and TAD cards of one task are selected separately.
 	for _, want := range []string{"task-a1/qa", "task-u1/build", "task-b1/backlog", "task-d1/tad", "task-d1/ship"} {
@@ -431,4 +431,68 @@ func TestOverviewTabCollapsesStatusesWhileSearching(t *testing.T) {
 	equal(t, m.heading, tracking.StatusQueued)
 	key(m, tea.KeySpace, 0)
 	equal(t, selection(m), "task-b1/backlog")
+}
+
+// pushPhaseReader is a phase reader whose daemon has the change wait.
+type pushPhaseReader struct {
+	*phaseReader
+	*waiter
+}
+
+// Task 83 correction: the Overview count of a phase tab's search follows
+// the page the user last loaded. A reload that follows a change, by the
+// daemon's wait or by r, drops the cached Overview page on a phase tab,
+// and the bar says that Overview searches every phase until the Overview
+// tab loads again. The 5-second tick keeps the page: it refreshes figures.
+func TestSearchNoteDropsTheOverviewPageOnAChangeReload(t *testing.T) {
+	m := New(t.Context(), pushPhaseReader{newPhaseReader(), &waiter{}}, owner, false)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	// A tab change opens a wait beside its load; settle leaves the wait held.
+	run := func(cmd tea.Cmd) { feed(m, settle(cmd)) }
+	run(m.load())
+	shiftF(m)
+	typeText(t, m, "login")
+	key(m, tea.KeyEnter, 0)
+	run(key(m, tea.KeyTab, 0))
+	run(key(m, tea.KeyTab, 0))
+	bar := func() string {
+		t.Helper()
+		_, plain := screen(t, m)
+		return plain[2]
+	}
+	counted := "/ login  0 of 1 in Shaping · 2 in Overview   ⇧F edit  Esc clear"
+	dropped := "/ login  0 of 1 in Shaping · Overview searches every phase   ⇧F edit  Esc clear"
+	equal(t, bar(), counted)
+
+	// The periodic refresh of the phase tab keeps the count.
+	_, cmd := m.Update(refreshTick{})
+	run(cmd)
+	equal(t, bar(), counted)
+
+	// r on the phase tab drops it.
+	run(key(m, 'r', 0))
+	equal(t, bar(), dropped)
+
+	// Opening Overview again restores the count.
+	run(key(m, tea.KeyTab, tea.ModShift))
+	run(key(m, tea.KeyTab, tea.ModShift))
+	equal(t, m.selection.phase, 0)
+	run(key(m, tea.KeyTab, 0))
+	run(key(m, tea.KeyTab, 0))
+	equal(t, bar(), counted)
+
+	// A reload queued by the daemon's change wait drops it too.
+	deliver(m, tracking.ChangeMark{Watermark: 1}, nil)
+	equal(t, bar(), counted)
+	run(deliver(m, tracking.ChangeMark{Watermark: 2, Changed: true}, nil))
+	equal(t, m.push.dirty, false)
+	equal(t, bar(), dropped)
+
+	// A change reload on the Overview tab itself loads the page.
+	run(key(m, tea.KeyTab, tea.ModShift))
+	run(key(m, tea.KeyTab, tea.ModShift))
+	run(deliver(m, tracking.ChangeMark{Watermark: 3, Changed: true}, nil))
+	run(key(m, tea.KeyTab, 0))
+	run(key(m, tea.KeyTab, 0))
+	equal(t, bar(), counted)
 }

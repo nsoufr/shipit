@@ -345,7 +345,7 @@ func (m *Model) moveKeys() string {
 	if m.move.editing {
 		return m.keyHints("⏎", "move", "esc", "back")
 	}
-	return m.keyHints("⏎", "move", "esc", "cancel", "?", "all keys")
+	return m.keyHints("⏎", "move", "esc", "cancel", "?", "keys")
 }
 
 // moveLines draws the open picker within space rows: under its heading on

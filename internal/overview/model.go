@@ -449,8 +449,7 @@ func (m *Model) guarded(key string) tea.Cmd {
 	if m.card == "" || m.loadErr == nil {
 		return nil
 	}
-	reason := m.staleReason()
-	return m.showFlash(strings.ToUpper(reason[:1]) + reason[1:] + " · " + label + " needs a live board · r retries")
+	return m.showFlash(label + " needs a live board · " + m.staleReason() + " · r retries")
 }
 
 func (m *Model) save(msg loaded) {
@@ -498,6 +497,17 @@ func (m *Model) save(msg loaded) {
 	}
 }
 
+// reload is a refresh that follows a change: r, or the daemon's change
+// wait. On a phase tab it drops the Overview page kept for the search
+// note, which the change may have outdated; the periodic tick keeps it,
+// and the Overview tab loads it again.
+func (m *Model) reload() tea.Cmd {
+	if m.selection.phase != 0 {
+		m.overview = nil
+	}
+	return m.load()
+}
+
 func (m *Model) open(next location) tea.Cmd {
 	m.clearRange()
 	if next.owner != m.selection.owner || next.phase == m.selection.phase {
@@ -525,7 +535,7 @@ func (m *Model) key(key string) tea.Cmd {
 	case "q", "ctrl+c":
 		return tea.Quit
 	case "r":
-		return m.load()
+		return m.reload()
 	case "esc":
 		// Esc only dismisses: it clears a search and nothing else.
 		m.query = ""

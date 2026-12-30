@@ -13,7 +13,7 @@ import (
 )
 
 // movableKeys is the strip's Keys row of a card the client can move.
-const movableKeys = "Keys      ⏎ open task   g move   ⇧F search   i inbox   p project   ? all keys   q quit"
+const movableKeys = "Keys      ⏎ open   g move   ⇧F search   i inbox   p project   ? keys   q quit"
 
 const pickerKeys = "⏎ move   ← → phase   ↑ ↓ 1–6 status   n note   esc cancel"
 
@@ -71,7 +71,7 @@ func TestMovePickerOpensOnTheCardsPosition(t *testing.T) {
 		"Build · Failed · pick another phase or status",
 		"Nothing starts: only queued cards are picked up",
 		pickerKeys,
-		"Keys      ⏎ move   esc cancel   ? all keys",
+		"Keys      ⏎ move   esc cancel   ? keys",
 	} {
 		hasLine(t, m, want)
 	}
@@ -195,7 +195,7 @@ func TestMovePickerEnterSendsTheFencedMove(t *testing.T) {
 	}
 	// The picker closes at once, and g waits for the reply.
 	lacks(t, visible(m), "Move Broken build")
-	hasLine(t, m, boardKeys("open task"))
+	hasLine(t, m, boardKeys("open"))
 	if key(m, 'g', 0) != nil {
 		t.Fatal("g sent a request while a move was pending")
 	}
@@ -249,7 +249,7 @@ func TestMovePickerNote(t *testing.T) {
 	hasLine(t, m, "⏎ move with this note   esc back to the picker")
 	hasLine(t, m, "Keys      ⏎ move   esc back")
 	lacks(t, visible(m), "^U")
-	lacks(t, visible(m), "all keys")
+	lacks(t, visible(m), "? keys")
 	// Phase and status keys are text or nothing while the note is edited.
 	key(m, tea.KeyLeft, 0)
 	key(m, tea.KeyDown, 0)
@@ -520,7 +520,7 @@ func TestMoveIsNotOfferedWithoutAMovableCard(t *testing.T) {
 	hasLine(t, m, staleKeys)
 	key(m, 'g', 0)
 	lacks(t, visible(m), "Move Broken build")
-	hasLine(t, m, "Task      Snapshot unavailable · g needs a live board · r retries")
+	hasLine(t, m, "Task      g needs a live board · snapshot unavailable · r retries")
 
 	// A board that has not loaded.
 	m, _ = triggerBoard(t, 120, PaletteANSI16)
@@ -530,7 +530,7 @@ func TestMoveIsNotOfferedWithoutAMovableCard(t *testing.T) {
 
 	// A client that cannot move cards.
 	m = desktopBoard(t, boardSnapshot())
-	hasLine(t, m, boardKeys("open task"))
+	hasLine(t, m, boardKeys("open"))
 	if key(m, 'g', 0) != nil || len(m.details) != 0 {
 		t.Fatal("g acted for a client that cannot move cards")
 	}
@@ -791,7 +791,7 @@ func TestTaskMovePickerOpensInTheBox(t *testing.T) {
 			t.Fatalf("box row %d = %q, want %q", i+1, row, want)
 		}
 	}
-	equal(t, rows[len(rows)-1], "⏎ move   esc cancel   ? all keys")
+	equal(t, rows[len(rows)-1], "⏎ move   esc cancel   ? keys")
 	raw := m.View().Content
 	contains(t, raw, "┌─ "+paint("Move card", sgrBold)+" ")
 	contains(t, raw, "│ "+paint("task-1 · rev 4", sgrFaint))

@@ -50,7 +50,7 @@ func TestBoardManualRetry(t *testing.T) {
 	if m.menu != nil {
 		t.Fatal("requeue offered on a queued card")
 	}
-	hasLine(t, m, "Task      Nothing to run for this card · Shift+R")
+	hasLine(t, m, "Task      Shift+R · nothing to run for this card")
 	board(tracking.StatusFailed)
 	f.value.Status = tracking.StatusFailed
 	key(m, 'R', tea.ModShift)

@@ -317,14 +317,14 @@ func (m *Model) runRow() string {
 // the hints that stay are whole.
 func (m *Model) boardKeys() string {
 	if m.loadErr != nil {
-		return m.keyHints("r", "refresh", "p", "project", "?", "all keys", "q", "quit")
+		return m.keyHints("r", "refresh", "p", "project", "?", "keys", "q", "quit")
 	}
 	var pairs [][2]string
 	switch {
 	case m.heading != "":
 		pairs = append(pairs, [2]string{"⏎", "expand"})
 	case m.card != "":
-		pairs = append(pairs, [2]string{"⏎", "open task"})
+		pairs = append(pairs, [2]string{"⏎", "open"})
 	}
 	if _, ok := m.movable(); ok {
 		pairs = append(pairs, [2]string{"g", "move"})
@@ -333,7 +333,7 @@ func (m *Model) boardKeys() string {
 	if n := m.saved.board.OpenInbox; n != nil && *n > 0 {
 		inbox = fmt.Sprintf("inbox %d", *n)
 	}
-	pairs = append(pairs, [2]string{"⇧F", "search"}, [2]string{"i", inbox}, [2]string{"p", "project"}, [2]string{"?", "all keys"}, [2]string{"q", "quit"})
+	pairs = append(pairs, [2]string{"⇧F", "search"}, [2]string{"i", inbox}, [2]string{"p", "project"}, [2]string{"?", "keys"}, [2]string{"q", "quit"})
 	return m.fitHints(pairs, "⇧F", "g", "i")
 }
 

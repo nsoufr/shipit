@@ -34,7 +34,8 @@ func TestOverviewInteractionCLISmoke(t *testing.T) {
 	expect("Original report")
 	expect("Immutable original")
 	send("\x1b")
-	expect("open task")
+	// The board is back with the card selected: its Keys row offers open.
+	expect("open")
 	send("i")
 	expect("Inspect this decision")
 	send("\r")

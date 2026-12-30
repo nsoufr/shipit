@@ -134,7 +134,7 @@ func (m *Model) flush() tea.Cmd {
 		return nil
 	}
 	m.push.dirty = false
-	load := m.load()
+	load := m.reload()
 	if len(m.details) == 0 {
 		return load
 	}

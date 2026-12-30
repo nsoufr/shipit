@@ -145,7 +145,7 @@ func TestCardMenuListsEveryTriggerAndCancels(t *testing.T) {
 		"  [2] Requeue in Build   waits for autopilot order",
 		"  [3] Run watchers now   ./ci_green",
 		"1–3 choose   esc cancel",
-		"Keys      ⏎ choose   esc cancel   ? all keys",
+		"Keys      ⏎ choose   esc cancel   ? keys",
 	} {
 		hasLine(t, m, want)
 	}
@@ -182,7 +182,7 @@ func TestCardMenuRunNowConfirmsAndReportsTheRun(t *testing.T) {
 		"│ Check     the daemon re-checks this subject before it applies  │", "│ y confirm   esc cancel"} {
 		contains(t, body, want)
 	}
-	hasLine(t, m, "Keys      y confirm   esc cancel   ? all keys")
+	hasLine(t, m, "Keys      y confirm   esc cancel   ? keys")
 	if key(m, 'n', 0) != nil || len(c.calls) != 0 {
 		t.Fatal("a key other than y confirmed")
 	}
@@ -300,7 +300,7 @@ func TestCardMenuDimsUnavailableEntries(t *testing.T) {
 	// says there is nothing to run, and y confirms nothing.
 	m.saved.flow.ExecutionPaused = true
 	shiftR(m)
-	hasLine(t, m, "Task      Nothing to run for this card · Shift+R")
+	hasLine(t, m, "Task      Shift+R · nothing to run for this card")
 	lacks(t, visible(m), "esc cancel")
 	key(m, 'y', 0)
 	lacks(t, visible(m), "┌─")
@@ -328,7 +328,7 @@ func TestCardMenuOffersOnlyDeclaredTriggers(t *testing.T) {
 	if shiftR(board) == nil || strings.Contains(visible(board), "Run for") || strings.Contains(visible(board), "R run…") {
 		t.Fatal("a legacy client opened a card menu")
 	}
-	hasLine(t, board, "Task      Nothing to run for this card · Shift+R")
+	hasLine(t, board, "Task      Shift+R · nothing to run for this card")
 	// No selected card, no menu.
 	m.focus(stop{status: tracking.StatusQueued})
 	m.card = ""

@@ -3,8 +3,10 @@ package overview
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/contribyard/shipit/internal/flow"
@@ -267,4 +269,91 @@ func TestBatchReviewShowsLaunchProfileAndAllowsQuitWhenTooSmall(t *testing.T) {
 	if msg := cmd(); msg != (tea.QuitMsg{}) {
 		t.Fatalf("q returned %T, want tea.QuitMsg", msg)
 	}
+}
+
+// rangeBoard is a Backlog tab with three running cards, newest first, a
+// range of the first two and a batch launcher ready to review them.
+func rangeBoard(t *testing.T) (*Model, *phaseReader) {
+	t.Helper()
+	r := newPhaseReader()
+	r.cards[tracking.PhaseBacklog] = []tracking.OverviewCard{
+		{TaskID: "task-r1", Title: "Run one", Revision: 1, Status: tracking.StatusRunning, UpdatedAt: boardAt.Add(-time.Minute)},
+		{TaskID: "task-r2", Title: "Run two", Revision: 2, Status: tracking.StatusRunning, UpdatedAt: boardAt.Add(-3 * time.Minute)},
+		{TaskID: "task-r3", Title: "Run three", Revision: 3, Status: tracking.StatusRunning, UpdatedAt: boardAt.Add(-5 * time.Minute)},
+	}
+	m := New(t.Context(), r, owner, false)
+	m.selection.phase = 1
+	m.width, m.height = 130, 26
+	apply(m, m.load())
+	m.saved.flow = tracking.FlowView{Definition: flow.Definition{Phases: []flow.Phase{
+		{Name: string(tracking.PhaseBacklog), Skills: map[string]string{"alpha": "alpha/SKILL.md"}},
+	}}}
+	m.SetSessions(&fakeSessions{}, "")
+	m.SetBatchLauncher(func(context.Context, []Dispatch) []string { return nil })
+	m.SetDispatchCheck(func(project.ID, Harness) (string, string) { return "/fixture", "" })
+	m.SetSkillInstalled(func(Harness, string) bool { return true })
+	key(m, tea.KeyDown, tea.ModShift)
+	equal(t, len(m.cardRange), 2)
+	key(m, 's', 0)
+	contains(t, visible(m), "Review 2 cards")
+	return m, r
+}
+
+// Task 83 correction: a range survives a refresh that reorders cards
+// around it. Its cards are still shown, unchanged and in the same order,
+// so an update to a card outside the range neither clears it nor
+// discards the batch review. Extending the range still runs from the
+// anchor to the cursor through every visible card between them.
+func TestPhaseRangeSurvivesAReorderAroundIt(t *testing.T) {
+	m, r := rangeBoard(t)
+	r.cards[tracking.PhaseBacklog][2].UpdatedAt = boardAt.Add(-2 * time.Minute)
+	apply(m, m.load())
+	equal(t, len(m.cardRange), 2)
+	equal(t, m.rangeAnchor, tracking.TaskID("task-r1"))
+	equal(t, m.card, tracking.TaskID("task-r2"))
+	contains(t, visible(m), "Review 2 cards")
+	contains(t, visible(m), "task-r1 · revision 1 · Run one")
+	contains(t, visible(m), "task-r2 · revision 2 · Run two")
+	lacks(t, visible(m), "Selection changed")
+	key(m, tea.KeyEscape, 0)
+	equal(t, len(m.cardRange), 2)
+
+	// The board marks the range cards and not the card between them; the
+	// selected one sits on the band, whose accent takes the marker's cell.
+	rows := plainLines(t, m)
+	row := func(id string) string {
+		t.Helper()
+		i := slices.IndexFunc(rows, func(s string) bool { return strings.Contains(s, id) })
+		if i < 0 {
+			t.Fatalf("no row for %s in\n%s", id, strings.Join(rows, "\n"))
+		}
+		return string([]rune(rows[i])[:2])
+	}
+	equal(t, row("task-r1"), "✓ ")
+	equal(t, row("task-r3"), "  ")
+	equal(t, row("task-r2"), "▌ ")
+	equal(t, slices.IndexFunc(rows, func(s string) bool { return strings.Contains(s, "task-r3") }) < slices.IndexFunc(rows, func(s string) bool { return strings.Contains(s, "task-r2") }), true)
+
+	// Shrinking from r2 lands on r3, now between the anchor and the cursor.
+	key(m, tea.KeyUp, tea.ModShift)
+	equal(t, m.card, tracking.TaskID("task-r3"))
+	equal(t, len(m.cardRange), 2)
+	equal(t, m.cardRange[1].TaskID, tracking.TaskID("task-r3"))
+}
+
+// A card of the range that changed revision still clears the range and
+// the review, as a card that left the page does.
+func TestPhaseRangeClearsWhenOneOfItsCardsChanges(t *testing.T) {
+	m, r := rangeBoard(t)
+	r.cards[tracking.PhaseBacklog][1].Revision++
+	apply(m, m.load())
+	equal(t, len(m.cardRange), 0)
+	contains(t, visible(m), "Selection changed. No sessions started.")
+	key(m, tea.KeyEscape, 0)
+
+	m, r = rangeBoard(t)
+	r.cards[tracking.PhaseBacklog] = r.cards[tracking.PhaseBacklog][1:]
+	apply(m, m.load())
+	equal(t, len(m.cardRange), 0)
+	contains(t, visible(m), "Selection changed. No sessions started.")
 }

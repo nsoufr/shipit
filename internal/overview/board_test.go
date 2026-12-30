@@ -109,7 +109,7 @@ func stripTask(id, rest string) string {
 
 // boardKeys is the strip's Keys row with Enter's label.
 func boardKeys(enter string) string {
-	return "Keys      ⏎ " + enter + "   ⇧F search   i inbox   p project   ? all keys   q quit"
+	return "Keys      ⏎ " + enter + "   ⇧F search   i inbox   p project   ? keys   q quit"
 }
 
 func TestBoardDesktopLayout(t *testing.T) {
@@ -179,8 +179,8 @@ func TestBoardDesktopLayout(t *testing.T) {
 	equal(t, plain[22], "Run       c custom prompt   h switch to Codex")
 	equal(t, styled[22], paint("Run       ", sgrFaint)+paint("c", sgrBold)+" "+paint("custom prompt", sgrFaint)+"   "+
 		paint("h", sgrBold)+" "+paint("switch to Codex", sgrFaint))
-	equal(t, plain[23], boardKeys("open task"))
-	contains(t, styled[23], paint("?", sgrBold)+" "+paint("all keys", sgrFaint))
+	equal(t, plain[23], boardKeys("open"))
+	contains(t, styled[23], paint("?", sgrBold)+" "+paint("keys", sgrFaint))
 
 	// Down walks every card in display order, crossing sections.
 	key(m, tea.KeyDown, 0)

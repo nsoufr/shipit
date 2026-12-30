@@ -75,7 +75,8 @@ no times leaves them in task ID order. Marks beside a card:
   collapsed`. A key that still does
   nothing, such as Shift+A on a phase without automations, Shift+R on a card with
   nothing to run, or Enter, `s`, `c`, `h` and `g` while the daemon is
-  disconnected, says why on the `Task` row for three seconds.
+  disconnected, says why on the `Task` row for three seconds, key first:
+  `Shift+A · Build has no autopilot, scripts or watchers`.
 - **Cut lists.** When the rows of a page do not fit, the first or last visible row
   reads `… 12 more above · ↑` or `… 34 more below · ↓`.
 - **Header.** It shows the page (`‹ p2 ›`) and `● live · as of` the snapshot time
@@ -84,7 +85,7 @@ no times leaves them in task ID order. Marks beside a card:
   that does not report the count shows neither. If the daemon disconnects, the
   header shows `✕ daemon disconnected · stale since`, the board keeps the last
   page, the `Run` row reads `unavailable · daemon disconnected · r retries`, and
-  `Keys` shows only `r refresh`, `p project`, `? all keys` and `q quit`, until the
+  `Keys` shows only `r refresh`, `p project`, `? keys` and `q quit`, until the
   daemon returns. When the daemon answered with an error instead, the rows say
   `snapshot unavailable`.
 - **Pages.** Each page covers a range of task IDs, so a phase can have no cards on
@@ -167,9 +168,10 @@ board. Shift+F edits the query again (the strip writes it `⇧F`), Ctrl-U emptie
 it, and Esc clears the search.
 Collapsed statuses count their matches. The query stays when you change tab, and
 ends when you change project. On a phase tab with no match, the bar adds `· 2 in
-Overview` when the Overview page of the same range is loaded, counted as the
-Overview tab would match, phase names included; otherwise `· Overview searches
-every phase`. Searching reads no more records.
+Overview` when the Overview page of the same range is loaded and nothing has
+changed since, counted as the Overview tab would match, phase names included;
+otherwise `· Overview searches every phase` until you open Overview again.
+Searching reads no more records.
 
 ### Metrics and quota
 
@@ -384,8 +386,9 @@ A preview verifies the artifact and shows up to 32 KiB. For a larger one, use
 `shipit task artifact export`. Reports, descriptions, comments and inbox messages
 render common Markdown, wrapped within 100 columns; links show their text and
 target. A preview renders Markdown too when the artifact's name ends in `.md` or
-its first line starts like Markdown (`#`, `-`, `*` or `|`); any other preview is
-verbatim. Terminal control sequences are removed. The preview's integrity row
+its first non-blank line starts like a heading, a list item or a table row (`# `,
+`- `, `* ` or `|`); a diff, a PEM block or a shell script does not, and any other
+preview is verbatim. Terminal control sequences are removed. The preview's integrity row
 shows the first eight and last five characters of the SHA-256.
 
 The record tabs show `Page 2 · more` or `Page 2 of 2` only when there is more
@@ -635,10 +638,12 @@ browser. Open <url>`. Opening a reference changes no record and starts no harnes
 
 ### Dispatch a phase skill for a range
 
-On a phase tab, use Shift+Up or Shift+Down from a card to select a
-contiguous range in display order. Reverse direction to shrink it.
-The range skips collapsed statuses and includes each visible pinned card
-once. Esc clears it. Changing the page, filter or phase clears it too.
+On a phase tab, use Shift+Up or Shift+Down from a card to select the visible
+cards from that card to the cursor, in display order. Reverse direction to
+shrink it. The range skips collapsed statuses and includes each visible pinned
+card once. Esc clears it. Changing the page, filter or phase clears it too. A
+refresh that moves other cards between its cards keeps it; it clears when one
+of its cards changes revision or phase or leaves the page.
 
 Press `s` to choose the phase skill and review the selected cards together.
 The review shows each card's revision, the shared harness, skill and

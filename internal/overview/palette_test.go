@@ -171,7 +171,7 @@ func TestTruecolorBoard(t *testing.T) {
 	equal(t, styled[32], paint("Run       ", fg(toneDim))+paint(" s ", toneAccent.colour.bg(), keyText.fg(), sgrBold)+" "+
 		paint("shipit-shape", sgrBold)+paint(" in Claude", fg(toneDim))+"   "+paint("c", sgrBold)+" "+paint("custom prompt", fg(toneDim))+
 		"   "+paint("h", sgrBold)+" "+paint("switch to Codex", fg(toneDim)))
-	equal(t, plain[33], "Keys      ⏎ open task   ⇧F search   i inbox   p project   ? all keys   q quit")
+	equal(t, plain[33], "Keys      ⏎ open   ⇧F search   i inbox   p project   ? keys   q quit")
 
 	// A collapsed header selected sits on the band in bold.
 	key(m, tea.KeySpace, 0)

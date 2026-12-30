@@ -15,10 +15,10 @@ import (
 // Task 83: the board's keys, hints, rows and figures say what they do.
 
 // noCardKeys is the strip's Keys row without a selected card or header.
-const noCardKeys = "Keys      ⇧F search   i inbox   p project   ? all keys   q quit"
+const noCardKeys = "Keys      ⇧F search   i inbox   p project   ? keys   q quit"
 
 // staleKeys is the strip's Keys row while the board is disconnected.
-const staleKeys = "Keys      r refresh   p project   ? all keys   q quit"
+const staleKeys = "Keys      r refresh   p project   ? keys   q quit"
 
 func openCount(n int) *int { return &n }
 
@@ -57,7 +57,7 @@ func TestEscDismissesOnlyAndPOpensThePicker(t *testing.T) {
 	equal(t, m.selection.owner, owner)
 
 	_, plain := screen(t, m)
-	equal(t, plain[23], boardKeys("open task"))
+	equal(t, plain[23], boardKeys("open"))
 	contains(t, plain[23], "p project")
 	if key(m, 'p', 0) == nil || m.selection.owner != "" {
 		t.Fatal("p did not open the project picker")
@@ -73,7 +73,7 @@ func TestBoardShowsOpenInboxEntries(t *testing.T) {
 	styled, plain := screen(t, m)
 	equal(t, strings.HasSuffix(plain[0], "⚑ 3 need you · ● live · as of 15:04:05Z"), true)
 	contains(t, styled[0], paint("⚑ 3 need you", sgrYellow)+paint(" · ", sgrFaint)+paint("●", sgrGreen))
-	equal(t, plain[23], "Keys      ⏎ open task   ⇧F search   i inbox 3   p project   ? all keys   q quit")
+	equal(t, plain[23], "Keys      ⏎ open   ⇧F search   i inbox 3   p project   ? keys   q quit")
 	contains(t, styled[23], paint("i", sgrBold)+" "+paint("inbox 3", sgrFaint))
 
 	for _, open := range []*int{nil, openCount(0)} {
@@ -82,7 +82,7 @@ func TestBoardShowsOpenInboxEntries(t *testing.T) {
 		_, plain = screen(t, m)
 		equal(t, strings.HasSuffix(plain[0], "  ● live · as of 15:04:05Z"), true)
 		lacks(t, plain[0], "need you")
-		equal(t, plain[23], boardKeys("open task"))
+		equal(t, plain[23], boardKeys("open"))
 	}
 }
 
@@ -98,8 +98,8 @@ func TestShiftAWithoutAutomationsFlashes(t *testing.T) {
 		t.Fatal("a phase without automations opened a menu")
 	}
 	styled, plain := taskRow(t, m)
-	equal(t, plain, "Task      Ship has no autopilot, scripts or watchers · Shift+A")
-	equal(t, styled, paint("Task      ", sgrFaint)+paint("Ship has no autopilot, scripts or watchers · Shift+A", sgrYellow))
+	equal(t, plain, "Task      Shift+A · Ship has no autopilot, scripts or watchers")
+	equal(t, styled, paint("Task      ", sgrFaint)+paint("Shift+A · Ship has no autopilot, scripts or watchers", sgrYellow))
 
 	// The next key clears the flash.
 	key(m, tea.KeyDown, 0)
@@ -112,7 +112,7 @@ func TestShiftAWithoutAutomationsFlashes(t *testing.T) {
 	m.focus(stop{"task-q1", tracking.PhaseBacklog, tracking.StatusQueued})
 	shiftA(m)
 	_, plain = taskRow(t, m)
-	equal(t, plain, "Task      Backlog has no autopilot, scripts or watchers · Shift+A")
+	equal(t, plain, "Task      Shift+A · Backlog has no autopilot, scripts or watchers")
 }
 
 // Item 3: Shift+R on a card whose menu would have only unavailable
@@ -126,7 +126,7 @@ func TestShiftRWithNothingRunnableFlashes(t *testing.T) {
 		t.Fatal("Shift+R opened a menu with only unavailable entries")
 	}
 	_, plain := taskRow(t, m)
-	equal(t, plain, "Task      Nothing to run for this card · Shift+R")
+	equal(t, plain, "Task      Shift+R · nothing to run for this card")
 	lacks(t, visible(m), "esc cancel")
 	equal(t, len(c.calls), 0)
 
@@ -136,7 +136,7 @@ func TestShiftRWithNothingRunnableFlashes(t *testing.T) {
 		t.Fatal("Shift+R without triggers opened a menu")
 	}
 	_, plain = taskRow(t, board)
-	equal(t, plain, "Task      Nothing to run for this card · Shift+R")
+	equal(t, plain, "Task      Shift+R · nothing to run for this card")
 }
 
 // Items 3 and 12: while the daemon is disconnected the Run row says so,
@@ -162,15 +162,15 @@ func TestDisconnectedBoardFlashesGuardedKeys(t *testing.T) {
 			t.Fatalf("%s acted on a disconnected board", c.key)
 		}
 		styledRow, plainRow := taskRow(t, m)
-		equal(t, plainRow, "Task      Daemon disconnected · "+c.key+" needs a live board · r retries")
-		contains(t, styledRow, paint("Daemon disconnected · "+c.key+" needs a live board · r retries", sgrYellow))
+		equal(t, plainRow, "Task      "+c.key+" needs a live board · daemon disconnected · r retries")
+		contains(t, styledRow, paint(c.key+" needs a live board · daemon disconnected · r retries", sgrYellow))
 	}
 
 	// Another failed snapshot is named as the header names it.
 	m.loadErr = errors.New("boom")
 	key(m, 's', 0)
 	_, plain = screen(t, m)
-	equal(t, plain[21], "Task      Snapshot unavailable · s needs a live board · r retries")
+	equal(t, plain[21], "Task      s needs a live board · snapshot unavailable · r retries")
 	equal(t, plain[22], "Run       unavailable · snapshot unavailable · r retries")
 	equal(t, plain[23], staleKeys)
 
@@ -412,14 +412,15 @@ func TestKeysRowFitsTheTerminal(t *testing.T) {
 	m := dispatchBoard(t, f, 1, nil)
 	m.saved.board.OpenInbox = openCount(12)
 	_, plain := screen(t, m)
-	equal(t, plain[23], "Keys      ⏎ open task   g move   ⇧F search   i inbox 12   p project   ? all keys   q quit")
+	equal(t, plain[23], "Keys      ⏎ open   g move   ⇧F search   i inbox 12   p project   ? keys   q quit")
 	for _, c := range []struct {
 		width int
 		keys  string
 	}{
-		{80, "Keys      ⏎ open task   g move   i inbox 12   p project   ? all keys   q quit"},
-		{70, "Keys      ⏎ open task   i inbox 12   p project   ? all keys   q quit"},
-		{56, "Keys      ⏎ open task   p project   ? all keys   q quit"},
+		{80, "Keys      ⏎ open   g move   ⇧F search   i inbox 12   p project   ? keys   q quit"},
+		{79, "Keys      ⏎ open   g move   i inbox 12   p project   ? keys   q quit"},
+		{67, "Keys      ⏎ open   i inbox 12   p project   ? keys   q quit"},
+		{58, "Keys      ⏎ open   p project   ? keys   q quit"},
 	} {
 		_, _ = m.Update(tea.WindowSizeMsg{Width: c.width, Height: 24})
 		_, plain = screen(t, m)
@@ -442,7 +443,7 @@ func TestFlashExpiresWithItsOwnTick(t *testing.T) {
 	shiftA(m)
 	_, _ = m.Update(first)
 	_, plain := taskRow(t, m)
-	equal(t, plain, "Task      Ship has no autopilot, scripts or watchers · Shift+A")
+	equal(t, plain, "Task      Shift+A · Ship has no autopilot, scripts or watchers")
 	_, _ = m.Update(flashExpired{m.flashSeq})
 	_, plain = taskRow(t, m)
 	equal(t, plain, "Task      task-w1 · Ship · Waiting for user · rev 1")
@@ -500,4 +501,49 @@ func TestTaskMenuWithOnlyUnavailableEntriesOffersCancel(t *testing.T) {
 	key(m, tea.KeyEscape, 0)
 	lacks(t, visible(m), "Run delegate now · execution paused")
 	equal(t, len(c.calls), 0)
+}
+
+// Task 83 correction: a flash names its key first and bounds the phase
+// name as the card rows do, so the key survives an 80-column row even
+// with the longest phase name a flow allows.
+func TestFlashesNameTheKeyFirstAt80Columns(t *testing.T) {
+	m := desktopBoard(t, boardSnapshot())
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	long := tracking.Phase("review-of-a-very-long-phase-name")
+	equal(t, len(long), 32)
+	m.selection.phase = 0
+	m.saved.all = []boardCard{{boardSnapshot().Cards[0], long}}
+	m.focus(stop{"task-q1", long, tracking.StatusQueued})
+	shiftA(m)
+	_, plain := taskRow(t, m)
+	equal(t, plain, "Task      Shift+A · review-of-a… has no autopilot, scripts or watchers")
+	contains(t, plain, "Shift+A")
+	contains(t, plain, "has no autopilot")
+
+	m = desktopBoard(t, boardSnapshot())
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	shiftA(m)
+	_, plain = taskRow(t, m)
+	equal(t, plain, "Task      Shift+A · Ship has no autopilot, scripts or watchers")
+	key(m, 'R', tea.ModShift)
+	_, plain = taskRow(t, m)
+	equal(t, plain, "Task      Shift+R · nothing to run for this card")
+
+	m.loadErr = daemon.ErrUnavailable
+	key(m, tea.KeyEnter, 0)
+	_, plain = taskRow(t, m)
+	equal(t, plain, "Task      ⏎ needs a live board · daemon disconnected · r retries")
+}
+
+// Task 83 correction: the board hints are short enough for the whole
+// Keys row of a movable card with an inbox count to fit 80 columns, so
+// ⇧F search is shown there; fitHints stays the last resort.
+func TestBoardKeysFitEightyColumnsWhole(t *testing.T) {
+	f := newInteractionFixture(t)
+	m := dispatchBoard(t, f, 1, nil)
+	m.saved.board.OpenInbox = openCount(3)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	_, plain := screen(t, m)
+	equal(t, plain[23], "Keys      ⏎ open   g move   ⇧F search   i inbox 3   p project   ? keys   q quit")
+	equal(t, len([]rune(plain[23])) <= 80, true)
 }

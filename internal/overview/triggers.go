@@ -250,7 +250,7 @@ func (m *Model) openCardMenu() tea.Cmd {
 	}
 	items := m.cardTriggers(m.saved.flow, card)
 	if !slices.ContainsFunc(items, available) {
-		return m.showFlash("Nothing to run for this card · Shift+R")
+		return m.showFlash("Shift+R · nothing to run for this card")
 	}
 	m.openMenu(m.cardHeading(card), items)
 	return nil
@@ -288,7 +288,7 @@ func (m *Model) openPhaseMenu() tea.Cmd {
 	phase, view := m.autopilotPhase(), m.saved.flow
 	items := m.phaseTriggers(view, m.selection.owner, phase, m.phaseCards(phase))
 	if len(items) == 0 {
-		return m.showFlash(phaseName(phase) + " has no autopilot, scripts or watchers · Shift+A")
+		return m.showFlash("Shift+A · " + ansi.Truncate(phaseName(phase), phaseWordCap, "…") + " has no autopilot, scripts or watchers")
 	}
 	heading := paint(phaseName(phase)+" automations", sgrBold)
 	if label := view.AutopilotLabel(phase); label != "" {
@@ -528,9 +528,9 @@ func (m *Model) triggerBox(t trigger) []string {
 // menuKeys is the strip's Keys row while a menu is open.
 func (m *Model) menuKeys() string {
 	if m.menu.chosen {
-		return m.keyHints("y", "confirm", "esc", "cancel", "?", "all keys")
+		return m.keyHints("y", "confirm", "esc", "cancel", "?", "keys")
 	}
-	return m.keyHints("⏎", "choose", "esc", "cancel", "?", "all keys")
+	return m.keyHints("⏎", "choose", "esc", "cancel", "?", "keys")
 }
 
 // detailTriggers are the open task's available card triggers, offered in

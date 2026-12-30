@@ -468,7 +468,7 @@ func TestArtifactPreviewRendersMarkdown(t *testing.T) {
 		want        bool
 	}{
 		{"x.md", "text", true}, {"x.MD", "text", true}, {"x.md", "", true}, {"x.mdx", "text", false},
-		{"x", "# h", true}, {"x", "  - a", true}, {"x", "*a*", true}, {"x", "| a |", true}, {"x", "\n \n# h", true},
+		{"x", "# h", true}, {"x", "  - a", true}, {"x", "*a*", false}, {"x", "| a |", true}, {"x", "\n \n# h", true},
 		{"x", "text", false}, {"x", "", false}, {"x", "text\n# h", false},
 	} {
 		if got := markdownPreview(tc.title, tc.body); got != tc.want {
@@ -600,6 +600,46 @@ func TestRecordTabsHeadPagesAndNameEmptyStates(t *testing.T) {
 		contains(t, text, "\n"+tc.want+"\n")
 		if strings.Contains(text, "Page ") || strings.Contains(text, "No records on this page") {
 			t.Fatalf("empty %v tab: %q", tc.panel, text)
+		}
+	}
+}
+
+// Task 83 correction: a preview is Markdown only when its first non-blank
+// line starts like a heading, a list item or a table row: `# `, `- `,
+// `* ` or `|`. A diff, a PEM block, a shell script and a starred
+// separator stay verbatim.
+func TestArtifactPreviewHeuristicIsLiteral(t *testing.T) {
+	f := newInteractionFixture(t)
+	show := func(title, body string) *Model {
+		t.Helper()
+		f.artifact.Title, f.artifact.Size = title, int64(len(body))
+		f.exportBody, f.exportMeta = body, f.artifact
+		return openFixture(t, f, detailLocation{owner: owner, task: f.value.ID, panel: preview, artifact: f.artifact})
+	}
+	m := show("fix.patch", "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-- old item\n+- new item\n")
+	contains(t, visible(m), "-- old item")
+	contains(t, visible(m), "+- new item")
+	lacks(t, visible(m), "•")
+	m = show("cert.pem", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+	contains(t, visible(m), "-----BEGIN CERTIFICATE-----")
+	m = show("run.sh", "#!/bin/sh\n# comment\necho hi\n")
+	contains(t, visible(m), "#!/bin/sh")
+	contains(t, visible(m), "# comment")
+	m = show("notes", "*** separator ***\n- not a list\n")
+	contains(t, visible(m), "*** separator ***")
+	contains(t, visible(m), "- not a list")
+	for _, tc := range []struct {
+		title, body string
+		want        bool
+	}{
+		{"fix.patch", "--- a/x.go\n+++ b/x.go\n", false}, {"cert.pem", "-----BEGIN CERTIFICATE-----\n", false},
+		{"run.sh", "#!/bin/sh\n", false}, {"stars", "*** separator ***\n", false}, {"x", "*a*", false},
+		{"x", "#tag", false}, {"x", "---", false}, {"x", "-", false},
+		{"x", "# Plan", true}, {"x", "- item", true}, {"x", "* item", true}, {"x", "| a |", true}, {"x", "\n  - item", true},
+		{"notes.md", "#!/bin/sh\n", true},
+	} {
+		if got := markdownPreview(tc.title, tc.body); got != tc.want {
+			t.Errorf("markdownPreview(%q, %q) = %v", tc.title, tc.body, got)
 		}
 	}
 }

@@ -68,21 +68,33 @@ func (m *Model) shiftRange(key string) {
 	m.choose(cards[next])
 }
 
+// checkRange keeps the range while every one of its cards is still
+// visible, at the same revision and phase and in the same relative order;
+// a card another refresh moved between them does not clear it. A range
+// card that changed, left the page or changed phase clears the range and
+// ends an open review.
 func (m *Model) checkRange() {
 	if len(m.cardRange) == 0 {
 		return
 	}
-	cards := m.visibleRangeCards()
-	start := slices.IndexFunc(cards, func(c boardCard) bool { return c.TaskID == m.cardRange[0].TaskID })
-	if start < 0 || len(cards)-start < len(m.cardRange) || !slices.EqualFunc(m.cardRange, cards[start:start+len(m.cardRange)], func(a, b boardCard) bool {
-		return a.TaskID == b.TaskID && a.Revision == b.Revision && a.phase == b.phase
-	}) {
+	kept := 0
+	for _, card := range m.visibleRangeCards() {
+		if kept < len(m.cardRange) && sameCard(card, m.cardRange[kept]) {
+			kept++
+		}
+	}
+	if kept < len(m.cardRange) {
 		if m.batch != nil && !m.batch.running {
 			m.batch.lines = []string{"Selection changed. No sessions started."}
 			m.batch.offset, m.batch.requests = 0, nil
 		}
 		m.clearRange()
 	}
+}
+
+// sameCard reports the same task at the same revision and phase.
+func sameCard(a, b boardCard) bool {
+	return a.TaskID == b.TaskID && a.Revision == b.Revision && a.phase == b.phase
 }
 
 func (m *Model) openBatch() {
