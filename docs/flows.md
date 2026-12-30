@@ -397,7 +397,9 @@ flow, a trusted phase. It does not depend on the autopilot.
   directory, replaced on each launch. Numbers start at one, in declaration order.
 - A failure or timeout creates one inbox entry for that watcher and card. Further
   failures add nothing until it is resolved; the next one after that opens a new entry.
-  Each entry keeps its own log of up to 64 KiB.
+  Each entry keeps its own log of up to 64 KiB. When the script wrote nothing, the
+  entry and its log carry the exit status or signal instead, and a script that could
+  not start says so in its log.
 
 ## Flow control, unattended execution and recovery
 
@@ -459,6 +461,10 @@ system level that you add.
   beside the `shipit` commands: the same credential rules apply to both, and what a
   Claude Code run needs in order to launch does not change. If Claude Code cannot take
   the server, the run does not start and an inbox entry gives the reason.
+- **Harness discovery.** When Shipit cannot find or accept the harness executable, for
+  example a Claude Code release older than the one Shipit requires, the run does not
+  start. The card fails, an inbox entry carries the discovery error, and the daemon log
+  names the run and the error.
 
 ### Release the claim of a run without a card
 

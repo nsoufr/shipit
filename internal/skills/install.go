@@ -56,6 +56,8 @@ type Override struct {
 	Executable string
 	SkillsDir  string
 	LegacyDir  string
+	// checkout is the project worktree whose tracked links discovery may follow.
+	checkout string
 }
 
 // Options selects targets and an absolute Shipit backup directory outside

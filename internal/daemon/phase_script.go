@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -425,7 +426,8 @@ func superviseScript(path string, args []string, control io.Reader, result io.Wr
 	// #nosec G204 -- Execute a private verified snapshot and pass each configured argument as a separate operand.
 	cmd := exec.Command(path, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if cmd.Start() != nil {
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "phase script did not start: %v\n", err)
 		return 1
 	}
 	done := make(chan error, 1)

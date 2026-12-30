@@ -256,3 +256,88 @@ func TestCorrectionBundledSkillsEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectLinksInsideTheCheckoutAreInspected(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	requireOK(t, err)
+	repo := filepath.Join(dir, "repo")
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		cmd.Env = project.GitEnvironment(cmd.Environ())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fixture git %v: %v (%s)", args, err, out)
+		}
+	}
+	run("init", "--quiet", repo)
+	tree, err := project.DiscoverWorktree(t.Context(), repo)
+	requireOK(t, err)
+	source := filepath.Join(repo, "flow", "inspect", "SKILL.md")
+	writeFile(t, source, []byte(exampleSkill), 0600)
+	opts := Options{BackupDir: filepath.Join(dir, "backups"), Targets: []Target{Claude},
+		Project: &ProjectInstall{Tree: tree, Source: Source{Directory: repo}, Definition: flow.Definition{Phases: []flow.Phase{
+			{Name: "intake", Skills: map[string]string{"inspect": "flow/inspect/SKILL.md"}},
+		}, Done: "intake"}, Automatic: true}}
+	skillsDir := filepath.Join(repo, ".claude", "skills")
+	requireOK(t, os.MkdirAll(skillsDir, 0700))
+	writeFile(t, filepath.Join(repo, ".agents", "skills", "debug-scheduling", "SKILL.md"),
+		[]byte("---\nname: debug-scheduling\ndescription: Debug the scheduler.\n---\nSteps.\n"), 0600)
+	writeFile(t, filepath.Join(repo, "next", ".claude", "skills", "research-scout", "SKILL.md"),
+		[]byte("---\nname: research-scout\ndescription: Scout research.\n---\nSteps.\n"), 0600)
+	writeFile(t, filepath.Join(repo, ".agents", "skills", "debug-scheduling", "notes.md"), []byte("support file"), 0600)
+	requireOK(t, os.Symlink("../../.agents/skills/debug-scheduling", filepath.Join(skillsDir, "debug-scheduling")))
+	requireOK(t, os.Symlink("../../next/.claude/skills/research-scout", filepath.Join(skillsDir, "research-scout")))
+	run("-C", repo, "add", ".agents", "next", ".claude", "flow")
+
+	result, err := Install(t.Context(), opts)
+	requireOK(t, err)
+	if result[0].Status != Complete || result[0].Skills[0].Status != Installed {
+		t.Fatalf("tracked links inside the checkout blocked the installation: %+v", result[0])
+	}
+	if target, err := os.Readlink(filepath.Join(skillsDir, "debug-scheduling")); err != nil || target != "../../.agents/skills/debug-scheduling" {
+		t.Fatalf("tracked link changed: %q %v", target, err)
+	}
+
+	// A link inside the checkout can still expose a flow skill's name.
+	alias := filepath.Join(skillsDir, "my-inspect")
+	writeFile(t, filepath.Join(repo, "tools", "my-inspect", "SKILL.md"), []byte(exampleSkill), 0600)
+	requireOK(t, os.Symlink("../../tools/my-inspect", alias))
+	requireOK(t, os.RemoveAll(filepath.Join(skillsDir, "inspect")))
+	result, err = Install(t.Context(), opts)
+	requireOK(t, err)
+	if result[0].Status != Incomplete || result[0].Skills[0].Status != Conflict || result[0].Skills[0].ConflictPath != alias {
+		t.Fatalf("aliased flow skill behind a tracked link went unreported: %+v", result[0])
+	}
+	requireOK(t, os.Remove(alias))
+
+	// Links that leave the checkout or resolve nowhere stay opaque.
+	for name, target := range map[string]string{"outside": t.TempDir(), "dangling": "../../missing"} {
+		link := filepath.Join(skillsDir, name)
+		requireOK(t, os.Symlink(target, link))
+		result, err = Install(t.Context(), opts)
+		requireOK(t, err)
+		if result[0].Status != Incomplete || !strings.Contains(result[0].Error, link) ||
+			!strings.Contains(result[0].Error, errUnsafe.Error()) {
+			t.Fatalf("link %s was accepted: %+v", name, result[0])
+		}
+		requireOK(t, os.Remove(link))
+	}
+}
+
+func TestDirectCheckoutLinkIsNotAnUnsafeNamespace(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	requireOK(t, err)
+	skillsDir := filepath.Join(root, ".claude", "skills")
+	target := filepath.Join(root, ".agents", "skills", "debug-scheduling")
+	writeFile(t, filepath.Join(target, skillFile), []byte("---\nname: debug-scheduling\ndescription: x\n---\n"), 0600)
+	requireOK(t, os.MkdirAll(skillsDir, 0700))
+	requireOK(t, os.Symlink("../../.agents/skills/debug-scheduling", filepath.Join(skillsDir, "debug-scheduling")))
+	known := map[string]string{"shipit-ship": "flows/great-question-intake/shipit-ship/SKILL.md"}
+	if err := scanNamespace(skillsDir, true, Claude, known, map[string]string{}, true, root); err != nil {
+		t.Fatalf("a direct link inside the checkout was refused: %v", err)
+	}
+	if err := scanNamespace(skillsDir, true, Claude, known, map[string]string{}, true, ""); !errors.Is(err, errUnsafe) {
+		t.Fatalf("a personal root accepted a directory link: %v", err)
+	}
+}

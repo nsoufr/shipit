@@ -199,7 +199,7 @@ func TestDiscoveryRefusesTruncatedInventory(t *testing.T) {
 		requireOK(t, err)
 		requireOK(t, file.Close())
 	}
-	if err := scanConflicts(root, false, Codex, nil, nil); err == nil || !strings.Contains(err.Error(), "limit") {
+	if err := scanConflicts(root, false, Codex, nil, nil, ""); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("accepted truncated duplicate scan: %v", err)
 	}
 }

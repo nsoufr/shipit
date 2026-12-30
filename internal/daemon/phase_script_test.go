@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,8 +164,22 @@ func TestPhaseScriptHelperStopsOwnedGroup(t *testing.T) {
 	stops := 0
 	var result bytes.Buffer
 	stop := func(int) { stops++ }
-	if code := superviseScript(filepath.Join(t.TempDir(), "missing"), nil, strings.NewReader(""), &result, 1, stop); code != 1 || stops != 0 {
+	stderrReader, stderrWriter, err := os.Pipe()
+	resourceOK(t, err)
+	stderr := os.Stderr
+	os.Stderr = stderrWriter
+	missing := filepath.Join(t.TempDir(), "missing")
+	code := superviseScript(missing, nil, strings.NewReader(""), &result, 1, stop)
+	os.Stderr = stderr
+	resourceOK(t, stderrWriter.Close())
+	reported, err := io.ReadAll(stderrReader)
+	resourceOK(t, err)
+	resourceOK(t, stderrReader.Close())
+	if code != 1 || stops != 0 {
 		t.Fatalf("failed exec reported active process: %d, stops %d", code, stops)
+	}
+	if !strings.Contains(string(reported), missing) || !strings.Contains(string(reported), syscall.ENOENT.Error()) {
+		t.Fatalf("a script that cannot start left no diagnosis: %q", reported)
 	}
 	reader, writer, err := os.Pipe()
 	resourceOK(t, err)

@@ -1316,3 +1316,52 @@ func TestAutopilotRetiresOnlySafeSupersededWorkspaces(t *testing.T) {
 		t.Fatalf("status did not preserve the history, dirty candidate and current candidate: %+v", status)
 	}
 }
+
+func TestCorrectionHarnessDiscoveryFailureIsDiagnosable(t *testing.T) {
+	f := newResourceFixture(t)
+	identity, err := project.Discover(t.Context(), f.repo)
+	resourceOK(t, err)
+	_, err = f.local.EnsureProjectRepository(identity)
+	resourceOK(t, err)
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config.json")
+	resourceOK(t, os.WriteFile(configFile, []byte(fmt.Sprintf(`{"version":1,"flows":{"fixture":{"phases":[{"name":"intake","skills":{"inspect":"SKILL.md"},"autopilot":{"skill":"inspect","harness":"claude-code","default":"on"}}],"done":"intake"}},"projects":{%q:{"flow":"fixture","launch":{"claude-code":{"default":{"permission":"dontAsk","allow_shipit_cli":true}}}}}}`, f.owner)), 0600))
+	resourceOK(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: inspect\ndescription: Fixture\n---\nInspect.\n"), 0600))
+	settings, err := config.Load(configFile)
+	resourceOK(t, err)
+	runner, err := NewRunner(f.resources)
+	resourceOK(t, err)
+	old := harnessFixture(t, "#!/bin/sh\ncase \"$1\" in\n--version) printf '2.1.263 (Claude Code)\\n'; exit ;;\nesac\nexit 9\n")
+	w := autopilotWorker{Config{ConfigFile: configFile, nativeClaudePath: old}, runner}
+	view, err := resolveFlow(t.Context(), f.local, configFile, f.owner, "")
+	resourceOK(t, err)
+	phase := view.Definition.Phases[0]
+	_, err = f.local.CreateFlowTask(view, tracking.NewTask{Title: "Needs a newer Claude Code"})
+	resourceOK(t, err)
+	claim, task, err := f.local.SelectAutopilot(view, "intake")
+	resourceOK(t, err)
+	run, err := w.bind(settings, claim)
+	resourceOK(t, err)
+
+	var logged strings.Builder
+	original := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(original)
+	resourceOK(t, w.executeRun(t.Context(), settings, view, phase, run, task, "", false))
+	if line := logged.String(); !strings.Contains(line, string(run.ID)) || !strings.Contains(line, "found Claude Code 2.1.263") {
+		t.Fatalf("daemon log does not name the run and the discovery failure: %q", line)
+	}
+	page, err := f.local.ListInboxEntries(f.owner, tracking.InboxFilter{}, tracking.PageRequest{})
+	resourceOK(t, err)
+	if !slices.ContainsFunc(page.Items, func(item tracking.InboxEntry) bool {
+		return item.TaskID == task.ID && item.Kind == tracking.InboxIntegrationFailure &&
+			item.Provenance.Reference == string(run.ID) && strings.Contains(item.Message, "found Claude Code 2.1.263")
+	}) {
+		t.Fatalf("no inbox entry says why the harness did not start: %+v", page.Items)
+	}
+	failed, err := f.local.GetTask(f.owner, task.ID)
+	resourceOK(t, err)
+	if failed.Status != tracking.StatusFailed {
+		t.Fatalf("card status is %s", failed.Status)
+	}
+}

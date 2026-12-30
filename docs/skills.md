@@ -37,7 +37,9 @@ attention, the result is partial and the exit status is 1. Rerunning is safe.
 The installed copies are untracked: Shipit adds them to the repository's local
 `info/exclude` and leaves paths tracked by Git alone. A skill that you keep in a
 harness's project directory runs in place. Keep the sources of other versioned
-skills in a separate directory.
+skills in a separate directory. A tracked link in a harness directory that points
+elsewhere in the checkout is inspected in place. A link that leaves the checkout
+or points nowhere stops that harness's installation.
 
 Accept a repository flow with `shipit flow accept` before you synchronize its
 skills. The default flow and named user flows also work in an unregistered

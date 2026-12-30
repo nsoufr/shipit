@@ -67,10 +67,10 @@ func (d Document) Digest() string { return digest(d.data) }
 
 func projectRoots(tree project.Worktree, target Target) Override {
 	if target == Claude {
-		return Override{SkillsDir: filepath.Join(tree.Root, ".claude", "skills"), LegacyDir: filepath.Join(tree.Root, ".claude", "commands")}
+		return Override{SkillsDir: filepath.Join(tree.Root, ".claude", "skills"), LegacyDir: filepath.Join(tree.Root, ".claude", "commands"), checkout: tree.Root}
 	}
 	root := filepath.Join(tree.Root, ".agents", "skills")
-	return Override{SkillsDir: root, LegacyDir: root}
+	return Override{SkillsDir: root, LegacyDir: root, checkout: tree.Root}
 }
 
 // Current checks the exact entry in the worktree where dispatch will start.
