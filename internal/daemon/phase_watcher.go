@@ -264,6 +264,10 @@ func (w autopilotWorker) runWatcher(ctx context.Context, key watcherKey, spec wa
 	if errors.Is(timeout.Err(), context.DeadlineExceeded) {
 		message = fmt.Sprintf("Watcher %d in phase %s timed out.", key.number, key.phase)
 	}
+	// A silent script leaves only its wait status or signal as evidence.
+	if output.Len() == 0 {
+		message += " " + strings.ReplaceAll(err.Error(), "\n", "; ")
+	}
 	if saveErr := w.recordWatcherFailure(key, dir, absolute, message, output.Bytes()); saveErr != nil {
 		log.Printf("shipit: watcher inbox notice needs attention for project %s phase %s", key.project, key.phase)
 	}

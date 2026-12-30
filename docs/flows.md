@@ -397,7 +397,9 @@ flow, a trusted phase. It does not depend on the autopilot.
   directory, replaced on each launch. Numbers start at one, in declaration order.
 - A failure or timeout creates one inbox entry for that watcher and card. Further
   failures add nothing until it is resolved; the next one after that opens a new entry.
-  Each entry keeps its own log of up to 64 KiB.
+  Each entry keeps its own log of up to 64 KiB. When the script wrote nothing, the
+  entry and its log carry the exit status or signal instead, and a script that could
+  not start says so in its log.
 
 ## Flow control, unattended execution and recovery
 

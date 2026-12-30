@@ -147,7 +147,9 @@ func TestPhaseWatcherDeduplicatesFailuresAcrossRestart(t *testing.T) {
 	task, err := f.local.CreateTask(f.owner, tracking.NewTask{Title: "Watch a card"})
 	resourceOK(t, err)
 	host := localScriptHost
-	host.executable = func() (string, error) { return "/bin/false", nil }
+	silent := filepath.Join(t.TempDir(), "silent-failure")
+	resourceOK(t, os.WriteFile(silent, []byte("#!/bin/sh\nexit 1\n"), 0700))
+	host.executable = func() (string, error) { return silent, nil }
 	key := watcherKey{phaseScriptKey{f.owner, string(task.Phase)}, 1, task.ID}
 	spec := watcherSpec{script: phaseScript{key.phaseScriptKey, f.repo, f.repo, []byte("#!/bin/sh\nexit 1\n")},
 		definition: flow.Watcher{Args: []string{"$task_id $phase $project_id"}}, timeout: time.Second}
@@ -174,10 +176,14 @@ func TestPhaseWatcherDeduplicatesFailuresAcrossRestart(t *testing.T) {
 		!strings.Contains(items[0].Message, "failed") || filepath.Dir(items[0].Provenance.Reference) != key.logDirectory() {
 		t.Fatalf("wrong first notice: %+v", items)
 	}
+	// A watcher that wrote nothing still leaves its exit status behind.
+	if !strings.Contains(items[0].Message, "exit status 1") || strings.Contains(items[0].Message, "\n") {
+		t.Fatalf("silent failure is not diagnosable from the notice: %q", items[0].Message)
+	}
 	entry := items[0]
 	firstLog, err := os.ReadFile(filepath.Join(f.data, entry.Provenance.Reference))
 	resourceOK(t, err)
-	if !strings.Contains(string(firstLog), "failed") {
+	if !strings.Contains(string(firstLog), "failed") || !strings.Contains(string(firstLog), "exit status 1") {
 		t.Fatalf("failure notice did not retain its log: %q", firstLog)
 	}
 	resolved, err := f.local.ResolveInboxEntry(f.owner, entry.ID, entry.Revision, tracking.InboxResolutionInput{Actor: "fixture", Disposition: tracking.InboxDismissed})
